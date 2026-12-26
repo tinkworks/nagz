@@ -55,7 +55,9 @@ fn pieces() -> Vec<String> {
 /// The four on a comparison with a constant (#111), of three statements a function at most, took 0.4% more.
 /// The four on two comparisons and on the 0 of an iterator (#111), as short, took 0.8% more.
 /// The five on a result that is always the same and on a method's number (#111), as short, took 0.8% more.
-const BUDGET: u64 = 26_100_000;
+/// The 12 fixtures of the lints that forbid the use of something (#112), of four statements a function at most, took 1.9% more.
+/// The bodies and types of `from_over_into`'s fixture that its suggestions turn on (#108), as short, took 0.8% more.
+const BUDGET: u64 = 26_800_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a

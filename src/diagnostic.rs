@@ -41,7 +41,7 @@ impl Format {
 /// suggests is in a `= help:` line after that.
 #[must_use]
 pub fn human(path: &str, f: &Finding, note: &str) -> String {
-    let help = f.suggestion.iter().flat_map(Suggestion::all).map(|s| format!("  = help: {}\n", s.line())).collect::<String>();
+    let help = f.suggestion.iter().flat_map(Suggestion::lines).map(|line| format!("  = help: {line}\n")).collect::<String>();
     format!("{}: {}\n  --> {path}:{}:{}\n  = note: `{}`{note}\n{help}", f.level.word(), f.message, f.line, f.column, f.lint.name())
 }
 
@@ -55,8 +55,9 @@ pub fn line(format: Format, root: &Path, path: &str, f: &Finding, note: &str) ->
     }
     let text = std::fs::read_to_string(root.join(path)).ok();
     let byte = text.as_deref().and_then(|text| byte_offset(text, f.line, f.column));
-    let children: Vec<Value> =
-        text.iter().flat_map(|text| f.suggestion.iter().flat_map(Suggestion::all).map(|s| child(s, path, text))).collect();
+    let said = f.suggestion.iter().flat_map(|s| &s.before).map(|help| help_without_edit(help));
+    let edits = text.iter().flat_map(|text| f.suggestion.iter().flat_map(Suggestion::all).map(|s| child(s, path, text)));
+    let children: Vec<Value> = said.chain(edits).collect();
     let level = if f.level >= Level::Deny { "error" } else { "warning" };
     json!({
         "$message_type": "diagnostic",
@@ -98,6 +99,11 @@ pub fn line_of(format: Format, root: &Path, path: &str, f: &Finding, of: &str) -
             .push(json!({ "message": format!("in {of}"), "code": null, "level": "note", "spans": [], "children": [], "rendered": null }));
     }
     json.to_string()
+}
+
+/// A help that has no edit, as the child of a diagnostic.
+fn help_without_edit(help: &str) -> Value {
+    json!({ "message": help, "code": null, "level": "help", "spans": [], "children": [], "rendered": null })
 }
 
 /// `suggestion` as the child of a diagnostic on `path`, which has `text`: what rustfix reads.
@@ -174,26 +180,34 @@ mod tests {
     #[test]
     fn each_suggestion_is_a_line_and_a_child() {
         let to = |help: &'static str, text: &str| Suggestion {
+            before: Vec::new(),
             help: help.into(),
             applicability: Applicability::MaybeIncorrect,
             edits: vec![Edit { start: 0, end: 3, text: text.into() }],
             or: Vec::new(),
         };
-        let suggestion = Suggestion { or: vec![to("or", "b")], ..to("try", "a") };
+        let suggestion = Suggestion { before: vec!["why".into()], or: vec![to("or", "b")], ..to("try", "a") };
         let (lint, level) = (Lint::ZeroPrefixedLiteral, Level::Warn);
         let found = Finding { lint, level, line: 1, column: 1, message: "c".into(), suggestion: Some(suggestion) };
-        assert!(human("d.rs", &found, "").ends_with("\n  = help: try: `a`\n  = help: or: `b`\n"));
+        assert!(human("d.rs", &found, "").ends_with("\n  = help: why\n  = help: try: `a`\n  = help: or: `b`\n"));
         let text = line(Format::Json, Path::new(env!("CARGO_MANIFEST_DIR")), "src/diagnostic.rs", &found, "");
         let json: serde_json::Value = serde_json::from_str(&text).expect("JSON");
         let new: Vec<_> =
             json["children"].as_array().expect("a list").iter().map(|c| c["spans"][0]["suggested_replacement"].as_str()).collect();
-        assert_eq!(new, [Some("a"), Some("b")]);
+        assert_eq!(new, [None, Some("a"), Some("b")]);
+        assert_eq!((&json["children"][0]["message"], &json["children"][0]["level"]), (&"why".into(), &"help".into()));
     }
 
     #[test]
     fn the_configurations_come_after_what_clippy_suggests() {
         let edits = vec![Edit { start: 0, end: 3, text: String::new() }];
-        let suggestion = Suggestion { help: "remove it".into(), applicability: Applicability::MachineApplicable, edits, or: Vec::new() };
+        let suggestion = Suggestion {
+            before: Vec::new(),
+            help: "remove it".into(),
+            applicability: Applicability::MachineApplicable,
+            edits,
+            or: Vec::new(),
+        };
         let (lint, level) = (Lint::NeedlessReturn, Level::Warn);
         let found = Finding { lint, level, line: 1, column: 1, message: "unneeded".into(), suggestion: Some(suggestion) };
         let text = line_of(Format::Json, Path::new(env!("CARGO_MANIFEST_DIR")), "src/diagnostic.rs", &found, "all, wasm");

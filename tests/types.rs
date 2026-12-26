@@ -1128,6 +1128,65 @@ fn a_map_that_is_unwrapped_is_clippys() {
     assert!(out.matches("help: use `map_or(<a>, <f>)` instead").count() > 15, "{out}");
 }
 
+/// `--fix` writes what clippy does for a receiver whose type another file gives, and leaves another type's `map` alone.
+#[test]
+fn a_map_that_is_unwrapped_is_fixed_as_clippy_does() {
+    let make = |name: &str| {
+        let dir = alone(
+            name,
+            "map_unwrap_or",
+            "pub mod far;\npub fn f() -> u8 {\n    far::row().map(|x| x + 1).unwrap_or(0)\n}\npub fn g() -> u8 {\n    far::Own.map(|x| x + 1).unwrap_or(0)\n}\n",
+        );
+        let far = "pub fn row() -> Option<u8> {\n    None\n}\npub struct Own;\nimpl Own {\n    pub fn map(self, _: fn(u8) -> u8) -> Own {\n        self\n    }\n    pub fn unwrap_or(self, x: u8) -> u8 {\n        x\n    }\n}\n";
+        dir.write("src/far.rs", far);
+        dir
+    };
+    let read = |dir: &Dir| ["src/lib.rs", "src/far.rs"].map(|f| std::fs::read_to_string(dir.0.join(f)).expect("a file"));
+    let (theirs, ours) = (make("fixed-by-clippy"), make("fixed"));
+    let mut clippy = Command::new("cargo");
+    clippy.args(["clippy", "--fix", "--allow-no-vcs", "--allow-dirty", "--all-targets", "--target-dir", "target/clippy"]);
+    let out = clippy.current_dir(&theirs.0).output().expect("cargo runs");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let fixes = ["--types", "--fix", "--allow-no-vcs"];
+    // Without types the file doesn't say what `row` gives.
+    let out = ours.nagz(&["--fix", "--allow-no-vcs"]);
+    assert_eq!((out.status.code(), read(&ours)), (Some(0), read(&make("not-fixed"))), "{}", stderr(&out));
+    for flags in [&[][..], &["--lib"]] {
+        let ours = make("fixed-with-types");
+        let out = ours.nagz(&[&fixes[..], flags].concat());
+        assert_eq!((out.status.code(), nagz(&out).len()), (Some(0), 0), "{}", stderr(&out));
+        assert!(stderr(&out).contains("fixed src/lib.rs (1 fix)"), "{}", stderr(&out));
+        assert_eq!(read(&ours), read(&theirs));
+        assert!(read(&ours)[0].contains("far::row().map_or(0, |x| x + 1)"), "{}", read(&ours)[0]);
+    }
+}
+
+/// rust-analyzer has a text without a byte order mark and each `\r`, and the edits are to the file.
+#[test]
+fn a_file_with_a_mark_and_returns_is_fixed_where_the_call_is() {
+    let code = "pub mod far;\npub fn f() -> u8 {\n    // The row, or nothing: see far.rs for what gives it and why.\n    far::row().map(|x| {\n        x + 1\n    }).unwrap_or(0)\n}\n";
+    let fixed = code.replace(".map(|x|", ".map_or(0, |x|").replace("}).unwrap_or(0)", "})");
+    for (name, mark, end) in [("plain", "", "\n"), ("mark", "\u{feff}", "\n"), ("returns", "", "\r\n"), ("both", "\u{feff}", "\r\n")] {
+        let dir = alone(&format!("fixed-{name}"), "map_unwrap_or", "");
+        // Lines above the call, so that a place without them is far from the right one.
+        let text = |code: &str| {
+            let head = format!("#![allow(clippy::all)]\n#![warn(clippy::map_unwrap_or)]\n{}", "// é\n".repeat(35));
+            format!("{mark}{}", format!("{head}{code}").replace('\n', end))
+        };
+        dir.write("src/far.rs", "pub fn row() -> Option<u8> {\n    None\n}\n").write("src/lib.rs", &text(code));
+        let json = String::from_utf8(dir.nagz(&["--types", "--message-format", "json"]).stdout).expect("utf-8");
+        let line: serde_json::Value = serde_json::from_str(json.lines().next().expect("a finding")).expect("json");
+        let spans = line["children"].as_array().expect("children").iter().flat_map(|c| c["spans"].as_array().expect("spans"));
+        let at = |span: &serde_json::Value, key: &str| usize::try_from(span[key].as_u64().expect("a place")).expect("a size");
+        let whole = text(code);
+        let replaced: Vec<&str> = spans.map(|s| &whole[at(s, "byte_start")..at(s, "byte_end")]).collect();
+        assert!(replaced.contains(&"map") && replaced.contains(&".unwrap_or(0)"), "{name}: {replaced:?}");
+        let out = dir.nagz(&["--types", "--fix", "--allow-no-vcs"]);
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", stderr(&out));
+        assert_eq!(std::fs::read_to_string(dir.0.join("src/lib.rs")).expect("a file"), text(&fixed), "{name}");
+    }
+}
+
 /// One whose receiver has no type has no answer, and neither has one that a macro was given that can't be expanded. No `msrv` below 1.98 asks for
 /// that of an `unwrap_or_default`, and what clippy leaves alone for its text needs none.
 #[test]
@@ -1169,6 +1228,114 @@ fn a_build_script_that_fails_is_said() {
     dir.write("build.rs", "fn main() {\n    std::process::exit(1);\n}\n");
     let out = dir.nagz(&["--types"]);
     assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+}
+
+/// The findings of `found` in what a build script wrote, by the file's name there: each tool has an `OUT_DIR` of its own.
+fn written(found: &Findings) -> Findings {
+    let mut out = Findings::new();
+    for (place, times) in found {
+        let Some((said, at)) = place.split_once(" at ") else { continue };
+        if let Some((_, name)) = at.split_once("/out/") {
+            *out.entry(format!("{said} at {name}")).or_default() += times;
+        }
+    }
+    out
+}
+
+/// A crate whose build script writes most of it.
+fn with_a_script(name: &str) -> Dir {
+    let dir = Dir::new(name);
+    let lib = "include!(concat!(env!(\"OUT_DIR\"), \"/items.rs\"));\n\n\
+               macro_rules! load {\n    ($name:literal) => {\n        include! { concat!(env!(\"OUT_DIR\"), \"/\", $name, \".rs\") }\n    };\n}\n\n\
+               #[allow(clippy::unwrap_used)]\npub mod quiet {\n    include!(concat!(env!(\"OUT_DIR\"), \"/quiet.rs\"));\n}\n\n\
+               pub mod by_macro {\n    load!(\"by_macro\");\n}\n\n\
+               pub mod nested {\n    #![allow(clippy::modulo_one)]\n    include!(concat!(env!(\"OUT_DIR\"), \"/nested.rs\"));\n}\n\n\
+               pub mod mods {\n    include!(concat!(env!(\"OUT_DIR\"), \"/mods.rs\"));\n}\n\n\
+               pub fn value() -> i32 {\n    include!(concat!(env!(\"OUT_DIR\"), \"/value.rs\"))\n}\n\n\
+               #[allow(clippy::unwrap_used)]\npub fn value_quiet() -> i32 {\n    include!(concat!(env!(\"OUT_DIR\"), \"/value_quiet.rs\"))\n}\n\n\
+               pub fn value_by_macro() -> i32 {\n    load!(\"value_by_macro\")\n}\n\n\
+               #[cfg(test)]\npub mod in_tests {\n    include!(concat!(env!(\"OUT_DIR\"), \"/in_tests.rs\"));\n}\n";
+    let lints = ["approx_constant", "disallowed_types", "modulo_one", "unwrap_used"];
+    let levels: String = lints.iter().map(|lint| format!("{lint} = \"warn\"\n")).collect();
+    let preview: Vec<String> = lints.iter().map(|lint| format!("\"clippy::{lint}\"")).collect();
+    let tables = format!("[lints.clippy]\n{levels}\n[workspace.metadata.nagz]\npreview = [{}]\n", preview.join(", "));
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{tables}")).write("src/lib.rs", lib);
+    dir.write("clippy.toml", "allow-unwrap-in-tests = true\ndisallowed-types = [\"std::collections::HashMap\"]\n");
+    dir.write("build.rs", include_str!("types/written.rs.txt"));
+    dir
+}
+
+/// What a build script writes to `OUT_DIR` is linted where a crate loads it, at the levels there.
+#[test]
+fn the_files_of_a_build_script_are_clippys() {
+    let dir = with_a_script("written");
+    let clippys = written(&clippy(&dir));
+    for args in [&["--types"][..], &["--types", "--workspace", "--all-targets"]] {
+        let out = dir.nagz(args);
+        assert_eq!(written(&nagz(&out)), clippys, "{args:?}: {}", stderr(&out));
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+    }
+    assert!(clippys.len() >= 14, "{clippys:#?}");
+}
+
+/// Also where cargo's `target` is outside of the directory: by its whole path then.
+#[test]
+fn a_build_script_may_write_outside_of_the_directory() {
+    let (dir, target) = (with_a_script("written-far"), Dir::new("written-far-target"));
+    let out =
+        Command::new(env!("CARGO_BIN_EXE_nagz")).arg(&dir.0).arg("--types").env("CARGO_TARGET_DIR", &target.0).output().expect("nagz runs");
+    let found = nagz(&out);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let far = format!(" at {}/", target.0.display());
+    assert!(found.keys().filter(|place| place.contains("/out/")).all(|place| place.contains(&far)), "{found:#?}");
+    assert_eq!(written(&found), written(&nagz(&dir.nagz(&["--types"]))));
+    assert!(written(&found).len() >= 14, "{found:#?}");
+}
+
+/// `--fix` edits the source and not what a build script wrote, which has the same finding.
+#[test]
+fn what_a_build_script_writes_is_not_fixed() {
+    let code = "pub fn f(o: Option<u8>) -> u8 {\n    o.map(|x| x + 1).unwrap_or(0)\n}\n";
+    let dir = alone(
+        "written-fix",
+        "map_unwrap_or",
+        &format!("{code}pub mod made {{\n    include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\"));\n}}\n"),
+    );
+    dir.write("made.txt", code);
+    dir.write(
+        "build.rs",
+        "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap_or_default();\n    \
+         let _ = std::fs::copy(\"made.txt\", format!(\"{out}/made.rs\"));\n    println!(\"cargo:rerun-if-changed=build.rs\");\n}\n",
+    );
+    let out = dir.nagz(&["--types", "--fix", "--allow-dirty", "--allow-no-vcs"]);
+    let found = nagz(&out);
+    let [place] = found.keys().collect::<Vec<_>>()[..] else { panic!("{found:#?} {}", stderr(&out)) };
+    let file = place.split_once(" at ").and_then(|(_, at)| at.split_once(':')).expect("a place").0;
+    assert!(file.ends_with("/out/made.rs"), "{place}");
+    let text = |path: &str| std::fs::read_to_string(dir.0.join(path)).expect("a file");
+    assert_eq!(text(file), code);
+    assert!(text("src/lib.rs").contains("map_or(0, "), "{}", text("src/lib.rs"));
+}
+
+/// What has no type there is said, by the path of the file, in one that is included and in one that a `mod` there loads.
+#[test]
+fn what_a_build_script_writes_without_an_answer_is_said() {
+    let dir = Dir::library("written-gaps", "include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\"));\n");
+    let gap = "pub fn f() {\\n    missing::thing().unwrap();\\n}\\n";
+    dir.write(
+        "build.rs",
+        &format!(
+            "fn main() {{\n    let out = std::env::var(\"OUT_DIR\").unwrap_or_default();\n    \
+             let _ = std::fs::write(format!(\"{{out}}/made.rs\"), \"pub mod more;\\n{gap}\");\n    \
+             let _ = std::fs::write(format!(\"{{out}}/more.rs\"), \"{gap}\");\n}}\n"
+        ),
+    );
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(4), "{err}");
+    for place in ["/out/made.rs wasn't checked: line 3:", "/out/more.rs wasn't checked: line 2:"] {
+        assert!(err.contains(place), "{place}: {err}");
+    }
 }
 
 /// rust-analyzer would take minutes for it, or the whole stack.

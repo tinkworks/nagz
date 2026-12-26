@@ -129,6 +129,8 @@ pub struct Config {
     pub allow_print_in_tests: bool,
     /// The crate root has `#![no_std]`.
     pub no_std: bool,
+    /// Or one of the package's roots names it, maybe under a `cfg_attr`.
+    pub(crate) names_no_std: bool,
     /// The package's edition: 2015 when its `Cargo.toml` has none, and 2024 for a file without one.
     pub edition: u16,
     /// The edition of a root manifest's `[workspace.package]`, which a member takes with `.workspace = true`.
@@ -136,6 +138,12 @@ pub struct Config {
     /// `unreadable-literal-lint-fractions` in clippy.toml: a long fraction without groups is `unreadable_literal`'s, and
     /// not compared with the groups before the point.
     pub lint_fractions: bool,
+    /// `literal-representation-threshold` in clippy.toml: the least number that is `decimal_literal_representation`'s.
+    pub literal_representation_threshold: u64,
+    /// `semicolon-inside-block-ignore-singleline` in clippy.toml: `semicolon_inside_block` leaves a block alone whose value ends on its last line.
+    pub semicolon_inside_block_ignore_singleline: bool,
+    /// `semicolon-outside-block-ignore-multiline` in clippy.toml: `semicolon_outside_block` leaves a block alone whose last `;` isn't on its last line.
+    pub semicolon_outside_block_ignore_multiline: bool,
     /// `check-private-items` in clippy.toml: `missing_safety_doc` looks at what the crate doesn't export too.
     pub check_private_items: bool,
     /// `standard-macro-braces` in clippy.toml: macros and their opening delimiter, for `nonstandard_macro_braces`.
@@ -290,9 +298,13 @@ impl Default for Config {
             allow_dbg_in_tests: false,
             allow_print_in_tests: false,
             no_std: false,
+            names_no_std: false,
             edition: 2024,
             workspace_package: None,
             lint_fractions: true,
+            literal_representation_threshold: 16384,
+            semicolon_inside_block_ignore_singleline: false,
+            semicolon_outside_block_ignore_multiline: false,
             check_private_items: false,
             macro_braces: Vec::new(),
             elides_no_static: false,
@@ -603,6 +615,7 @@ impl Config {
         let (levels, no_std) = crate::source::crate_attrs(root_source);
         self.crate_levels.extend(levels);
         self.no_std |= no_std;
+        self.names_no_std |= root_source.contains("no_std");
     }
 
     /// This without the levels [`Config::allow_from_crate_root`] added: what a walk from a crate's root, which reads
@@ -776,6 +789,8 @@ impl Config {
             ("allow-one-hash-in-raw-strings", &mut self.allow_one_hash_in_raw_strings),
             ("allow-print-in-tests", &mut self.allow_print_in_tests),
             ("unreadable-literal-lint-fractions", &mut self.lint_fractions),
+            ("semicolon-inside-block-ignore-singleline", &mut self.semicolon_inside_block_ignore_singleline),
+            ("semicolon-outside-block-ignore-multiline", &mut self.semicolon_outside_block_ignore_multiline),
             ("check-private-items", &mut self.check_private_items),
         ] {
             *flag = doc.get(key).and_then(toml::Value::as_bool).unwrap_or(*flag);
@@ -784,6 +799,7 @@ impl Config {
             ("cognitive-complexity-threshold", &mut self.cognitive_complexity_threshold),
             ("too-many-lines-threshold", &mut self.too_many_lines_threshold),
             ("max-struct-bools", &mut self.max_struct_bools),
+            ("literal-representation-threshold", &mut self.literal_representation_threshold),
             ("max-fn-params-bools", &mut self.max_fn_params_bools),
             ("struct-field-name-threshold", &mut self.struct_field_name_threshold),
         ] {

@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 223 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
+lints that need a parse and nothing else (or no more than what the syntax settles), 234 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
 only once it is proven to be as correct as clippy's, and none is yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
@@ -127,7 +127,7 @@ is linted. Any other file that no crate is seen to load, such as a `src/old.rs`,
 the levels and the `cfg(test)` of any module. When it has a finding, a `note:` on stderr names it; the exit code doesn't change.
 `--skip` leaves such files out.
 
-nagz runs no build script and reads nothing that one wrote. When a module has `include!(concat!(env!("OUT_DIR"), "/cases.rs"))`, the
+Without `--types`, nagz runs no build script and reads nothing that one wrote ("Types" says what it does with the flag). When a module has `include!(concat!(env!("OUT_DIR"), "/cases.rs"))`, the
 `mod`s that load its files may be in there, so nagz **guesses**: a file of the package that no crate is seen to load, and that no other code names, gets the levels
 and the `cfg(test)` above that `include!` when it is
 
@@ -148,9 +148,12 @@ nearest directory's `include!` is for tests and another module loads the file. T
 
 ### Suggestions and `--fix`
 
-For 115 of its lints (`LINTS` in `src/suggest/mod.rs`) nagz says what clippy would write instead: a `= help:` line under the finding, and in `json` a
+For 116 of its lints (`LINTS` in `src/suggest/mod.rs`) nagz says what clippy would write instead: a `= help:` line under the finding, and in `json` a
 child with clippy's `help`, `suggested_replacement` and `suggestion_applicability` for each edit, which is what rustfix reads. Where clippy
-has more than one for a finding, as `12` and `0o12` for `012`, each has a line and a child. The rest of #108's lints have none yet.
+has more than one for a finding, as `12` and `0o12` for `012`, each has a line and a child.
+
+Clippy also says what to do without an edit: "consider refactoring to an associated function". nagz has that help for 43 more lints (`ALONE` in
+`src/suggest/helps.rs`), and beside the edits of those of the 116 that clippy has it for. It is a `= help:` line and a child with no spans, before those with an edit.
 
 `nagz --fix` applies the suggestions that clippy marks as machine-applicable, of the findings that the run would report, and then reports what is
 left, with the exit code of that. Like `cargo clippy --fix`:
@@ -162,8 +165,16 @@ left, with the exit code of that. Like `cargo clippy --fix`:
 
 nagz doesn't compile, so it can't take back a fix that doesn't, as cargo does. It takes back an edit after which the file
 doesn't parse: stderr names the file, and the exit code is 4 when nothing is at deny. A finding that is wrong (`Lint::gap`) is fixed
-like any other, so read the diff. It goes with the options of a run on the whole tree, not with `--base`, `--types` or `--doc-links`,
-nor with cargo's flags or `--config-set`.
+like any other, so read the diff.
+
+It fixes what the run with the same options finds, and goes with all of them but `--doc-links`:
+
+- With `--base <rev>` it is what the change adds, so a hook can run it on code that has findings already. Findings are counted by lint, file and item, as in any
+  such run: when a function has more of a lint than at the base, all that it has are the change's, the old ones too, and all are fixed. A change that isn't committed needs
+  `--allow-dirty`. nagz commits nothing. What the base had isn't known where nagz couldn't check it, so there it fixes nothing, and exits with 1 or 4.
+- With cargo's flags or `--config-set` it is what those configurations compile. Code that they leave out stays as it is, as with `cargo clippy --fix`.
+- With `--types` it is what types answer too. Of what they alone find, `map_unwrap_or` has an edit. Each round loads the workspace again, which is most of what
+  such a run takes.
 
 A finding has no suggestion here, though clippy has one, where that turns on what the file doesn't say:
 
@@ -185,6 +196,10 @@ A finding has no suggestion here, though clippy has one, where that turns on wha
 - `redundant_pattern` on `r#type @ _`: clippy writes `type`, which isn't Rust;
 - `disallowed_methods` on a path with generic arguments, as `size_of::<T>()`: clippy writes the `replacement` over all of it, and they would go. The help stays in what the finding says;
 - `doc_comment_double_space_linebreaks` on a line that ends in more than two spaces: after clippy's edit it ends in `\ `, which is no break;
+- `from_over_into`: when the body gives `self` to a macro other than std's `format!`, `assert!`, `vec!` and their kin, or has code under a `cfg`, which clippy
+  leaves with a `self` that is gone; when it has a path from its module (`self::f()`), which clippy writes as `val::f()`; when a bound says `Self`, which is the other type after the edit; where `Self` is a value or a pattern of a type
+  with arguments, as clippy writes `S<u8>(1)`; when the target is a type parameter, for which no crate may have an `impl`; where `From` may be another trait;
+  and when the file doesn't say how rustc names the type: one by a path (`(u8, m::S)`), a `dyn`, a length that isn't a plain number, an item in a closure or a method;
 - `infallible_destructuring_match` on a pattern with a `..` or a `&`, which clippy drops, and on a `let` with a type;
   and on a `let` with a `mut`, a `ref`, a `&` or a macro in its pattern: where the `match` is on a reference, they mean something else inside the variant's;
 - `items_after_test_module` beside an item with an attribute that may write others, a `use` with a list or a macro's call: what clippy sees
@@ -218,10 +233,25 @@ The same goes for the lints whose edits clippy only shows, and `--fix` leaves al
 `needless_range_loop` has none at all: whether clippy writes `.iter()` or `.iter_mut()`, and a `.take(3)` or not, is up to the types.
 
 Some lints whose edits clippy marks as machine-applicable have none here at all: `enum_glob_use` and `wildcard_imports` (the names that the file uses
-of the glob), `from_over_into` (its help has the path of the type in the crate), and `missing_enforced_import_renames`, whose edit leaves every use of
+of the glob) and `missing_enforced_import_renames`, whose edit leaves every use of
 the old name behind. `cargo clippy --fix` takes such an edit back when the crate no longer compiles, and nagz can't. The help of the last is in what the finding says.
 
-`scripts/scoreboard.py fixtures --check` compares each suggestion on the fixtures with clippy's, help and edits, and what `cargo clippy --fix` and
+There is no help without an edit where clippy has one:
+
+- `from_over_into`: on the orphan rules, for a target that another file may have, but for one by a path from the crate's root (`crate::m::S`), which is taken to be the crate's;
+- `inherent_to_string` and `inherent_to_string_shadow_display` on a type that rustc names in a way that the file doesn't say, as for `from_over_into`;
+- `octal_escapes`: clippy says that `\0` is always null for the first of a crate only;
+- `empty_loop` in a package with `no_std` in its `src/lib.rs`, its `src/main.rs` or the file: clippy says something else in a crate that has it;
+- `unneeded_field_pattern` in a macro's arguments, and where a field has an attribute;
+- `must_use_unit` beside an attribute that may be a macro;
+- what `--types` alone finds, as `await_holding_lock`.
+
+The help of those three lints names a type by its path in the crate, `m::S`. For a file that two `mod`s load by different paths, or that no crate is seen to load, it is the path in
+the file.
+
+Nor does nagz have clippy's notes, as "if this value is `None`, it will panic".
+
+`scripts/scoreboard.py fixtures --check` compares each suggestion on the fixtures with clippy's, help and edits, the help without an edit, and what `cargo clippy --fix` and
 `nagz --fix` write of the fixtures of each lint, with that lint alone on. One that differs fails it, and it lists where nagz has none.
 
 ### Leave files out
@@ -396,8 +426,8 @@ nagz . --target wasm32-unknown-unknown -p core -p codec --no-default-features --
   `panic` where a flag or, outside of a test's build, a profile sets it. `required-features` that name a feature of a package outside of the tree are one too, unless a
   manifest here asks for that feature.
 - Refused (exit 2), as with cargo: a package, feature, binary or profile that isn't there. Also refused: flags that compile no file, a target that rustc doesn't have
-  built in, a root that is a member of a workspace above it, `-p` with a version or a path, and `--base`, `--fix` and
-  `--check-cfg-off` beside these flags. `--types` goes with them ("Types").
+  built in, a root that is a member of a workspace above it, `-p` with a version or a path, and `--base` and
+  `--check-cfg-off` beside these flags. `--types` goes with them ("Types"), and so does `--fix`.
 - Not seen: what a package outside of the directory asks of one inside it, but for a `[patch]`, whose packages' features aren't known then. Nor is
   a finding whose code and whose level hang on the same unknown name: an `unwrap()` under `#[cfg(has_x)]` in a package that
   allows the lint where `not(has_x)`.
@@ -430,7 +460,7 @@ kind of machine):
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 223 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 234 lints,
 all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -548,7 +578,7 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
   it fails nothing: the nagz that mek pins (06c7d635, next point) gives `needless_range_loop` once on nagz's main at ad1f85a, in
   `spike/hir/patched/`, and nagz at ad1f85a gives nothing there (`nagz . -D warnings` with each, 2026-12-25, on a Linux x86_64 VM with 4 cores).
   mek also counts one file as not checked, for an `include!` of a computed path: `tests/doc-links-workspace/links/src/lib.rs` (its check on #217).
-- mek runs the nagz that its `Cargo.toml` names. On 2026-12-23 and on its main at 80cf35d (read 2026-12-25) that was 06c7d635, which has 85 of the 223 lints, and of the 8 above only
+- mek runs the nagz that its `Cargo.toml` names. On 2026-12-23 and on its main at 80cf35d (read 2026-12-25) that was 06c7d635, which has 85 of the 234 lints, and of the 8 above only
   `type_complexity` and `useless_concat`. So mek has to move to a newer one before any repository switches.
 
 ### A change against its base
@@ -774,6 +804,10 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   rust-analyzer ran the script. A package outside of the workspace has the features that all members together ask of it. Each
   configuration and target is loaded for itself, and read in two ways where `debug_assertions`, `panic` or a feature isn't known: a finding that is
   there in one of them alone, as where a `cfg` in another crate decides a type, is an error (exit code 4) and not a finding.
+- **What a build script writes** to `OUT_DIR` is linted for these 45 lints, as clippy does: a file that an `include!` loads, by a macro such as
+  `tonic::include_proto!` too, and one that a `mod` in such a file does. It has the levels, the `cfg`s and the `clippy.toml` of the place that loads
+  it. A finding there is by its path from the directory (`target/debug/build/<package>/<hash>/out/made.rs`), or by its whole path when cargo's `target` is
+  elsewhere, and has no suggestion: the next build writes the file again. A lint that only an attribute in such a file turns on isn't checked.
 - **What has no answer is an error** (exit code 4, with the file and line): a receiver, an operand or an `Option` without a type, a divisor or a bound whose
   constant rust-analyzer can't compute, a macro that can't be expanded and has one of the names in its arguments, a place in a macro's
   definition that nagz can't tell. That goes for calls that nagz misses without types too. A workspace that
@@ -784,8 +818,8 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   `fmt::Result`, `bool` or `Option`) and the `Future` that an `async fn` gives; a disallowed macro that one of std's calls (the `cfg!` of a `debug_assert!`, which
   clippy reports in std's source), and `#[test]` itself, listed as `core::prelude::v1::test`; an `explicit_write` whose result a block names
   (`{ let r = writeln!(stderr(), "a"); r }.unwrap()`), which nagz misses without the flag too; an `expect` that a proc
-  macro writes at a place of the code it is given, as `#[tokio::test]` does at the test's last statement; and a call in a file that a build script
-  writes to `OUT_DIR`, which nagz doesn't lint without the flag either.
+  macro writes at a place of the code it is given, as `#[tokio::test]` does at the test's last statement; and an `include!` in a function that a macro
+  of a crate outside of the workspace writes, when nothing else in that function is looked at.
 
 `tests/types.rs` compares it with clippy, on the fixtures of the twenty-two lints that need types too: in the scoreboard, whose runs are
 without `--types`, clippy alone has what they mark. The runs below are of `unwrap_used` and `expect_used` alone. On an
@@ -911,8 +945,8 @@ crates.io) over generated crates. A crate is one package or two in a workspace, 
 targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 2024, a `[lints]` table (or the workspace's) with
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
-nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 132
-(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 175 of the 223 have a finding in 1,000 generated crates,
+nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 143
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 186 of the 234 have a finding in 1,000 generated crates,
 at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
@@ -1082,7 +1116,8 @@ the root, or from the directory `CLIPPY_CONF_DIR` when the environment sets it (
 `unreadable-literal-lint-fractions`, `allow-print-in-tests`, `allow-expect-in-tests`, `allow-expect-in-consts`,
 `allow-panic-in-tests`, `allow-indexing-slicing-in-tests`, `suppress-restriction-lint-in-const`, `allow-one-hash-in-raw-strings`, for batch 1 (#61)
 `cognitive-complexity-threshold`, `too-many-lines-threshold`, `max-struct-bools`, `max-fn-params-bools`, `struct-field-name-threshold`,
-`avoid-breaking-exported-api`, `accept-comment-above-statement`, `accept-comment-above-attributes` and
+`avoid-breaking-exported-api`, `accept-comment-above-statement`, `accept-comment-above-attributes`,
+`literal-representation-threshold`, `semicolon-inside-block-ignore-singleline`, `semicolon-outside-block-ignore-multiline` (#112) and
 `disallowed-methods` (paths, tables with `reason` and `replacement`, and `allow-invalid`, which is ignored: nagz can't tell that a path names nothing;
 a path through the `pub use` of a library that the package depends on by a `path` in the tree counts as std's own),
 for batch 22 (#61) `disallowed-types`, `disallowed-macros` and `disallowed-fields` (as `disallowed-methods`), `await-holding-invalid-types`
@@ -1474,6 +1509,48 @@ findings on the same line and column with the same message.
 off, simee's 1,833 files with no cache take 106.4 to 106.5 G instructions on 4 threads (+0.1%) and 2117 to 2121 ms, and tot's 73 files 2,285 to
 2,283 M (-0.1%) and 63.0 to 62.3 ms. With the 12 on (`-W` each, 5,888 findings on simee), simee takes 1.0% more instructions than with them off
 (`/usr/bin/time -l`, median of 5 runs, no cache, 4 threads).
+
+### Second batch of #112: 11 lints on what is used and how it is written
+
+`as_conversions`, `as_underscore`, `cfg_not_test`, `decimal_literal_representation`, `impl_trait_in_params`, `inline_trait_bounds`,
+`question_mark_used`, `ref_patterns`, `semicolon_inside_block` and `semicolon_outside_block` of clippy's `restriction` group, and `unused_rounding`
+of its `nursery`, ported from clippy's source at its `rust-1.100.0` tag, in `src/syntax/usages.rs`. Seven of them are late passes in clippy, but ask
+for no type. They are off, as clippy's are, until something turns one on, and in preview. `-W clippy::nursery`, which was refused as a group of no ported lint, is taken now.
+
+As clippy does, `as_conversions` leaves a cast alone whose text starts with `line!`, `column!` or `file!` or with a raw name (`r#type as u8`): clippy takes it
+for what a proc macro makes. A `ref_patterns` that is on takes the places of `toplevel_ref_arg`, as before.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-26, Linux, 4 vCPU, toolchain 1.100.1; 243 fixtures, with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::as_conversions` | 246 | 0 | 3 |
+| `clippy::as_underscore` | 6 | 0 | 0 |
+| `clippy::cfg_not_test` | 20 | 0 | 0 |
+| `clippy::decimal_literal_representation` | 24 | 0 | 0 |
+| `clippy::impl_trait_in_params` | 26 | 0 | 0 |
+| `clippy::inline_trait_bounds` | 89 | 0 | 0 |
+| `clippy::question_mark_used` | 16 | 0 | 0 |
+| `clippy::ref_patterns` | 59 | 0 | 0 |
+| `clippy::semicolon_inside_block` | 16 | 0 | 0 |
+| `clippy::semicolon_outside_block` | 31 | 0 | 0 |
+| `clippy::unused_rounding` | 9 | 0 | 0 |
+
+The 3 `as_conversions` that only clippy gives are in the text of a `macro_rules!`, or in an argument that one is given.
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/release/nagz --lints <the 11> --work DIR --target DIR --out result.json --
+<170 crates of a local cargo registry, picked at random>` (2026-12-26, Linux, 4 vCPU, clippy 1.100.1); 81 of them build offline. Both give 2,711 findings on the same line
+and column with the same message.
+
+- nagz alone gives 1,564. The script puts 1,164 of them down to a `cfg` that is off, test code or a file that the build didn't read. The other 400 are
+  in files of `tokio` in which clippy finds nothing at all: it builds here without its features, and macros of its own declare the files.
+- clippy alone gives 379: what a macro writes or gets as its arguments (an attribute macro too, `#[pinned_drop]`), code under a `cfg` that the target, a build script or a feature that isn't a default
+  decides, and one file that nagz names by its path without `..`. `Lint::gap` has the first two.
+- `unused_rounding` has no finding there: only the fixtures speak for it.
+
+**Time**, against main at 85e5e42 with the lints off (2026-12-26, 4 vCPU Intel Xeon @ 2.10GHz, 15 GB, Linux 6.18): waaagh's 89 files with no cache take 2,582 to 2,585 M instructions
+on one thread (+0.1%, `valgrind --tool=cachegrind --cache-sim=no`), and `scripts/speed.py table --reps 9 --threads 4` finds no change in time on this repository's 645 files or on those 89 that it can
+tell, and the same findings. In the speed record the meter `usages` has 9,824 allocations for the 11 lints.
 
 ### Batch 1 of #61: 23 lints
 

@@ -1287,7 +1287,7 @@ pub(crate) fn lint_scoped(
         let used = places.get(path.as_path()).is_none_or(|&i| used(i));
         if used { &mut report.too_deep } else { &mut report.skipped }.push(shown(path));
     }
-    add_crate_wide(source, &mut report.findings, crate_wide, &package_levels);
+    add_crate_wide(source, &mut report.findings, crate_wide, &package_levels, (&tree, &summaries));
     let unseen = files.iter().zip(&in_crates).filter(|((path, _), known)| !**known && !tree.is_empty() && linted(path));
     note_unseen(&mut report, &guessed, unseen.map(|((path, _), _)| path).collect(), root);
     let counted: Vec<&PathBuf> = files.iter().map(|(path, _)| path).filter(|p| !packages.skip.is_empty() && counts(p)).collect();
@@ -1610,11 +1610,13 @@ fn add_crate_wide(
     findings: &mut Vec<(String, Finding)>,
     crate_wide: BTreeMap<String, Vec<Finding>>,
     packages: &[crate_lints::Package<'_>],
+    (tree, summaries): (&ModTree, &HashMap<PathBuf, Summary>),
 ) {
     if !crate_wide.is_empty() {
         findings.extend(crate_wide.into_iter().flat_map(|(path, found)| found.into_iter().map(move |f| (path.clone(), f))));
         findings.sort_by(|(a, f), (b, g)| (Path::new(a), f.line, f.column).cmp(&(Path::new(b), g.line, g.column)));
     }
+    crate::module_paths::settle(findings, tree, summaries, source);
     crate::cargo_lints::add(source, findings, || crate_levels(source, packages));
 }
 

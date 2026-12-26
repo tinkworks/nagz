@@ -96,6 +96,7 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
         out.extend(crate_wide);
         out.sort_by_key(|f| (f.line, f.column));
     }
+    crate::module_paths::settle_in_root(&mut out);
     out
 }
 
@@ -778,7 +779,15 @@ fn lint_for(
             return;
         }
         let (line, column) = lines.position(text, start);
-        let (suggestion, message) = metered("suggestions", || crate::suggest::beside(lint, text, (node, start), message, config, &docs));
+        let (mut suggestion, message) =
+            metered("suggestions", || crate::suggest::beside(lint, text, (node, start), message, config, &docs));
+        if lint == Lint::UnwrapUsed {
+            // As for a lint that is looked for only where another is allowed.
+            let allowed = tokens::Scope { shadow: Some(Lint::ExpectUsed), ..more.unwrap_or_else(|| inner.clone()) };
+            if !self::levels(lint, node, &attrs.of(node), &allowed, (crates, at), &macros).is_empty() {
+                suggestion = crate::suggest::expect_instead(&message);
+            }
+        }
         let finding = |level| Finding { lint, level, line, column, message: message.clone(), suggestion: suggestion.clone() };
         out.extend(levels.into_iter().map(finding));
     };
@@ -849,20 +858,29 @@ fn lint_for(
         });
         metered("std_macro_arguments", || crate::syntax::lint(&node, config, own, &mut report));
     }
-    // `restriction` on the command line is a finding of each crate, which clippy gives no place but the first of its root.
     if config.restriction_on_command_line {
-        let roots: Vec<Crates<'_>> = crates
-            .iter()
-            .map(|c| Crates { config: c.config, views: c.views.iter().filter(|v| v.of_mod.is_none()).cloned().collect(), seen: c.seen })
-            .collect();
-        let root = file.syntax();
-        let first = tokens::Scope { head: attrs_above(root, TextSize::from(0)), ..tokens::Scope::default() };
-        for level in levels(Lint::BlanketClippyRestrictionLints, root, &attrs.of(root), &first, (&roots, at), &macros) {
-            let message = "`clippy::restriction` is not meant to be enabled as a group".to_string();
-            out.push(Finding { lint: Lint::BlanketClippyRestrictionLints, level, line: 1, column: 1, message, suggestion: None });
-        }
+        out.extend(restriction_group(file.syntax(), (crates, at), attrs, &macros));
     }
     out
+}
+
+/// `restriction` on the command line is a finding of each crate, which clippy gives no place but the first of its root.
+fn restriction_group(
+    root: &SyntaxNode,
+    (crates, at): (&[Crates<'_>], usize),
+    attrs: &AttrsAbove,
+    macros: &LazyCell<HashMap<String, bool>, impl FnOnce() -> HashMap<String, bool>>,
+) -> Vec<Finding> {
+    let roots: Vec<Crates<'_>> = crates
+        .iter()
+        .map(|c| Crates { config: c.config, views: c.views.iter().filter(|v| v.of_mod.is_none()).cloned().collect(), seen: c.seen })
+        .collect();
+    let first = tokens::Scope { head: attrs_above(root, TextSize::from(0)), ..tokens::Scope::default() };
+    let lint = Lint::BlanketClippyRestrictionLints;
+    let suggestion = crate::suggest::always_of(lint);
+    let message = "`clippy::restriction` is not meant to be enabled as a group";
+    let finding = |level| Finding { lint, level, line: 1, column: 1, message: message.into(), suggestion: suggestion.clone() };
+    levels(lint, root, &attrs.of(root), &first, (&roots, at), macros).into_iter().map(finding).collect()
 }
 
 /// What the lints on a call of one of std's macros say of `call`, and those that read the tokens of its arguments.
@@ -1199,7 +1217,7 @@ fn levels(
         Lint::IndexingSlicing => config.allow_indexing_slicing_in_tests,
         Lint::Panic => config.allow_panic_in_tests,
         // Never in tests, whatever the options say: clippy's `is_in_test`.
-        Lint::DisallowedNames | Lint::ExplicitWrite => true,
+        Lint::DisallowedNames | Lint::ExplicitWrite | Lint::ImplTraitInParams => true,
         Lint::PrintLiteral | Lint::PrintStderr | Lint::PrintStdout | Lint::PrintWithNewline | Lint::PrintlnEmptyString => {
             config.allow_print_in_tests
         }
@@ -1493,7 +1511,7 @@ const BUILTIN: &[&str] = &[
     "warn",
 ];
 
-fn is_builtin(attr: &str) -> bool {
+pub(crate) fn is_builtin(attr: &str) -> bool {
     BUILTIN.contains(&attr_name(attr)) || attr.starts_with("clippy::") || attr.starts_with("rustfmt::")
 }
 

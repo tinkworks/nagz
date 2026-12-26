@@ -554,8 +554,9 @@ pub(super) fn check(
     super::uses::macro_call(call, name, tree, config, own, outside, sink);
     let Some(takes) = takes(bare(name.text())) else { return };
     let printing = super::idioms::print::format_index(bare(name.text())).is_some();
-    let walk =
-        may_find(tree) || super::flow::may_find(name.text(), tree, config) || super::uses::may_find(tree, config, own, outside.is_none());
+    let walk = may_find(tree, config)
+        || super::flow::may_find(name.text(), tree, config)
+        || super::uses::may_find(tree, config, own, outside.is_none());
     if depth >= DEEPEST || !(walk || printing) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
         return;
     }
@@ -723,7 +724,7 @@ fn only_comma(tree: &SyntaxNode) -> Option<SyntaxToken> {
 }
 
 /// Can there be a finding in `tree`? Most arguments have none, and those aren't parsed. It may say yes for nothing.
-fn may_find(tree: &SyntaxNode) -> bool {
+fn may_find(tree: &SyntaxNode, config: &Config) -> bool {
     use SyntaxKind as K;
     let (mut shift, mut arithmetic, mut at_least, mut one, mut rest, mut wild) = (false, false, false, false, false, false);
     // A bitwise operator, and a decimal number that `decimal_bitwise_operands` may take for one.
@@ -736,6 +737,7 @@ fn may_find(tree: &SyntaxNode) -> bool {
     // A `dbg!` makes a literal of the text of its arguments, comments and names too.
     let mut dbg = false;
     let restricted = super::restrictions::is_on();
+    let forbids = super::usages::is_on();
     for token in tree.descendants_with_tokens().filter_map(NodeOrToken::into_token).skip(1) {
         let (kind, text) = (token.kind(), token.text());
         // A `&`, `*` or `-` after a value is an operator of two sides.
@@ -790,7 +792,10 @@ fn may_find(tree: &SyntaxNode) -> bool {
             }
         };
         dbg |= kind == K::IDENT && text == "dbg";
-        let found = found || (dbg && !text.is_ascii()) || (restricted && super::restrictions::may_matter(kind, text, last, solid));
+        let found = found
+            || (dbg && !text.is_ascii())
+            || (restricted && super::restrictions::may_matter(kind, text, last, solid))
+            || (forbids && super::usages::may_matter(kind, text, solid, config));
         if found || ((shift || bits > 0) && arithmetic) || (at_least && one) || ((rest || binds) && wild) || equals > 1 || (masks && wide) {
             return true;
         }

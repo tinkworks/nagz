@@ -20,6 +20,7 @@ at warn, checks that clippy fires exactly where the marks are. Findings of clipp
 --update writes that file.
 It also compares what the two suggest for each finding, and what `cargo clippy --fix` and `nagz --fix` write of the fixtures of each lint
 that nagz has suggestions for: with --check, one that differs fails the run. Where nagz has no suggestion and clippy does is listed.
+Help that clippy gives without an edit is compared in the same way.
 
 `corpus` runs on real repositories. Each is a file scoreboard/NAME.pin: its first line is the commit and the GitHub
 repository, and each line after it is one clippy run as `DIR: ARGS`, the workspace's directory and the arguments that
@@ -208,6 +209,25 @@ def suggestions(lines):
     return out
 
 
+def helps(lines):
+    """What the diagnostics in `lines` say in a help without an edit: by file, line, column and lint. Clippy's link to its page is none."""
+    out = {}
+    for m in lines:
+        m = m.get("message") if m.get("reason") == "compiler-message" else m
+        code = isinstance(m, dict) and (m.get("code") or {}).get("code")
+        at = [s for s in m["spans"] if s["is_primary"]] if code else []
+        if at:
+            said = [c["message"] for c in m["children"] if c.get("level") == "help" and all(s["suggested_replacement"] is None for s in c["spans"])]
+            out[at[0]["file_name"], at[0]["line_start"], at[0]["column_start"], code] = [s for s in said if not s.startswith("for further information visit ")]
+    return out
+
+
+def compare_helps(theirs, ours):
+    """The findings that both have where nagz's help without an edit isn't clippy's; and those where it has none and clippy does."""
+    both = {at: (theirs[at], ours[at]) for at in theirs.keys() & ours.keys()}
+    return {at for at, (their, our) in both.items() if our and their != our}, {at for at, (their, our) in both.items() if their and not our}
+
+
 def compare_suggestions(theirs, ours):
     """The findings that both have where nagz suggests something else than clippy; and those where it suggests nothing and clippy does,
     of the lints that nagz has suggestions for."""
@@ -221,7 +241,8 @@ def nagz_json(root, binary):
     r = subprocess.run([str(binary), str(root), "--preview", "all", "--message-format", "json"], capture_output=True, text=True)
     if r.returncode not in (0, 1) and not only_lints(r.returncode, r.stderr):
         raise Failed(f"nagz failed ({r.returncode}):\n{r.stderr[-2000:]}")
-    return suggestions(messages(r.stdout))
+    said = list(messages(r.stdout))
+    return suggestions(said), helps(said)
 
 
 def uses_a_crate(fixture):
@@ -421,7 +442,7 @@ def fixtures(args):
                 marks.setdefault(f.name.removesuffix(".rs.txt"), set()).add((i - len(m[1]), m[2]))
     lints = sorted({m for ms in marks.values() for _, m in ms})
     clip, ngz, want = set(), set(), set()
-    suggested, wrong, missing = set(), [], set()
+    suggested, wrong, missing, unhelped = set(), [], set(), set()
     binary = nagz_binary()
     for number, ((edition, config), members) in enumerate(fixture_groups(files)):
         with tempfile.TemporaryDirectory() as d:
@@ -431,11 +452,16 @@ def fixtures(args):
             said, found = run_clippy_in(d, ["--all-targets", "--", "--cap-lints=warn"])
             clip |= found
             ngz |= nagz(d, binary)
-            theirs, ours = suggestions(messages(said)), nagz_json(d, binary)
+            theirs, (ours, our_helps) = suggestions(messages(said)), nagz_json(d, binary)
             suggested |= {at[3] for at, found in ours.items() if found}
             other, none = compare_suggestions(theirs, ours)
             wrong += [f"{at}: clippy {theirs[at]}, nagz {ours[at]}" for at in sorted(other)]
             missing |= {(re.sub(r"^g\d+_", "", pathlib.Path(at[0]).name), at[3]) for at in none}
+            their_helps = helps(messages(said))
+            other, none = compare_helps(their_helps, our_helps)
+            wrong += [f"{at}: clippy says {their_helps[at]}, nagz {our_helps[at]}" for at in sorted(other)]
+            # Only the lints that nagz has: rustc's own say things too.
+            unhelped |= {(re.sub(r"^g\d+_", "", pathlib.Path(at[0]).name), at[3]) for at in none if at[3] in lints}
         want |= {(f"src/bin/{n}.rs" if n in programs else f"src/{n}.rs", line, lint) for f, n in zip(members, names) for line, lint in marks.get(f.name.removesuffix(".rs.txt"), ())}
     if want - clip:
         for x in sorted(want - clip): print("marked, clippy silent:", x)
@@ -470,6 +496,8 @@ def fixtures(args):
     same, differ = compare_fixes(files, marks, suggested, missing, binary)
     print(f"suggestions: {len(suggested)} lints; {len(wrong)} that aren't clippy's; none where clippy has one in {len(missing)} fixtures: "
           + ", ".join(sorted(f"{lint.split('::')[1]} in {name}" for name, lint in missing)))
+    print(f"help without an edit: none where clippy has one in {len(unhelped)} fixtures: "
+          + ", ".join(sorted(f"{lint.split('::')[1]} in {name}" for name, lint in unhelped)))
     print(f"--fix: {same} fixtures as `cargo clippy --fix` writes them, {len(differ)} not")
     for x in wrong + differ: print(x)
     result = table(clip, ngz)

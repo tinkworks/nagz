@@ -240,7 +240,9 @@ impl Metadata {
 /// Whether the source of `krate` has a `#[cfg]` with `name` in it; not only a `cfg!`, which no item depends on.
 fn has_cfg(db: &RootDatabase, krate: hir::Crate, name: &str) -> bool {
     let modules = krate.modules(db).into_iter().map(|m| m.definition_source(db).file_id.original_file(db));
-    let included = super::macro_calls(db, krate).into_iter().filter_map(|call| call.loc(db).include_file_id(db, call));
+    let included = crate::types::included::macro_calls(db, hir::crate_def_map(db, krate.into()))
+        .into_iter()
+        .filter_map(|call| call.loc(db).include_file_id(db, call));
     let files: BTreeSet<_> = modules.chain(included).map(|f| f.file_id(db)).collect();
     files.into_iter().any(|file| {
         let text = db.file_text(file).text(db);

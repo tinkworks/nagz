@@ -49,6 +49,7 @@ mod test_module;
 mod trait_impls;
 mod underscores;
 mod unicode;
+pub(crate) mod usages;
 pub(crate) mod uses;
 pub(crate) mod walk;
 
@@ -75,8 +76,9 @@ pub(crate) use idioms::{
     parenthesized, peel_parens, zero_to,
 };
 pub(crate) use idioms::{gap, is_null_call};
-pub(crate) use literals::{grouped, with_letter};
+pub(crate) use literals::{grouped, in_one_case, in_other_bases, with_letter};
 pub(crate) use macro_calls::usual as usual_brace;
+pub(crate) use numbers::help_for_legacy_import;
 #[cfg(feature = "types")]
 pub(crate) use uses::{is_trait_of, say_disallowed};
 
@@ -347,6 +349,7 @@ static FAMILIES: &[Family] = {
         ]),
         declared("restrictions", restrictions::wants, |node, at, sink| restrictions::check(node, at.config, at.outside, sink))
             .of(restrictions::LINTS),
+        declared("usages", usages::wants, |node, at, sink| usages::check(node, at.config, at.outside, sink)).of(usages::LINTS),
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
                 crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));
@@ -593,7 +596,7 @@ fn between(first: &SyntaxNode, second: &SyntaxNode) -> String {
 }
 
 /// `r#type` is the name `type`.
-fn bare(name: &str) -> &str {
+pub(crate) fn bare(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 

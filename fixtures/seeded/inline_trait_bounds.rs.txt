@@ -1,0 +1,65 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::inline_trait_bounds)]
+
+use std::fmt::Debug;
+
+fn one<T: Debug>(a: T) {} //~ clippy::inline_trait_bounds
+fn sized<T: ?Sized>(a: &T) {} //~ clippy::inline_trait_bounds
+fn moved<T>(a: T)
+where
+    T: Debug,
+{
+}
+fn both<T: Debug>(a: T) //~ clippy::inline_trait_bounds
+where
+    T: Clone,
+{
+}
+fn lifetimes<'a, 'b: 'a>(a: &'a u8, b: &'b u8) {} //~ clippy::inline_trait_bounds
+fn free<'a, T>(a: &'a T) {}
+fn number<const N: usize>() {}
+fn empty<T:>(a: T) {}
+fn gone_param<#[cfg(any())] T: Debug>() {}
+
+async fn async_bounds
+< //~ clippy::inline_trait_bounds
+    T: Debug,
+    U,
+>(a: T, b: U) {}
+
+struct S<T: Debug>(T);
+
+impl<T: Debug> S<T> {
+    fn method<U: Debug>(a: U) {} //~ clippy::inline_trait_bounds
+    fn plain(a: T) {}
+}
+
+trait Tr<T: Debug> {
+    fn required<U: Debug>(a: U); //~ clippy::inline_trait_bounds
+    fn assoc<U>(a: U);
+}
+
+fn body() {
+    fn inner<T: Debug>() {} //~ clippy::inline_trait_bounds
+    vec![{
+        fn in_a_macro<T: Debug>() {} //~ clippy::inline_trait_bounds
+        1
+    }];
+}
+
+#[automatically_derived]
+impl Tr<u8> for u8 {
+    fn required<U: Debug>(a: U) {}
+    fn assoc<U>(a: U) {
+        fn inner<T: Debug>() {}
+    }
+}
+
+type Pointer = for<'a> fn(&'a u8);
+
+#[allow(clippy::inline_trait_bounds)]
+fn allowed<T: Debug>() {}
+
+#[cfg(any())]
+fn gone<T: Debug>() {}

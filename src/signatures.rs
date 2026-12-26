@@ -308,6 +308,12 @@ pub(crate) fn places_of_unused(f: &ast::Fn, names: &[&str]) -> Option<Vec<TextRa
     extra.iter().rev().map(place).collect()
 }
 
+/// Does a where-clause of `f` bound one of its parameters `names`?
+pub(crate) fn is_bound_in_a_where(f: &ast::Fn, names: &[&str]) -> bool {
+    let all: HashSet<String> = names.iter().map(|n| (*n).to_string()).collect();
+    names.iter().any(|name| bound_traits(f, name, &all).1)
+}
+
 /// How many of a function's extra parameters with traits are split between reported and left out, each way a candidate.
 const MOST_WITH_TRAITS: usize = 8;
 

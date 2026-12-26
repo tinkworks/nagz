@@ -876,14 +876,15 @@ fn deny_warnings_fails_on_a_finding_at_warn() {
     assert_eq!(d.nagz(&["-D", "warnings", "--base", "main"]).status.code(), Some(0));
     // A lint or a group by name, as rustc takes it, and no name at all.
     // A name that is no ported lint and no group is refused, as `--force-warn` does: a typo, a lint nagz doesn't port.
-    for name in ["clippy::unread_literal", "clippy::get_unwrap", "clippy::nursery", "clippy::cargo"] {
+    for name in ["clippy::unread_literal", "clippy::get_unwrap", "clippy::cargo"] {
         for args in [&["-D", name][..], &["-W", name], &["-A", name], &["-F", name]] {
             assert_eq!(d.nagz(args).status.code(), Some(2), "{args:?}");
         }
         assert_eq!(d.nagz(&[&format!("-D{name}")]).status.code(), Some(2), "-D{name}");
     }
     assert_eq!(d.nagz(&["-D", "clippy::pedantic"]).status.code(), Some(0));
-    // `box_collection` is in `perf`.
+    // `unused_rounding` is in `nursery`, and `box_collection` in `perf`.
+    assert_eq!(d.nagz(&["-D", "clippy::nursery"]).status.code(), Some(0));
     assert_eq!(d.nagz(&["-D", "clippy::perf"]).status.code(), Some(0));
     assert_eq!(d.nagz(&["-Wclippy::restriction"]).status.code(), Some(0));
     assert_eq!(d.nagz(&["-Aclippy::all"]).status.code(), Some(0));
@@ -3089,13 +3090,130 @@ fn fix_leaves_out_an_edit_that_would_not_parse_and_says_so() {
 }
 
 #[test]
-fn fix_takes_no_option_that_reads_another_tree() {
+fn fix_goes_with_the_lints_alone() {
     let d = to_fix();
-    for args in
-        [&["--fix", "--base", "HEAD"][..], &["--fix", "--types"], &["--fix", "--doc-links"], &["--allow-dirty"], &["--allow-no-vcs"]]
-    {
+    for args in [&["--fix", "--doc-links"][..], &["--allow-dirty"], &["--allow-no-vcs"]] {
         assert_eq!(d.nagz(args).status.code(), Some(2), "{args:?}");
     }
+}
+
+/// What was there before the change stays, in the changed file and in others.
+#[test]
+fn fix_with_a_base_fixes_what_the_change_adds() {
+    let d = to_fix();
+    let read = |path: &str| std::fs::read_to_string(d.0.join(path)).unwrap();
+    let (lib, a) = (read("src/lib.rs"), read("src/a.rs"));
+    d.write("src/lib.rs", &format!("{lib}pub fn g(a: bool) -> u8 {{\n    if a {{ return 3; }} else {{}}\n    return 4;\n}}\n"));
+    let changed = read("src/lib.rs");
+    let args = [&FIX[..], &["--base", "HEAD"]].concat();
+    let out = d.nagz(&args);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!((out.status.code(), read("src/lib.rs")), (Some(2), changed), "{err}");
+    assert!(err.contains("--allow-dirty"), "{err}");
+    let out = d.nagz(&[&args[..], &["--allow-dirty"]].concat());
+    let (found, err) = (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap());
+    assert_eq!((out.status.code(), found.as_str()), (Some(0), ""), "{err}");
+    assert!(err.contains("fixed src/lib.rs (2 fixes)\n") && err.contains(" added=0 "), "{err}");
+    assert_eq!(read("src/lib.rs"), format!("{lib}pub fn g(a: bool) -> u8 {{\n    if a {{ return 3; }} \n    4\n}}\n"));
+    assert_eq!(read("src/a.rs"), a);
+}
+
+/// A level that the change sets reaches files that it leaves as they are.
+#[test]
+fn fix_with_a_base_fixes_a_file_that_the_change_reaches() {
+    let d = to_fix();
+    let manifest = std::fs::read_to_string(d.0.join("Cargo.toml")).unwrap();
+    d.write("Cargo.toml", &manifest.replace("needless_else = \"warn\"", "needless_else = \"allow\""));
+    d.git(&["commit", "-qam", "b"]);
+    d.write("Cargo.toml", &manifest);
+    let out = d.nagz(&[&FIX[..], &["--base", "HEAD", "--allow-dirty"]].concat());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let fixed: Vec<&str> = err.lines().filter(|l| l.starts_with("fixed")).collect();
+    assert_eq!(fixed, ["fixed src/a.rs (1 fix)"], "{err}");
+}
+
+#[test]
+fn fix_with_a_base_says_what_would_not_parse() {
+    let d = to_fix();
+    d.write("Cargo.toml", "[package]\nname = \"p\"\n[lints.clippy]\nneedless_raw_string_hashes = \"warn\"\n");
+    d.git(&["commit", "-qam", "b"]);
+    d.write("src/a.rs", "pub const A: &str = r####\"a\"\"# \"####;\n");
+    let out = d.nagz(&[&FIX[..], &["--base", "HEAD", "--allow-dirty"]].concat());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(4), "{err}");
+    assert!(err.contains("error: src/a.rs wasn't fixed: it wouldn't parse"), "{err}");
+}
+
+/// All that a file has counts as added when the base's wasn't checked, so none of it is fixed. The same goes for the files of a manifest.
+#[test]
+fn fix_with_a_base_leaves_what_the_base_does_not_tell() {
+    for (path, broken) in [("src/a.rs", &b"// \xff\n"[..]), ("Cargo.toml", b"[package\n")] {
+        let d = to_fix();
+        let good = std::fs::read(d.0.join(path)).unwrap();
+        std::fs::write(d.0.join(path), broken).unwrap();
+        d.git(&["commit", "-qam", "b"]);
+        std::fs::write(d.0.join(path), good).unwrap();
+        let before = std::fs::read_to_string(d.0.join("src/a.rs")).unwrap();
+        let out = d.nagz(&[&FIX[..], &["--base", "HEAD", "--allow-dirty"]].concat());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(4), "{path}: {err}");
+        assert!(err.contains(&format!("error: {path} wasn't checked at the base")) && !err.contains("fixed "), "{path}: {err}");
+        assert_eq!(std::fs::read_to_string(d.0.join("src/a.rs")).unwrap(), before, "{path}");
+    }
+}
+
+/// Code that the flags leave out isn't linted, so it isn't fixed either.
+#[test]
+fn fix_with_cargo_s_flags_fixes_what_they_compile() {
+    let [on, off] = ["", "not"].map(|not| {
+        let is = if not.is_empty() { "feature = \"x\"" } else { "not(feature = \"x\")" };
+        format!("#[cfg({is})]\npub fn a() -> u8 {{ return 1; }}\n")
+    });
+    let fixed = |text: &str| text.replace("return 1; ", "1");
+    let crate_of = || {
+        let d = to_fix();
+        d.write(
+            "Cargo.toml",
+            "[package]\nname = \"p\"\nedition = \"2024\"\n[features]\nx = []\n[lints.clippy]\nneedless_return = \"warn\"\n",
+        );
+        d.write("src/lib.rs", &format!("{on}{off}"));
+        d.write("src/a.rs", "");
+        d.write("set.toml", "with = \"--features x\"\nwithout = \"--lib\"\n");
+        d.git(&["add", "."]);
+        d.git(&["commit", "-qm", "b"]);
+        d
+    };
+    let set = |d: &Dir| d.0.join("set.toml").to_str().unwrap().to_string();
+    for (args, expected) in [
+        (vec!["--features".to_string(), "x".into()], format!("{}{off}", fixed(&on))),
+        (vec!["--lib".into()], format!("{on}{}", fixed(&off))),
+        (vec!["--config-set".into()], format!("{}{}", fixed(&on), fixed(&off))),
+    ] {
+        let d = crate_of();
+        let mut all: Vec<String> = FIX.iter().map(ToString::to_string).chain(args).collect();
+        if all.last().is_some_and(|a| a == "--config-set") {
+            all.push(set(&d));
+        }
+        let out = d.nagz(&all.iter().map(String::as_str).collect::<Vec<_>>());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!((out.status.code(), std::fs::read_to_string(d.0.join("src/lib.rs")).unwrap()), (Some(0), expected), "{all:?}: {err}");
+    }
+}
+
+/// What was written before a run fails is said, as it stays.
+#[test]
+fn fixes_come_with_the_error_of_a_later_run() {
+    let d = to_fix();
+    let mut runs = 0;
+    let (left, fixes) = nagz::fix(&d.0, || {
+        runs += 1;
+        let mut config = nagz::Config::default();
+        config.preview("all").unwrap();
+        if runs == 1 { Ok(nagz::lint_tree(&d.0, &config, &mut nagz::Cache::default(), 1)) } else { Err("no") }
+    });
+    assert_eq!(left.err(), Some("no"));
+    assert_eq!(fixes.fixed.into_iter().collect::<Vec<_>>(), [("src/a.rs".to_string(), 1), ("src/lib.rs".to_string(), 2)]);
 }
 
 #[test]

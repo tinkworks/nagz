@@ -1,7 +1,7 @@
 //! `nagz [root] [--message-format human|json|short] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N] [--base REV] [--preview LINT|all].. [--check-cfg-off] [--force-warn LINT].. [--skip PATH].. [-D warnings] [-W|-A|-D|-F LINT]..`
 //! `nagz [root] [--features F].. [--all-features] [--no-default-features] [--target T].. [-p NAME].. [--workspace [--exclude NAME]..] [--lib] [--bins] [--bin NAME].. [--tests] [--examples] [--benches] [--all-targets] [--profile NAME|--release] [--locked] [the options above, but --base and --check-cfg-off]`
-//! `nagz [root] --config-set FILE [the options above, but cargo's, --fix, --base and --check-cfg-off]`
-//! `nagz [root] --fix [--allow-dirty] [--allow-no-vcs] [the options above, but cargo's, --config-set and --base]`
+//! `nagz [root] --config-set FILE [the options above, but cargo's, --base and --check-cfg-off]`
+//! `nagz [root] --fix [--allow-dirty] [--allow-no-vcs] [the options above]`
 //! `nagz [root] --types [--max-memory MIB] [the options above, but --base and --skip]`
 //! `nagz [root] --doc-links [--document-private-items] [--package NAME].. [-D warnings]`
 //! `nagz --version`
@@ -43,7 +43,7 @@
 //! `reversed_empty_ranges`, `suspicious_splitn`, `unneeded_struct_pattern` and `zero_divided_by_zero` are checked with it alone.
 //!
 //! With `--fix` it first writes what clippy would for the findings whose suggestion is machine-applicable, as `cargo clippy --fix`
-//! does, and prints what is left. It refuses a tree with changes that aren't committed, unless `--allow-dirty` says otherwise, and one that git
+//! does, and prints what is left. With `--base` those are the findings that the change adds. It refuses a tree with changes that aren't committed, unless `--allow-dirty` says otherwise, and one that git
 //! doesn't have, unless `--allow-no-vcs` does. A file that the edits would leave not parsing is left as it is.
 //!
 //! With `--doc-links`, in a build with the `types` feature, it prints instead what `cargo doc` reports of the links in
@@ -67,8 +67,8 @@
 
 use nagz::diagnostic::{self, Format};
 use nagz::{
-    Build, CONF_DIR, Cache, CacheFile, Config, Configuration, Dir, Fixes, Limits, Lint, Report, Rustflags, Skip, conf_dir, configurations,
-    fix_tree, git, lint_builds, lint_change, lint_tree, read_rustflags, rustflags_from_env,
+    Build, CONF_DIR, Cache, CacheFile, Config, Configuration, Dir, Fixes, Found, Limits, Lint, Report, Rustflags, Skip, conf_dir,
+    configurations, fix, git, lint_builds, lint_change, lint_tree, read_rustflags, rustflags_from_env,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -214,8 +214,8 @@ impl Args {
         if self.max_memory.is_some() && !self.types {
             return Err("--max-memory goes with --types".into());
         }
-        if self.fix && (self.base.is_some() || self.types || self.doc_links) {
-            return Err("--fix fixes what a run on the whole tree finds: it takes no --base, --types or --doc-links".into());
+        if self.fix && self.doc_links {
+            return Err("--fix fixes what the lints find: it takes no --doc-links".into());
         }
         if !self.fix && (self.allow_dirty || self.allow_no_vcs) {
             return Err("--allow-dirty and --allow-no-vcs go with --fix".into());
@@ -243,8 +243,8 @@ impl Args {
         if given && self.config_set.is_some() {
             return Err("--config-set has cargo's flags in its file: it takes none beside it".into());
         }
-        if self.base.is_some() || self.fix || self.config.check_cfg_off {
-            return Err("cargo's flags and --config-set go with a run on the tree: they take no --base, --fix or --check-cfg-off".into());
+        if self.base.is_some() || self.config.check_cfg_off {
+            return Err("cargo's flags and --config-set go with a run on the tree: they take no --base or --check-cfg-off".into());
         }
         Ok(())
     }
@@ -321,7 +321,7 @@ fn main() {
     let loaded = started.elapsed();
     let run = Run { format, threads, max_memory, types, fix, allow_dirty, allow_no_vcs, build, config_set, started, loaded };
     let code = if let Some(rev) = base {
-        change(&root, &rev, format, &config, &mut cache, threads).unwrap_or_else(|e| {
+        change(&root, &rev, &config, &mut cache, &run).unwrap_or_else(|e| {
             eprintln!("nagz --base: {e}");
             std::process::exit(3);
         })
@@ -400,10 +400,37 @@ fn note_fixes(fixes: &Fixes) {
     }
 }
 
-/// What a run on the whole tree is told, beside the levels.
+/// Exit with 2 when `--fix` may not write under `root`: see [`may_fix`].
+fn refuse_to_fix(root: &Path, run: &Run) {
+    if let Err(why) = may_fix(root, run.allow_dirty, run.allow_no_vcs) {
+        eprintln!("nagz --fix: {why}");
+        std::process::exit(2);
+    }
+}
+
+/// What `lint` finds, after fixing it with `--fix`, and what that did. When a run fails, what the rounds before it wrote is said first.
+fn fixed<R: Found, E>(root: &Path, run: &Run, mut lint: impl FnMut() -> Result<R, E>) -> Result<(R, Fixes), E> {
+    if !run.fix {
+        return Ok((lint()?, Fixes::default()));
+    }
+    let (left, fixes) = fix(root, lint);
+    if left.is_err() {
+        note_fixes(&fixes);
+    }
+    Ok((left?, fixes))
+}
+
+/// Why a run can't go on, and the code to exit with.
+struct Stop {
+    why: String,
+    code: i32,
+}
+
+/// What a run is told, beside the levels.
 struct Run {
     format: Format,
     threads: usize,
+    #[cfg_attr(not(feature = "types"), expect(dead_code, reason = "only the engine of the types has a limit"))]
     max_memory: Option<u64>,
     types: bool,
     fix: bool,
@@ -419,42 +446,31 @@ struct Run {
 
 /// Lint the tree at `root`, after fixing it with `--fix`: print what is found; the code to exit with.
 fn whole(root: &Path, config: &Config, cache: &mut Cache, run: &Run) -> i32 {
-    let Run { format, threads, max_memory, types, fix, allow_dirty, allow_no_vcs, started, loaded, ref build, ref config_set } = *run;
+    let Run { format, threads, types, started, loaded, ref build, ref config_set, .. } = *run;
     if let Err(e) = std::fs::read_dir(root) {
         eprintln!("{}: not a directory that can be read: {e}", root.display());
         std::process::exit(2);
     }
-    let mut fixes = Fixes::default();
-    // For each finding, the configurations that have it.
-    let mut of = Vec::new();
-    let report = if fix {
-        may_fix(root, allow_dirty, allow_no_vcs).unwrap_or_else(|why| {
-            eprintln!("nagz --fix: {why}");
-            std::process::exit(2);
-        });
-        let (report, made) = fix_tree(root, config, cache, threads);
-        fixes = made;
-        report
-    } else if *build != Build::default() || config_set.is_some() {
-        let one = || Ok(vec![Configuration { name: String::new(), build: build.clone() }]);
-        let set = config_set.as_deref().map_or_else(one, read_set);
-        let refuse = |why: String| -> ! {
-            eprintln!("nagz: {why}");
-            std::process::exit(2);
-        };
-        let set = set.unwrap_or_else(|why| refuse(why));
-        let (report, places) = if types {
-            builds_with_types(root, config, &set, cache, (threads, max_memory))
-        } else {
-            lint_builds(&Dir::new(root), config, &set, cache, threads).unwrap_or_else(|why| refuse(why))
-        };
-        of = in_configurations(&places, &set);
-        report
-    } else if types {
-        with_types(root, config, cache, (threads, max_memory))
-    } else {
-        lint_tree(root, config, cache, threads)
+    let stop = |Stop { why, code }: Stop| -> ! {
+        eprintln!("{why}");
+        std::process::exit(code);
     };
+    let refused = |why: String| Stop { why: format!("nagz: {why}"), code: 2 };
+    let one = || Ok(vec![Configuration { name: String::new(), build: build.clone() }]);
+    let set = (*build != Build::default() || config_set.is_some())
+        .then(|| config_set.as_deref().map_or_else(one, read_set).unwrap_or_else(|why| stop(refused(why))));
+    if run.fix {
+        refuse_to_fix(root, run);
+    }
+    // With each finding, the configurations that have it.
+    let lint = || match &set {
+        Some(set) if types => builds_with_types(root, config, set, cache, run),
+        Some(set) => lint_builds(&Dir::new(root), config, set, cache, threads).map_err(refused),
+        None if types => Ok((with_types(root, config, cache, run)?, Vec::new())),
+        None => Ok((lint_tree(root, config, cache, threads), Vec::new())),
+    };
+    let ((report, places), fixes) = fixed(root, run, lint).unwrap_or_else(|why| stop(why));
+    let of = set.map_or_else(Vec::new, |set| in_configurations(&places, &set));
     note_skips(&report.skips);
     let unchecked = report.unchecked();
     if report.files == 0 && report.unchecked_files().is_empty() {
@@ -574,27 +590,38 @@ fn exit_code(denied: bool, unchecked: &[(String, String)], at_base: &[(String, S
     if denied { 1 } else { 4 * i32::from(!(unchecked.is_empty() && at_base.is_empty())) }
 }
 
-/// `--base`: print what the change adds; the code to exit with.
-fn change(root: &Path, rev: &str, format: Format, config: &Config, cache: &mut Cache, threads: usize) -> Result<i32, git::GitError> {
+/// `--base`: print what the change adds, after fixing it with `--fix`; the code to exit with.
+fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, run: &Run) -> Result<i32, git::GitError> {
+    let Run { format, threads, .. } = *run;
     let started = Instant::now();
     let base_commit = git::merge_base(root, rev)?;
-    let changed = git::changed_since(root, &base_commit)?;
     let base = git::Commit::new(root, &base_commit)?;
-    let head = git::Worktree::new(root)?;
-    let found = lint_change(&base, &head, &changed, config, cache, threads);
-    if base.failed() > 0 {
-        return Err(git::GitError(format!("git cat-file couldn't give {} of the base's files", base.failed())));
+    if run.fix {
+        refuse_to_fix(root, run);
     }
+    let mut changed = 0;
+    // A fix may be in a file that the change had left as it was, so what changed is asked again.
+    let lint = || {
+        let paths = git::changed_since(root, &base_commit)?;
+        changed = paths.len();
+        let found = lint_change(&base, &git::Worktree::new(root)?, &paths, config, cache, threads);
+        // Before anything is fixed: what the base had would count as added.
+        if base.failed() > 0 {
+            return Err(git::GitError(format!("git cat-file couldn't give {} of the base's files", base.failed())));
+        }
+        Ok(found)
+    };
+    let (found, fixes) = fixed(root, run, lint)?;
     note_skips(&found.skips);
     for a in &found.added {
         let (f, item) = (&a.at.finding, if a.at.item.is_empty() { "the file's top level" } else { &a.at.item });
         let note = format!(": {} in `{item}`, {} at the base", a.head, a.base);
         emit(format, root, &a.at.path, f, &note);
     }
+    note_fixes(&fixes);
     eprintln!(
-        "base={base_commit} lints={} changed={} base_files={} head_files={} cache_hits={} added={} threads={threads} total_ms={}",
+        "base={base_commit} lints={} changed={changed} base_files={} head_files={} cache_hits={} added={} threads={threads} total_ms={}",
         found.lints.on,
-        changed.len(),
         found.base_files,
         found.head_files,
         found.hits,
@@ -606,16 +633,17 @@ fn change(root: &Path, rev: &str, format: Format, config: &Config, cache: &mut C
     note_unseen(&found.guessed, &found.alone);
     warn(&found.warnings);
     let denied = found.added.iter().any(|a| a.at.finding.level >= nagz::Level::Deny);
-    Ok(exit_code(denied, &found.unchecked, &found.unchecked_base))
+    let code = exit_code(denied, &found.unchecked, &found.unchecked_base);
+    Ok(if code == 0 && !fixes.refused.is_empty() { 4 } else { code })
 }
 
 /// `--types`: the report with the answers of types, and a line on stderr that says what they cost.
 #[cfg(feature = "types")]
-fn with_types(root: &Path, config: &Config, cache: &mut Cache, (threads, max_memory): (usize, Option<u64>)) -> nagz::Report {
-    let (report, work) =
-        nagz::types::lint_tree_typed(root, config, cache, &nagz::types::Resources { threads, max_memory }).unwrap_or_else(|e| no_types(&e));
+fn with_types(root: &Path, config: &Config, cache: &mut Cache, run: &Run) -> Result<Report, Stop> {
+    let with = nagz::types::Resources { threads: run.threads, max_memory: run.max_memory };
+    let (report, work) = nagz::types::lint_tree_typed(root, config, cache, &with).map_err(|e| no_types(&e))?;
     note_work(work);
-    report
+    Ok(report)
 }
 
 /// The same for what `set` compiles; with each finding, the configurations that have it.
@@ -625,18 +653,17 @@ fn builds_with_types(
     config: &Config,
     set: &[Configuration],
     cache: &mut Cache,
-    (threads, max_memory): (usize, Option<u64>),
-) -> (nagz::Report, Vec<Vec<usize>>) {
-    let (found, work) = nagz::types::lint_builds_typed(root, config, set, cache, &nagz::types::Resources { threads, max_memory })
-        .unwrap_or_else(|e| no_types(&e));
+    run: &Run,
+) -> Result<(Report, Vec<Vec<usize>>), Stop> {
+    let with = nagz::types::Resources { threads: run.threads, max_memory: run.max_memory };
+    let (found, work) = nagz::types::lint_builds_typed(root, config, set, cache, &with).map_err(|e| no_types(&e))?;
     note_work(work);
-    found
+    Ok(found)
 }
 
 #[cfg(feature = "types")]
-fn no_types(e: &nagz::types::Error) -> ! {
-    eprintln!("nagz --types: {e}");
-    std::process::exit(if matches!(e, nagz::types::Error::Argument(_)) { 2 } else { 4 });
+fn no_types(e: &nagz::types::Error) -> Stop {
+    Stop { why: format!("nagz --types: {e}"), code: if matches!(e, nagz::types::Error::Argument(_)) { 2 } else { 4 } }
 }
 
 #[cfg(feature = "types")]
@@ -658,19 +685,18 @@ fn note_work(work: Option<nagz::types::Work>) {
 }
 
 #[cfg(not(feature = "types"))]
-fn with_types(_: &Path, _: &Config, _: &mut Cache, _: (usize, Option<u64>)) -> nagz::Report {
-    no_types()
+fn with_types(_: &Path, _: &Config, _: &mut Cache, _: &Run) -> Result<Report, Stop> {
+    Err(no_types())
 }
 
 #[cfg(not(feature = "types"))]
-fn builds_with_types(_: &Path, _: &Config, _: &[Configuration], _: &mut Cache, _: (usize, Option<u64>)) -> (nagz::Report, Vec<Vec<usize>>) {
-    no_types()
+fn builds_with_types(_: &Path, _: &Config, _: &[Configuration], _: &mut Cache, _: &Run) -> Result<(Report, Vec<Vec<usize>>), Stop> {
+    Err(no_types())
 }
 
 #[cfg(not(feature = "types"))]
-fn no_types() -> ! {
-    eprintln!("--types needs a nagz built with `--features types`");
-    std::process::exit(2);
+fn no_types() -> Stop {
+    Stop { why: "--types needs a nagz built with `--features types`".into(), code: 2 }
 }
 
 /// `--doc-links`: print rustdoc's findings on the links in the docs; the exit code.
