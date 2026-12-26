@@ -11,9 +11,11 @@
 //! - `consts`: the value of a divisor, as clippy computes it;
 //! - `disallowed`: what the paths of clippy.toml's `disallowed-methods` name, and what calls it;
 //! - `listed_types`: what names a type or a trait of its `disallowed-types`;
+//! - `listed_macros`: what calls a macro of its `disallowed-macros`;
 //! - `made`: the lints on what macros make;
 //! - `calls`: those of these that look at calls, as `print!` in a macro's arguments;
 //! - `awaits`, `bounds`, `comparisons`, `constants`, `manual_map` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
+//! - `map_unwrap_or`: that lint, whose receiver the text may not tell;
 //! - `same`: whether two expressions are the same to clippy;
 //! - `shapes`: where code looks like a finding of theirs;
 //! - `spans`: where rustc says that what a macro makes is;
@@ -30,10 +32,12 @@ mod comparisons;
 mod constants;
 mod consts;
 pub(crate) mod disallowed;
+mod listed_macros;
 mod listed_types;
 pub(crate) mod load;
 pub(crate) mod made;
 mod manual_map;
+pub(crate) mod map_unwrap_or;
 mod same;
 pub(crate) mod shapes;
 pub(crate) mod spans;
@@ -73,6 +77,7 @@ pub const TYPED: &[Lint] = &[
     Lint::BadBitMask,
     Lint::CharsLastCmp,
     Lint::CharsNextCmp,
+    Lint::DisallowedMacros,
     Lint::DisallowedMethods,
     Lint::DisallowedTypes,
     Lint::ErasingOp,
@@ -85,6 +90,7 @@ pub const TYPED: &[Lint] = &[
     Lint::IteratorStepByZero,
     Lint::ManualMap,
     Lint::ManualRangeContains,
+    Lint::MapUnwrapOr,
     Lint::ModuloOne,
     Lint::OutOfBoundsIndexing,
     Lint::RedundantComparisons,

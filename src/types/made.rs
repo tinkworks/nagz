@@ -65,6 +65,8 @@ pub(crate) struct Made {
     /// Where the call is, or the arguments when it is all from there: this has the levels.
     pub(crate) call: TextRange,
     pub(crate) constant: bool,
+    /// See [`super::bodies::Site::of_crate`].
+    pub(crate) of_crate: bool,
     /// See [`super::bodies::Site::attrs`].
     pub(crate) attrs: Vec<String>,
     /// See [`super::bodies::Site::paths`].

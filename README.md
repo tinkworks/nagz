@@ -381,7 +381,8 @@ that `--check-cfg-off` has and clippy too is lost in any of them. To compare aga
 On the 17 pinned repositories, with the flags of each of the 26 clippy runs that their CI makes (`python3 -I scripts/scoreboard.py corpus --all`, the same day and
 kind of machine):
 
-- At the repositories' own levels nagz gives clippy's findings, but for 2 `map_unwrap_or` in tot whose receiver's type the text doesn't say. It misses them without flags too.
+- At the repositories' own levels nagz gives clippy's findings, but for 2 `map_unwrap_or` in tot whose receiver's type the text doesn't say. It misses them without flags too,
+  and gives both with `--types` and tot's own flags ("Types").
 - With each ported lint at `--force-warn` no finding is in code that the run doesn't compile. `--check-cfg-off` gives 3,950 that clippy doesn't, and the flags leave 60, in compiled code:
   nearly all `expect` on what can't fail (`Infallible`, `!`), 4 at a `tokio::select!` and 5 `doc_markdown`. nagz gives all 60 without flags too.
 - 80 findings of clippy's in simee are under names that its build scripts set (`hv`, `soft`). nagz names them, and 193 more that this machine's clippy
@@ -641,12 +642,12 @@ times are from before that change.
 
 ### Types
 
-`--types` answers `clippy::unwrap_used`, `clippy::expect_used`, `clippy::disallowed_methods`, `clippy::disallowed_types`, `clippy::modulo_one`,
+`--types` answers `clippy::unwrap_used`, `clippy::expect_used`, `clippy::disallowed_macros`, `clippy::disallowed_methods`, `clippy::disallowed_types`, `clippy::modulo_one`,
 `clippy::chars_next_cmp`, `clippy::chars_last_cmp`, `clippy::manual_map`, `clippy::unneeded_struct_pattern`, `clippy::erasing_op`,
 `clippy::identity_op`, `clippy::iterator_step_by_zero`, `clippy::reversed_empty_ranges`, `clippy::out_of_bounds_indexing`,
 `clippy::absurd_extreme_comparisons`, `clippy::bad_bit_mask`, `clippy::ineffective_bit_mask`, `clippy::manual_range_contains`,
 `clippy::impossible_comparisons`, `clippy::redundant_comparisons`, `clippy::iter_nth_zero`, `clippy::iter_skip_zero`,
-`clippy::await_holding_lock` and `clippy::await_holding_refcell_ref` with the types of the workspace, in a build with
+`clippy::map_unwrap_or`, `clippy::await_holding_lock` and `clippy::await_holding_refcell_ref` with the types of the workspace, in a build with
 the `types` feature (`cargo build --release --features types`; the default build says so and exits with 2). It needs rustc's standard
 library source: `rustup component add rust-src`.
 
@@ -659,7 +660,7 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
 `clippy::needless_parens_on_range_literals`, `clippy::print_literal`, `clippy::print_with_newline`, `clippy::println_empty_string`,
 `clippy::useless_concat`, `clippy::write_literal`, `clippy::write_with_newline`, `clippy::writeln_empty_string` and `clippy::zero_ptr`.
 
-- **It turns no lint on.** All 38 lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
+- **It turns no lint on.** All 40 lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
   the flag. With none of them on, it says so and loads nothing.
 - **Seventeen have an answer here alone:** `manual_map` asks for the types of both sides and for what a closure would capture,
   `unneeded_struct_pattern` for what a path names in any crate, and `erasing_op`, `identity_op`, `iterator_step_by_zero`, `iter_skip_zero`, `iter_nth_zero` and
@@ -686,6 +687,10 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   or a `?` in an index, there is no answer, which is an error.
 - **`iter_skip_zero` and `iter_nth_zero`:** the 0 has to be written there: a named constant's is no finding. As in clippy, `skip(0 /* none */)` is left alone, and so is `nth(0)`
   in a method, on `bytes()` or `cloned()`, and on the `iter()` of a slice, a `Vec` or a `VecDeque`, for which clippy has other lints.
+- **`map_unwrap_or`** goes by the type of what `map` is called on, wherever that comes from: without types nagz finds one only where the
+  file says that it is an `Option` or a `Result`. Clippy's other rules are there too: nothing where `map_or` would move or borrow a variable
+  twice (by what each use does to it, and how a closure captures it), nor where a macro has written a part of it (`src/types/map_unwrap_or.rs`).
+  A finding has clippy's suggestion where one without `--types` would.
 - **`disallowed_methods`:** each path of a `clippy.toml` is looked up as clippy does it (`src/types/disallowed.rs`), and compared with the
   function that a call or a path names. So a call on a field, a return value or a closure's argument counts (`self.start.elapsed()`), and so
   does one by an alias, by any crate's `pub use`, or of a method that a trait has; and a path may be one of the crate itself. A package without a list
@@ -695,6 +700,11 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
 - **`disallowed_types`:** a type, a bound, a `use` of one item and the type in `Vec::new` count by the item that they name, so by an alias
   of a `use` in any file or crate too; a `type` is an item of its own. As in clippy, nothing is said of a `use` in a `{ .. }`, of the trait of an `impl`, of an
   `Enum::Variant`, of `T::Item` (`<T as Iterator>::Item` counts) or of `Self`, and an attribute on a parameter has no say. It infers no types.
+- **`disallowed_macros`:** a call, a `derive` or an attribute counts by the macro that it names, of any crate, by an alias or a `pub use` too. Clippy looks at
+  what the calls leave, so one that leaves nothing of what its macro wrote has no finding: `same!(1)` of a macro that gives its arguments back, an empty
+  `thread_local! {}`, a `line!()`, or a `concat!` in an `env!`. One that another macro's definition has is reported there. The levels are those of the call, but for a
+  macro that writes an attribute, such as `matches!`, `thread_local!` and all of std's derives: clippy has the crate's own for those, so only an
+  `#![allow]` at the crate's root silences one, or clippy.toml. Syntax alone knows only std's macros, and goes by an `#[allow]` around the call.
 - **What a future keeps:** clippy asks rustc, and rust-analyzer lowers no `.await`. So nagz follows the guards in an `async` body by
   rustc's rules: how long each temporary lives, in the edition of the code that has it, and what moves or borrows a guard. A guard that was
   borrowed and then given to `drop` is a finding, as for clippy: rustc keeps its place. The levels are those of the `async` body, so an
@@ -723,9 +733,10 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   definition that nagz can't tell. That goes for calls that nagz misses without types too. A workspace that
   can't be loaded, or a file that nests too deep, gives that error and no findings.
 - **Not seen**, with nothing said and whatever `check-cfg-off` says: code behind a feature that is off or for another target than those of the run, as with `cargo clippy
-  --all-targets`. And five that clippy reports: a call of a disallowed method that one of std's own macros writes (`std::io::_print` of a `println!`)
+  --all-targets`. And these that clippy reports: a call of a disallowed method that one of std's own macros writes (`std::io::_print` of a `println!`)
   or that a `derive` of std's does (`Clone::clone` of a `#[derive(Clone)]`), and so a disallowed type that one of these writes (the `Vec` of a `vec![]`; `fmt::Formatter`,
-  `fmt::Result`, `bool` or `Option`) and the `Future` that an `async fn` gives; an `explicit_write` whose result a block names
+  `fmt::Result`, `bool` or `Option`) and the `Future` that an `async fn` gives; a disallowed macro that one of std's calls (the `cfg!` of a `debug_assert!`, which
+  clippy reports in std's source), and `#[test]` itself, listed as `core::prelude::v1::test`; an `explicit_write` whose result a block names
   (`{ let r = writeln!(stderr(), "a"); r }.unwrap()`), which nagz misses without the flag too; an `expect` that a proc
   macro writes at a place of the code it is given, as `#[tokio::test]` does at the test's last statement; and a call in a file that a build script
   writes to `OUT_DIR`, which nagz doesn't lint without the flag either.
@@ -753,7 +764,16 @@ With cargo's flags too, compared by file, line and lint on `cargo clippy` with t
 | the same | `--workspace --exclude waaagh --lib --release` | 5 | 0 | 0 |
 | the same | `-p waaagh-db --features postgres` | 2 | 0 | 0 |
 
-All 14 are the `expect` that `#[tokio::test]` writes. To compare again: `cargo test --features types --test props types::`, on
+`map_unwrap_or` alone, compared the same way on 2026-12-26 on such a VM, by file, line, column and message, with `--lib` for the crates of crates.io:
+
+| | clippy | `nagz --types` | nagz only | nagz without `--types` |
+| --- | ---: | ---: | ---: | ---: |
+| tinkworks/tot at 65b1dc8, `--locked --all-targets --profile ci` | 2 | 2 | 0 | 0 |
+| cc 1.15.0, ci-verdict 0.4.3, clap_builder 4.6.10, jiff 1.1.1, opentelemetry_sdk 0.33.1, pgmem-exec 0.2.1, pgmem-types 0.2.1, tracing-subscriber 0.3.24 | 93 | 93 | 0 | 28 |
+
+Each suggestion that nagz gave for one of the 95 is clippy's; those in a macro's arguments and some others have none (above).
+
+All 14 of the first table are the `expect` that `#[tokio::test]` writes. To compare again: `cargo test --features types --test props types::`, on
 random workspaces.
 
 Without the flag nagz has 3,777 of the 4,010 places that clippy reports on mek, and 312 that it doesn't. `--types` beats
@@ -762,6 +782,14 @@ clippy only where nothing is built, and it isn't the check for every edit: each 
 `disallowed_types` with 35 common types listed (`String`, `Option`, `bool`, `fmt::Formatter`, ..), on a cloud VM with 4 cores (x86_64 Linux), 2026-12-25, against
 `cargo clippy --all-targets --workspace -- -W clippy::disallowed_types`: on nagz at 4a422a3 it has 13,081 of clippy's 13,562 findings, and on tinkworks/waaagh at d0ff878
 3,600 of 4,048, with none that clippy doesn't have. The others are the kinds under "Not seen".
+
+`disallowed_macros` with 44 common macros listed (`println!`, `format!`, `matches!`, `Clone`, `serde::Serialize`, `tokio::test`, ..), on the same kind of VM,
+2026-12-26, against `cargo clippy --all-targets --workspace -- -W clippy::disallowed_macros`, by file, line, column and message:
+
+| | clippy | of these in std's source | `nagz --types` | nagz only | clippy only, not in std's |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| nagz at 54e24b9 | 8,198 | 7 | 8,191 | 0 | 0 |
+| tinkworks/waaagh at 6e3e202 | 2,417 | 9 | 2,408 | 0 | 0 |
 
 ### Which engine answers a lint
 

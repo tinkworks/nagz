@@ -159,20 +159,7 @@ pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
                     Look::Step { lint: Lint::IterSkipZero, by, .. } => argument(of, by, *file).unwrap_or(range),
                     _ => range,
                 };
-                out.sites.push((
-                    *file,
-                    Site {
-                        lint,
-                        range,
-                        key,
-                        verdict,
-                        allowing: None,
-                        within: None,
-                        constant: false,
-                        attrs,
-                        paths: super::disallowed::Paths::default(),
-                    },
-                ));
+                out.sites.push((*file, Site { attrs, ..Site::of(lint, range, key, verdict) }));
             }
         }
     }
