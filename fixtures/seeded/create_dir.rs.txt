@@ -1,0 +1,45 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::create_dir)]
+
+use std::fs;
+use std::fs::create_dir;
+use std::fs::create_dir as make;
+
+fn paths(a: &str) {
+    let x = std::fs::create_dir(a); //~ clippy::create_dir
+    let x = fs::create_dir(a).is_ok(); //~ clippy::create_dir
+    let x = create_dir("a"); //~ clippy::create_dir
+    let x = make("a"); //~ clippy::create_dir
+}
+
+fn written(a: &str) {
+    let x = (::std::fs::create_dir)(a); //~ clippy::create_dir
+    let x = !(fs::create_dir(a)).is_err(); //~ clippy::create_dir
+    fs::create_dir( //~ clippy::create_dir
+        a,
+    );
+}
+
+fn in_arguments(a: &str) {
+    assert!(fs::create_dir(a).is_ok()); //~ clippy::create_dir
+    println!("{:?}", std::fs::create_dir("b")); //~ clippy::create_dir
+}
+
+mod own {
+    pub fn create_dir(a: &str) {}
+}
+
+fn others(a: &str) {
+    own::create_dir(a);
+    let x = fs::create_dir_all(a);
+    let x = Some(a).map(fs::create_dir);
+    let x = fs::DirBuilder::new().create(a);
+}
+
+mod inner {
+    use super::own::*;
+    fn of_the_module(a: &str) {
+        create_dir(a);
+    }
+}

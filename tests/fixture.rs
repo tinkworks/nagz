@@ -101,13 +101,15 @@ fn every_lint_is_in_the_fixture() {
 }
 
 /// The lints of the attribute, doc and literal families, those that keep code from panicking and those of
-/// `src/syntax/restrictions.rs`, `src/syntax/usages.rs` and `src/syntax/constructs.rs`, each with its seeded fixture, whose marks real clippy agrees with.
+/// `src/syntax/restrictions.rs`, `src/syntax/usages.rs`, `src/syntax/constructs.rs` and `src/syntax/calls.rs`, each with its seeded fixture, whose marks real clippy agrees with.
 const SEEDED: &[(Lint, &str)] = &[
     (Lint::AsConversions, include_str!("../fixtures/seeded/as_conversions.rs.txt")),
     (Lint::AsPointerUnderscore, include_str!("../fixtures/seeded/as_pointer_underscore.rs.txt")),
     (Lint::AsUnderscore, include_str!("../fixtures/seeded/as_underscore.rs.txt")),
+    (Lint::BigEndianBytes, include_str!("../fixtures/seeded/big_endian_bytes.rs.txt")),
     (Lint::BlanketClippyRestrictionLints, include_str!("../fixtures/seeded/blanket_clippy_restriction_lints.rs.txt")),
     (Lint::CfgNotTest, include_str!("../fixtures/seeded/cfg_not_test.rs.txt")),
+    (Lint::CreateDir, include_str!("../fixtures/seeded/create_dir.rs.txt")),
     (Lint::DecimalLiteralRepresentation, include_str!("../fixtures/seeded/decimal_literal_representation.rs.txt")),
     (Lint::DeprecatedCfgAttr, include_str!("../fixtures/seeded/deprecated_cfg_attr.rs.txt")),
     (Lint::DeprecatedClippyCfgAttr, include_str!("../fixtures/seeded/deprecated_clippy_cfg_attr.rs.txt")),
@@ -116,17 +118,21 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::DuplicatedAttributes, include_str!("../fixtures/seeded/duplicated_attributes.rs.txt")),
     (Lint::ElseIfWithoutElse, include_str!("../fixtures/seeded/else_if_without_else.rs.txt")),
     (Lint::EmptyDrop, include_str!("../fixtures/seeded/empty_drop.rs.txt")),
+    (Lint::EmptyEnums, include_str!("../fixtures/seeded/empty_enums.rs.txt")),
     (Lint::EmptyStructsWithBrackets, include_str!("../fixtures/seeded/empty_structs_with_brackets.rs.txt")),
     (Lint::ExpectUsed, include_str!("../fixtures/seeded/expect_used.rs.txt")),
     (Lint::ExpectUsed, include_str!("../fixtures/seeded/expect_used_own.rs.txt")),
     (Lint::FieldScopedVisibilityModifiers, include_str!("../fixtures/seeded/field_scoped_visibility_modifiers.rs.txt")),
     (Lint::FourForwardSlashes, include_str!("../fixtures/seeded/four_forward_slashes.rs.txt")),
+    (Lint::HostEndianBytes, include_str!("../fixtures/seeded/host_endian_bytes.rs.txt")),
     (Lint::ImplTraitInParams, include_str!("../fixtures/seeded/impl_trait_in_params.rs.txt")),
     (Lint::IndexingSlicing, include_str!("../fixtures/seeded/indexing_slicing.rs.txt")),
     (Lint::InlineFnWithoutBody, include_str!("../fixtures/seeded/inline_fn_without_body.rs.txt")),
     (Lint::InlineTraitBounds, include_str!("../fixtures/seeded/inline_trait_bounds.rs.txt")),
     (Lint::InvisibleCharacters, include_str!("../fixtures/seeded/invisible_characters.rs.txt")),
+    (Lint::LittleEndianBytes, include_str!("../fixtures/seeded/little_endian_bytes.rs.txt")),
     (Lint::MapErrIgnore, include_str!("../fixtures/seeded/map_err_ignore.rs.txt")),
+    (Lint::MapWithUnusedArgumentOverRanges, include_str!("../fixtures/seeded/map_with_unused_argument_over_ranges.rs.txt")),
     (Lint::MissingAssertMessage, include_str!("../fixtures/seeded/missing_assert_message.rs.txt")),
     (Lint::MixedAttributesStyle, include_str!("../fixtures/seeded/mixed_attributes_style.rs.txt")),
     (Lint::NeedlessDoctestMain, include_str!("../fixtures/seeded/needless_doctest_main.rs.txt")),
@@ -146,12 +152,14 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::SemicolonOutsideBlock, include_str!("../fixtures/seeded/semicolon_outside_block.rs.txt")),
     (Lint::SeparatedLiteralSuffix, include_str!("../fixtures/seeded/separated_literal_suffix.rs.txt")),
     (Lint::SingleCharLifetimeNames, include_str!("../fixtures/seeded/single_char_lifetime_names.rs.txt")),
+    (Lint::StringLitAsBytes, include_str!("../fixtures/seeded/string_lit_as_bytes.rs.txt")),
     (Lint::StringLitCharsAny, include_str!("../fixtures/seeded/string_lit_chars_any.rs.txt")),
     (Lint::StringSlice, include_str!("../fixtures/seeded/string_slice.rs.txt")),
     (Lint::SuspiciousDocComments, include_str!("../fixtures/seeded/suspicious_doc_comments.rs.txt")),
     (Lint::SuspiciousXorUsedAsPow, include_str!("../fixtures/seeded/suspicious_xor_used_as_pow.rs.txt")),
     (Lint::TestAttrInDoctest, include_str!("../fixtures/seeded/test_attr_in_doctest.rs.txt")),
     (Lint::TestsOutsideTestModule, include_str!("../fixtures/seeded/tests_outside_test_module.rs.txt")),
+    (Lint::TryErr, include_str!("../fixtures/seeded/try_err.rs.txt")),
     (Lint::Unimplemented, include_str!("../fixtures/seeded/unimplemented.rs.txt")),
     (Lint::UnnecessaryClippyCfg, include_str!("../fixtures/seeded/unnecessary_clippy_cfg.rs.txt")),
     (Lint::UnnecessarySelfImports, include_str!("../fixtures/seeded/unnecessary_self_imports.rs.txt")),
@@ -159,6 +167,7 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::Unreachable, include_str!("../fixtures/seeded/unreachable.rs.txt")),
     (Lint::UnseparatedLiteralSuffix, include_str!("../fixtures/seeded/unseparated_literal_suffix.rs.txt")),
     (Lint::UnusedRounding, include_str!("../fixtures/seeded/unused_rounding.rs.txt")),
+    (Lint::UseDebug, include_str!("../fixtures/seeded/use_debug.rs.txt")),
     (Lint::UselessAttribute, include_str!("../fixtures/seeded/useless_attribute.rs.txt")),
 ];
 

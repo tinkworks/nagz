@@ -1228,6 +1228,11 @@ fn levels(
         Lint::PrintLiteral | Lint::PrintStderr | Lint::PrintStdout | Lint::PrintWithNewline | Lint::PrintlnEmptyString => {
             config.allow_print_in_tests
         }
+        // `write!` is none of the macros that the option is for.
+        Lint::UseDebug => {
+            let name = ast::MacroCall::cast(node.clone()).and_then(|c| c.path()?.segment()?.name_ref());
+            config.allow_print_in_tests && name.is_some_and(|n| !n.text().starts_with("write"))
+        }
         _ => false,
     };
     // clippy skips a crate that is built for tests: not its code, but the builds that have `cfg(test)`.

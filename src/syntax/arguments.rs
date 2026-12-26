@@ -626,14 +626,25 @@ pub(super) fn check(
     let place = Place { call, outside, format, depth };
     let opens = tree.text_range().start();
     let in_file = |at: TextSize| Some(opens + at.checked_sub(shift)?);
-    if printing && let Some(wrapper) = root.descendants().filter(|n| is_wrapper(n, Some(&place))).find_map(ast::CallExpr::cast) {
+    let printed_by = if printing { root.descendants().filter(|n| is_wrapper(n, Some(&place))).find_map(ast::CallExpr::cast) } else { None };
+    if let Some(wrapper) = &printed_by {
         let name = bare(name.text());
         metered("print", || {
-            super::idioms::print::check(call, name, &wrapper, &place, &in_file, &mut |lint, start, message| {
+            super::idioms::print::check(call, name, wrapper, &place, &in_file, &mut |lint, start, message| {
                 // The attributes around the call, inside these arguments, are those of the print lints.
                 let above = if matches!(lint, Lint::PrintStdout | Lint::PrintStderr) { attrs(call) } else { Vec::new() };
                 sink(lint, start, message, above);
             });
+        });
+    }
+    if printing
+        && let Some(format) = format
+        && let Some(wrapper) = printed_by
+    {
+        metered("use_debug", || {
+            for start in super::calls::debugs(call, &wrapper, &place, format, config).into_iter().filter_map(in_file) {
+                sink(Lint::UseDebug, start, super::calls::DEBUG.into(), Vec::new());
+            }
         });
     }
     if !walk {
@@ -800,6 +811,7 @@ fn may_find(tree: &SyntaxNode, config: &Config) -> bool {
     let restricted = super::restrictions::is_on();
     let forbids = super::usages::is_on();
     let constructs = super::constructs::is_on();
+    let calls = super::calls::is_on();
     for token in tree.descendants_with_tokens().filter_map(NodeOrToken::into_token).skip(1) {
         let (kind, text) = (token.kind(), token.text());
         // A `&`, `*` or `-` after a value is an operator of two sides.
@@ -858,7 +870,8 @@ fn may_find(tree: &SyntaxNode, config: &Config) -> bool {
             || (dbg && !text.is_ascii())
             || (restricted && super::restrictions::may_matter(kind, text, last, solid))
             || (forbids && super::usages::may_matter(kind, text, solid, config))
-            || (constructs && super::constructs::may_matter(kind, text, solid));
+            || (constructs && super::constructs::may_matter(kind, text, solid))
+            || (calls && super::calls::may_matter(kind, text));
         if found || ((shift || bits > 0) && arithmetic) || (at_least && one) || ((rest || binds) && wild) || equals > 1 || (masks && wide) {
             return true;
         }
