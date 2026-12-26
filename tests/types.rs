@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 34] = [
+const LINTS: [&str; 36] = [
     "clippy::absurd_extreme_comparisons",
     "clippy::approx_constant",
     "clippy::await_holding_lock",
@@ -15,6 +15,7 @@ const LINTS: [&str; 34] = [
     "clippy::chars_next_cmp",
     "clippy::cmp_null",
     "clippy::default_instead_of_iter_empty",
+    "clippy::disallowed_macros",
     "clippy::disallowed_methods",
     "clippy::disallowed_types",
     "clippy::erasing_op",
@@ -26,6 +27,7 @@ const LINTS: [&str; 34] = [
     "clippy::manual_c_str_literals",
     "clippy::manual_map",
     "clippy::manual_range_contains",
+    "clippy::map_unwrap_or",
     "clippy::modulo_one",
     "clippy::needless_parens_on_range_literals",
     "clippy::out_of_bounds_indexing",
@@ -104,6 +106,10 @@ fn clippy_with(dir: &Dir, flags: &[&str]) -> Findings {
         let span = message["spans"].as_array().expect("spans").iter().find(|s| s["is_primary"] == true).expect("a primary span");
         let (level, text) = (message["level"].as_str().expect("a level"), message["message"].as_str().expect("a message"));
         let file = span["file_name"].as_str().expect("a file");
+        // What a macro of std's calls is in std, and none of ours (README, "Types").
+        if lint == "clippy::disallowed_macros" && file.contains("/library/") {
+            continue;
+        }
         let place = format!("{level}: {text} at {file}:{}:{} by {lint}", span["line_start"], span["column_start"]);
         found.insert((place, span["byte_end"].as_u64().expect("an end")));
     }
@@ -932,6 +938,54 @@ fn what_the_syntax_misses_is_clippys() {
     assert!(nagz(&dir.nagz(&[])).is_empty());
 }
 
+/// What an `include!` loads, and what it loads itself.
+const UNWRAPPED_AND_INCLUDED: &str = r#"pub fn included(row: &unwrapped_far::Row, text: String, other: String) {
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(0);
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or_else(|| 0);
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or_default();
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(include!("one.rs"));
+    let _ = row.margin("a").map(|_| "").unwrap_or(concat!("a", "b"));
+    let _ = row.margin("a").map(|_| text.clone()).unwrap_or(text);
+    let _ = row.margin("a").map(|_| String::new()).unwrap_or(other);
+}
+"#;
+
+/// `map_unwrap_or`, whose receiver another file may give: what clippy says, by the rules that it has for a variable that is used twice, for
+/// what a macro makes and for each `msrv`.
+#[test]
+fn a_map_that_is_unwrapped_is_clippys() {
+    let dir = alone("unwrapped", "map_unwrap_or", "pub mod unwrapped;\npub mod unwrapped_far;\ninclude!(\"included.rs\");\n");
+    dir.write("src/unwrapped.rs", include_str!("types/unwrapped.rs.txt"));
+    dir.write("src/unwrapped_far.rs", include_str!("types/unwrapped_far.rs.txt"));
+    // Code that an `include!` loads is written there, and no macro's.
+    dir.write("src/included.rs", UNWRAPPED_AND_INCLUDED).write("src/one.rs", "1\n");
+    is_clippys(&dir, 80);
+    let found = lines_of(&nagz(&dir.nagz(&["--types"])), "src/included.rs");
+    assert_eq!(found.len(), 5, "{found:?}");
+    // Clippy's suggestion is there, as without types.
+    let out = String::from_utf8(dir.nagz(&["--types"]).stdout).expect("utf-8");
+    assert!(out.matches("help: use `map_or(<a>, <f>)` instead").count() > 15, "{out}");
+}
+
+/// One whose receiver has no type has no answer, and neither has one that a macro was given that can't be expanded. No `msrv` below 1.98 asks for
+/// that of an `unwrap_or_default`, and what clippy leaves alone for its text needs none.
+#[test]
+fn a_map_that_is_unwrapped_without_an_answer_is_said() {
+    let code = "pub fn f() {\n    missing::thing().map(|x| x).unwrap_or(0);\n    missing::thing().map(|x| x).unwrap_or_default();\n    \
+                missing!(Some(1).map(|x| x).unwrap_or_else(|| 1));\n    missing::thing().unwrap_or(0);\n    \
+                missing::thing().map(|x| x).unwrap_or(vec![]);\n    Some(1).map(|x| x).unwrap_or(missing::thing());\n}\n\n\
+                #[clippy::msrv = \"1.97\"]\npub fn g() {\n    missing::thing().map(|x| x).unwrap_or_default();\n    \
+                missing::thing().map(|x| x).unwrap_or(0);\n}\n\n\
+                #[allow(clippy::map_unwrap_or)]\npub fn h() {\n    missing::thing().map(|x| x).unwrap_or(0);\n}\n";
+    let dir = alone("unwrapped-gaps", "map_unwrap_or", code);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    // The code starts on line 3.
+    assert_eq!((out.status.code(), file_lines(&nagz(&out))), (Some(4), in_lib([9])), "{err}");
+    let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, ["4", "5", "6", "15"], "{err}");
+}
+
 /// Nothing is loaded when no lint on types is on, and a workspace that would not load is fine then.
 #[test]
 fn no_lint_on_types_loads_nothing() {
@@ -1123,6 +1177,50 @@ fn a_renamed_type_in_a_package_that_is_no_member_is_said() {
     assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
     let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
     assert_eq!(lines, ["2", "3", "4"], "{err}");
+}
+
+/// Each kind of macro and of place for its call, by each kind of name for it, and whose levels it has.
+#[test]
+fn disallowed_macros_are_clippys() {
+    let dir = Dir::new("disallowed-macros");
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n");
+    let on = "[workspace]\n\n[workspace.metadata.nagz]\npreview = [\"clippy::disallowed_macros\"]\n\n[lints.clippy]\ndisallowed_macros = \"warn\"\n\n";
+    dir.write("Cargo.toml", &format!("{}{on}[dependencies]\ndep.path = \"dep\"\nm.path = \"m\"\n", head("names")));
+    dir.write("dep/Cargo.toml", &head("dep")).write("dep/src/lib.rs", include_str!("types/disallowed/listed_macros_dep.rs.txt"));
+    dir.write("m/Cargo.toml", &format!("{}[lib]\nproc-macro = true\n", head("m")));
+    dir.write("m/src/lib.rs", include_str!("types/disallowed/listed_macros_procs.rs.txt"));
+    dir.write("src/lib.rs", include_str!("types/disallowed/listed_macros.rs.txt"))
+        .write("src/more.rs", include_str!("types/disallowed/listed_macros_more.rs.txt"))
+        .write("clippy.toml", include_str!("types/disallowed/listed_macros.toml"));
+    is_clippys(&dir, 175);
+    // The crate's own levels in a build of its tests alone, for what only that has and for what both have.
+    let lib = "#![cfg_attr(test, allow(clippy::disallowed_macros))]\npub fn f(x: u8) -> bool {\n    println!();\n    matches!(x, 1)\n}\n\n\
+               #[cfg(test)]\nmod tests;\n";
+    dir.write("src/lib.rs", lib).write("src/tests.rs", "#[test]\nfn t() {\n    println!();\n    assert!(matches!(1, 1));\n}\n");
+    is_clippys(&dir, 2);
+}
+
+/// A call by a listed name that rust-analyzer has no macro for, or that no loaded crate has, is no clean answer.
+#[test]
+fn a_disallowed_macro_without_an_answer_is_said() {
+    let lib = "use missing::shout as say;\n\npub fn a_path() {\n    missing::shout!();\n}\n\npub fn renamed() {\n    say!();\n}\n\n\
+               missing::shout!();\n\n#[cfg(any())]\npub fn left_out() {\n    missing::shout!();\n}\n\npub fn other() {\n    shout();\n    println!();\n}\n\nfn shout() {}\n";
+    let dir = Dir::new("disallowed-macro-unknown");
+    let on = "[workspace.metadata.nagz]\npreview = [\"clippy::disallowed_macros\"]\n";
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{on}")).write("src/lib.rs", lib);
+    dir.write("clippy.toml", "disallowed-macros = [\"std::shout\"]\n");
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, BTreeSet::from(["11", "4", "8"]), "{err}");
+    // A file that no crate of the workspace has.
+    dir.write("src/lib.rs", "").write("tool/Cargo.toml", &PACKAGE.replace("one", "tool").replace("[workspace]\n", ""));
+    dir.write("tool/src/lib.rs", "pub fn f() {\n    std::shout!();\n}\n");
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(4), "{err}");
+    assert!(err.contains("line 2") && err.contains("clippy::disallowed_macros"), "{err}");
 }
 
 /// The repro of #110: the syntax has the call on a variable, and only the types the one on a field. The reason goes with both.

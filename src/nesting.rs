@@ -237,6 +237,7 @@ mod tests {
                         above: Inherited::default(),
                         builds: Builds::Both,
                         of_mod: None,
+                        of_crate: 0,
                         private: true,
                         open: false,
                         hidden: false,

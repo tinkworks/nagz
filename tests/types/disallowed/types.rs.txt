@@ -349,3 +349,10 @@ where
     let d = <I as Iterator>::size_hint;
     let e = <<I as Iterator>::Item as Default>::default();
 }
+
+/// What a `derive` makes is beside the type: an attribute on that says nothing of it.
+mod beside {
+    #[derive(m::Mapped)]
+    #[allow(clippy::disallowed_types)]
+    struct Allowed;
+}
