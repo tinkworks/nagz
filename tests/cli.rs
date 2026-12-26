@@ -2986,6 +2986,9 @@ fn a_method_that_a_crate_of_a_registry_hands_on_is_found() {
         let d = with_a_registry(lib, STAMP);
         assert_eq!(disallowed(&d, &[]), (Some(1), vec!["4".into(), "4".into()], String::new()), "{lib}");
     }
+    // Of its own in the builds that have it: a glob that isn't `pub` gives others nothing.
+    let own = "use std::fmt::*;\n#[cfg(feature = \"x\")]\npub struct Instant;\npub struct SystemTime;\npub mod real { pub type Instant = std::time::Instant; }\n";
+    assert_eq!(disallowed(&with_a_registry(own, STAMP), &[]), (Some(0), vec![], String::new()));
     // Of its own, though a module beside it hands on std's.
     let own = "mod imp { pub use std::time::Instant; }\npub struct Instant(imp::Instant);\nimpl Instant { pub fn now() {} }\npub struct SystemTime;\nimpl SystemTime { pub fn now() {} }\n";
     assert_eq!(disallowed(&with_a_registry(own, STAMP), &[]), (Some(0), vec![], String::new()));

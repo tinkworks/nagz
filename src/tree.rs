@@ -1156,7 +1156,8 @@ pub(crate) fn by_reexports(
         if other.contains(dir) {
             continue;
         }
-        let keys: BTreeSet<String> = may.iter_mut().flat_map(|side| side.manifests.names(dir)).collect();
+        let keys: BTreeSet<String> =
+            may.iter_mut().flat_map(|side| side.dependencies.of_package(dir, &mut side.manifests).into_keys()).collect();
         let mut names = maybe_std::names(&items);
         names.extend(keys.iter().map(String::as_str));
         let gives = |text: &&String| {

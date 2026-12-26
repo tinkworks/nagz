@@ -102,10 +102,21 @@ impl<'a> Dependencies<'a> {
     /// The libraries that the package in `dir`, one of the tree, depends on, by the names that its code has for them.
     pub(crate) fn of_package(&mut self, dir: &Path, manifests: &mut Manifests<'_>) -> BTreeMap<String, Named> {
         let doc = manifests.of(dir).clone();
-        let keys: BTreeSet<String> = dependency_tables(&doc).map(|(_, key, _)| key.to_string()).collect();
+        let own = Library::Tree(dir.to_path_buf());
+        let mut out = self.names_of(&own, &doc, manifests);
+        // The package's own library, for its other crates.
+        if let Some(name) = library_name(&doc) {
+            out.entry(name).or_default().all.insert(own);
+        }
+        out
+    }
+
+    /// The libraries that `of`, whose manifest is `doc`, depends on, by the names that its code has for them.
+    fn names_of(&mut self, of: &Library, doc: &Table, manifests: &mut Manifests<'_>) -> BTreeMap<String, Named> {
+        let keys: BTreeSet<&str> = dependency_tables(doc).map(|(_, key, _)| key).collect();
         let mut out: BTreeMap<String, Named> = BTreeMap::new();
         for key in keys {
-            for (renamed, named) in self.named(&Library::Tree(dir.to_path_buf()), &doc, &key, manifests) {
+            for (renamed, named) in self.named(of, doc, key, manifests) {
                 let name = |library: &Library, this: &mut Self, manifests: &mut Manifests<'_>| {
                     let own = match library {
                         _ if renamed => None,
@@ -124,10 +135,6 @@ impl<'a> Dependencies<'a> {
                     out.entry(key.replace('-', "_")).or_default().missing = true;
                 }
             }
-        }
-        // The package's own library, for its other crates.
-        if let Some(own) = library_name(&doc) {
-            out.entry(own).or_default().all.insert(Library::Tree(dir.to_path_buf()));
         }
         out
     }
@@ -193,11 +200,12 @@ impl<'a> Dependencies<'a> {
         }
         // One that is asked for on its own way, by dependencies of tests that lead back, adds nothing.
         self.may.insert(library.clone(), Arc::default());
-        let (doc, given) = match library {
+        let (named, given) = match library {
             Library::Tree(dir) => {
                 let doc = manifests.of(dir).clone();
-                let given = self.given(dir, &doc, self.tree, text);
-                (doc, given)
+                let named = self.names_of(library, &doc, manifests);
+                let given = self.given(dir, &named, self.tree, text);
+                (named, given)
             }
             Library::Outside(package) => {
                 let Some(source) = self.source(*package) else { return Arc::default() };
@@ -206,7 +214,9 @@ impl<'a> Dependencies<'a> {
                     self.may.insert(library.clone(), Arc::clone(&all));
                     return all;
                 };
-                (source.doc.clone(), self.given(&source.dir, &source.doc, files, &|path| files.text(path).map(Cow::Owned)))
+                let named = self.names_of(library, &source.doc, manifests);
+                let given = self.given(&source.dir, &named, files, &|path| files.text(path).map(Cow::Owned));
+                (named, given)
             }
         };
         let mut out = Maybe::default();
@@ -219,15 +229,12 @@ impl<'a> Dependencies<'a> {
                     ends.extend(self.items.iter().filter_map(|item| end_of(item, &path, name.as_deref())));
                     continue;
                 }
-                let key = dependency_tables(&doc).map(|(_, key, _)| key).find(|key| key.replace('-', "_") == first).map(String::from);
-                for (_, Named { all, missing }) in key.map_or_else(Vec::new, |key| self.named(library, &doc, &key, manifests)) {
-                    let mut below = if missing { self.unknown() } else { BTreeSet::new() };
-                    for of in all {
-                        let gone = matches!(of, Library::Outside(package) if self.source(package).is_none());
-                        below.extend(if gone { self.unknown() } else { self.may(&of, text, manifests).ends.clone() });
-                    }
-                    ends.extend(below.into_iter().filter_map(|end| through(end, &path, name.as_deref())));
+                let Some(Named { all, missing }) = named.get(first) else { continue };
+                let mut below = if *missing { self.unknown() } else { BTreeSet::new() };
+                for of in all {
+                    below.extend(self.may(of, text, manifests).ends.iter().cloned());
                 }
+                ends.extend(below.into_iter().filter_map(|end| through(end, &path, name.as_deref())));
             }
             if !ends.is_empty() {
                 out.files.insert(file);
@@ -247,18 +254,17 @@ impl<'a> Dependencies<'a> {
         self.items.iter().flat_map(|item| (1..=item.len() - least(item)).map(|n| (item[n..].to_vec(), item.clone()))).collect()
     }
 
-    /// What each file of the library of the package in `dir`, with the manifest `doc`, gives, those that give nothing left out.
+    /// What each file of the library of the package in `dir`, which depends on those in `named`, gives, those that give nothing left out.
     fn given<'t>(
         &self,
         dir: &Path,
-        doc: &Table,
+        named: &BTreeMap<String, Named>,
         files: &dyn Files,
         text: &(dyn Fn(&Path) -> Option<Cow<'t, str>> + Sync),
     ) -> Vec<(PathBuf, Vec<Given>)> {
         // What another library gives may have any name.
-        let keys: Vec<String> = dependency_tables(doc).map(|(_, key, _)| key.replace('-', "_")).collect();
         let mut names = names(&self.items);
-        names.extend(keys.iter().map(String::as_str));
+        names.extend(named.keys().map(String::as_str));
         let of_library = library(dir, files).map_or_default(|dir| rust_files_in(&dir, files));
         let one = |path: &PathBuf| text(path).map_or_default(|text| given_by(&text, &names));
         let found = on_threads(&of_library, self.threads, one);
@@ -522,6 +528,14 @@ mod tests {
             ("lib/Cargo.toml", LIB),
             ("lib/src/lib.rs", "pub use near::Clock;"),
             ("near/Cargo.toml", "[package]\nname = \"near\"\nedition = \"2021\"\n"),
+            ("near/src/lib.rs", "pub use std::time::Instant as Clock;"),
+        ];
+        assert_eq!(ends(&near), ["Clock::now = std::time::Instant::now"]);
+        // By the name of the other's library, which isn't that of its package.
+        let near = [
+            ("lib/Cargo.toml", LIB),
+            ("lib/src/lib.rs", "pub use clockx::Clock;"),
+            ("near/Cargo.toml", "[package]\nname = \"near\"\nedition = \"2021\"\n[lib]\nname = \"clockx\"\n"),
             ("near/src/lib.rs", "pub use std::time::Instant as Clock;"),
         ];
         assert_eq!(ends(&near), ["Clock::now = std::time::Instant::now"]);

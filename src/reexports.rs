@@ -552,7 +552,12 @@ impl Names<'_, '_> {
             }
         }
         if found.is_empty() || !is_sure {
+            let is_there = !found.is_empty();
             for glob in &self.tables[m].globs {
+                // It gives others nothing in the builds that lack the item.
+                if is_there && public && glob.vis != Vis::Public {
+                    continue;
+                }
                 match self.holds(&glob.cfg) {
                     Some(false) => continue,
                     Some(true) => {}
