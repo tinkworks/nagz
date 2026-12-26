@@ -222,6 +222,8 @@ pub struct Config {
     pub conf_dir: Option<PathBuf>,
     /// The names in a `cfg` that the environment may set, for a run on a tree: see [`Config::read_environment`].
     pub(crate) environment: Features,
+    /// Cargo's own directory, where it keeps the sources of what the tree depends on: see [`Config::read_environment`].
+    pub(crate) cargo_home: Option<PathBuf>,
     /// The files and directories, by their paths from the root, whose files aren't linted unless a crate of the workspace is
     /// seen to load them: see [`crate::Skip`]. Only a run's own configuration has any, and no file's: they change no answer.
     /// `skip` in nagz's table of the root's manifest names more.
@@ -341,6 +343,7 @@ impl Default for Config {
             only_built: false,
             deny_warnings: false,
             conf_dir: None,
+            cargo_home: None,
             environment: Features::new(),
             skip: Vec::new(),
             items: crate::item_options::ItemOptions::default(),
@@ -459,8 +462,11 @@ impl Config {
     /// Take what the variables `vars` of the environment say of the names in a `cfg`, by `RUSTFLAGS` and the like, and what the
     /// configuration in cargo's own directory `home` does: code under such a name isn't known to be off. Without this call nagz takes
     /// neither to set any, and leaves out findings in code that clippy builds only with them.
+    ///
+    /// `home` also has the sources of the packages outside of the tree, which `disallowed_methods` reads for what they hand on of std's.
     pub fn read_environment(&mut self, vars: impl Iterator<Item = (String, String)>, home: Option<&std::path::Path>) {
         self.environment = crate::setters::by_environment(vars, home);
+        self.cargo_home = home.map(PathBuf::from);
     }
 
     /// What `-W` and the like name on the command line.

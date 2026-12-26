@@ -2935,6 +2935,128 @@ fn a_build_script_and_a_proc_macro_see_what_a_library_hands_on_under_a_named_tar
     }
 }
 
+/// A package that calls `clock_shim`, one of a registry, and `Cargo.lock` and cargo's directory with it, unpacked with `lib` for a source.
+fn with_a_registry(lib: &str, calls: &str) -> Dir {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"gallery\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nclock-shim = \"0.1\"\n");
+    d.write("clippy.toml", "disallowed-methods = [\"std::time::Instant::now\", \"std::time::SystemTime::now\", \"std::thread::sleep\"]\n");
+    d.write("src/lib.rs", calls);
+    d.write("Cargo.lock", &locked("0.1.0"));
+    unpack(&d, "0.1.0", lib);
+    d
+}
+
+const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
+fn locked(version: &str) -> String {
+    let gallery = "[[package]]\nname = \"gallery\"\nversion = \"0.1.0\"\ndependencies = [\n \"clock-shim\",\n]\n";
+    format!("version = 4\n\n[[package]]\nname = \"clock-shim\"\nversion = \"{version}\"\nsource = \"{REGISTRY}\"\n\n{gallery}")
+}
+
+fn unpack(d: &Dir, version: &str, lib: &str) {
+    let at = format!("home/registry/src/index.crates.io-0/clock-shim-{version}");
+    d.write(
+        &format!("{at}/Cargo.toml"),
+        &format!("[package]\nname = \"clock-shim\"\nversion = \"{version}\"\nedition = \"2024\"\nbuild = false\n"),
+    );
+    d.write(&format!("{at}/src/lib.rs"), lib);
+}
+
+/// The exit code, the lines of `src/lib.rs` with a disallowed method, and what wasn't checked.
+fn disallowed(d: &Dir, args: &[&str]) -> (Option<i32>, Vec<String>, String) {
+    let home = d.0.join("home");
+    let args = [&["--preview", "clippy::disallowed_methods", "-A", "clippy::all", "-D", "clippy::disallowed_methods"], args].concat();
+    let out = d.nagz_with("", &[&args[..], &["--message-format", "short"]].concat(), [("CARGO_HOME", home.to_str().unwrap())]);
+    let lines = String::from_utf8(out.stdout).unwrap();
+    let lines = lines.lines().filter_map(|l| l.strip_prefix("src/lib.rs:")?.split(':').next().map(String::from)).collect();
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.code(), lines, err.lines().filter(|l| l.contains("wasn't checked: whether")).collect::<Vec<_>>().join("\n"))
+}
+
+const STAMP: &str =
+    "use clock_shim::{Instant, SystemTime};\n\npub fn stamp() -> (Instant, SystemTime) {\n    (Instant::now(), SystemTime::now())\n}\n";
+
+/// #138: what a crate of a registry hands on is read where cargo unpacked it.
+#[test]
+fn a_method_that_a_crate_of_a_registry_hands_on_is_found() {
+    for lib in [
+        "pub use std::time::{Instant, SystemTime};\n",
+        "#[cfg(not(target_family = \"wasm\"))]\npub use std::time::*;\n#[cfg(target_family = \"wasm\")]\nmod web;\n#[cfg(target_family = \"wasm\")]\npub use web::*;\n",
+    ] {
+        let d = with_a_registry(lib, STAMP);
+        assert_eq!(disallowed(&d, &[]), (Some(1), vec!["4".into(), "4".into()], String::new()), "{lib}");
+    }
+    // Of its own, though a module beside it hands on std's.
+    let own = "mod imp { pub use std::time::Instant; }\npub struct Instant(imp::Instant);\nimpl Instant { pub fn now() {} }\npub struct SystemTime;\nimpl SystemTime { pub fn now() {} }\n";
+    assert_eq!(disallowed(&with_a_registry(own, STAMP), &[]), (Some(0), vec![], String::new()));
+}
+
+/// #138: where nagz can't tell, the run isn't clean, and names the path.
+#[test]
+fn a_method_that_a_crate_may_hand_on_is_named_as_unchecked() {
+    let told = |lib: Option<&str>, calls: &str| {
+        let d = with_a_registry(lib.unwrap_or_default(), calls);
+        if lib.is_none() {
+            std::fs::remove_dir_all(d.0.join("home")).unwrap();
+        }
+        let (code, found, err) = disallowed(&d, &[]);
+        assert_eq!(found, [""; 0], "{lib:?}");
+        (code, err)
+    };
+    let now = "pub fn f() {\n    clock_shim::Instant::now();\n    clock_shim::Instant::now();\n}\n";
+    for lib in [
+        Some("pub type Instant = std::time::Instant;\n"),
+        Some("#[cfg(feature = \"std\")]\npub use std::time::Instant;\n"),
+        Some("cfg! { pub use std::time::Instant; }\n"),
+        None,
+    ] {
+        let (code, err) = told(lib, now);
+        assert_eq!(code, Some(4), "{lib:?}: {err}");
+        assert!(err.contains("on line 2, 3, `clock_shim::Instant::now` is the disallowed method `std::time::Instant::now`"), "{err}");
+        assert_eq!(err.contains("source isn't where"), lib.is_none(), "{err}");
+        // Where it is allowed, nothing is asked.
+        let allowed = format!("#![allow(clippy::disallowed_methods)]\n{now}");
+        assert_eq!(told(lib, &allowed), (Some(0), String::new()), "{lib:?}");
+    }
+    assert_eq!(told(None, "pub fn f() {\n    clock_shim::Utc::now();\n    clock_shim::Clock::new();\n}\n"), (Some(0), String::new()));
+    assert_eq!(told(None, "pub fn f() {\n    clock_shim::time::sleep();\n}\n").0, Some(4));
+}
+
+/// #138: a new version of a crate may hand on what the one before had of its own, and only `Cargo.lock` says so.
+#[test]
+fn base_follows_a_new_version_of_a_crate_that_hands_a_method_on() {
+    let own = "pub struct Instant;\nimpl Instant { pub fn now() {} }\npub struct SystemTime;\nimpl SystemTime { pub fn now() {} }\n";
+    let d = with_a_registry(own, STAMP);
+    unpack(&d, "0.1.1", "pub use std::time::{Instant, SystemTime};\n");
+    d.write(".gitignore", "home/\n");
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["add", "-A"]);
+    d.git(&["commit", "-q", "-m", "base"]);
+    assert_eq!(disallowed(&d, &["--base", "main"]), (Some(0), vec![], String::new()));
+    d.write("Cargo.lock", &locked("0.1.1"));
+    assert_eq!(disallowed(&d, &["--base", "main"]), (Some(1), vec!["4".into(), "4".into()], String::new()));
+}
+
+/// #138: a package of a git repository is in cargo's checkout of the commit, and one that `[patch]` names is in the tree.
+#[test]
+fn a_method_that_a_checkout_or_a_patch_hands_on_is_found() {
+    let d = with_a_registry("", STAMP);
+    let source = "git+https://example.org/shim?branch=main#0123456789abcdef0123456789abcdef01234567";
+    d.write("Cargo.lock", &locked("0.1.0").replace(REGISTRY, source));
+    let shim = |at: &str| {
+        d.write(&format!("{at}/Cargo.toml"), "[package]\nname = \"clock-shim\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+        d.write(&format!("{at}/src/lib.rs"), "pub use std::time::{Instant, SystemTime};\n");
+    };
+    shim("home/git/checkouts/shim-0/0123456/crates/shim");
+    assert_eq!(disallowed(&d, &[]), (Some(1), vec!["4".into(), "4".into()], String::new()));
+    let source = format!("source = \"{REGISTRY}\"\n");
+    d.write("Cargo.lock", &locked("0.1.0").replace(&source, ""));
+    shim("patched");
+    let manifest = std::fs::read_to_string(d.0.join("Cargo.toml")).unwrap();
+    d.write("Cargo.toml", &format!("{manifest}[patch.crates-io]\nclock-shim = {{ path = \"patched\" }}\n"));
+    assert_eq!(disallowed(&d, &[]), (Some(1), vec!["4".into(), "4".into()], String::new()));
+}
+
 #[test]
 fn message_format_json_is_rustcs_diagnostic_and_the_default_text_is_unchanged() {
     let d = Dir::new();

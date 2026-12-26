@@ -7,11 +7,12 @@ use crate::generated::{Guessed, guess};
 use crate::idle::{Text, idle};
 use crate::macros::{library, rust_files_in};
 use crate::manifest::{self, Lints};
+use crate::maybe_std::{self, Calls, Dependencies, Library, Maybe, Named};
 use crate::modtree::{Inherited, Loaders, ModTree, Summary, View, inside, leveled, may_say_of_its_mod, summarize};
 use crate::needed::{Whole, any_in};
 use crate::outline::{Outline, outline, outline_of};
 use crate::preview::{Asked, Checked, LintSet, Switches};
-use crate::reexports::{Exports, MayHandOn};
+use crate::reexports::{Exports, MayHandOn, Suspects, Unsure};
 use crate::source::{Crates, lint_syntax};
 use crate::std_names::std_names;
 use crate::syntax::arguments::{StdNames, may_rename_a_lint_s_macro};
@@ -73,7 +74,7 @@ pub struct Report {
     /// linted, as nothing says that the run compiles them.
     pub unloaded: Vec<String>,
     /// What such a run finds that hangs on a `cfg` which nagz can't evaluate, and each target of which it can't tell whether the run
-    /// builds it, by the file.
+    /// builds it, by the file. In any run, the calls that may be of a disallowed method by what another crate hands on.
     pub undecided: Vec<(String, String)>,
     /// What came of each path of [`Config::skip`], in its order, and then of each other one in the root's manifest.
     pub skips: Vec<Skip>,
@@ -213,10 +214,11 @@ impl<'f> Packages<'f> {
             asked: Asked::default(),
             root,
         };
-        // Where a `clippy.toml` comes from is no level, and neither is what is skipped: they have no place in the cache's keys. What the environment sets
+        // Where a `clippy.toml` or cargo's directory is, is no level, and neither is what is skipped: they have no place in the cache's keys. What the environment sets
         // is among a package's features.
         packages.workspace.change_both(|workspace| {
             workspace.conf_dir = None;
+            workspace.cargo_home = None;
             workspace.environment.clear();
             workspace.skip.clear();
         });
@@ -808,6 +810,7 @@ fn take_reexports(packages: &mut Packages<'_>, files: &mut [(PathBuf, usize)], r
     }
     let source = packages.files;
     let modules: BTreeSet<String> = packages.configs.iter().filter(|c| asks(c)).flat_map(modules_of).collect();
+    let items: BTreeSet<Vec<String>> = packages.configs.iter().filter(|c| asks(c)).flat_map(items_of).collect();
     let text = |r: &Option<Read>| MayHandOn::of(std::str::from_utf8(&r.as_ref()?.bytes).ok()?, &modules).into();
     let hands_on: Vec<Option<MayHandOn>> = on_threads(read, threads, text);
     let hands_on: HashMap<&Path, MayHandOn> = files
@@ -815,16 +818,13 @@ fn take_reexports(packages: &mut Packages<'_>, files: &mut [(PathBuf, usize)], r
         .zip(hands_on)
         .filter_map(|((path, _), hands_on)| Some((path.as_path(), hands_on.filter(|h| !h.is_empty())?)))
         .collect();
-    if hands_on.is_empty() && libraries_are_read(packages, files, asks) {
-        return;
-    }
     let texts: HashMap<&Path, (&str, &str)> = files
         .iter()
         .zip(read)
         .filter_map(|((path, _), r)| Some((path.as_path(), (std::str::from_utf8(&r.as_ref()?.bytes).ok()?, r.as_ref()?.key.as_str()))))
         .collect();
-    let mut libraries = Libraries::new(source, &packages.features, known, modules);
-    (libraries.texts, libraries.hands_on) = (texts.clone(), hands_on);
+    let mut libraries = Libraries::new(source, &packages.features, known, modules, items);
+    (libraries.texts, libraries.hands_on, libraries.dependencies.threads) = (texts.clone(), hands_on, threads);
     let dirs: HashSet<&Path> = packages.dirs.iter().map(PathBuf::as_path).collect();
     let package_of = |path: &Path| path.ancestors().find(|dir| dirs.contains(dir)).map(Path::to_path_buf);
     let mut of_package: HashMap<PathBuf, Vec<&str>> = HashMap::new();
@@ -863,32 +863,19 @@ fn take_reexports(packages: &mut Packages<'_>, files: &mut [(PathBuf, usize)], r
     }
 }
 
-/// Are the files of the libraries that the packages which `asks` picks name all in `files`, those that the run read?
-fn libraries_are_read(packages: &Packages<'_>, files: &[(PathBuf, usize)], asks: impl Fn(&Config) -> bool) -> bool {
-    let there: HashSet<&Path> = files.iter().map(|(path, _)| path.as_path()).collect();
-    let is_read = |path: &PathBuf| there.contains(path.as_path()) || path.extension().is_none_or(|e| e != "rs");
-    if packages.files.paths().iter().all(is_read) {
-        return true;
-    }
-    let mut manifests = reexports::Manifests::new(packages.files);
-    let named: BTreeSet<PathBuf> = packages
-        .dirs
-        .iter()
-        .filter(|dir| packages.by_dir.get(*dir).copied().flatten().is_some_and(|at| asks(&packages.configs[at])))
-        .flat_map(|dir| manifests.libraries(dir).into_values().flatten().collect::<Vec<_>>())
-        .collect();
-    let mut dirs = named.iter().filter_map(|dir| library(dir, packages.files));
-    dirs.all(|dir| rust_files_in(&dir, packages.files).iter().all(is_read))
-}
-
 /// The modules of std's with something that `disallowed-methods` lists.
 fn modules_of(config: &Config) -> BTreeSet<String> {
     config.disallowed_methods.iter().flat_map(|d| reexports::modules_of(&d.path)).collect()
 }
 
+/// The items of std's that `disallowed-methods` lists.
+fn items_of(config: &Config) -> BTreeSet<Vec<String>> {
+    config.disallowed_methods.iter().flat_map(|d| reexports::items_of(&d.path)).collect()
+}
+
 /// What the libraries of the tree hand on, each read once.
 struct Libraries<'a> {
-    files: &'a dyn Files,
+    files: &'a Whole<'a>,
     features: &'a BTreeMap<PathBuf, Features>,
     known: &'a Cache,
     /// The modules of std's that are asked for.
@@ -899,10 +886,17 @@ struct Libraries<'a> {
     manifests: reexports::Manifests<'a>,
     may: HashMap<PathBuf, MayHandOn>,
     found: HashMap<PathBuf, Exports>,
+    dependencies: Dependencies<'a>,
 }
 
 impl<'a> Libraries<'a> {
-    fn new(files: &'a dyn Files, features: &'a BTreeMap<PathBuf, Features>, known: &'a Cache, modules: BTreeSet<String>) -> Libraries<'a> {
+    fn new(
+        files: &'a Whole<'a>,
+        features: &'a BTreeMap<PathBuf, Features>,
+        known: &'a Cache,
+        modules: BTreeSet<String>,
+        items: BTreeSet<Vec<String>>,
+    ) -> Libraries<'a> {
         Libraries {
             files,
             features,
@@ -913,33 +907,123 @@ impl<'a> Libraries<'a> {
             manifests: reexports::Manifests::new(files),
             may: HashMap::new(),
             found: HashMap::new(),
+            dependencies: Dependencies::new(files, files.cargo_home.clone(), items),
         }
     }
 
     /// [`Config::reexports`] of the package in `dir`, whose files have the texts `of_package`.
     fn named_by(&mut self, dir: &Path, config: &Config, of_package: &[&str]) -> reexports::Reexports {
-        let modules = modules_of(config);
+        self.of_items(dir, &modules_of(config), &items_of(config), of_package)
+    }
+
+    /// [`Libraries::named_by`], for the `items` of std's that are in `modules`.
+    fn of_items(
+        &mut self,
+        dir: &Path,
+        modules: &BTreeSet<String>,
+        items: &BTreeSet<Vec<String>>,
+        of_package: &[&str],
+    ) -> reexports::Reexports {
         let mut out = BTreeSet::new();
         for (name, dirs) in self.manifests.libraries(dir) {
             // What this says is of the libraries and this list alone, not of what else is in the run.
-            if !dirs.iter().all(|dir| self.may_hand_on(dir).one_of(&modules))
+            if !dirs.iter().all(|dir| self.may_hand_on(dir).one_of(modules))
                 || !of_package.iter().any(|text| reexports::has_word(text, &name))
                 || of_package.iter().any(|text| reexports::may_name_a_module(text, &name))
             {
                 continue;
             }
-            let wanted = || config.disallowed_methods.iter().map(|d| d.path.as_str());
-            let mut each = dirs.iter().map(|dir| self.of(dir).under(&name, wanted()));
+            let mut each = dirs.iter().map(|dir| self.of(dir).under(&name, items.iter()));
             let first = each.next().unwrap_or_default();
             // Where the targets name different packages, only what all of them hand on.
             out.extend(each.fold(first, |all, one| &all & &one));
         }
-        reexports::Reexports::of(out)
+        let unsure = self.unsure(dir, items, of_package, &mut out);
+        reexports::Reexports::of(out).and_maybe(unsure)
+    }
+
+    /// What the libraries that the package in `dir` names may hand on of `items` beside what `out` has. What one outside of the tree
+    /// does hand on is put in `out`.
+    fn unsure(
+        &mut self,
+        dir: &Path,
+        items: &BTreeSet<Vec<String>>,
+        of_package: &[&str],
+        out: &mut BTreeSet<reexports::Reexport>,
+    ) -> BTreeMap<String, Unsure> {
+        let mut unsure = BTreeMap::new();
+        // Most packages call nothing of such a name, and few libraries have to be read.
+        let lasts: BTreeSet<&str> = items.iter().filter_map(|item| item.last()).map(String::as_str).collect();
+        let calls: Vec<Calls<'_>> = {
+            let threads = self.dependencies.threads.min(1 + of_package.len() / 16);
+            on_threads(of_package, threads, |text| Calls::of(text, &lasts)).into_iter().flatten().collect()
+        };
+        if calls.is_empty() {
+            return unsure;
+        }
+        for (name, Named { all, missing }) in self.dependencies.of_package(dir, &mut self.manifests) {
+            if !calls.iter().any(|calls| calls.go_through(&name)) || of_package.iter().any(|text| reexports::may_name_a_module(text, &name))
+            {
+                continue;
+            }
+            let mut one = Unsure { missing, ..Unsure::default() };
+            if missing {
+                one.ends = self.dependencies.unknown();
+            }
+            let mut each = Vec::new();
+            for library in &all {
+                let may = self.maybe(library);
+                one.ends.extend(may.ends.iter().cloned());
+                if may.ends.is_empty() {
+                    each.push(None);
+                    continue;
+                }
+                each.push(match library {
+                    Library::Tree(dir) => {
+                        let found = self.read(dir, &may.suspects());
+                        Some((found.under(&name, items.iter()), found.own))
+                    }
+                    Library::Outside(package) => {
+                        let found = self.dependencies.exports(*package, &may.suspects());
+                        found.map(|found| (found.under(&name, items.iter()), found.own.clone()))
+                    }
+                });
+            }
+            one.ends.retain(|(_, item)| items.contains(item));
+            if one.ends.is_empty() {
+                continue;
+            }
+            // Where the targets name different packages, only what all of them have.
+            if !missing && let Some(each) = each.into_iter().collect::<Option<Vec<_>>>() {
+                let named = |path: Vec<String>| std::iter::once(name.clone()).chain(path).collect::<Vec<_>>();
+                let mut each = each.into_iter();
+                let first = each.next().unwrap_or_default();
+                let (paths, own) = each.fold(first, |all, one| (&all.0 & &one.0, &all.1 & &one.1));
+                out.extend(paths);
+                one.own = own.into_iter().map(named).collect();
+            }
+            unsure.insert(name, one);
+        }
+        unsure
+    }
+
+    /// What `library` may hand on.
+    fn maybe(&mut self, library: &Library) -> Arc<Maybe> {
+        let (texts, files) = (&self.texts, self.files);
+        let text = |path: &Path| match texts.get(path) {
+            Some((text, _)) => Some(Cow::Borrowed(*text)),
+            None => files.text(path).map(Cow::Owned),
+        };
+        self.dependencies.may(library, &text, &mut self.manifests)
+    }
+
+    fn may_be_std(&mut self, dir: &Path) -> Arc<Maybe> {
+        self.maybe(&Library::Tree(dir.to_path_buf()))
     }
 
     fn of(&mut self, dir: &Path) -> &Exports {
         if !self.found.contains_key(dir) {
-            let found = self.read(dir);
+            let found = if self.hands_on(dir, 1) { self.read(dir, &Suspects::default()) } else { Exports::default() };
             self.found.insert(dir.to_path_buf(), found);
         }
         &self.found[dir]
@@ -988,14 +1072,12 @@ impl<'a> Libraries<'a> {
         on_threads(&of_library, threads, one).contains(&true)
     }
 
-    fn read(&self, dir: &Path) -> Exports {
-        if !self.hands_on(dir, 1) {
-            return Exports::default();
-        }
+    fn read(&self, dir: &Path, suspects: &Suspects) -> Exports {
         let none = Features::new();
         let (files, on) = (self.files, self.features.get(dir).unwrap_or(&none));
         // On a worker, whose stack is deep enough for a parse.
-        let read = |dir: &&Path| reexports::exports(dir, files, on, &|path| self.text(path), &|path, text| self.outline(path, text));
+        let read =
+            |dir: &&Path| reexports::exports(dir, files, on, &|path| self.text(path), &|path, text| self.outline(path, text), suspects);
         on_threads(&[dir], 1, read).pop().unwrap_or_default()
     }
 }
@@ -1010,19 +1092,22 @@ pub(crate) fn by_reexports(
     files: &[(&PathBuf, PathBuf)],
     threads: usize,
 ) -> BTreeSet<PathBuf> {
-    let mut modules = BTreeSet::new();
+    let (mut modules, mut items) = (BTreeSet::new(), BTreeSet::new());
     for side in sides {
         let of_tree = side.paths().iter().filter(|p| p.file_name().is_some_and(|n| n == "clippy.toml" || n == ".clippy.toml")).cloned();
         let all: BTreeSet<PathBuf> = of_tree.chain(side.clippy_toml(side.root()).map(|place| place.path)).collect();
         let texts = all.iter().filter_map(|path| side.clippy_text(path)).filter(|text| text.contains("disallowed-methods"));
-        modules.extend(texts.flat_map(|text| reexports::modules_of(&text)));
+        for text in texts {
+            modules.extend(reexports::modules_of(&text));
+            items.extend(reexports::items_of(&text));
+        }
     }
     let mut out = BTreeSet::new();
     if modules.is_empty() {
         return out;
     }
     let (none, known) = (BTreeMap::new(), Cache::default());
-    let mut may = sides.map(|side| Libraries::new(side, &none, &known, modules.clone()));
+    let mut may = sides.map(|side| Libraries::new(side, &none, &known, modules.clone(), items.clone()));
     // The files of a library that didn't change are the same on both sides: those of the head are read, and what the others were.
     let mut had: HashSet<&PathBuf> = HashSet::new();
     for (path, dir) in files.iter().filter(|(path, _)| path.extension().is_some_and(|e| e == "rs")) {
@@ -1032,10 +1117,15 @@ pub(crate) fn by_reexports(
         }
     }
     let mut asked: HashMap<PathBuf, bool> = HashMap::new();
-    let [base, head] = sides.map(|side| Libraries::new(side, &none, &known, modules.clone()));
+    let [mut base, mut head] = sides.map(|side| Libraries::new(side, &none, &known, modules.clone(), items.clone()));
     let mut hands_on = |dir: &PathBuf| {
         // Of a package whose manifest changed the library may be in another place.
-        let ask = || had.contains(dir) || head.hands_on(dir, threads) || (changed.contains(dir) && base.hands_on(dir, threads));
+        let ask = || {
+            had.contains(dir)
+                || head.hands_on(dir, threads)
+                || (changed.contains(dir) && base.hands_on(dir, threads))
+                || [&mut head, &mut base].into_iter().any(|side| !side.may_be_std(dir).ends.is_empty())
+        };
         *asked.entry(dir.clone()).or_insert_with(ask)
     };
     let mut other = changed.clone();
@@ -1050,12 +1140,18 @@ pub(crate) fn by_reexports(
         if named.iter().any(|(name, dirs)| moved(name) && dirs.iter().any(&mut hands_on)) {
             out.insert(dir.clone());
         }
+        // One of the name of a library outside of the tree: what that hands on isn't asked, as such a module is rare.
+        let mut outside =
+            may.iter_mut().flat_map(|side| side.manifests.names(dir)).filter(|name| named.iter().all(|(tree, _)| tree != name));
+        if outside.any(|name| moved(&name)) {
+            out.insert(dir.clone());
+        }
         if other.contains(dir) {
             continue;
         }
         let gives = |text: &&String| {
             let of_file = nesting::watch(|| outline(text, 2024)).0;
-            (reexports::given(&of_file.items), of_file.attrs)
+            (reexports::given(&of_file.items), of_file.attrs, maybe_std::given_by(text, &maybe_std::names(&items)))
         };
         let given = on_threads(&[&was, &now], threads, gives);
         if given[0] != given[1] || MayHandOn::of(&was, &modules) != MayHandOn::of(&now, &modules) || was.is_empty() || now.is_empty() {
@@ -1063,13 +1159,18 @@ pub(crate) fn by_reexports(
         }
     }
     other.retain(hands_on);
+    out.extend(by_the_lock(sides, &modules, &items, threads));
     if other.is_empty() {
         return out;
     }
     let features = sides.map(|side| enabled(side));
     let [was, now] = [0, 1].map(|i| {
-        let side = Libraries::new(sides[i], &features[i], &known, modules.clone());
-        other.iter().map(|dir| (may[i].may_hand_on(dir).clone(), side.read(dir))).collect::<Vec<_>>()
+        let mut side = Libraries::new(sides[i], &features[i], &known, modules.clone(), items.clone());
+        let mut one = |dir: &PathBuf| {
+            let maybe = side.may_be_std(dir);
+            (may[i].may_hand_on(dir).clone(), side.read(dir, &maybe.suspects()), maybe.ends.clone())
+        };
+        other.iter().map(&mut one).collect::<Vec<_>>()
     });
     let differ: HashSet<&PathBuf> =
         other.iter().zip(was.iter().zip(&now)).filter(|(_, (was, now))| was != now).map(|(dir, _)| dir).collect();
@@ -1080,6 +1181,40 @@ pub(crate) fn by_reexports(
         let dirs = side.paths().iter().filter(|p| p.file_name().is_some_and(|n| n == "Cargo.toml")).filter_map(|p| p.parent());
         let mut names_one = |dir: &&Path| may.manifests.libraries(dir).values().flatten().any(|to| differ.contains(to));
         out.extend(dirs.filter(|dir| names_one(dir)).map(Path::to_path_buf));
+    }
+    out
+}
+
+/// The packages for which a library outside of the tree hands on something else of `items` since `Cargo.lock` is another on the two
+/// `sides`: only those whose dependencies moved are looked at.
+fn by_the_lock(sides: [&Whole<'_>; 2], modules: &BTreeSet<String>, items: &BTreeSet<Vec<String>>, threads: usize) -> BTreeSet<PathBuf> {
+    let mut out = BTreeSet::new();
+    let [was, now] = sides.map(|side| side.text(&side.root().join("Cargo.lock")).unwrap_or_default());
+    if was == now {
+        return out;
+    }
+    let (none, known) = (BTreeMap::new(), Cache::default());
+    let mut sides = sides.map(|side| {
+        let mut one = Libraries::new(side, &none, &known, modules.clone(), items.clone());
+        one.dependencies.threads = threads;
+        one
+    });
+    let (was, now) = (sides[0].dependencies.lock().by_member(), sides[1].dependencies.lock().by_member());
+    let moved: BTreeSet<String> =
+        was.keys().chain(now.keys()).filter(|name| was.get(*name) != now.get(*name)).map(ToString::to_string).collect();
+    let manifests = sides[1].files.paths().iter().filter(|p| p.ends_with("Cargo.toml"));
+    for dir in manifests.filter_map(|p| p.parent()).collect::<Vec<_>>() {
+        let name = sides[1].manifests.of(dir).get("package").and_then(|p| p.get("name")).and_then(toml::Value::as_str);
+        if !name.is_some_and(|name| moved.contains(name)) {
+            continue;
+        }
+        let [was, now] = sides.each_mut().map(|side| {
+            let texts: Vec<String> = rust_files_in(dir, side.files).iter().filter_map(|path| side.files.text(path)).collect();
+            side.of_items(dir, modules, items, &texts.iter().map(String::as_str).collect::<Vec<_>>())
+        });
+        if was != now {
+            out.insert(dir.to_path_buf());
+        }
     }
     out
 }
@@ -1275,7 +1410,7 @@ pub(crate) fn lint_scoped(
         };
         report.hits += usize::from(hit);
         let stays = |f: &&Finding| is_kept(f, &files[i].0, in_crates[i] || private.contains(&files[i].0), &by_macro);
-        report.findings.extend(found.iter().filter(stays).cloned().map(|f| (path.clone(), f)));
+        report.take(&path, found.iter().filter(stays));
         if !hit {
             cache.insert(key, found);
         }
@@ -1478,7 +1613,7 @@ fn lint_units<E>(
     };
     let (mut report, open) = run(units.clone())?;
     let shown = |path: &Path| path.strip_prefix(source.root()).unwrap_or(path).to_string_lossy().into_owned();
-    report.undecided = units.unsure().iter().map(|(path, why)| (shown(path), why.clone())).collect();
+    report.undecided.extend(units.unsure().iter().map(|(path, why)| (shown(path), why.clone())));
     // What the cache answered asked for no predicate.
     if crate::cfg::unknown_so_far() == before && report.hits == 0 && !open.is_unsure {
         return Ok(report);
@@ -1509,6 +1644,23 @@ pub(crate) fn place_of((path, f): &(String, Finding)) -> Spot {
 }
 
 impl Report {
+    /// Take what was found in the file `path`: the findings, and what is said of the calls that others of them stand for
+    /// ([`reexports::UNDECIDED`]), those of one path together.
+    fn take<'f>(&mut self, path: &str, found: impl Iterator<Item = &'f Finding>) {
+        let mut open: BTreeMap<&str, BTreeSet<u32>> = BTreeMap::new();
+        for f in found {
+            if let Some(what) = f.message.strip_prefix(reexports::UNDECIDED) {
+                open.entry(what).or_default().insert(f.line);
+            } else {
+                self.findings.push((path.to_string(), f.clone()));
+            }
+        }
+        for (what, lines) in open {
+            let lines = lines.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+            self.undecided.push((path.to_string(), format!("whether, on line {lines}, {what}")));
+        }
+    }
+
     /// Add what a run on the same tree in another configuration says, but for its findings.
     fn join(&mut self, other: Report) {
         fn add<T: Ord>(all: &mut Vec<T>, more: Vec<T>) {

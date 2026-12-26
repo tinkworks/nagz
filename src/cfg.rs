@@ -170,7 +170,11 @@ pub(crate) fn on_hosts<'a>(texts: impl IntoIterator<Item = &'a str>, on: &BTreeS
     let mut hosts = table.targets.iter().filter(|(name, _)| HOSTS.contains(name)).map(|(_, names)| {
         let value = |atom: &str| match atom.split_once('=') {
             _ if of_the_profile(atom).is_some() => of_the_profile(atom),
-            Some(("feature", name)) => Some(on.contains(name.trim_matches('"'))),
+            Some(("feature", name)) => {
+                let name = name.trim_matches('"');
+                let unsure = || on.contains(&unsure_of("*")) || on.contains(&unsure_of(name));
+                if on.contains(name) { Some(true) } else { (!unsure()).then_some(false) }
+            }
             _ if table.keys.contains(key(atom)) => Some(names.contains(atom)),
             Some(_) => None,
             None if !is_read(atom) => None,
