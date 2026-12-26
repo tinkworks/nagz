@@ -381,7 +381,8 @@ that `--check-cfg-off` has and clippy too is lost in any of them. To compare aga
 On the 17 pinned repositories, with the flags of each of the 26 clippy runs that their CI makes (`python3 -I scripts/scoreboard.py corpus --all`, the same day and
 kind of machine):
 
-- At the repositories' own levels nagz gives clippy's findings, but for 2 `map_unwrap_or` in tot whose receiver's type the text doesn't say. It misses them without flags too.
+- At the repositories' own levels nagz gives clippy's findings, but for 2 `map_unwrap_or` in tot whose receiver's type the text doesn't say. It misses them without flags too,
+  and gives both with `--types` and tot's own flags ("Types").
 - With each ported lint at `--force-warn` no finding is in code that the run doesn't compile. `--check-cfg-off` gives 3,950 that clippy doesn't, and the flags leave 60, in compiled code:
   nearly all `expect` on what can't fail (`Infallible`, `!`), 4 at a `tokio::select!` and 5 `doc_markdown`. nagz gives all 60 without flags too.
 - 80 findings of clippy's in simee are under names that its build scripts set (`hv`, `soft`). nagz names them, and 193 more that this machine's clippy
@@ -645,7 +646,7 @@ times are from before that change.
 `clippy::chars_next_cmp`, `clippy::chars_last_cmp`, `clippy::manual_map`, `clippy::unneeded_struct_pattern`, `clippy::erasing_op`,
 `clippy::identity_op`, `clippy::iterator_step_by_zero`, `clippy::reversed_empty_ranges`, `clippy::out_of_bounds_indexing`,
 `clippy::absurd_extreme_comparisons`, `clippy::bad_bit_mask`, `clippy::ineffective_bit_mask`, `clippy::manual_range_contains`,
-`clippy::await_holding_lock` and `clippy::await_holding_refcell_ref` with the types of the workspace, in a build with
+`clippy::map_unwrap_or`, `clippy::await_holding_lock` and `clippy::await_holding_refcell_ref` with the types of the workspace, in a build with
 the `types` feature (`cargo build --release --features types`; the default build says so and exits with 2). It needs rustc's standard
 library source: `rustup component add rust-src`.
 
@@ -680,6 +681,10 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
 - **`manual_range_contains`:** both bounds need a value, of any type that clippy orders: numbers, `char`s and strings that are written out, a named `&str`,
   and tuples and arrays of these. As in clippy, a named `char` has none, `x < 0.0 || x > 1.0` is left alone for its NaN, and so is what is in a constant or
   a `const fn`. `absurd_extreme_comparisons` looks at nothing that a macro's definition writes, and the two on masks at nothing that another crate's does.
+- **`map_unwrap_or`** goes by the type of what `map` is called on, wherever that comes from: without types nagz finds one only where the
+  file says that it is an `Option` or a `Result`. Clippy's other rules are there too: nothing where `map_or` would move or borrow a variable
+  twice (by what each use does to it, and how a closure captures it), nor where a macro has written a part of it (`src/types/map_unwrap_or.rs`).
+  A finding has clippy's suggestion where one without `--types` would.
 - **`disallowed_methods`:** each path of a `clippy.toml` is looked up as clippy does it (`src/types/disallowed.rs`), and compared with the
   function that a call or a path names. So a call on a field, a return value or a closure's argument counts (`self.start.elapsed()`), and so
   does one by an alias, by any crate's `pub use`, or of a method that a trait has; and a path may be one of the crate itself. A package without a list
@@ -747,7 +752,16 @@ With cargo's flags too, compared by file, line and lint on `cargo clippy` with t
 | the same | `--workspace --exclude waaagh --lib --release` | 5 | 0 | 0 |
 | the same | `-p waaagh-db --features postgres` | 2 | 0 | 0 |
 
-All 14 are the `expect` that `#[tokio::test]` writes. To compare again: `cargo test --features types --test props types::`, on
+`map_unwrap_or` alone, compared the same way on 2026-12-26 on such a VM, by file, line, column and message, with `--lib` for the crates of crates.io:
+
+| | clippy | `nagz --types` | nagz only | nagz without `--types` |
+| --- | ---: | ---: | ---: | ---: |
+| tinkworks/tot at 65b1dc8, `--locked --all-targets --profile ci` | 2 | 2 | 0 | 0 |
+| cc 1.15.0, ci-verdict 0.4.3, clap_builder 4.6.10, jiff 1.1.1, opentelemetry_sdk 0.33.1, pgmem-exec 0.2.1, pgmem-types 0.2.1, tracing-subscriber 0.3.24 | 93 | 93 | 0 | 28 |
+
+Each suggestion that nagz gave for one of the 95 is clippy's; those in a macro's arguments and some others have none (above).
+
+All 14 of the first table are the `expect` that `#[tokio::test]` writes. To compare again: `cargo test --features types --test props types::`, on
 random workspaces.
 
 Without the flag nagz has 3,777 of the 4,010 places that clippy reports on mek, and 312 that it doesn't. `--types` beats

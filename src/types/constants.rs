@@ -133,20 +133,7 @@ pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
                 let range = around.filter(|((of, _), _)| of == file).map_or(*range, |((_, around), _)| around.cover(*range));
                 let attrs = attrs(of.db, node.clone());
                 let key = range.end();
-                out.sites.push((
-                    *file,
-                    Site {
-                        lint,
-                        range,
-                        key,
-                        verdict,
-                        allowing: None,
-                        within: None,
-                        constant: false,
-                        attrs,
-                        paths: super::disallowed::Paths::default(),
-                    },
-                ));
+                out.sites.push((*file, Site { attrs, ..Site::of(lint, range, key, verdict) }));
             }
         }
     }

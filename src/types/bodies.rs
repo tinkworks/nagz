@@ -16,7 +16,7 @@ use super::disallowed::{self, Items, Paths, Wanted};
 use super::made::{self, Made};
 use super::shapes::{has_cfg, may_have, shapes};
 use super::spans::{Spans, expression, has_parens};
-use super::{awaits, bounds, comparisons, constants, listed_types, manual_map, stores, struct_pattern};
+use super::{awaits, bounds, calls, comparisons, constants, listed_types, manual_map, map_unwrap_or, stores, struct_pattern};
 use crate::config::Aside;
 use crate::modtree::attr_text;
 use crate::syntax::{ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
@@ -79,6 +79,28 @@ pub(crate) struct Site {
     pub(crate) attrs: Vec<String>,
     /// The configured paths that name what is here: of `disallowed_methods` and `disallowed_types`.
     pub(crate) paths: Paths,
+    /// The minor version of Rust 1 that the crate's `msrv` has to allow, or 0, and one that it mustn't.
+    pub(crate) since: u32,
+    pub(crate) until: Option<u32>,
+}
+
+impl Site {
+    /// One at the levels of what is there, for any `msrv`.
+    pub(super) fn of(lint: Lint, range: TextRange, key: TextSize, verdict: Verdict) -> Site {
+        Site {
+            lint,
+            range,
+            key,
+            verdict,
+            allowing: None,
+            within: None,
+            constant: false,
+            attrs: Vec::new(),
+            paths: Paths::default(),
+            since: 0,
+            until: None,
+        }
+    }
 }
 
 /// The names that the two lints look for, each with its lint and whether it takes the other side of a `Result`.
@@ -107,6 +129,7 @@ pub(crate) fn may_find(text: &str, lints: &Wanted) -> bool {
         || (lints.contains(&Lint::ExpectUsed) && has("expect"))
         || (lints.iter().any(|l| matches!(l, Lint::CharsLastCmp | Lint::CharsNextCmp)) && has("chars"))
         || (lints.contains(&Lint::ModuloOne) && has_remainder(text))
+        || (lints.contains(&Lint::MapUnwrapOr) && map_unwrap_or::may_have(text))
         || lints.iter().any(|lint| may_have(text, *lint))
         || lints.is_named_in(text)
         || text.contains("include!")
@@ -564,9 +587,7 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
         }
         let Some((node, file, range)) = written else { continue };
         let Some(key) = key(db, map, &ask, &node, range) else { continue };
-        // The parentheses around it are a part of it.
-        let around = if has_parens(db, &node) { expression(db, spans, &node) } else { None };
-        let range = around.filter(|((of, _), _)| *of == file).map_or(range, |((_, around), _)| around.cover(range));
+        let range = with_parens(db, spans, &node, file, range);
         asked.push(Asked { id, lint, ask, file, range, key, attrs: attrs(db, node) });
     }
     if lints.contains(&Lint::UnneededStructPattern) {
@@ -585,6 +606,9 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
             (site.verdict, site.allowing) = reader.verdict(&candidate, &written);
             out.sites.push((file, site));
         }
+    }
+    if let (Owner::Body(def), true) = (def, lints.contains(&Lint::MapUnwrapOr)) {
+        maps_unwrapped(db, def, (body, map), spans, &mut out);
     }
     if asked.is_empty() && seen.is_empty() {
         return out;
@@ -625,10 +649,7 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
                 }
             }
         };
-        out.sites.push((
-            file,
-            Site { lint, range, key, verdict, allowing: None, within: None, constant: !runs.contains(&id), attrs, paths: Paths::default() },
-        ));
+        out.sites.push((file, Site { constant: !runs.contains(&id), attrs, ..Site::of(lint, range, key, verdict) }));
     }
     out
 }
@@ -655,20 +676,7 @@ fn bare_patterns(db: &RootDatabase, def: Owner, (body, map): (&ExpressionStore, 
             continue;
         }
         let lint = Lint::UnneededStructPattern;
-        out.sites.push((
-            file,
-            Site {
-                lint,
-                range: braces,
-                key: range.end(),
-                verdict,
-                allowing: None,
-                within: None,
-                constant: false,
-                attrs: attrs(db, node),
-                paths: Paths::default(),
-            },
-        ));
+        out.sites.push((file, Site { attrs: attrs(db, node), ..Site::of(lint, braces, range.end(), verdict) }));
     }
 }
 
@@ -693,17 +701,8 @@ fn maps_by_hand(
         // Clippy asks of a `match` that its text is one: a macro's may only say that it is from here.
         let text = db.file_text(file).text(db);
         let is_one = arms.is_none() || text.get(range.start().into()..range.end().into()).is_some_and(|t| t.ends_with('}'));
-        let site = Site {
-            lint: Lint::ManualMap,
-            range,
-            key: range.end(),
-            verdict: Verdict::Quiet,
-            allowing: None,
-            within: None,
-            constant: !runs.contains(&id),
-            attrs: attrs(db, node),
-            paths: Paths::default(),
-        };
+        let of = Site::of(Lint::ManualMap, range, range.end(), Verdict::Quiet);
+        let site = Site { constant: !runs.contains(&id), attrs: attrs(db, node), ..of };
         if spared || !is_one || site.constant || !candidate.may_fire(body) {
             out.sites.push((file, site));
         } else {
@@ -711,6 +710,78 @@ fn maps_by_hand(
         }
     }
     maps
+}
+
+/// `range`, where `node` is in `file`, with the parentheses around it: they are a part of it.
+fn with_parens(db: &RootDatabase, spans: &Spans, node: &InFile<SyntaxNode>, file: FileId, range: TextRange) -> TextRange {
+    let around = if has_parens(db, node) { expression(db, spans, node) } else { None };
+    around.filter(|((of, _), _)| *of == file).map_or(range, |((_, around), _)| around.cover(range))
+}
+
+/// What each expression of `body` is directly in.
+fn parents(body: &ExpressionStore) -> HashMap<ExprId, ExprId> {
+    let mut out = HashMap::new();
+    for (id, _) in body.exprs() {
+        body.walk_child_exprs(id, |child| out.extend([(child, id)]));
+    }
+    out
+}
+
+/// Whether rustc has `expr` as written in a file. What std's `line!`, `column!` and `file!` give is where the call is, and what the other
+/// macros that the compiler has give is not, though rust-analyzer may have the text of `concat!("a")` where the `"a"` is.
+fn is_written(db: &RootDatabase, map: &ExpressionStoreSourceMap, expr: ExprId) -> bool {
+    let call = map.expr_syntax(expr).ok().and_then(|at| at.file_id.macro_file());
+    let name = call.and_then(|call| calls::name_in_std(db, call.loc(db).def));
+    match name.as_deref() {
+        Some("line" | "column" | "file") => true,
+        Some("concat" | "concat_bytes" | "env" | "include_bytes" | "include_str" | "option_env") => false,
+        _ => written_at(db, map, expr).is_some(),
+    }
+}
+
+/// Whether `expr` is written as a range or a `for`: for rustc a macro made the code that it makes of these.
+fn is_desugared(db: &RootDatabase, map: &ExpressionStoreSourceMap, expr: ExprId) -> bool {
+    written_at(db, map, expr).is_some_and(|(node, ..)| matches!(node.value.kind(), SyntaxKind::FOR_EXPR | SyntaxKind::RANGE_EXPR))
+}
+
+/// Puts the answers of `map_unwrap_or` in `out`.
+fn maps_unwrapped(
+    db: &RootDatabase,
+    def: DefWithBodyId,
+    (body, map): (&ExpressionStore, &ExpressionStoreSourceMap),
+    spans: &Spans,
+    out: &mut Found,
+) {
+    let reader = LazyCell::new(|| manual_map::Reader::new(db, def, Body::of(db, def), InferenceResult::of(db, def)));
+    // A variable that a text to be formatted names has no place of its own: what is around it has one, and starts before the call's
+    // other arguments as the text does.
+    let around = LazyCell::new(|| parents(body));
+    let place = |expr: ExprId| {
+        let at = std::iter::successors(Some(expr), |e| around.get(e).copied()).find_map(|e| map.expr_syntax(e).ok())?;
+        Some(in_file(db, at.file_id, at.value.text_range()).1)
+    };
+    for (id, _) in body.exprs() {
+        let Some(candidate) = map_unwrap_or::Candidate::of(body, id) else { continue };
+        let Some((node, file, range)) = written_at(db, map, id) else { continue };
+        let answers = if candidate.parts().all(|part| is_written(db, map, part)) {
+            out.inferred = true;
+            candidate.answers(&reader, &place, &|part| is_desugared(db, map, part))
+        } else {
+            Vec::new()
+        };
+        let (key, range) = (range.end(), with_parens(db, spans, &node, file, range));
+        let attrs = attrs(db, node);
+        let site = |verdict: Verdict, since: u32, until: Option<u32>| Site {
+            attrs: attrs.clone(),
+            since,
+            until,
+            ..Site::of(Lint::MapUnwrapOr, range, key, verdict)
+        };
+        if answers.is_empty() {
+            out.sites.push((file, site(Verdict::Quiet, 0, None)));
+        }
+        out.sites.extend(answers.into_iter().map(|a| (file, site(a.verdict, a.since, a.until))));
+    }
 }
 
 /// What a lint asks of the types, for one expression.
