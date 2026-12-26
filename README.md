@@ -1734,7 +1734,9 @@ On the fixtures of the eight, the column and the message are the same too.
 - clippy alone gives 783: 782 at places in a macro's definition or arguments (`pest`, `serde_core`, `zeroize`, `libc`, `winnow`), which nagz doesn't expand, and one in a file of `libc` that
   nagz names by its path without `..`.
 
-SPEEDTEXT
+**Time**, against main at 14396ea with the lints off (2026-12-26, 4 vCPU Intel Xeon @ 2.10GHz, 16 GB, Linux 6.18): waaagh's 89 files with no cache take 1,897 to 1,899 M instructions on one
+thread with either build (two runs of each, `valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 9 --threads 4` on this repository's 702 files and on those 89 finds no real
+difference in 12 of its 16 metrics and can't tell for 4.
 
 ### Batch 1 of #61: 23 lints
 
