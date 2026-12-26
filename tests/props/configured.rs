@@ -4,7 +4,7 @@
 
 use crate::Scratch;
 use crate::vs_clippy::{Found, clippy};
-use nagz::{Build, Cache, Config, Configuration, Dir, lint_builds};
+use nagz::{Build, Cache, Config, Configuration, Dir, Report, lint_builds};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use tear_pbt::prelude::*;
@@ -241,14 +241,21 @@ fn workspace() -> Gen<Workspace> {
     )
 }
 
+fn by_syntax(root: &Path, set: &[Configuration]) -> Result<(Report, Vec<Vec<usize>>), String> {
+    lint_builds(&Dir::new(root), &Config::with_every_preview(), set, &mut Cache::default(), 2)
+}
+
+/// How a run is linted: [`by_syntax`], or with types.
+type Lint = fn(&Path, &[Configuration]) -> Result<(Report, Vec<Vec<usize>>), String>;
+
 /// What nagz finds in one run of each of `builds`, for each.
-fn nagz(root: &Path, builds: &[Vec<String>]) -> Result<Vec<BTreeSet<Found>>, String> {
+fn nagz(root: &Path, builds: &[Vec<String>], lint: Lint) -> Result<Vec<BTreeSet<Found>>, String> {
     let set: Result<Vec<Configuration>, String> = builds
         .iter()
         .enumerate()
         .map(|(i, args)| Ok(Configuration { name: i.to_string(), build: Build::from_args(args.clone())? }))
         .collect();
-    let (report, of) = lint_builds(&Dir::new(root), &Config::with_every_preview(), &set?, &mut Cache::default(), 2)?;
+    let (report, of) = lint(root, &set?)?;
     assert_eq!(report.unchecked(), [], "everything here is known");
     let mut out = vec![BTreeSet::new(); builds.len()];
     for ((path, f), of) in report.findings.iter().zip(of) {
@@ -274,43 +281,57 @@ fn same(ours: &BTreeSet<Found>, theirs: &BTreeSet<Found>, shown: &dyn Fn() -> St
     assert!(nagz.is_empty() && clippy.is_empty(), "only nagz: {nagz:?}\nonly clippy: {clippy:?}\nwith {}", shown());
 }
 
+/// Fails where nagz, by `lint`, finds something else than clippy in `workspace` with its flags.
+fn compare(workspace: &Workspace, lint: Lint) {
+    let files = workspace.files();
+    let dir = Scratch::new("configured");
+    dir.write(&files);
+    let toolchain = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("rust-toolchain.toml"));
+    std::fs::write(dir.0.join("rust-toolchain.toml"), toolchain.expect("rust-toolchain.toml")).expect("a file");
+    let builds: Vec<Vec<String>> = workspace.flags.iter().map(|flags| workspace.arguments(flags)).collect();
+    let shown = || format!("{files:#?}");
+    let mut sound = Vec::new();
+    for args in &builds {
+        let theirs = clippy(&dir.0, &args.iter().map(String::as_str).collect::<Vec<_>>(), &[]);
+        match (nagz(&dir.0, std::slice::from_ref(args), lint), theirs) {
+            (Ok(ours), Ok(theirs)) => {
+                let theirs = marks(theirs);
+                same(&marks(ours[0].clone()), &theirs, &|| format!("{args:?} {}", shown()));
+                sound.push((args.clone(), theirs));
+            }
+            (Err(why), Ok(theirs)) => assert!(theirs.is_empty(), "nagz refuses {args:?}, {why}:\n{files:#?}"),
+            (Err(_), Err(_)) => {}
+            (Ok(_), Err(why)) => panic!("cargo refuses {args:?} and nagz doesn't: {why}\n{files:#?}"),
+        }
+    }
+    if sound.is_empty() {
+        return;
+    }
+    let together = nagz(&dir.0, &sound.iter().map(|(args, _)| args.clone()).collect::<Vec<_>>(), lint).expect("each was taken");
+    for ((args, theirs), ours) in sound.into_iter().zip(together) {
+        same(&marks(ours), &theirs, &|| format!("in one run {args:?} {}", shown()));
+    }
+}
+
 #[test]
 fn nagz_with_cargo_s_flags_finds_what_clippy_finds_with_them() {
-    tuned!(
-        property(workspace(), |_cx, workspace: Workspace| {
-            let files = workspace.files();
-            let dir = Scratch::new("configured");
-            dir.write(&files);
-            let toolchain = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("rust-toolchain.toml"));
-            std::fs::write(dir.0.join("rust-toolchain.toml"), toolchain.expect("rust-toolchain.toml")).expect("a file");
-            let builds: Vec<Vec<String>> = workspace.flags.iter().map(|flags| workspace.arguments(flags)).collect();
-            let shown = || format!("{files:#?}");
-            let mut sound = Vec::new();
-            for args in &builds {
-                let theirs = clippy(&dir.0, &args.iter().map(String::as_str).collect::<Vec<_>>(), &[]);
-                match (nagz(&dir.0, std::slice::from_ref(args)), theirs) {
-                    (Ok(ours), Ok(theirs)) => {
-                        let theirs = marks(theirs);
-                        same(&marks(ours[0].clone()), &theirs, &|| format!("{args:?} {}", shown()));
-                        sound.push((args.clone(), theirs));
-                    }
-                    (Err(why), Ok(theirs)) => assert!(theirs.is_empty(), "nagz refuses {args:?}, {why}:\n{files:#?}"),
-                    (Err(_), Err(_)) => {}
-                    (Ok(_), Err(why)) => panic!("cargo refuses {args:?} and nagz doesn't: {why}\n{files:#?}"),
-                }
-            }
-            if sound.is_empty() {
-                return;
-            }
-            let together = nagz(&dir.0, &sound.iter().map(|(args, _)| args.clone()).collect::<Vec<_>>()).expect("each was taken");
-            for ((args, theirs), ours) in sound.into_iter().zip(together) {
-                same(&marks(ours), &theirs, &|| format!("in one run {args:?} {}", shown()));
-            }
-        }),
-        12,
-        300,
-        105
-    )
-    .max_shrink_trials(150)
-    .check();
+    tuned!(property(workspace(), |_cx, workspace: Workspace| compare(&workspace, by_syntax)), 12, 300, 105).max_shrink_trials(150).check();
+}
+
+#[cfg(feature = "types")]
+mod types {
+    use super::*;
+
+    fn by_types(root: &Path, set: &[Configuration]) -> Result<(Report, Vec<Vec<usize>>), String> {
+        let found = nagz::types::lint_builds_typed(root, &Config::with_every_preview(), set, &mut Cache::default(), 2);
+        found.map(|(found, _)| found).map_err(|e| e.to_string())
+    }
+
+    /// `unwrap_used` is by the types then, so each finding says that rust-analyzer had that crate, with those features.
+    #[test]
+    fn with_types_too_nagz_finds_what_clippy_finds_with_cargo_s_flags() {
+        tuned!(property(workspace(), |_cx, workspace: Workspace| compare(&workspace, by_types)), 3, 100, 1105)
+            .max_shrink_trials(40)
+            .check();
+    }
 }

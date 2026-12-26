@@ -347,8 +347,8 @@ fn what_cargo_refuses_is_a_bad_argument() {
         ("--lib=x", "--lib takes no value"),
         ("--features", "--features needs a feature"),
         ("--lib --base HEAD", "take no --base"),
-        ("--lib --fix", "take no --base, --types, --fix"),
-        ("--config-set none.toml --fix", "take no --base, --types, --fix"),
+        ("--lib --fix", "take no --base, --fix"),
+        ("--config-set none.toml --fix", "take no --base, --fix"),
         ("--lib --check-cfg-off", "--check-cfg-off"),
         ("--config-set none.toml", "none.toml"),
     ] {

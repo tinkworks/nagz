@@ -47,8 +47,10 @@ pub struct Build {
     pub all_targets: bool,
     /// `--profile`, or `release` for `--release`: it decides `debug_assertions`, and `test` builds what is asked for with `cfg(test)`.
     pub profile: Option<String>,
-    /// `--locked`, `--frozen` or `--offline`, which change nothing here: nagz has cargo do nothing.
+    /// `--locked`, or `--frozen`, which is this and `--offline`. They count where cargo runs, which is with `--types` alone.
     pub locked: bool,
+    /// `--offline`, or `--frozen`.
+    pub offline: bool,
 }
 
 impl Build {
@@ -73,7 +75,12 @@ impl Build {
             "--examples" => &mut self.examples,
             "--benches" => &mut self.benches,
             "--all-targets" => &mut self.all_targets,
-            "--locked" | "--frozen" | "--offline" => &mut self.locked,
+            "--locked" => &mut self.locked,
+            "--offline" => &mut self.offline,
+            "--frozen" => {
+                self.locked = true;
+                &mut self.offline
+            }
             "--release" | "-r" if own.is_none() => {
                 self.profile = Some("release".into());
                 return Ok(true);
@@ -917,6 +924,99 @@ impl Units {
         self.crates.insert(dir.clone(), crates);
         self.on.extend(on_target.or_else(|| on_host.clone()).map(|on| (dir.clone(), on)));
         self.on_host.extend(on_host.map(|on| (dir, on)));
+    }
+}
+
+/// The crates of a run that one database of rust-analyzer's can hold, which has each crate once.
+#[cfg(feature = "types")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Part {
+    /// The triple, or `None` for this machine.
+    pub(crate) target: Option<String>,
+    /// The crates to read, by the directory of their package and their root.
+    pub(crate) read: BTreeMap<(PathBuf, PathBuf), Built>,
+    /// The other crates of the run, which these may need.
+    pub(crate) others: BTreeMap<(PathBuf, PathBuf), Built>,
+}
+
+#[cfg(feature = "types")]
+impl Part {
+    /// Whether the types of its crates may hang on something that isn't known.
+    pub(crate) fn is_unsure(&self) -> bool {
+        self.read.values().chain(self.others.values()).any(Built::is_unsure)
+    }
+
+    /// This, and where what isn't known is on, also the same with it off: code may be under a name or under its `not`, and a type may
+    /// hang on it.
+    fn in_each_way(self) -> Vec<Part> {
+        let mut off = self.clone();
+        for built in off.read.values_mut().chain(off.others.values_mut()) {
+            built.on.remove(cfg::UNKNOWN_IS_ON);
+        }
+        if off == self { vec![self] } else { vec![off, self] }
+    }
+}
+
+/// How a run has a crate.
+#[cfg(feature = "types")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Built {
+    /// Its features, with the names that [`crate::cfg`] reads.
+    pub(crate) on: Features,
+    /// In a build with `cfg(test)`, and in one without.
+    pub(crate) tests: bool,
+    pub(crate) plain: bool,
+}
+
+#[cfg(feature = "types")]
+impl Built {
+    /// Whether what a profile, a flag or something outside of the tree may set isn't known, of what rust-analyzer isn't told by cargo.
+    fn is_unsure(&self) -> bool {
+        self.panic_of_profile()
+            || self.on.iter().any(|name| cfg::is_asked_for(name))
+            || ["debug_assertions", "panic"].iter().any(|name| self.on.contains(&of_cfg(name)))
+    }
+
+    /// Whether a profile may set the `panic` of its build without `cfg(test)`: cargo gives a test none.
+    pub(crate) fn panic_of_profile(&self) -> bool {
+        self.plain && self.on.contains(cfg::PANIC_OF_PROFILE)
+    }
+
+    /// Leaves out [`cfg::UNKNOWN_IS_ON`] where nothing hangs on it: two builds that are the same are read once.
+    fn keep_what_counts(&mut self) {
+        if !self.is_unsure() {
+            self.on.remove(cfg::UNKNOWN_IS_ON);
+        }
+    }
+}
+
+#[cfg(feature = "types")]
+impl Units {
+    /// These in parts: more than one where some crates are for another target than others, or a crate is there twice, for the target and
+    /// for this machine, with other features. Each is there in the ways that it may be: two where something isn't known.
+    pub(crate) fn parts(&self) -> Vec<Vec<Part>> {
+        let mut parts: [BTreeMap<(PathBuf, PathBuf), Built>; 2] = Default::default();
+        for (dir, crates) in &self.crates {
+            for target in crates.iter().filter(|target| target.builds != Builds::Never) {
+                let on = if target.host { &self.on_host } else { &self.on };
+                let built = parts[usize::from(target.host)].entry((dir.clone(), target.root.clone())).or_default();
+                built.on.extend(on.get(dir).into_iter().flatten().cloned());
+                built.tests |= matches!(target.builds, Builds::Test | Builds::Both);
+                built.plain |= !matches!(target.builds, Builds::Test);
+            }
+        }
+        parts.iter_mut().flat_map(BTreeMap::values_mut).for_each(Built::keep_what_counts);
+        let [mut other, mut host] = parts;
+        if self.target.is_none() && host.keys().all(|key| !other.contains_key(key)) {
+            other.append(&mut host);
+        }
+        let of = |target: Option<&String>, read: &BTreeMap<_, _>, others: &BTreeMap<_, _>| Part {
+            target: target.cloned(),
+            read: read.clone(),
+            others: others.clone(),
+        };
+        let both = [of(self.target.as_ref(), &other, &host), of(None, &host, &other)];
+        both.into_iter().filter(|part| !part.read.is_empty()).map(Part::in_each_way).collect()
     }
 }
 

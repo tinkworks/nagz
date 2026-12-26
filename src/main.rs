@@ -230,10 +230,8 @@ impl Args {
         if given && self.config_set.is_some() {
             return Err("--config-set has cargo's flags in its file: it takes none beside it".into());
         }
-        if self.base.is_some() || self.types || self.fix || self.config.check_cfg_off {
-            return Err(
-                "cargo's flags and --config-set go with a run on the tree: they take no --base, --types, --fix or --check-cfg-off".into()
-            );
+        if self.base.is_some() || self.fix || self.config.check_cfg_off {
+            return Err("cargo's flags and --config-set go with a run on the tree: they take no --base, --fix or --check-cfg-off".into());
         }
         Ok(())
     }
@@ -425,11 +423,16 @@ fn whole(root: &Path, config: &Config, cache: &mut Cache, run: &Run) -> i32 {
     } else if *build != Build::default() || config_set.is_some() {
         let one = || Ok(vec![Configuration { name: String::new(), build: build.clone() }]);
         let set = config_set.as_deref().map_or_else(one, read_set);
-        let found = set.and_then(|set| Ok((lint_builds(&Dir::new(root), config, &set, cache, threads)?, set)));
-        let ((report, places), set) = found.unwrap_or_else(|why| {
+        let refuse = |why: String| -> ! {
             eprintln!("nagz: {why}");
             std::process::exit(2);
-        });
+        };
+        let set = set.unwrap_or_else(|why| refuse(why));
+        let (report, places) = if types {
+            builds_with_types(root, config, &set, cache, threads)
+        } else {
+            lint_builds(&Dir::new(root), config, &set, cache, threads).unwrap_or_else(|why| refuse(why))
+        };
         of = in_configurations(&places, &set);
         report
     } else if types {
@@ -594,11 +597,33 @@ fn change(root: &Path, rev: &str, format: Format, config: &Config, cache: &mut C
 /// `--types`: the report with the answers of types, and a line on stderr that says what they cost.
 #[cfg(feature = "types")]
 fn with_types(root: &Path, config: &Config, cache: &mut Cache, threads: usize) -> nagz::Report {
-    use nagz::types::{Error, lint_tree_typed};
-    let (report, work) = lint_tree_typed(root, config, cache, threads).unwrap_or_else(|e| {
-        eprintln!("nagz --types: {e}");
-        std::process::exit(if matches!(e, Error::Argument(_)) { 2 } else { 4 });
-    });
+    let (report, work) = nagz::types::lint_tree_typed(root, config, cache, threads).unwrap_or_else(|e| no_types(&e));
+    note_work(work);
+    report
+}
+
+/// The same for what `set` compiles; with each finding, the configurations that have it.
+#[cfg(feature = "types")]
+fn builds_with_types(
+    root: &Path,
+    config: &Config,
+    set: &[Configuration],
+    cache: &mut Cache,
+    threads: usize,
+) -> (nagz::Report, Vec<Vec<usize>>) {
+    let (found, work) = nagz::types::lint_builds_typed(root, config, set, cache, threads).unwrap_or_else(|e| no_types(&e));
+    note_work(work);
+    found
+}
+
+#[cfg(feature = "types")]
+fn no_types(e: &nagz::types::Error) -> ! {
+    eprintln!("nagz --types: {e}");
+    std::process::exit(if matches!(e, nagz::types::Error::Argument(_)) { 2 } else { 4 });
+}
+
+#[cfg(feature = "types")]
+fn note_work(work: Option<nagz::types::Work>) {
     if let Some(work) = work {
         eprintln!(
             "types: load_ms={} infer_ms={} crates={} bodies={} inferred={}",
@@ -611,11 +636,20 @@ fn with_types(root: &Path, config: &Config, cache: &mut Cache, threads: usize) -
     } else {
         eprintln!("note: --types: no lint on types is on, so nothing was loaded for them");
     }
-    report
 }
 
 #[cfg(not(feature = "types"))]
 fn with_types(_: &Path, _: &Config, _: &mut Cache, _: usize) -> nagz::Report {
+    no_types()
+}
+
+#[cfg(not(feature = "types"))]
+fn builds_with_types(_: &Path, _: &Config, _: &[Configuration], _: &mut Cache, _: usize) -> (nagz::Report, Vec<Vec<usize>>) {
+    no_types()
+}
+
+#[cfg(not(feature = "types"))]
+fn no_types() -> ! {
     eprintln!("--types needs a nagz built with `--features types`");
     std::process::exit(2);
 }

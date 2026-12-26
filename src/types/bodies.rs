@@ -10,7 +10,7 @@
 //! of its own), so the solver cache of rust-analyzer that loses a dependency
 //! (`spike/hir/README.md`, "rust-analyzer loses a dependency") changes no answer: that needs an edit.
 
-use super::builds::Options;
+use super::builds::{Options, Run};
 use super::consts::{self, Consts, Int, No};
 use super::disallowed::{self, Items, Paths, Wanted};
 use super::made::{self, Made};
@@ -217,7 +217,7 @@ impl Answers {
 }
 
 /// Reads every body of `crates` for `lints`, on `threads` threads.
-pub(crate) fn read(db: &RootDatabase, crates: &[Crate], lints: &Wanted, threads: usize) -> Answers {
+pub(super) fn read(db: &RootDatabase, crates: &[Crate], run: &Run, lints: &Wanted, threads: usize) -> Answers {
     let mut out = Answers::default();
     let mut todo = Vec::new();
     let mut lints = lints.clone();
@@ -229,7 +229,7 @@ pub(crate) fn read(db: &RootDatabase, crates: &[Crate], lints: &Wanted, threads:
     for (krate, list) in crates.iter().zip(each(db, crates, threads, |db, krate| list_crate(db, *krate, lints, writes))) {
         match list {
             Ok(List { files, defs, bodies, gaps }) => {
-                let options = Arc::new(Options::of(db, *krate));
+                let options = Arc::new(Options::of(db, *krate, run));
                 for file in files {
                     out.owners.entry(file).or_default().push(Arc::clone(&options));
                 }
