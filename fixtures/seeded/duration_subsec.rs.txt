@@ -1,0 +1,60 @@
+//! What `duration_subsec` finds: a smaller part of a second made of a larger one, by a number that is written there.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::duration_subsec)]
+use std::time::Duration;
+
+const MICRO: u32 = 1_000;
+
+struct Other;
+
+impl Other {
+    fn subsec_nanos(&self) -> u32 {
+        1
+    }
+}
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! millis {
+    ($d:expr) => {
+        $d.subsec_nanos() / 1_000_000 //~ clippy::duration_subsec
+    };
+}
+
+fn parts(d: Duration) {
+    let _ = d.subsec_micros() / 1_000; //~ clippy::duration_subsec
+    let _ = d.subsec_nanos() / 1_000_000; //~ clippy::duration_subsec
+    let _ = d.subsec_nanos() / 1_000; //~ clippy::duration_subsec
+}
+
+fn numbers(d: &Duration) {
+    let _ = d.subsec_nanos() / 1000u32; //~ clippy::duration_subsec
+    let _ = (d.subsec_nanos()) / (999 + 1); //~ clippy::duration_subsec
+    let _ = d.subsec_micros() / { 1_000 }; //~ clippy::duration_subsec
+}
+
+fn receivers(d: Duration) {
+    let _ = (&d).subsec_nanos() / 1_000; //~ clippy::duration_subsec
+    let _ = Duration::new(1, 2).subsec_micros() / 1_000 + 1; //~ clippy::duration_subsec
+    let _ = same!(d.subsec_nanos() / 1_000); //~ clippy::duration_subsec
+    let _ = millis!(d);
+}
+
+fn fine(d: Duration) {
+    let _ = d.subsec_nanos() / 699;
+    let _ = d.subsec_nanos() / MICRO;
+    let _ = d.subsec_micros() / 1_000_000;
+}
+
+fn fine_2(d: Duration) {
+    let _ = d.subsec_millis() / 1_000;
+    let _ = d.subsec_nanos() % 1_000;
+    let _ = Other.subsec_nanos() / 1_000;
+}
+
+#[allow(clippy::duration_subsec)]
+fn allowed(d: Duration) {
+    let _ = d.subsec_nanos() / 1_000;
+}

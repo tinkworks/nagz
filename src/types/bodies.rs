@@ -18,7 +18,8 @@ use super::memory::Limit;
 use super::shapes::{has_cfg, may_have, shapes};
 use super::spans::{Spans, expression, has_parens};
 use super::{
-    awaits, bounds, calls, comparisons, constants, listed_macros, listed_types, manual_map, map_unwrap_or, results, stores, struct_pattern,
+    awaits, bounds, calls, comparisons, constants, listed_macros, listed_types, manual_map, map_unwrap_or, operators, results, stores,
+    struct_pattern,
 };
 use crate::config::Aside;
 use crate::modtree::attr_text;
@@ -610,7 +611,8 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
     }
     let (mut seen, looked_at) = of.read(lints);
     out.looked_at = looked_at;
-    for values in [constants::read(&of, lints), bounds::read(&of, lints), comparisons::read(&of, lints), results::read(&of, lints)] {
+    let of_values = [constants::read, bounds::read, comparisons::read, operators::read, results::read];
+    for values in of_values.map(|read| read(&of, lints)) {
         seen.extend(out.add_values(values));
     }
     disallowed::read(&of, items, lints, &mut out);

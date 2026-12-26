@@ -6,6 +6,7 @@
 //! `$f:ident` and at the `%` for two `:tt`s. rust-analyzer doesn't keep the `$name`: it is read off the definition, between the
 //! tokens around it that the definition wrote.
 
+use super::consts::No;
 use ra_ap_hir_expand::attrs::AttrId;
 use ra_ap_hir_expand::{AstId, HirFileId, InFile, MacroCallId, MacroCallKind, MacroCallLoc, MacroDefId, MacroDefKind, resolve_span};
 use ra_ap_ide_db::RootDatabase;
@@ -190,8 +191,20 @@ pub(super) fn without_parens(db: &RootDatabase, spans: &Spans, node: &InFile<Syn
 /// Where rustc says that the expression `node` is, and whether a definition has it. The parentheses around it are a part of it when they are
 /// around it where it is written: not a definition's around a `$name`. None when this can't tell.
 pub(super) fn expression(db: &RootDatabase, spans: &Spans, node: &InFile<SyntaxNode>) -> Option<(At, bool)> {
+    with_parens(db, spans, node).map(|(_, place)| place)
+}
+
+/// The macro whose definition rustc has the expression `node` in, or none for a file, with the parentheses of [`expression`]: its
+/// `SyntaxContext`.
+pub(super) fn context(db: &RootDatabase, spans: &Spans, node: &InFile<SyntaxNode>) -> Result<Option<MacroCallId>, No> {
+    let (whole, _) = with_parens(db, spans, node).ok_or(No::Answer)?;
+    Ok(whole.file_id.macro_file().and_then(|call| Expansion { db, spans, call }.context(&whole.value)))
+}
+
+/// `node`, or the last of the parentheses around it that are a part of it, and where that is: see [`expression`].
+fn with_parens(db: &RootDatabase, spans: &Spans, node: &InFile<SyntaxNode>) -> Option<(InFile<SyntaxNode>, (At, bool))> {
     let place_of = |node: &InFile<SyntaxNode>| without_parens(db, spans, node);
-    let mut place = place_of(node)?;
+    let mut whole = (node.clone(), place_of(node)?);
     for parens in parens_around(db, node) {
         let is_put_around = |call| parens.value.first_token().is_some_and(|t| Expansion { db, spans, call }.is_put_around(&t));
         if parens.file_id.macro_file().is_some_and(is_put_around) {
@@ -199,12 +212,13 @@ pub(super) fn expression(db: &RootDatabase, spans: &Spans, node: &InFile<SyntaxN
         }
         // Those that an outer macro's `$name:expr` got are the arguments of this one, and have no place: nobody wrote them.
         let Some(outer) = place_of(&parens) else { continue };
-        match outer {
-            outer if outer.0.0 == place.0.0 && outer.0.1.contains_range(place.0.1) => place = outer,
-            _ => break,
+        let ((file, range), _) = whole.1;
+        if outer.0.0 != file || !outer.0.1.contains_range(range) {
+            break;
         }
+        whole = (parens, outer);
     }
-    Some(place)
+    Some(whole)
 }
 
 impl Expansion<'_> {

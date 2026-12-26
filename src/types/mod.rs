@@ -14,7 +14,7 @@
 //! - `listed_macros`: what calls a macro of its `disallowed-macros`;
 //! - `made`: the lints on what macros make;
 //! - `calls`: those of these that look at calls, as `print!` in a macro's arguments;
-//! - `awaits`, `bounds`, `comparisons`, `constants`, `manual_map`, `results` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
+//! - `awaits`, `bounds`, `comparisons`, `constants`, `manual_map`, `operators`, `results` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
 //! - `map_unwrap_or`: that lint, whose receiver the text may not tell;
 //! - `memory`: the most of it that a run may take;
 //! - `same`: whether two expressions are the same to clippy;
@@ -40,6 +40,7 @@ pub(crate) mod made;
 mod manual_map;
 pub(crate) mod map_unwrap_or;
 mod memory;
+mod operators;
 mod results;
 mod same;
 pub(crate) mod shapes;
@@ -80,11 +81,13 @@ pub const TYPED: &[Lint] = &[
     Lint::AwaitHoldingLock,
     Lint::AwaitHoldingRefcellRef,
     Lint::BadBitMask,
+    Lint::CastNanToInt,
     Lint::CharsLastCmp,
     Lint::CharsNextCmp,
     Lint::DisallowedMacros,
     Lint::DisallowedMethods,
     Lint::DisallowedTypes,
+    Lint::DurationSubsec,
     Lint::ErasingOp,
     Lint::ExpectUsed,
     Lint::IdentityOp,
@@ -96,6 +99,8 @@ pub const TYPED: &[Lint] = &[
     Lint::IteratorStepByZero,
     Lint::ManualMap,
     Lint::ManualRangeContains,
+    Lint::ManualRemEuclid,
+    Lint::ManualRotate,
     Lint::MapUnwrapOr,
     Lint::MinMax,
     Lint::ModuloOne,

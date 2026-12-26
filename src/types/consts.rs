@@ -232,6 +232,15 @@ impl<'db> Consts<'db> {
         }
     }
 
+    /// Whether the value of `expr` is an `f32` or an `f64` that is a NaN.
+    pub(super) fn is_nan(&self, expr: ExprId) -> Result<bool> {
+        Ok(match self.expr(expr)? {
+            Value::F32(f) => f.is_nan(),
+            Value::F64(f) => f.is_nan(),
+            _ => false,
+        })
+    }
+
     /// The number that `bits` are in the type `ty`, if it is an integer's.
     pub(super) fn number(&self, bits: u128, ty: Ty<'_>) -> Result<Int> {
         let int = self.width(ty).ok_or_else(|| unless_known(ty))?;

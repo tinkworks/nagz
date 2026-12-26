@@ -1,0 +1,64 @@
+//! What `manual_rem_euclid` finds: a remainder that is made positive by hand.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::manual_rem_euclid)]
+
+const FOUR: i32 = 4;
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! four {
+    () => { 4 };
+}
+
+macro_rules! euclid {
+    ($n:ident) => {
+        fn $n(x: i32) -> i32 {
+            ((x % 4) + 4) % 4 //~ clippy::manual_rem_euclid
+        }
+    };
+}
+
+euclid!(made);
+
+fn of_a_parameter(x: i32) {
+    let _ = ((x % 4) + 4) % 4; //~ clippy::manual_rem_euclid
+    let _ = (4 + x % 4) % 4; //~ clippy::manual_rem_euclid
+    let _ = 1 + (x % 0x4 + 4i32) % (2 + 2); //~ clippy::manual_rem_euclid
+}
+
+fn of_a_variable() {
+    let x: i64 = 24;
+    let _ = (x % 7 + 7) % 7; //~ clippy::manual_rem_euclid
+    let mut y: &i8 = &5;
+    let _ = (7 + (y % 7)) % 7; //~ clippy::manual_rem_euclid
+}
+
+const fn in_a_constant(x: isize) -> isize {
+    ((x % 9) + 9) % 9 //~ clippy::manual_rem_euclid
+}
+
+fn others(x: u8) {
+    let _ = ((x % 4) + 4) % 4; //~ clippy::manual_rem_euclid
+    let _ = |y: i32| ((y % 4) + 4) % 4; //~ clippy::manual_rem_euclid
+    let _ = same!(((x % 4) + 4) % 4); //~ clippy::manual_rem_euclid
+}
+
+fn fine(x: i32) {
+    let y = 24;
+    let _ = ((y % 4) + 4) % 4;
+    let _ = ((x % FOUR) + FOUR) % FOUR;
+    let _ = (3 + x % 4) % 4;
+}
+
+fn fine_2(x: i32) {
+    let _ = (-4 + x % -4) % -4;
+    let _ = ((4 % x) + 4) % 4;
+    let _ = ((x % 4) + four!()) % 4 + ((x % 4) - 4) % 4;
+}
+
+#[allow(clippy::manual_rem_euclid)]
+fn allowed(x: i32) {
+    let _ = ((x % 4) + 4) % 4;
+}

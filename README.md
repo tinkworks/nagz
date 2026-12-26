@@ -688,6 +688,7 @@ times are from before that change.
 `clippy::absurd_extreme_comparisons`, `clippy::bad_bit_mask`, `clippy::ineffective_bit_mask`, `clippy::manual_range_contains`,
 `clippy::impossible_comparisons`, `clippy::redundant_comparisons`, `clippy::iter_nth_zero`, `clippy::iter_skip_zero`,
 `clippy::min_max`, `clippy::zero_divided_by_zero`, `clippy::repeat_once`, `clippy::is_digit_ascii_radix`, `clippy::suspicious_splitn`,
+`clippy::cast_nan_to_int`, `clippy::duration_subsec`, `clippy::manual_rem_euclid`, `clippy::manual_rotate`,
 `clippy::map_unwrap_or`, `clippy::await_holding_lock` and `clippy::await_holding_refcell_ref` with the types of the workspace, in a build with
 the `types` feature (`cargo build --release --features types`; the default build says so and exits with 2). It needs rustc's standard
 library source: `rustup component add rust-src`.
@@ -702,13 +703,13 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
 `clippy::needless_parens_on_range_literals`, `clippy::print_literal`, `clippy::print_with_newline`, `clippy::println_empty_string`,
 `clippy::useless_concat`, `clippy::write_literal`, `clippy::write_with_newline`, `clippy::writeln_empty_string` and `clippy::zero_ptr`.
 
-- **It turns no lint on.** All 45 lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
+- **It turns no lint on.** All 49 lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
   the flag. With none of them on, it says so and loads nothing.
-- **Twenty-two have an answer here alone:** `manual_map` asks for the types of both sides and for what a closure would capture,
+- **Twenty-six have an answer here alone:** `manual_map` asks for the types of both sides and for what a closure would capture,
   `unneeded_struct_pattern` for what a path names in any crate, and `erasing_op`, `identity_op`, `iterator_step_by_zero`, `iter_skip_zero`, `iter_nth_zero`,
   `repeat_once`, `is_digit_ascii_radix`, `suspicious_splitn` and `reversed_empty_ranges` for the value of a constant and the types beside it (`src/types/constants.rs`), `out_of_bounds_indexing`
   for an array's length too (`src/types/bounds.rs`), `absurd_extreme_comparisons`, `bad_bit_mask`, `ineffective_bit_mask`, `manual_range_contains`,
-  `impossible_comparisons` and `redundant_comparisons` for the value that something is compared with (`src/types/comparisons.rs`), `min_max` and `zero_divided_by_zero` for that of two operands (`src/types/results.rs`), and `await_holding_lock` and `await_holding_refcell_ref` for what a future keeps while it waits (`src/types/awaits/`). A run without `--types`
+  `impossible_comparisons` and `redundant_comparisons` for the value that something is compared with (`src/types/comparisons.rs`), `min_max` and `zero_divided_by_zero` for that of two operands (`src/types/results.rs`), `cast_nan_to_int`, `duration_subsec`, `manual_rem_euclid` and `manual_rotate` for the numbers beside an operator (`src/types/operators.rs`), and `await_holding_lock` and `await_holding_refcell_ref` for what a future keeps while it waits (`src/types/awaits/`). A run without `--types`
   checks none of them. When one is on, it says so in a `note:`, and when a manifest or the command line has it by its name at deny, the exit code is 4.
 - **What changes:** without types nagz goes by the syntax. It reports another type's `unwrap` as if it were std's, and it misses
   an `expect` whose argument it can't see to be a message, such as `x.expect(msg::MSG)`, and a call by path through another
@@ -733,6 +734,11 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   clippy, one of the two operands of each `min` and `max` has a value and the other hasn't, so of `min(1, max(3, LARGE))` the `LARGE` is what varies, and that is a finding.
 - **`repeat_once`, `is_digit_ascii_radix` and `suspicious_splitn`:** the first two want the number written there too, and the third takes a named constant's.
   As in clippy, `repeat(1)` of a `Vec` is left alone, `is_digit` needs an `msrv` of 1.24, and `splitn` of a `""` or a `[]` that is written there is meant so.
+- **`duration_subsec`, `manual_rem_euclid` and `manual_rotate`:** the numbers have to be written there: `d.subsec_nanos() / NANOS` is no finding. As in clippy, `((x % 4) + 4) % 4`
+  counts only for an `x` that is a parameter or has a type in its `let`, which one of an `async fn` hasn't, needs an `msrv` of 1.38 (1.52 in a constant), and has all of it from one place, so that a
+  macro that makes one of the numbers leaves it alone. A rotation of a `usize` is no finding, and one by a variable has to say `32 - s` or `31 ^ s`.
+- **`cast_nan_to_int`** takes a named constant's value too. As in clippy, a cast to an alias that has a `cfg` is left alone. In code that nagz can't read, only a name with "NAN" in it and a sum of
+  floats are said to be unchecked: most casts of a constant are of an integer.
 - **`map_unwrap_or`** goes by the type of what `map` is called on, wherever that comes from: without types nagz finds one only where the
   file says that it is an `Option` or a `Result`. Clippy's other rules are there too: nothing where `map_or` would move or borrow a variable
   twice (by what each use does to it, and how a closure captures it), nor where a macro has written a part of it (`src/types/map_unwrap_or.rs`).
@@ -757,7 +763,7 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   `#[allow]` on the `let` changes nothing. A value without a type that is kept is an error.
 - **What macros make:** clippy looks at the code after expansion, so it reports the `3.14159` in the body of a `macro_rules!` that is
   called, and the one in the arguments of a macro that isn't std's. So do `modulo_one`, `reversed_empty_ranges`, `out_of_bounds_indexing`, `manual_range_contains`,
-  `impossible_comparisons`, `redundant_comparisons`, `min_max`, `zero_divided_by_zero`, `bad_bit_mask`, `ineffective_bit_mask` and the fourteen lints above with `--types`: where the definition has the code, in another crate too (`zero_ptr` only in the same crate, as clippy; by its whole path when it is
+  `impossible_comparisons`, `redundant_comparisons`, `min_max`, `zero_divided_by_zero`, `duration_subsec`, `manual_rotate`, `bad_bit_mask`, `ineffective_bit_mask`, `manual_rem_euclid`, `cast_nan_to_int` and the fourteen lints above with `--types`: where the definition has the code, in another crate too (`zero_ptr`, `manual_rem_euclid` and `cast_nan_to_int` only in the same crate, as clippy; by its whole path when it is
   outside of the directory), and at the levels of the call. Of `$x % 1` the definition has the `%`, so it is reported there, at its `$x`: `src/types/spans.rs` ports rustc's
   rules for that. A definition that no build calls has no finding, for clippy either. `manual_c_str_literals` and the six on `print!` and
   `write!` have only what is all from the arguments, as in clippy: a `print!("a\n")` in a definition has none, nor has one that the
@@ -787,7 +793,7 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   macro writes at a place of the code it is given, as `#[tokio::test]` does at the test's last statement; and a call in a file that a build script
   writes to `OUT_DIR`, which nagz doesn't lint without the flag either.
 
-`tests/types.rs` compares it with clippy, on the fixtures of the twenty-two lints that need types too: in the scoreboard, whose runs are
+`tests/types.rs` compares it with clippy, on the fixtures of the twenty-six lints that need types too: in the scoreboard, whose runs are
 without `--types`, clippy alone has what they mark. The runs below are of `unwrap_used` and `expect_used` alone. On an
 M-series Mac with other work on it, 2 threads or jobs for each, 2026-12-23, with
 `-W clippy::unwrap_used -W clippy::expect_used`, every finding was one of `cargo clippy --all-targets`'s and the other way

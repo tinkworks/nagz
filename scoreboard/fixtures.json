@@ -5,12 +5,12 @@
     "clippy_only": 23
   },
   "clippy::allow_attributes": {
-    "both": 464,
+    "both": 468,
     "nagz_only": 0,
     "clippy_only": 15
   },
   "clippy::allow_attributes_without_reason": {
-    "both": 668,
+    "both": 676,
     "nagz_only": 0,
     "clippy_only": 17
   },
@@ -79,6 +79,11 @@
     "nagz_only": 0,
     "clippy_only": 0
   },
+  "clippy::cast_nan_to_int": {
+    "both": 0,
+    "nagz_only": 0,
+    "clippy_only": 11
+  },
   "clippy::chars_last_cmp": {
     "both": 28,
     "nagz_only": 0,
@@ -125,7 +130,7 @@
     "clippy_only": 0
   },
   "clippy::decimal_bitwise_operands": {
-    "both": 25,
+    "both": 26,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -248,6 +253,11 @@
     "both": 31,
     "nagz_only": 0,
     "clippy_only": 0
+  },
+  "clippy::duration_subsec": {
+    "both": 0,
+    "nagz_only": 0,
+    "clippy_only": 10
   },
   "clippy::elidable_lifetime_names": {
     "both": 60,
@@ -554,6 +564,16 @@
     "nagz_only": 0,
     "clippy_only": 0
   },
+  "clippy::manual_rem_euclid": {
+    "both": 0,
+    "nagz_only": 0,
+    "clippy_only": 10
+  },
+  "clippy::manual_rotate": {
+    "both": 0,
+    "nagz_only": 0,
+    "clippy_only": 10
+  },
   "clippy::manual_take": {
     "both": 8,
     "nagz_only": 0,
@@ -815,7 +835,7 @@
     "clippy_only": 0
   },
   "clippy::precedence_bits": {
-    "both": 13,
+    "both": 14,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -935,7 +955,7 @@
     "clippy_only": 0
   },
   "clippy::separated_literal_suffix": {
-    "both": 48,
+    "both": 50,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1135,7 +1155,7 @@
     "clippy_only": 0
   },
   "clippy::unseparated_literal_suffix": {
-    "both": 116,
+    "both": 118,
     "nagz_only": 0,
     "clippy_only": 4
   },
@@ -1150,7 +1170,7 @@
     "clippy_only": 0
   },
   "clippy::unused_self": {
-    "both": 79,
+    "both": 80,
     "nagz_only": 0,
     "clippy_only": 1
   },
@@ -1165,7 +1185,7 @@
     "clippy_only": 0
   },
   "clippy::unwrap_used": {
-    "both": 94,
+    "both": 95,
     "nagz_only": 0,
     "clippy_only": 0
   },

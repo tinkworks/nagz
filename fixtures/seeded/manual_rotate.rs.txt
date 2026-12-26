@@ -1,0 +1,57 @@
+//! What `manual_rotate` finds: two shifts that are a rotation of all the bits.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::manual_rotate)]
+
+const FIVE: u32 = 5;
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! rotated {
+    ($x:expr) => {
+        ($x << 3) | ($x >> 5)
+    };
+}
+
+fn by_numbers(a: u8, b: i16, c: u32) {
+    let _ = (a >> 3) | (a << 5); //~ clippy::manual_rotate
+    let _ = (b << 7) + (b >> 9); //~ clippy::manual_rotate
+    let _ = c >> 8 | c << (20 + 4); //~ clippy::manual_rotate
+}
+
+fn by_a_variable(x: u64, s: u32) {
+    let _ = (x << s) | (x >> (64 - s)); //~ clippy::manual_rotate
+    let _ = (x >> (63 ^ s)) | (x << s); //~ clippy::manual_rotate
+    let _ = (x >> FIVE) + (x << (64 - FIVE)); //~ clippy::manual_rotate
+}
+
+fn of_more(x: u32, y: [u128; 2]) {
+    let _ = ((x | 3256) >> 8) | ((x | 3256) << 24); //~ clippy::manual_rotate
+    let _ = (x as u64 >> 8) | ((x as u64) << 56); //~ clippy::manual_rotate
+    let _ = (y[0] << 28) | (y[0] >> 100); //~ clippy::manual_rotate
+    let _ = same!((x << 8) | (x >> 24)); //~ clippy::manual_rotate
+}
+
+fn fine(x: u8, y: u8, s: u32) {
+    let _ = (x >> 6) | (x << 3);
+    let _ = (x >> 3) | (y << 5);
+    let _ = (x >> 3) & (x << 5) | (x >> 3) ^ (x << 5);
+    // Of what a macro puts in twice clippy says nothing.
+    let _ = rotated!(x);
+}
+
+fn fine_2(x: u32, y: usize, s: u32, t: u32) {
+    let _ = (x << s) | (x >> (32 - t));
+    let _ = (x << s) | (x >> (31 - s));
+    let _ = (y << 8) | (y >> 56);
+}
+
+fn fine_3(mut l: Vec<u8>) {
+    let _ = (l.pop().unwrap() << 3) + (l.pop().unwrap() >> 5);
+}
+
+#[allow(clippy::manual_rotate)]
+fn allowed(x: u8) {
+    let _ = (x >> 3) | (x << 5);
+}

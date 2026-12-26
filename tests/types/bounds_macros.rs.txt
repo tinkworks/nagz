@@ -13,3 +13,7 @@ pub fn index(t: TokenStream) -> TokenStream {
 pub fn nine(_: TokenStream) -> TokenStream { "9".parse().unwrap() }
 #[proc_macro_derive(Arr)]
 pub fn arr(_: TokenStream) -> TokenStream { "const _: () = { fn f(arr: [u8; 2]) -> u8 { arr[9] } };".parse().unwrap() }
+#[proc_macro]
+pub fn operate(_: TokenStream) -> TokenStream {
+    "pub fn operated(x: i32, y: u8, d: Duration) { let _ = ((x % 4) + 4) % 4; let _ = (y >> 3) | (y << 5); let _ = d.subsec_nanos() / 1_000; let _ = f32::NAN as i32; }".parse().unwrap()
+}
