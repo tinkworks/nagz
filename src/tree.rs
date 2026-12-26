@@ -605,7 +605,6 @@ fn alone_as<'a>(path: &Path, root: &Path, (tree, guessed): (&ModTree, &Guessed),
             host: false,
             unsure: true,
             elsewhere: false,
-            included: tree.included.contains(path),
             below: BTreeMap::new(),
         };
         let by_macro = tree.by_macros().get(path);

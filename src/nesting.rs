@@ -245,7 +245,6 @@ mod tests {
                         host: false,
                         unsure: false,
                         elsewhere: false,
-                        included: false,
                         below: BTreeMap::new(),
                     };
                     // Some lints are for an older edition, and one is off without a threshold.

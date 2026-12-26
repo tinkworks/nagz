@@ -1679,9 +1679,8 @@ impl Lint {
                  out, which clippy never loads"
             }
             Lint::DeprecatedClippyCfgAttr | Lint::NonMinimalCfg | Lint::UnnecessaryClippyCfg => {
-                "an attribute in a file that rustc doesn't read as a module here, which is reported where nagz can't tell that: its `mod` is under a \
-                 `cfg` that nagz can't tell to be off here, or an `include!` loads it and a macro or an `include!` of a path that isn't written \
-                 out may load any file"
+                "an attribute in a file that rustc doesn't read as a module here, which is reported: its `mod` is under a `cfg` that nagz can't \
+                 tell to be off here, only an `include!` loads it, or nothing is seen to load it"
             }
             Lint::DeprecatedSemver | Lint::UselessAttribute => {
                 "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a \

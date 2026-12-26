@@ -272,10 +272,8 @@ pub struct ModDecl {
 /// macro writes or that is in a function. The `cfg`s on the `mod` that the walk does find then don't say all of such a file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Loaders {
-    /// The ends of the paths that a `mod` has written out, without what is before a `..`: from where they start isn't always known.
+    /// The ends of the paths that are written out, without what is before a `..`: from where they start isn't always known.
     pub paths: BTreeSet<String>,
-    /// The same of an `include!`.
-    pub included: BTreeSet<String>,
     /// The names of the modules.
     pub names: BTreeSet<String>,
     /// It includes what a build script wrote, or a file that isn't named as Rust is: that may load a file of the package.
@@ -296,13 +294,17 @@ impl Loaders {
         let is_mod = file.file_name().is_some_and(|n| n == "mod.rs");
         let module = if is_mod { file.parent().and_then(Path::file_name) } else { file.file_stem() };
         let named = || module.is_some_and(|m| self.names.contains(&*m.to_string_lossy()));
-        (!self.names.is_empty() && named()) || is_named(&self.paths, file) || is_named(&self.included, file)
+        (!self.names.is_empty() && named()) || (!self.paths.is_empty() && self.ends(file))
+    }
+
+    /// Whether one of the paths is the end of `file`'s: as many looks as the file is deep, whatever the number of paths.
+    fn ends(&self, file: &Path) -> bool {
+        ends_of(file).any(|end| end.to_str().is_none_or(|end| self.paths.contains(end)))
     }
 
     /// Add those of `more`.
     pub(crate) fn extend(&mut self, more: &Loaders) {
         self.paths.extend(more.paths.iter().cloned());
-        self.included.extend(more.included.iter().cloned());
         self.names.extend(more.names.iter().cloned());
         self.made |= more.made;
         self.any |= more.any;
@@ -311,51 +313,44 @@ impl Loaders {
     /// Add the names of the files that the paths may lead to through a link. One through a link to a directory is the end of no file of
     /// `files`, and any file with its last name may be it.
     pub(crate) fn follow_links(&mut self, files: &dyn Files) {
-        for paths in [&mut self.paths, &mut self.included] {
-            if paths.is_empty() {
-                continue;
-            }
-            let linked = files.links().iter().filter(|link| is_named(paths, link));
-            let mut more: Vec<OsString> = linked.filter_map(|link| Some(files.real(link).file_name()?.to_owned())).collect();
-            let mut nowhere: BTreeSet<&str> = paths.iter().map(String::as_str).collect();
-            for end in files.paths().iter().flat_map(|file| ends_of(file)).filter_map(Path::to_str) {
-                nowhere.remove(end);
-            }
-            more.extend(nowhere.into_iter().filter_map(|path| Some(Path::new(path).file_name()?.to_owned())));
-            paths.extend(more.into_iter().filter_map(|name| name.into_string().ok()));
+        if self.paths.is_empty() {
+            return;
         }
+        let linked = files.links().iter().filter(|link| self.ends(link)).filter_map(|link| Some(files.real(link).file_name()?.to_owned()));
+        let mut more: Vec<OsString> = linked.collect();
+        let mut nowhere: BTreeSet<&str> = self.paths.iter().map(String::as_str).collect();
+        for end in files.paths().iter().flat_map(|file| ends_of(file)).filter_map(Path::to_str) {
+            nowhere.remove(end);
+        }
+        more.extend(nowhere.into_iter().filter_map(|path| Some(Path::new(path).file_name()?.to_owned())));
+        self.paths.extend(more.into_iter().filter_map(|name| name.into_string().ok()));
     }
 
     /// Those that only one of the two has.
     pub(crate) fn differ(&self, other: &Loaders) -> Loaders {
         Loaders {
             paths: &self.paths ^ &other.paths,
-            included: &self.included ^ &other.included,
             names: &self.names ^ &other.names,
             made: self.made != other.made,
             any: self.any != other.any,
         }
     }
 
-    /// Take `path`, of an `include!` or else of a `mod`.
-    fn path(&mut self, path: &str, by_include: bool) {
+    fn path(&mut self, path: &str) {
         let path = Path::new(path);
         let after = path.components().rev().take_while(|c| matches!(c, Component::Normal(_)));
         // One from the root of the disk isn't followed: a file of its name may be it.
         let mut end: Vec<Component<'_>> = after.take(if path.is_absolute() { 1 } else { usize::MAX }).collect();
         end.reverse();
         match end.iter().collect::<PathBuf>().to_str() {
-            Some(end) if !end.is_empty() => {
-                let paths = if by_include { &mut self.included } else { &mut self.paths };
-                paths.insert(end.to_string());
-            }
+            Some(end) if !end.is_empty() => drop(self.paths.insert(end.to_string())),
             _ => self.any = true,
         }
     }
 
     /// Take the `mod name;` `decl`.
     fn module(&mut self, decl: &ModDecl) {
-        decl.path.iter().chain(decl.cfg_paths.iter().map(|(path, _)| path)).for_each(|path| self.path(path, false));
+        decl.path.iter().chain(decl.cfg_paths.iter().map(|(path, _)| path)).for_each(|path| self.path(path));
         self.names.insert(decl.name.clone());
     }
 
@@ -378,7 +373,7 @@ impl Loaders {
             Some(path) => {
                 // What isn't Rust by its name isn't read, and may load any file of the package.
                 self.made |= Path::new(&path).extension().is_none_or(|e| e != "rs");
-                self.path(&path, true);
+                self.path(&path);
             }
             None if all.contains("\"OUT_DIR\"") => self.made = true,
             None => self.any = true,
@@ -404,7 +399,7 @@ impl Loaders {
             {
                 let texts: Vec<String> = module.attrs().map(|a| attr_text(&a)).collect();
                 for path in path_attr(&texts).iter().chain(cfg_paths(&texts).iter().map(|(path, _)| path)) {
-                    self.path(path, false);
+                    self.path(path);
                 }
             }
         }
@@ -437,11 +432,6 @@ impl Loaders {
             self.module(decl);
         }
     }
-}
-
-/// Whether one of `paths` is the end of `file`'s: as many looks as the file is deep, whatever the number of paths.
-fn is_named(paths: &BTreeSet<String>, file: &Path) -> bool {
-    !paths.is_empty() && ends_of(file).any(|end| end.to_str().is_none_or(|end| paths.contains(end)))
 }
 
 /// `a/b/c`, `b/c` and `c` of `a/b/c`.
@@ -879,8 +869,6 @@ pub(crate) struct View {
     /// Something that isn't followed may load the file too, or one that loads it ([`Loaders`]): what `above` leaves out of a build,
     /// that build may still have.
     pub(crate) elsewhere: bool,
-    /// An `include!` loads it, and no `mod` is seen to: rustc has it as a part of the file with that call, once that is expanded.
-    pub(crate) included: bool,
     /// The levels that the `#![..]`s of the files that its `mod name;`s load set, by the names of the inline modules around the `mod` and
     /// its own. They hold for the `mod` too, after the attributes on it: rustc has one list of both. Filled for a file that is linted, by
     /// [`View::look_below`].
@@ -980,7 +968,6 @@ impl View {
             host: self.host,
             unsure: true,
             elsewhere: false,
-            included: false,
             below: BTreeMap::new(),
         }
     }
@@ -994,18 +981,7 @@ impl View {
         let of_crate = if self.of_mod.is_none() { above.attrs.len() } else { self.of_crate };
         kept_texts(around, &mut above);
         let of_mod = Some(above.attrs.len());
-        View {
-            above,
-            of_mod,
-            of_crate,
-            private: true,
-            open: false,
-            hidden: false,
-            mod_rs: true,
-            included: true,
-            below: BTreeMap::new(),
-            ..*self
-        }
+        View { above, of_mod, of_crate, private: true, open: false, hidden: false, mod_rs: true, below: BTreeMap::new(), ..*self }
     }
 }
 
@@ -1049,8 +1025,6 @@ pub(crate) struct ModTree {
     exact: Option<Exact>,
     /// The files whose views are [`View::elsewhere`].
     pub(crate) elsewhere: HashSet<PathBuf>,
-    /// The files that no crate is seen to have by a `mod`, and that an `include!` names ([`View::included`]).
-    pub(crate) included: HashSet<PathBuf>,
     /// See [`ModTree::under`].
     #[cfg(feature = "types")]
     under: HashMap<PathBuf, BTreeSet<Vec<String>>>,
@@ -1091,7 +1065,6 @@ impl ModTree {
                     host: target.host,
                     unsure: false,
                     elsewhere: false,
-                    included: false,
                     below: BTreeMap::new(),
                 };
                 // A target with `required-features` is built with them: `--all-features` does. Its files are judged so.
@@ -1121,12 +1094,6 @@ impl ModTree {
             return;
         }
         all.follow_links(files);
-        // Where something may load any file, whether a `mod` does isn't known.
-        if !all.included.is_empty() && !all.any {
-            let by_mods = Loaders { included: BTreeSet::new(), ..all.clone() };
-            let named = files.paths().iter().filter(|file| is_named(&all.included, file) && !by_mods.name(file));
-            self.included = named.filter(|file| !self.files.contains_key(*file) && !self.by_macros.contains_key(*file)).cloned().collect();
-        }
         // A run with flags of cargo's knows which crate has a file: that one may load any says nothing then.
         if files.units().is_some() {
             all.any = false;
@@ -1343,7 +1310,6 @@ impl ModTree {
                 host,
                 unsure: unsure || unsaid || has_an_unsaid_cfg(decl, &here),
                 elsewhere: false,
-                included: false,
                 below: BTreeMap::new(),
             };
             for (path, cfg) in &decl.cfg_paths {
@@ -1589,7 +1555,6 @@ mod tests {
                 host: false,
                 unsure: false,
                 elsewhere: false,
-                included: false,
                 below: BTreeMap::new(),
             };
             view.look_below(root, &summaries[root], (&summaries, &leveled(&summaries)), &memory);

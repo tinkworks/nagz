@@ -1429,8 +1429,8 @@ groups are off until a manifest, an attribute or the command line (`-W clippy::p
 before attributes) turns them on.
 
 The five lints that clippy runs before it applies a `cfg` (`deprecated_cfg_attr`, `deprecated_clippy_cfg_attr`, `non_minimal_cfg`,
-`nonstandard_macro_braces` and `unnecessary_clippy_cfg`) run on each file as rustc loads it, before the file is expanded. A file that only an
-`include!` loads isn't loaded so, and has none of them, unless something in the tree may load any file (`include!(env!("LIST"))`). Beside the
+`nonstandard_macro_braces` and `unnecessary_clippy_cfg`) run on each file as rustc loads it, before the file is expanded. In a
+file that only an `include!` loads, or that nothing is seen to load, clippy has none of them and nagz reports them: a build script or a proc macro may load it by a `mod` too. Beside the
 manifest and the command line, they have the levels on the `mod` that loads the file, in a `cfg_attr` too, and those in the file that
 aren't in a `cfg_attr`; a crate's own `#![cfg_attr(..)]` counts in its root. A level further out, on the crate or on a module around that `mod`, doesn't reach them. The same goes for a `mod` in
 the tokens of a macro's call, where nagz takes the macro to hand on the attributes written on it.

@@ -84,7 +84,6 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
         host: false,
         unsure: false,
         elsewhere: false,
-        included: false,
         below: BTreeMap::new(),
     };
     let crates = [Crates { config, views: vec![view], seen: true }];
@@ -1258,8 +1257,7 @@ fn levels(
         return BTreeSet::new();
     }
     let mut levels = BTreeSet::new();
-    // Clippy looks for the early ones in the files that a `mod` loads, when an `include!` is still a call.
-    for view in crates[at].views.iter().filter(|view| !(early && view.included)) {
+    for view in &crates[at].views {
         if inner.sure {
             let attrs = view.above.attrs.iter().chain(own).map(String::as_str);
             let built = view.builds.all().contains(&true) && !view.unsure;

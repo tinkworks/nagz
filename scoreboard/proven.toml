@@ -35,10 +35,11 @@ differences = []
 at = ["gap"]
 repro = "tests/more-correct/off_module.rs.txt"
 why = """
-The lint is about how an attribute is written, and that is the same in every build. rustc reads the file of a module only in a build that has \
-the module, so clippy says nothing of the file elsewhere, and has the same findings in it once it is read."""
+The lint is about how an attribute is written, and that is the same whoever reads it. rustc reads this file as a module in no build that clippy sees: \
+its `mod` is under a `cfg` that is off, only an `include!` loads it, which is still a call when clippy looks, or nothing loads it. clippy says \
+nothing of it then, and has the same findings in it once a `mod` loads it. nagz can't rule that out: a build script or a proc macro may."""
 test = "an_attribute_in_a_file_that_clippy_never_reads_is_as_wrong_as_in_one_that_it_does"
-upstream = "none: clippy lints what one build reads, by design"
+upstream = "none: clippy lints the modules that one build reads, by design"
 
 ["clippy::non_minimal_cfg"]
 toolchain = "1.100.1"
@@ -52,10 +53,11 @@ differences = []
 at = ["gap"]
 repro = "tests/more-correct/off_module.rs.txt"
 why = """
-The lint is about how an attribute is written, and that is the same in every build. rustc reads the file of a module only in a build that has \
-the module, so clippy says nothing of the file elsewhere, and has the same findings in it once it is read."""
+The lint is about how an attribute is written, and that is the same whoever reads it. rustc reads this file as a module in no build that clippy sees: \
+its `mod` is under a `cfg` that is off, only an `include!` loads it, which is still a call when clippy looks, or nothing loads it. clippy says \
+nothing of it then, and has the same findings in it once a `mod` loads it. nagz can't rule that out: a build script or a proc macro may."""
 test = "an_attribute_in_a_file_that_clippy_never_reads_is_as_wrong_as_in_one_that_it_does"
-upstream = "none: clippy lints what one build reads, by design"
+upstream = "none: clippy lints the modules that one build reads, by design"
 
 ["clippy::unnecessary_clippy_cfg"]
 toolchain = "1.100.1"
@@ -69,7 +71,8 @@ differences = []
 at = ["gap"]
 repro = "tests/more-correct/off_module.rs.txt"
 why = """
-The lint is about how an attribute is written, and that is the same in every build. rustc reads the file of a module only in a build that has \
-the module, so clippy says nothing of the file elsewhere, and has the same findings in it once it is read."""
+The lint is about how an attribute is written, and that is the same whoever reads it. rustc reads this file as a module in no build that clippy sees: \
+its `mod` is under a `cfg` that is off, only an `include!` loads it, which is still a call when clippy looks, or nothing loads it. clippy says \
+nothing of it then, and has the same findings in it once a `mod` loads it. nagz can't rule that out: a build script or a proc macro may."""
 test = "an_attribute_in_a_file_that_clippy_never_reads_is_as_wrong_as_in_one_that_it_does"
-upstream = "none: clippy lints what one build reads, by design"
+upstream = "none: clippy lints the modules that one build reads, by design"
