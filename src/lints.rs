@@ -268,6 +268,7 @@ pub enum Lint {
     TryErr,
     TypeComplexity,
     UndocumentedUnsafeBlocks,
+    UnexpectedCfgs,
     UnicodeNotNfc,
     Unimplemented,
     UnnecessaryClippyCfg,
@@ -582,6 +583,7 @@ impl Lint {
         Lint::TryErr,
         Lint::TypeComplexity,
         Lint::UndocumentedUnsafeBlocks,
+        Lint::UnexpectedCfgs,
         Lint::UnicodeNotNfc,
         Lint::Unimplemented,
         Lint::UnnecessaryClippyCfg,
@@ -892,6 +894,7 @@ impl Lint {
             Lint::UndocumentedUnsafeBlocks => "clippy::undocumented_unsafe_blocks",
             Lint::UnicodeNotNfc => "clippy::unicode_not_nfc",
             Lint::Unimplemented => "clippy::unimplemented",
+            Lint::UnexpectedCfgs => "unexpected_cfgs",
             Lint::UnnecessaryClippyCfg => "clippy::unnecessary_clippy_cfg",
             Lint::UnnecessaryLiteralBound => "clippy::unnecessary_literal_bound",
             Lint::UnnecessarySafetyDoc => "clippy::unnecessary_safety_doc",
@@ -1258,6 +1261,7 @@ impl Lint {
             | Lint::TooManyArguments
             | Lint::ToplevelRefArg
             | Lint::TypeComplexity
+            | Lint::UnexpectedCfgs
             | Lint::UnnecessaryClippyCfg
             | Lint::UnneededStructPattern
             | Lint::UnneededWildcardPattern
@@ -1571,7 +1575,7 @@ impl Lint {
             | Lint::UnusedSelf
             | Lint::VerboseBitMask
             | Lint::WildcardImports => &["clippy::pedantic"],
-            Lint::UnsafeCode | Lint::WhileTrue => &[],
+            Lint::UnexpectedCfgs | Lint::UnsafeCode | Lint::WhileTrue => &[],
             Lint::EllipsisInclusiveRangePatterns => &["rust_2018_idioms", "rust_2021_compatibility"],
             Lint::NonCamelCaseTypes | Lint::NonSnakeCase | Lint::NonUpperCaseGlobals => &["bad_style", "nonstandard_style"],
             Lint::PathStatements
@@ -1959,6 +1963,7 @@ impl Lint {
             | Lint::UnusedLabels
             | Lint::WhileTrue => crate::syntax::leftovers::gap(self),
             Lint::PathStatements | Lint::UnusedBraces | Lint::UnusedParens => crate::syntax::unused::gap(self),
+            Lint::UnexpectedCfgs => crate::syntax::unexpected_cfgs::GAP,
             Lint::BigEndianBytes
             | Lint::CreateDir
             | Lint::EmptyEnums

@@ -1,0 +1,166 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(unexpected_cfgs)]
+
+#[cfg(not_declared)] //~ unexpected_cfgs
+fn off() {
+    // Nothing looks into what is off.
+    #[cfg(nor_this)]
+    let a = 1;
+}
+
+#[cfg(not(has_x))] //~ unexpected_cfgs
+#[cfg(not(has_y))] //~ unexpected_cfgs
+#[cfg(has_z)] //~ unexpected_cfgs
+#[cfg(nor_this)]
+fn in_turn() {}
+
+#[cfg(any(unix, all(first, second), not(third)))] //~ unexpected_cfgs
+fn each_name() {}
+
+#[cfg(wins_x = "x")] //~ unexpected_cfgs
+fn with_a_value() {}
+
+#[cfg(r#loom)] //~ unexpected_cfgs
+fn of_a_tool() {}
+
+#[cfg(feature = "missing")] //~ unexpected_cfgs
+fn a_feature() {}
+
+#[cfg(target_os = "linus")] //~ unexpected_cfgs
+fn no_system() {}
+
+#[cfg(target_os)] //~ unexpected_cfgs
+fn without_its_value() {}
+
+#[cfg(unix = "x")] //~ unexpected_cfgs
+fn with_one_too_many() {}
+
+#[cfg(target_pointer_width = "128")] //~ unexpected_cfgs
+fn no_width() {}
+
+#[cfg_attr(maybe, inline)] //~ unexpected_cfgs
+fn in_cfg_attr() {}
+
+#[cfg_attr(all(), cfg(given), cfg(nor_this))] //~ unexpected_cfgs
+#[cfg(nor_this)]
+fn given_by_cfg_attr() {}
+
+#[cfg_attr(any(), cfg(nor_this), cfg_attr(nor_this, inline))]
+fn given_nothing() {}
+
+#[derive(Clone, Debug)]
+pub struct Fields {
+    #[cfg(a_field)] //~ unexpected_cfgs
+    a: u8,
+    #[cfg_attr(a_field, doc = "b")] //~ unexpected_cfgs
+    pub b: u8,
+}
+
+pub enum Variants {
+    #[cfg(a_variant)] //~ unexpected_cfgs
+    A,
+    B,
+}
+
+pub trait Items {
+    #[cfg(an_item)] //~ unexpected_cfgs
+    fn a();
+    #[cfg(an_item)] //~ unexpected_cfgs
+    const B: u8;
+}
+
+impl Fields {
+    #[cfg(a_method)] //~ unexpected_cfgs
+    fn c(&self) {}
+}
+
+pub mod inline {
+    #![cfg(not(a_module))] //~ unexpected_cfgs
+
+    #[cfg(an_import)] //~ unexpected_cfgs
+    use std::fmt;
+}
+
+#[cfg(any())]
+pub mod never {
+    #[cfg(nor_this)]
+    fn a() {}
+}
+
+fn in_bodies(#[cfg(a_parameter)] a: u8, b: u8) -> bool { //~ unexpected_cfgs
+    #[cfg(a_statement)] //~ unexpected_cfgs
+    let c = 1;
+    #[cfg(a_block)] //~ unexpected_cfgs
+    {
+        #[cfg(nor_this)]
+        in_turn();
+    }
+    match b {
+        #[cfg(an_arm)] //~ unexpected_cfgs
+        1 => {}
+        _ => {}
+    }
+    let f = Fields {
+        #[cfg(a_field)] //~ unexpected_cfgs
+        a: 1,
+        b: 2,
+    };
+    cfg!(a_call) //~ unexpected_cfgs
+        || std::cfg!(any(a_path, )) //~ unexpected_cfgs
+        || cfg![feature = "missing"] //~ unexpected_cfgs
+}
+
+fn in_arguments() {
+    println!("{}", cfg!(printed)); //~ unexpected_cfgs
+    assert!(!cfg!(asserted), "{}", cfg!(unix)); //~ unexpected_cfgs
+    let a = vec![cfg!(listed), true]; //~ unexpected_cfgs
+}
+
+cfg_select! {
+    chosen => { fn a_choice() {} } //~ unexpected_cfgs
+    not(chosen) => { fn a_choice() {} } //~ unexpected_cfgs
+    after_it => {} //~ unexpected_cfgs
+    _ => {}
+}
+
+fn chooses() -> u8 {
+    cfg_select! {
+        feature = "missing" => 1, //~ unexpected_cfgs
+        unix => { 2 }
+        _ => 3,
+    }
+}
+
+// The level is that of what is around the item.
+#[allow(unexpected_cfgs)]
+#[cfg(not(on_the_item))] //~ unexpected_cfgs
+fn allowed_inside() {
+    #[cfg(quiet)]
+    let a = 1;
+    let b = cfg!(quiet);
+}
+
+#[allow(unexpected_cfgs)]
+pub mod quiet {
+    #[cfg(quiet)]
+    fn a() {}
+}
+
+fn statements() {
+    #[allow(unexpected_cfgs)]
+    let a = cfg!(quiet);
+    // A macro's call takes its attributes with it.
+    #[allow(unexpected_cfgs)]
+    println!("{}", cfg!(on_the_call)); //~ unexpected_cfgs
+}
+
+// What rustc and cargo declare.
+#[cfg(any(unix, windows, test, doc, docsrs, doctest, miri, clippy, rustfmt, rust_analyzer, debug_assertions, proc_macro))]
+fn names() {}
+
+#[cfg(any(panic = "abort", target_os = "macos", target_env = "", target_abi = "eabi", target_feature = "avx2", target_vendor = "apple"))]
+fn values() {}
+
+#[cfg(any(target_has_atomic, target_has_atomic = "64", target_family = "wasm", target_arch = "x86", target_endian = "big", true, false))]
+fn more_values() {}

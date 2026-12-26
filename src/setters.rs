@@ -6,6 +6,7 @@
 
 use crate::builds::Features;
 use crate::cfg::{ANY_NAME, asked_for, built_for, is_read, of_cfg};
+use crate::check_cfg::by_flag;
 use crate::conf;
 use std::path::Path;
 use toml::{Table, Value};
@@ -57,6 +58,10 @@ fn by_flags<'a>(mut flags: impl Iterator<Item = &'a str>, out: &mut Features) {
             out.extend(flags.next().map(name));
         } else if let Some(cfg) = flag.strip_prefix("--cfg=") {
             out.insert(name(cfg));
+        } else if flag == "--check-cfg" {
+            out.extend(flags.next().map(by_flag));
+        } else if let Some(spec) = flag.strip_prefix("--check-cfg=") {
+            out.insert(by_flag(spec));
         } else if flag.starts_with('@') || flag.trim_start().starts_with("--cfg") {
             // A file of flags, or a form of the flag that isn't known here.
             out.insert(ANY_NAME.to_string());
@@ -229,7 +234,7 @@ mod tests {
             ("CARGO_ENCODED_RUSTFLAGS", "--cfg= has_y \x1f--cfg=feature = \"x\"", "cfg:asked=x cfg:has_y"),
             ("CARGO_ENCODED_RUSTFLAGS", "--cfg has_x", "cfg:*"),
             ("RUSTFLAGS", "--cfg /**/has_x", "cfg:*"),
-            ("RUSTFLAGS", "--check-cfg cfg(has_x)", ""),
+            ("RUSTFLAGS", "--check-cfg cfg(has_x) --check-cfg=cfg(y)", "cfg:check=cfg(has_x) cfg:check=cfg(y)"),
             ("RUSTC_WRAPPER", "/usr/bin/sccache", ""),
             ("RUSTC_WRAPPER", "./wrap.sh", "cfg:*"),
             ("CARGO_RESOLVER_FEATURE_UNIFICATION", "package", "cfg:asked=*"),

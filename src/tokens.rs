@@ -298,6 +298,8 @@ pub(crate) struct Scope {
     pub(crate) head: Option<usize>,
     /// The levels are those of the crate itself: clippy looks at the attributes of a crate before it goes into it.
     pub(crate) of_crate: bool,
+    /// The finding is on an attribute of the file itself, and has the levels of what loads the file.
+    pub(crate) of_what_loads: bool,
     /// The finding is only one where clippy has this lint at allow.
     #[cfg(feature = "types")]
     pub(crate) allowing: Option<crate::config::Aside>,

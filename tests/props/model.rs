@@ -311,6 +311,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "non_upper_case_globals",
     "path_statements",
     "redundant_semicolons",
+    "unexpected_cfgs",
     "unsafe_code",
     "unused_braces",
     "unused_doc_comments",

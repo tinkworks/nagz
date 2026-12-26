@@ -11,6 +11,7 @@ mod cache_file;
 mod cargo_lints;
 mod cfg;
 mod change;
+mod check_cfg;
 mod complexity;
 mod conf;
 mod config;

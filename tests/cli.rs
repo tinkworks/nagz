@@ -1075,7 +1075,7 @@ fn code_that_is_off_is_checked_where_it_is_asked_for() {
     let refuses = "[package.metadata.nagz]\ncheck-cfg-off = false\n";
     let script = "fn main() {}\n";
     let unwrap = "error unwrap_used src/lib.rs:2";
-    let base = format!("{DENY_UNWRAP}[features]\non = []\ndefault = [\"on\"]\noff = []\n");
+    let base = format!("{DENY_UNWRAP}[lints.rust]\nunexpected_cfgs = \"allow\"\n[features]\non = []\ndefault = [\"on\"]\noff = []\n");
     let all = |cfg: &str| format!("#[cfg({cfg})]\n{UNWRAP}");
     // Known to be off, by a target, a feature, a name that nothing sets, or no name.
     for cfg in [off, "feature = \"off\"", "not(feature = \"on\")", "miri", "any()", "has_x", "all(debug_assertions, any())"] {
@@ -1453,15 +1453,16 @@ fn a_level_of_a_build_that_lacks_the_code_here_gives_no_finding() {
 #[test]
 fn a_derive_that_is_off_here_does_not_hide_an_item_after_the_tests() {
     let off = if cfg!(windows) { "unix" } else { "windows" };
+    let package = format!("{PACKAGE}[lints.rust]\nunexpected_cfgs = \"allow\"\n");
     let lib = |cfg: &str| format!("#[cfg(test)]\nmod t {{}}\n#[cfg_attr({cfg}, derive(Clone))]\npub struct S;\n");
     let want = &["warning items_after_test_module src/lib.rs:2"][..];
     for cfg in ["feature = \"extra\"", off] {
         for args in [&[][..], &["--check-cfg-off"]] {
-            same_as_clippy(&[("Cargo.toml", PACKAGE), ("src/lib.rs", &lib(cfg))], args, want, false);
+            same_as_clippy(&[("Cargo.toml", &package), ("src/lib.rs", &lib(cfg))], args, want, false);
         }
     }
     for cfg in ["test", "debug_assertions"] {
-        same_as_clippy(&[("Cargo.toml", PACKAGE), ("src/lib.rs", &lib(cfg))], &[], &[], false);
+        same_as_clippy(&[("Cargo.toml", &package), ("src/lib.rs", &lib(cfg))], &[], &[], false);
     }
 }
 
@@ -1609,14 +1610,15 @@ fn a_target_that_needs_a_dependency_s_feature_is_built_when_the_dependency_has_i
 /// #53 (1): what sets the name is a build script, whose output nagz doesn't see, cargo's configuration, or rustc.
 #[test]
 fn code_for_tests_or_a_name_that_something_sets_has_the_other_build_s_level() {
+    let deny = format!("{DENY_UNWRAP}[lints.rust]\nunexpected_cfgs = \"allow\"\n");
     let lib = |cfg: &str| format!("#![cfg_attr(test, allow(clippy::unwrap_used))]\n#[cfg(any(test, {cfg}))]\nmod m;\n");
     let unwrap = &["error unwrap_used src/m.rs:1"][..];
     let script = "fn main() { println!(\"cargo::rustc-check-cfg=cfg(has_x)\"); println!(\"cargo::rustc-cfg=has_x\"); }\n";
-    let files = [("Cargo.toml", DENY_UNWRAP), ("build.rs", script), ("src/lib.rs", &lib("has_x")), ("src/m.rs", UNWRAP)];
+    let files = [("Cargo.toml", deny.as_str()), ("build.rs", script), ("src/lib.rs", &lib("has_x")), ("src/m.rs", UNWRAP)];
     same_as_clippy(&files, &[], unwrap, true);
     let config = "[build]\nrustflags = [\"--cfg\", \"tokio_unstable\"]\n";
     let lib_of = lib("tokio_unstable");
-    let files = [("Cargo.toml", DENY_UNWRAP), (".cargo/config.toml", config), ("src/lib.rs", &lib_of), ("src/m.rs", UNWRAP)];
+    let files = [("Cargo.toml", deny.as_str()), (".cargo/config.toml", config), ("src/lib.rs", &lib_of), ("src/m.rs", UNWRAP)];
     same_as_clippy(&files, &[], unwrap, true);
     let manifest = format!("{DENY_UNWRAP}[lib]\nproc-macro = true\n");
     let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", &lib("proc_macro")), ("src/m.rs", UNWRAP)];
@@ -3385,4 +3387,44 @@ fn a_suggestion_is_a_help_line_and_a_child_in_json() {
     let place = ["line_start", "column_start", "line_end", "column_end"].map(|k| span[k].as_u64().unwrap());
     assert_eq!(place, [4, 9, 4, 17]);
     assert_eq!(span["text"][0], serde_json::json!({ "text": "        return 1;", "highlight_start": 9, "highlight_end": 17 }));
+}
+
+/// What a build script or a manifest no longer declares is new in every file of the package, changed or not.
+#[test]
+fn a_change_to_what_a_package_declares_has_the_names_that_it_drops() {
+    let script = |name: &str| format!("fn main() {{\n    println!(\"cargo::rustc-check-cfg=cfg({name})\");\n}}\n");
+    let listed = |name: &str| format!("{PACKAGE}[lints.rust]\nunexpected_cfgs = {{ level = \"deny\", check-cfg = [\"cfg({name})\"] }}\n");
+    let deny = format!("{PACKAGE}[lints.rust]\nunexpected_cfgs = \"deny\"\n");
+    for (manifest, path, before, after) in [
+        (deny.as_str(), "build.rs", script("has_x"), script("has_y")),
+        ("", "Cargo.toml", listed("has_x"), listed("has_y")),
+        ("", "Cargo.toml", format!("{deny}[features]\nx = []\n"), deny.clone()),
+    ] {
+        let d = Dir::new();
+        d.write("Cargo.toml", manifest);
+        d.write("src/lib.rs", if after == deny { "#[cfg(feature = \"x\")]\npub fn f() {}\n" } else { "#[cfg(has_x)]\npub fn f() {}\n" });
+        d.write(path, &before);
+        d.git(&["init", "-q", "-b", "main"]);
+        d.git(&["add", "-A"]);
+        d.git(&["commit", "-q", "-m", "base"]);
+        assert_eq!(read(&d.nagz(&[])).0, Vec::<String>::new(), "{before}");
+        d.write(path, &after);
+        for args in [&[][..], &["--base", "main"]] {
+            assert_eq!(read(&d.nagz(args)).0, ["error unexpected_cfgs src/lib.rs:1"], "{after} {args:?}");
+        }
+    }
+}
+
+/// A `#![cfg]` at the top of a module's file has the level of the `mod` that loads it, and not one that the file sets beside it. The crate's
+/// root has no such place around it.
+#[test]
+fn an_attribute_of_a_file_has_the_level_of_what_loads_it() {
+    let manifest = format!("{PACKAGE}[lints.rust]\nunexpected_cfgs = \"deny\"\n");
+    let file = "#![allow(unexpected_cfgs)]\n#![cfg(not(has_x))]\n#[cfg(has_y)]\nfn f() {}\n";
+    let of = |lib: &str, want: &[&str]| {
+        same_as_clippy(&[("Cargo.toml", &manifest), ("src/lib.rs", lib), ("src/m.rs", file)], &[], want, !want.is_empty());
+    };
+    of("mod m;\n", &["error unexpected_cfgs src/m.rs:2"]);
+    of("#![allow(unexpected_cfgs)]\nmod m;\n", &[]);
+    same_as_clippy(&[("Cargo.toml", &manifest), ("src/lib.rs", file)], &[], &[], false);
 }

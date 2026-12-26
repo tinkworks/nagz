@@ -54,6 +54,7 @@ mod std_items;
 mod test_module;
 mod trait_impls;
 mod underscores;
+pub(crate) mod unexpected_cfgs;
 mod unicode;
 pub(crate) mod unused;
 pub(crate) mod usages;
@@ -135,6 +136,15 @@ pub(crate) fn lint(
         metered("attributes", || {
             attributes::check(node, config, &mut |owner, (lint, start, message), cfg| {
                 report(lint, owner, start, message.into_owned(), &under(cfg));
+            });
+        });
+    }
+    if matches!(node.kind(), SyntaxKind::ATTR | SyntaxKind::MACRO_CALL) && config.on.has(Lint::UnexpectedCfgs) {
+        metered("unexpected_cfgs", || {
+            unexpected_cfgs::check(node, config, own, &mut |at, start, message, under| {
+                let of_what_loads = node.parent().as_ref() == Some(at) && at.kind() == SyntaxKind::SOURCE_FILE;
+                let scope = Scope { attrs: Rc::new(under), of_what_loads, ..Scope::default() };
+                report(Lint::UnexpectedCfgs, at, start, message.into_owned(), &scope);
             });
         });
     }
@@ -518,7 +528,7 @@ pub(crate) fn listed_meters() -> Vec<&'static str> {
 
 /// Is a lint of this module for a node of `kind` in a macro's arguments?
 pub(crate) fn wants_in_arguments(kind: SyntaxKind) -> bool {
-    kind == SyntaxKind::MACRO_CALL || !BY_KIND[kind as usize].is_empty() || walk::every_kind()
+    matches!(kind, SyntaxKind::ATTR | SyntaxKind::MACRO_CALL) || !BY_KIND[kind as usize].is_empty() || walk::every_kind()
 }
 
 /// Is a lint of this module for a node of `kind` in a file?

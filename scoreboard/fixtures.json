@@ -5,12 +5,12 @@
     "clippy_only": 23
   },
   "clippy::allow_attributes": {
-    "both": 516,
+    "both": 519,
     "nagz_only": 0,
     "clippy_only": 15
   },
   "clippy::allow_attributes_without_reason": {
-    "both": 784,
+    "both": 788,
     "nagz_only": 0,
     "clippy_only": 17
   },
@@ -510,7 +510,7 @@
     "clippy_only": 0
   },
   "clippy::inline_modules": {
-    "both": 379,
+    "both": 381,
     "nagz_only": 0,
     "clippy_only": 7
   },
@@ -690,7 +690,7 @@
     "clippy_only": 0
   },
   "clippy::min_ident_chars": {
-    "both": 3351,
+    "both": 3358,
     "nagz_only": 0,
     "clippy_only": 45
   },
@@ -955,7 +955,7 @@
     "clippy_only": 0
   },
   "clippy::print_stdout": {
-    "both": 433,
+    "both": 435,
     "nagz_only": 0,
     "clippy_only": 5
   },
@@ -1476,6 +1476,11 @@
   },
   "redundant_semicolons": {
     "both": 12,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
+  "unexpected_cfgs": {
+    "both": 57,
     "nagz_only": 0,
     "clippy_only": 0
   },

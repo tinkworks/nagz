@@ -197,6 +197,7 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::UnusedBraces, include_str!("../fixtures/seeded/unused_braces.rs.txt")),
     (Lint::UnusedDocComments, include_str!("../fixtures/seeded/unused_doc_comments.rs.txt")),
     (Lint::UnusedLabels, include_str!("../fixtures/seeded/unused_labels.rs.txt")),
+    (Lint::UnexpectedCfgs, include_str!("../fixtures/seeded/unexpected_cfgs.rs.txt")),
     (Lint::UnusedParens, include_str!("../fixtures/seeded/unused_parens.rs.txt")),
     (Lint::WhileTrue, include_str!("../fixtures/seeded/while_true.rs.txt")),
 ];
@@ -205,6 +206,8 @@ const SEEDED: &[(Lint, &str)] = &[
 fn a_seeded_fixture_is_what_nagz_finds() {
     for (lint, text) in SEEDED {
         let mut config = Config::default();
+        // As in the crate that the scoreboard puts them in, for the names that a `cfg` may have.
+        config.apply_manifest("[package]\nname = \"fixture\"\n", false).expect("a valid manifest");
         config.set(*lint, Level::Warn);
         let found: BTreeSet<_> =
             lint_source(text, &config).into_iter().filter(|f| f.lint == *lint).map(|f| (f.line, f.lint.name().to_string())).collect();

@@ -42,7 +42,8 @@
 //! a linted file may be of, or a `#[macro_use]` that may hand one on. A file that didn't change, and that by the change a crate of another package loads by an `include!` or a macro, or
 //! names in an attribute, is missed.
 
-use crate::builds::enabled;
+use crate::builds::{Features, enabled};
+use crate::check_cfg::CheckCfg;
 use crate::conf::CARGO;
 use crate::dependents::dependents;
 use crate::files::{Files, lexical};
@@ -157,6 +158,17 @@ fn sets_names(sides: [&Whole<'_>; 2], changed: &[PathBuf]) -> bool {
             scripts(&manifest::table(&text)).into_iter().any(|script| changed.contains(&lexical(&dir.join(script))))
         })
     })
+}
+
+/// Whether a build script of the package in `dir`, one of the files `changed`, declares other names for a `cfg` on one side than on the
+/// other. [`enabled`] has only those that it may set.
+fn declares_another(sides: [&Whole<'_>; 2], dir: &Path, changed: &[PathBuf]) -> bool {
+    let docs = sides.map(|side| manifest::table(&side.text(&dir.join("Cargo.toml")).unwrap_or_default()));
+    let is_changed = docs.iter().flat_map(scripts).any(|script| changed.contains(&lexical(&dir.join(script))));
+    is_changed && {
+        let [was, now] = [0, 1].map(|side| CheckCfg::in_tree(dir, &docs[side], None, &Features::new(), sides[side]));
+        was != now
+    }
 }
 
 /// `src/lib.rs` or `src/main.rs`: its inner attributes are part of its package's levels.
@@ -343,7 +355,7 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf], thr
     if changed.iter().any(|p| is_config(p)) || sets_names(sides, changed) {
         // A manifest may turn on a feature of another package, and a new build script or cargo's configuration names in a `cfg`.
         let [was, now] = sides.map(|side| enabled(side));
-        for dir in was.keys().chain(now.keys()).filter(|dir| was.get(*dir) != now.get(*dir)) {
+        for dir in was.keys().chain(now.keys()).filter(|dir| was.get(*dir) != now.get(*dir) || declares_another(sides, dir, changed)) {
             under.push(dir.clone());
             all_from.push(dir.clone());
             libraries.insert(dir.clone());

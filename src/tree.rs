@@ -1,6 +1,7 @@
 //! A directory of Rust files: find them, lint the ones the cache doesn't know, on every core.
 
 use crate::builds::{Features, enabled, names_a_target};
+use crate::check_cfg::CheckCfg;
 use crate::conf::Place;
 use crate::files::{Dir, Files};
 use crate::generated::{Guessed, guess};
@@ -425,6 +426,11 @@ impl<'f> Packages<'f> {
             self.idle.extend(idle.into_iter().map(|path| (dir.to_path_buf(), path)));
         }
         config.features = self.features.get(dir).cloned().unwrap_or_default();
+        if config.on.has(Lint::UnexpectedCfgs) && doc.contains_key("package") {
+            let of = if lints.inherits { self.workspace_manifest.get("workspace").and_then(|w| w.get("lints")) } else { doc.get("lints") };
+            let lints = of.and_then(toml::Value::as_table);
+            config.check_cfg = Some(Arc::new(CheckCfg::in_tree(dir, &doc, lints, &config.features, self.files)));
+        }
         config.host = host.filter(|_| targets.iter().any(|t| t.host)).map(|host| Box::new(config.with_levels_of(&host)));
         if let Some(units) = &self.files.units
             && units.of(dir).iter().any(|t| t.host)
