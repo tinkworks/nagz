@@ -1094,3 +1094,55 @@ fn a_manifests_lint_has_the_level_of_the_root_and_of_the_command_line() {
         assert_eq!((theirs.len(), &ours), (found, &theirs), "{attr} {flags:?}");
     }
 }
+
+/// Which names a `cfg` may have is said by the manifest, the workspace's and the build script: nagz and rustc find the same in
+/// each such package.
+#[test]
+fn the_names_that_a_package_declares_are_those_of_rustc() {
+    let names = ["a", "b", "feature = \"listed\"", "feature = \"kept\"", "feature = \"hidden\"", "feature = \"nope\"", "docsrs"];
+    // A name and its opposite: rustc looks into the one that is on alone.
+    let one = |name: &&str| {
+        format!(
+            "#[cfg({name})]\npub mod n {{\n    #[cfg(inside)]\n    fn f() {{}}\n}}\n#[cfg(not({name}))]\npub mod n {{\n    #[cfg(inside)]\n    fn f() {{}}\n}}\n"
+        )
+    };
+    let lib = names.iter().enumerate().map(|(n, name)| one(name).replace("mod n", &format!("mod n{n}"))).collect::<String>();
+    // Whether one with a value is on, nagz can't tell.
+    let lib = format!("{lib}#[cfg(a = \"x\")]\npub fn g() {{}}\n");
+    let own = "[lints.rust]\nunexpected_cfgs = { level = \"warn\", check-cfg = ['cfg(a, values(\"x\"))'] }\n";
+    let shared = "[lints]\nworkspace = true\n[workspace.lints.rust]\nunexpected_cfgs = { level = \"deny\", check-cfg = ['cfg(b)', 'cfg(inside)'] }\n";
+    let features = "[features]\nlisted = [\"dep:hidden\"]\n[dependencies]\nkept = { path = \"kept\", optional = true }\nhidden = { path = \"hidden\", optional = true }\n";
+    let script = |lines: &[&str]| {
+        let lines: String = lines.iter().map(|line| format!("    println!(\"{line}\");\n")).collect();
+        ("build.rs", format!("fn main() {{\n{lines}}}\n"))
+    };
+    let mut seen = BTreeSet::new();
+    for (more, others) in [
+        ("", vec![]),
+        (own, vec![]),
+        (shared, vec![]),
+        (features, vec![]),
+        ("", vec![script(&["cargo::rustc-check-cfg=cfg(a, b)", "cargo::rustc-cfg=a"])]),
+        ("", vec![script(&["cargo::rustc-cfg=a", "cargo:rustc-check-cfg=cfg(feature, values(\\\"nope\\\"))"])]),
+        ("", vec![script(&["cargo::rerun-if-changed=build.rs"])]),
+    ] {
+        let mut files = vec![("Cargo.toml", format!("{MANIFEST_2021}{more}[workspace]\n")), ("src/lib.rs", lib.clone())];
+        // Which of the names that it declares a script sets, nagz can't tell either.
+        if others.iter().any(|(path, _)| *path == "build.rs") {
+            files[1].1 = lib.replace("#[cfg(inside)]", "");
+        }
+        files.extend(others);
+        for name in ["kept", "hidden"].into_iter().filter(|_| more == features) {
+            let of = |path: &str| if name == "kept" { format!("kept/{path}") } else { format!("hidden/{path}") };
+            files.push((of("Cargo.toml").leak(), format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n")));
+            files.push((of("src/lib.rs").leak(), String::new()));
+        }
+        let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+        let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}\n{files:#?}"));
+        let of = |found: BTreeSet<Found>| found.into_iter().filter(|f| f.2 == "unexpected_cfgs").collect::<BTreeSet<_>>();
+        let theirs = of(theirs);
+        assert_eq!(of(ours), theirs, "{files:#?}");
+        seen.insert(theirs);
+    }
+    assert!(seen.len() > 5 && seen.iter().all(|found| !found.is_empty()), "{seen:#?}");
+}

@@ -2,6 +2,7 @@
 
 use crate::builds::Features;
 use crate::builds::NEVER;
+use crate::check_cfg::CheckCfg;
 pub use crate::levels::Level;
 pub(crate) use crate::levels::Set;
 use crate::levels::{after_attribute, after_flag, reported, warnings_level};
@@ -11,6 +12,7 @@ use crate::{Lint, Rustflags, cfg, manifest};
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 impl Level {
     pub(crate) fn parse(word: &str) -> Option<Level> {
@@ -214,6 +216,8 @@ pub struct Config {
     pub check_cfg_off: bool,
     /// Whether that is left to clippy: neither the caller nor the codebase asked for it.
     pub(crate) only_built: bool,
+    /// Which names a `cfg` may have in the package, for `unexpected_cfgs`. Without it, as for a text by itself, that says nothing.
+    pub(crate) check_cfg: Option<Arc<CheckCfg>>,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`. A later `warnings`
     /// of [`Config::set_on_command_line`] sets it anew.
     pub deny_warnings: bool,
@@ -341,6 +345,7 @@ impl Default for Config {
             host: None,
             check_cfg_off: false,
             only_built: false,
+            check_cfg: None,
             deny_warnings: false,
             conf_dir: None,
             cargo_home: None,
@@ -883,6 +888,10 @@ impl Config {
             self.take_workspace_package(&doc);
         }
         self.take_lints(&lints);
+        if doc.contains_key("package") {
+            let of_lints = if workspace || lints.inherits { doc.get("workspace").and_then(|w| w.get("lints")) } else { doc.get("lints") };
+            self.check_cfg = Some(Arc::new(CheckCfg::of(&doc, of_lints.and_then(toml::Value::as_table), &[], &self.features)));
+        }
         Ok(())
     }
 

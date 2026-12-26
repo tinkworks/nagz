@@ -69,6 +69,7 @@ RUSTC_LINTS = {
     "non_upper_case_globals",
     "path_statements",
     "redundant_semicolons",
+    "unexpected_cfgs",
     "unsafe_code",
     "unused_braces",
     "unused_doc_comments",
