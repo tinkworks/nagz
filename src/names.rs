@@ -1051,6 +1051,41 @@ impl<'c, 'a> Names<'c, 'a> {
         self.resolve(m, path, Space::Value, false).places.into_iter().map(|way| way.place).collect()
     }
 
+    /// May `path`, whose last name is `Result`, name std's from `m`? What the crate has by it is to be aliases that end in a `Result`
+    /// of another crate, which is taken for std's or an alias of it.
+    pub(crate) fn may_be_a_result(&self, m: usize, path: &[String]) -> bool {
+        let mut todo = vec![(m, path)];
+        let mut done = HashSet::new();
+        while let Some((m, path)) = todo.pop() {
+            let places = self.resolve(m, path, Space::Type, false).places;
+            if places.is_empty() && path.last().is_none_or(|name| name != "Result") {
+                return false;
+            }
+            for Way { place, .. } in places {
+                if !done.insert(place) {
+                    continue;
+                }
+                match &self.krate.modules[place.0].items[place.1] {
+                    Item::Type { alias, .. } if !alias.is_empty() => todo.push((place.0, alias)),
+                    _ => return false,
+                }
+            }
+        }
+        true
+    }
+
+    /// Is `path` from `m` one to types and traits of the crate, none of which has a lifetime among its parameters?
+    pub(crate) fn lack_a_lifetime(&self, m: usize, path: &[String]) -> bool {
+        let places = self.resolve(m, path, Space::Type, false).places;
+        let lacks = |way: &Way| {
+            !matches!(
+                self.krate.modules[way.place.0].items[way.place.1],
+                Item::Type { lifetimes: true, .. } | Item::Trait { lifetimes: true, .. }
+            )
+        };
+        !places.is_empty() && places.iter().all(lacks)
+    }
+
     /// The types and traits `path` names from `m`, through type aliases.
     pub(crate) fn types(&self, m: usize, path: &[String]) -> Vec<Place> {
         let mut out = Vec::new();

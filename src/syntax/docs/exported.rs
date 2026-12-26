@@ -1,28 +1,31 @@
-//! `too_long_first_doc_paragraph` and `unnecessary_safety_doc`, ported from clippy's `doc/too_long_first_doc_paragraph.rs`,
-//! `doc/missing_headers.rs` and `doc/mod.rs` at its `rust-1.100.0` tag. Both are about what a crate exports, so what an item may have is a
+//! `missing_errors_doc`, `too_long_first_doc_paragraph` and `unnecessary_safety_doc`, ported from clippy's `doc/too_long_first_doc_paragraph.rs`,
+//! `doc/missing_headers.rs` and `doc/mod.rs` at its `rust-1.100.0` tag. All are about what a crate exports, so what an item may have is a
 //! [`Candidate`]. The docs in the file of a module are for [`crate::module_files`].
 
 use super::{Pieces, pieces};
 use crate::Lint;
-use crate::gated::{Candidate, Via, When};
-use crate::safety_doc::{has_safety_heading, markdown, names_safety};
+use crate::gated::{Asks, Candidate, Via, When, may_export_member};
+use crate::safety_doc::{has_heading, has_safety_heading, markdown, names_safety};
 use crate::source::{head_start, own_attrs};
 use crate::syntax::attributes::list;
 use crate::syntax::doc_markdown::may_be_rewritten;
+use crate::syntax::options::facts::facts;
+use crate::syntax::panics::result_fn::is_result;
+use crate::syntax::scope;
 use crate::work::metered;
 use pulldown_cmark::{BrokenLink, CowStr, Event, Parser, Tag, TagEnd};
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
 
 /// The lints of this file: with `check-private-items`, they are about what the crate doesn't export too.
-pub(crate) const LINTS: &[Lint] = &[Lint::TooLongFirstDocParagraph, Lint::UnnecessarySafetyDoc];
+pub(crate) const LINTS: &[Lint] = &[Lint::MissingErrorsDoc, Lint::TooLongFirstDocParagraph, Lint::UnnecessarySafetyDoc];
 
 /// The most characters that the first paragraph may have.
 const LONGEST: usize = 200;
 
 /// What the docs of `item` may have, and those of the functions in it. `may_have_sections` says whether some text of its file is a safety
-/// section's: in most none is, and nothing is looked at for it.
-pub(crate) fn candidates(item: &SyntaxNode, may_have_sections: bool, out: &mut Vec<Candidate>) {
+/// section's: in most none is, and nothing is looked at for it. With `private`, what nothing can export has them too.
+pub(crate) fn candidates(item: &SyntaxNode, may_have_sections: bool, private: bool, out: &mut Vec<Candidate>) {
     // What is in an `impl`, a trait or an `extern` block is that one's.
     if item.parent().is_some_and(|p| matches!(p.kind(), SyntaxKind::ASSOC_ITEM_LIST | SyntaxKind::EXTERN_ITEM_LIST)) {
         return;
@@ -41,6 +44,7 @@ pub(crate) fn candidates(item: &SyntaxNode, may_have_sections: bool, out: &mut V
             safe(item, out);
         }
     });
+    metered("missing_errors_doc", || errors(item, private, out));
 }
 
 /// What `too_long_first_doc_paragraph` says.
@@ -49,7 +53,19 @@ pub(crate) const TOO_LONG: &str = "first doc comment paragraph is too long";
 fn candidate(lint: Lint, node: &SyntaxNode, start: TextSize, message: &str, via: Via, spare: bool) -> Candidate {
     crate::work::found(lint);
     let (when, message) = (When::Always, message.to_string());
-    Candidate { lint, node: node.clone(), start, message, when, via, traits: Vec::new(), hides: Vec::new(), unbuilt: None, spare }
+    Candidate {
+        lint,
+        node: node.clone(),
+        start,
+        message,
+        when,
+        via,
+        traits: Vec::new(),
+        hides: Vec::new(),
+        asks: None,
+        unbuilt: None,
+        spare,
+    }
 }
 
 /// The items that rustdoc lists on the page of their module.
@@ -101,14 +117,83 @@ fn has_features(attr: &str) -> bool {
     attr.contains("target_feature(")
 }
 
+/// `missing_errors_doc` on `item` and the functions in it.
+fn errors(item: &SyntaxNode, private: bool, out: &mut Vec<Candidate>) {
+    let mut function = |f: &ast::Fn, via: Via| {
+        let Some(path) = result_of(f).filter(|_| !has_errors(f.syntax())) else { return };
+        let (node, message) = (f.syntax(), "docs for function returning `Result` missing `# Errors` section");
+        // What is reported by the file alone has no crate to ask.
+        let is_std = || f.ret_type().and_then(|r| r.ty()).is_some_and(|ty| is_result(ty, &facts(node, None)));
+        if !private || is_std() {
+            let mut found = candidate(Lint::MissingErrorsDoc, node, head_start(node), message, via, false);
+            found.asks = Some(Box::new(Asks::Result(path)));
+            out.push(found);
+        }
+    };
+    let functions = |list: Option<ast::AssocItemList>| {
+        list.into_iter().flat_map(|l| crate::work::counted(l.syntax().children())).filter_map(ast::Fn::cast)
+    };
+    match item.kind() {
+        SyntaxKind::FN if private || may_export_member(item) => {
+            let Some(f) = ast::Fn::cast(item.clone()) else { return };
+            function(&f, Via::Item);
+        }
+        SyntaxKind::IMPL => {
+            let Some(imp) = ast::Impl::cast(item.clone()).filter(|i| i.trait_().is_none()) else { return };
+            for f in functions(imp.assoc_item_list()).filter(|f| private || may_export_member(f.syntax())) {
+                function(&f, Via::Method(crate::outline::type_path(imp.self_ty())));
+            }
+        }
+        SyntaxKind::TRAIT if private || may_export_member(item) => {
+            let Some(of) = ast::Trait::cast(item.clone()) else { return };
+            functions(of.assoc_item_list()).for_each(|f| function(&f, Via::Item));
+        }
+        _ => {}
+    }
+}
+
+/// The path of the type that `f` returns, or that the future of an `async` one with a body gives, when its name is or ends with `Result`: an alias may have one such as `ParseResult`.
+fn result_of(f: &ast::Fn) -> Option<Vec<String>> {
+    // Most return something else: the green tree says so without a node made.
+    let green = f.syntax().green();
+    let returned = green.children().filter_map(NodeOrToken::into_node).find(|n| SyntaxKind::from(n.kind().0) == SyntaxKind::RET_TYPE)?;
+    let mut stack = vec![returned.children()];
+    let mut named = false;
+    while let Some(children) = stack.last_mut() {
+        match children.next() {
+            Some(NodeOrToken::Node(n)) => stack.push(n.children()),
+            Some(NodeOrToken::Token(t)) => named |= t.text().ends_with("Result"),
+            None => _ = stack.pop(),
+        }
+    }
+    if !named || (f.async_token().is_some() && f.body().is_none()) {
+        return None;
+    }
+    let path = crate::outline::type_path(f.ret_type()?.ty());
+    // `Self::Result` and `T::Result` are types that a trait names.
+    let of_a_trait = path.len() > 1 && (path[0] == "Self" || matches!(scope::own(&path[0], f.syntax()), scope::Own::Parameter));
+    (path.last().is_some_and(|name| name.ends_with("Result")) && !of_a_trait).then_some(path)
+}
+
+/// Do the docs of `node` have an `# Errors`, as far as they can be read? Those that can't be are taken to.
+fn has_errors(node: &SyntaxNode) -> bool {
+    let Some(docs) = readable(node) else { return true };
+    has_heading(&markdown(docs.texts), "Errors")
+}
+
 /// The docs of `node` as their list has them, unless nothing is to be said of them: those that can't be read or that a macro may change.
 fn docs(node: &SyntaxNode) -> Option<Pieces> {
+    readable(node).filter(|found| !found.texts.is_empty())
+}
+
+/// [`docs`], of what has none too.
+fn readable(node: &SyntaxNode) -> Option<Pieces> {
     let list = list::of(node, &crate::builds::Features::default());
     if list.docs_unknown || list.removed {
         return None;
     }
     let found = pieces(&list);
-    let none = found.hidden || found.suspicious.is_some() || found.texts.is_empty();
+    let none = found.hidden || found.suspicious.is_some();
     (!none && !node.ancestors().any(|n| may_be_rewritten(&n, false))).then_some(found)
 }
 

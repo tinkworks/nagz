@@ -64,6 +64,8 @@ pub(crate) struct Crate<'a> {
     pub(crate) elsewhere: HashSet<&'a Path>,
     /// A program, which starts at the `main` of its root.
     pub(crate) entry: bool,
+    /// A proc macro, whose functions no crate calls. To clippy that isn't so in its test build, which is a program.
+    pub(crate) proc_macro: bool,
 }
 
 /// Where a module's `mod x;`s are looked for: `dir`, or `dir/<stem>` without a `#[path]`.

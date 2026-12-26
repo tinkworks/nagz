@@ -1,0 +1,152 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all, clippy::unused_async)]
+#![warn(clippy::missing_inline_in_public_items)]
+
+pub fn plain() {} //~ clippy::missing_inline_in_public_items
+
+/// Docs.
+#[must_use]
+pub const unsafe extern "C" fn with_a_head() -> u8 { //~ clippy::missing_inline_in_public_items
+    1
+}
+
+pub async fn future() {} //~ clippy::missing_inline_in_public_items
+
+fn private() {}
+
+pub(crate) fn of_the_crate() {}
+
+#[inline]
+pub fn inline() {}
+
+#[inline(never)]
+pub fn never() {}
+
+#[cfg_attr(all(), inline)]
+pub fn given_by_a_cfg() {}
+
+#[unsafe(no_mangle)]
+pub fn no_mangle() {}
+
+#[unsafe(export_name = "other")]
+pub fn export_name() {}
+
+pub trait Shown {
+    fn required();
+    fn provided() {} //~ clippy::missing_inline_in_public_items
+    #[inline]
+    fn inline() {}
+}
+
+trait Hidden {
+    fn required() {}
+}
+
+pub struct Public;
+struct Private;
+pub struct Of<T>(T);
+
+impl Public {
+    pub fn method(&self) {} //~ clippy::missing_inline_in_public_items
+    fn private(&self) {}
+    pub(crate) fn of_the_crate(&self) {}
+    #[inline]
+    pub fn inline(&self) {}
+    pub const CONSTANT: u8 = 1;
+}
+
+impl Private {
+    pub fn method(&self) {}
+}
+
+impl<T> Of<T> {
+    pub fn method(&self) {} //~ clippy::missing_inline_in_public_items
+}
+
+impl Of<Private> {
+    pub fn of_a_private_one(&self) {} //~ clippy::missing_inline_in_public_items
+}
+
+impl Shown for Public {
+    fn required() {} //~ clippy::missing_inline_in_public_items
+    fn provided() {} //~ clippy::missing_inline_in_public_items
+    #[inline]
+    fn inline() {}
+}
+
+impl Shown for Private {
+    fn required() {}
+}
+
+impl Hidden for Public {
+    fn required() {}
+}
+
+impl Shown for &Public {
+    fn required() {} //~ clippy::missing_inline_in_public_items
+}
+
+impl Shown for [Private; 2] {
+    fn required() {} //~ clippy::missing_inline_in_public_items
+}
+
+impl Shown for (Public, u8) {
+    fn required() {} //~ clippy::missing_inline_in_public_items
+}
+
+impl Shown for (Public, Private) {
+    fn required() {} //~ clippy::missing_inline_in_public_items
+}
+
+impl Shown for Vec<Private> {
+    fn required() {} //~ clippy::missing_inline_in_public_items
+}
+
+impl Shown for dyn std::fmt::Debug {
+    fn required() {} //~ clippy::missing_inline_in_public_items
+}
+
+impl<T> Shown for Of<T> {
+    fn required() {} //~ clippy::missing_inline_in_public_items
+}
+
+impl std::fmt::Display for Public {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { //~ clippy::missing_inline_in_public_items
+        Ok(())
+    }
+}
+
+impl std::fmt::Display for Private {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Ok(())
+    }
+}
+
+impl From<Private> for Public {
+    fn from(_: Private) -> Self { //~ clippy::missing_inline_in_public_items
+        Public
+    }
+}
+
+mod hidden {
+    pub fn hidden() {}
+    pub fn reexported() {} //~ clippy::missing_inline_in_public_items
+    pub struct Reexported;
+    impl Reexported {
+        pub fn method() {} //~ clippy::missing_inline_in_public_items
+    }
+    impl super::Shown for Reexported {
+        fn required() {} //~ clippy::missing_inline_in_public_items
+    }
+}
+pub use hidden::{Reexported, reexported};
+
+pub mod shown {
+    #[allow(clippy::missing_inline_in_public_items)]
+    pub fn allowed() {}
+
+    #[allow(clippy::missing_inline_in_public_items)]
+    impl super::Public {
+        pub fn also_allowed() {}
+    }
+}

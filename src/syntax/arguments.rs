@@ -829,6 +829,9 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
     let constructs = super::constructs::is_on();
     let calls = super::calls::is_on();
     let names = super::naming::is_on();
+    let sequences = super::groupings::is_on();
+    let paths = super::absolute_paths::is_on();
+    let (mut operations, mut colons) = (0, 0);
     // A name that is too short, and what may bind it.
     let (mut short, mut pattern) = (false, matches!(takes, Takes::Pattern));
     for token in tree.descendants_with_tokens().filter_map(NodeOrToken::into_token).skip(1) {
@@ -885,6 +888,10 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
             }
         };
         dbg |= kind == K::IDENT && text == "dbg";
+        operations += usize::from(sequences && infix && super::groupings::is_operation(kind));
+        if paths {
+            colons = super::absolute_paths::colons(colons, kind, last, solid);
+        }
         if names {
             short |= kind == K::IDENT && super::naming::is_short(text, config);
             pattern |= super::naming::brings_a_pattern(kind, infix);
@@ -895,7 +902,9 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
             || (forbids && super::usages::may_matter(kind, text, solid, config))
             || (constructs && super::constructs::may_matter(kind, text, solid))
             || (calls && super::calls::may_matter(kind, text))
-            || (names && super::naming::may_matter(kind, solid));
+            || (names && super::naming::may_matter(kind, solid))
+            || (sequences && operations >= super::groupings::FEWEST)
+            || (paths && super::absolute_paths::may_matter(colons, config));
         if found
             || (short && pattern)
             || ((shift || bits > 0) && arithmetic)

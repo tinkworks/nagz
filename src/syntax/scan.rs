@@ -38,7 +38,7 @@ pub(crate) struct Names {
     /// `Option as ..` is somewhere: an import that gives `Option` another name.
     pub(crate) option_renamed: bool,
     /// Which of [`ON_DEMAND`] the file names, a bit for each: an attribute that sets the level of one does.
-    on_demand: u64,
+    on_demand: u128,
     /// Four slashes are in a token: every comment that starts with them, which nearly no file has, and some strings.
     pub(crate) four_slashes: bool,
 }
@@ -46,6 +46,7 @@ pub(crate) struct Names {
 /// Lints that are off unless something turns them on and that look at much that most files have, such as every index: they
 /// don't look where nothing does ([`wanted`]).
 pub(crate) const ON_DEMAND: &[Lint] = &[
+    Lint::AbsolutePaths,
     Lint::AsConversions,
     Lint::AsPointerUnderscore,
     Lint::AsUnderscore,
@@ -72,6 +73,7 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::MapWithUnusedArgumentOverRanges,
     Lint::MinIdentChars,
     Lint::MissingAssertMessage,
+    Lint::MissingErrorsDoc,
     Lint::Panic,
     Lint::PanicInResultFn,
     Lint::PartialPubFields,
@@ -92,6 +94,7 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::StringLitAsBytes,
     Lint::StringLitCharsAny,
     Lint::StringSlice,
+    Lint::SuspiciousOperationGroupings,
     Lint::SuspiciousXorUsedAsPow,
     Lint::TestsOutsideTestModule,
     Lint::TooLongFirstDocParagraph,
@@ -107,10 +110,10 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
 ];
 
 /// All of [`ON_DEMAND`].
-const ALL_ON_DEMAND: u64 = on_demand(ON_DEMAND);
+const ALL_ON_DEMAND: u128 = on_demand(ON_DEMAND);
 
 /// The bits of `lints`. One that isn't in [`ON_DEMAND`] doesn't compile where this is a constant.
-const fn on_demand(lints: &[Lint]) -> u64 {
+const fn on_demand(lints: &[Lint]) -> u128 {
     let mut bits = 0;
     let mut i = 0;
     while i < lints.len() {
@@ -126,7 +129,7 @@ const fn on_demand(lints: &[Lint]) -> u64 {
 
 /// Some of [`ON_DEMAND`], to ask of all of them at once: a constant.
 #[derive(Clone, Copy)]
-pub(crate) struct Demand(u64);
+pub(crate) struct Demand(u128);
 
 impl Demand {
     pub(crate) const fn of(lints: &[Lint]) -> Demand {
@@ -168,9 +171,9 @@ pub(crate) fn wanted(lint: Lint) -> bool {
 }
 
 /// Which of [`ON_DEMAND`] `word` names after `clippy::`.
-fn named_on_demand(word: &str) -> u64 {
+fn named_on_demand(word: &str) -> u128 {
     // The groups that they are in.
-    if matches!(word, "nursery" | "restriction") {
+    if matches!(word, "nursery" | "pedantic" | "restriction") {
         return ALL_ON_DEMAND;
     }
     let word = crate::old_names::bare(word);

@@ -1,0 +1,106 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::suspicious_operation_groupings)]
+
+#[derive(Clone, Copy)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+struct S {
+    a: i32,
+    b: i32,
+    c: i32,
+    d: i32,
+}
+
+impl PartialEq for S {
+    fn eq(&self, other: &Self) -> bool {
+        self.a == other.a && self.b == other.b && self.c == other.c && self.d == other.b //~ clippy::suspicious_operation_groupings
+    }
+}
+
+fn fits(a: Vec3, b: Vec3) -> bool {
+    a.x == b.x && a.y == b.y && a.z == b.z
+}
+
+fn dot(a: Vec3, b: Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.y //~ clippy::suspicious_operation_groupings
+}
+
+fn length(a: Vec3) -> f64 {
+    a.x * a.x + a.y * a.y + a.x * a.z //~ clippy::suspicious_operation_groupings
+}
+
+fn with_itself(a: Vec3, b: Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * a.z //~ clippy::suspicious_operation_groupings
+}
+
+fn two(s1: S, s2: S) -> i32 {
+    s1.a * s2.a + s1.b * s1.b //~ clippy::suspicious_operation_groupings
+}
+
+fn parentheses(s1: S, s2: S) -> i32 {
+    ((s1.a * s2.a) + (s1.b * s1.b)) + (s1.c * s2.c) //~ clippy::suspicious_operation_groupings
+}
+
+fn other_operators(s1: S, s2: S) -> bool {
+    (s1.a < s2.a && s1.b < s2.b) || (s1.c < s2.c && s1.d < s2.c) //~ clippy::suspicious_operation_groupings
+}
+
+fn in_a_condition(s1: &S, s2: &S) -> i32 {
+    if s1.a < s2.a && s1.b < s2.b && s1.c < s2.b { //~ clippy::suspicious_operation_groupings
+        return 1;
+    }
+    if s1.a < s2.a && s1.b < s2.b {
+        2
+    } else if s1.c < s2.c && s1.d < s2.a && s1.a < s2.a { //~ clippy::suspicious_operation_groupings
+        3
+    } else {
+        4
+    }
+}
+
+fn over_two_ifs(s1: &S, s2: &S) -> i32 {
+    let a = {
+        if s1.a < s2.a && s1.b < s2.b {
+            return 1;
+        }
+        if s1.c < s2.c && s1.d < s2.c { //~ clippy::suspicious_operation_groupings
+            return 2;
+        }
+        3
+    };
+    a
+}
+
+fn with_numbers(s1: &S, s2: &S) -> bool {
+    s1.a == 1 && s1.b == s2.b && s1.c == s2.b
+}
+
+fn tuples(a: (i32, i32, i32), b: (i32, i32, i32)) -> bool {
+    a.0 == b.0 && a.1 == b.1 && a.2 == b.1 //~ clippy::suspicious_operation_groupings
+}
+
+fn calls(a: &[u8], b: &[u8], c: &[u8]) -> bool {
+    a.len() == b.len() && b.len() == c.len() && a.first() == b.last() //~ clippy::suspicious_operation_groupings
+}
+
+fn useless(s1: &S, s2: &S) -> bool {
+    s1.a == s2.a && s1.b == s1.b && s1.c == s2.c
+}
+
+fn negated(s1: &S, s2: &S) -> bool {
+    !(s1.a == s2.a && s1.b == s2.b && -s1.c == -s2.b) //~ clippy::suspicious_operation_groupings
+}
+
+fn in_a_macro(s1: &S, s2: &S) {
+    assert!(s1.a == s2.a && s1.b == s2.b && s1.c == s2.b); //~ clippy::suspicious_operation_groupings
+}
+
+#[allow(clippy::suspicious_operation_groupings)]
+fn allowed(s1: &S, s2: &S) -> bool {
+    s1.a == s2.a && s1.b == s2.b && s1.c == s2.b
+}

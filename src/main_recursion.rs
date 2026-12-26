@@ -117,6 +117,7 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
             via: Via::Entry(names.clone()),
             traits: Vec::new(),
             hides: Vec::new(),
+            asks: None,
             unbuilt: None,
             spare: false,
         });

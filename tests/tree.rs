@@ -291,14 +291,14 @@ fn a_crate_root_s_forbid_beats_an_allow_on_an_item() {
 fn a_group_in_the_manifest_sets_its_lints_in_priority_order() {
     // clippy::restriction holds unwrap_used: the group turns it on, and the lint's own entry, later by priority, off.
     // clippy tells of the group on the command line too, once for each crate: `blanket_clippy_restriction_lints` is allowed, and
-    // so is `min_ident_chars`, which the code has findings of too.
+    // so are `min_ident_chars` and `missing_inline_in_public_items`, which the code has findings of too.
     let d = one_package(
-        "restriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\nmin_ident_chars = \"allow\"\n",
+        "restriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\nmin_ident_chars = \"allow\"\nmissing_inline_in_public_items = \"allow\"\n",
     );
     d.write("a/src/lib.rs", UNWRAP);
     assert_eq!(found(&d), [("a/src/lib.rs".to_string(), Lint::UnwrapUsed)]);
     let d = one_package(
-        "restriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\nmin_ident_chars = \"allow\"\nunwrap_used = \"allow\"\n",
+        "restriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\nmin_ident_chars = \"allow\"\nmissing_inline_in_public_items = \"allow\"\nunwrap_used = \"allow\"\n",
     );
     d.write("a/src/lib.rs", UNWRAP);
     assert_eq!(found(&d), []);

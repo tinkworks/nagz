@@ -31,7 +31,7 @@ pub(super) fn check(node: &SyntaxNode, own: &OwnMacros<'_>, sink: &mut Sink<'_>)
 const MOST_ALIASES: usize = 8;
 
 /// Is `ty` std's `Result`, by its name, one of std's aliases or one of the file's?
-fn is_result(mut ty: ast::Type, facts: &Facts) -> bool {
+pub(in crate::syntax) fn is_result(mut ty: ast::Type, facts: &Facts) -> bool {
     for _ in 0..MOST_ALIASES {
         while let ast::Type::ParenType(p) = &ty {
             let Some(inner) = p.ty() else { return false };

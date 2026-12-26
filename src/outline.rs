@@ -1,6 +1,7 @@
 //! A file's outline: the items whose place in the crate decides a finding, for the lints that no single file
 //! answers ([`crate::krate`]). It depends on the file's bytes alone, so the cache keeps it by their hash.
 
+use crate::Config;
 use crate::cfg;
 use crate::gated::{self, Gate, Implemented, Pending, Via};
 use crate::modtree::{module_name, squeeze};
@@ -10,7 +11,7 @@ use crate::source::{LineIndex, head_start};
 use crate::syntax::exported_docs;
 use crate::syntax::flow::loops::{self, over_one};
 use crate::work::counted;
-use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
+use ra_ap_syntax::ast::{self, HasAttrs, HasGenericParams, HasModuleItem, HasName, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -85,6 +86,9 @@ pub(crate) enum Item {
         attrs: Attrs,
         undocumented: Option<Undocumented>,
         methods: Vec<Undocumented>,
+        /// Whether it has a lifetime among its parameters.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lifetimes: bool,
     },
     /// An inherent `impl`, with the path of its type.
     Impl {
@@ -100,6 +104,9 @@ pub(crate) enum Item {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cfg: Vec<String>,
         alias: Vec<String>,
+        /// Whether it has a lifetime among its parameters.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lifetimes: bool,
     },
     /// A constant, a static, a foreign function or the constructor of a tuple or unit struct: a name that hides
     /// a glob's.
@@ -307,6 +314,17 @@ pub(crate) fn outline(text: &str, year: u16) -> Outline {
 /// [`outline`] of a text that is parsed already.
 pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
     let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline::default() };
+    outline_with(text, file, attrs, None)
+}
+
+/// The [`Outline`] of a file's text with the candidates of [`crate::exported_items`] and of `absolute_paths` in the place of the others, which the cache doesn't keep.
+#[must_use]
+pub(crate) fn demanded(text: &str, config: &Config) -> Outline {
+    let with = |file: SourceFile| Some(outline_with(text, &file, attrs_of(metas(file.syntax()))?, Some(config)));
+    nesting::tree_in(text, config.edition).and_then(with).unwrap_or_default()
+}
+
+fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<&Config>) -> Outline {
     // Only an `impl` or a trait in a function's body can be a finding, so other files' bodies aren't read.
     let calls_main = text.contains("main(") || text.contains("main (") || text.contains("main as ");
     let reader = Reader {
@@ -317,6 +335,7 @@ pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
         has_async: text.contains("async"),
         has_unsafe: text.contains("unsafe"),
         may_have_sections: safety_doc::names_safety(text),
+        demanded,
         paths: given_paths(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
         keys: given_keys(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
         loops: over_one(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
@@ -452,6 +471,32 @@ fn constructor(s: &ast::Struct, cfg: &[String]) -> Option<Item> {
     Some(Item::Value { name: name(s), vis: fields.unwrap_or(Vis::Public).min(vis(s)), cfg: cfg.to_vec() })
 }
 
+/// The items of the `extern` block `b`, which has the attributes `attrs`.
+fn foreign(b: &ast::ExternBlock, attrs: &Attrs, out: &mut Vec<Item>) {
+    for item in b.extern_item_list().into_iter().flat_map(|l| l.extern_items()) {
+        let Some(own) = attrs_of(metas(item.syntax())) else { continue };
+        let cfg = attrs.then(&own).cfg;
+        match &item {
+            ast::ExternItem::Fn(f) => out.push(Item::Value { name: name(f), vis: vis(f), cfg }),
+            ast::ExternItem::Static(s) => out.push(Item::Value { name: name(s), vis: vis(s), cfg }),
+            ast::ExternItem::TypeAlias(t) => {
+                out.push(type_item(t, cfg, Vec::new()));
+            }
+            ast::ExternItem::MacroCall(_) => {}
+        }
+    }
+}
+
+/// Has `item` a lifetime among its parameters?
+fn has_lifetimes(item: &impl HasGenericParams) -> bool {
+    item.generic_param_list().is_some_and(|list| list.lifetime_params().next().is_some())
+}
+
+/// A type of the predicates `cfg`, another name for `alias`.
+fn type_item(item: &(impl HasGenericParams + HasName + HasVisibility), cfg: Vec<String>, alias: Vec<String>) -> Item {
+    Item::Type { name: name(item), vis: vis(item), cfg, alias, lifetimes: has_lifetimes(item) }
+}
+
 fn name(item: &impl HasName) -> String {
     item.name().map_or_default(|n| bare(n.text()))
 }
@@ -529,6 +574,8 @@ struct Reader<'a> {
     has_unsafe: bool,
     /// Whether it has a word of a safety section's heading.
     may_have_sections: bool,
+    /// The options of the lints whose candidates [`demanded`] has, where they are looked for.
+    demanded: Option<&'a Config>,
     /// Where the file may give a module's file by its path.
     paths: Vec<TextSize>,
     /// Where it has an attribute whose key a macro's call gives.
@@ -643,27 +690,40 @@ impl Reader<'_> {
         if !matches!(item, ast::Item::Module(_) | ast::Item::MacroCall(_) | ast::Item::MacroRules(_)) {
             self.path_in_a_body(node, &attrs, out);
         }
-        crate::work::metered("exports", || self.gated(node, &attrs, before, out));
+        let meter = if self.demanded.is_some() { "exported_items" } else { "exports" };
+        crate::work::metered(meter, || self.gated(node, &attrs, before, out));
+    }
+
+    /// The candidates of `node`: those of every run, or those that are looked for where something turns their lints on.
+    fn candidates(&self, node: &SyntaxNode) -> Vec<gated::Candidate> {
+        if let Some(config) = self.demanded {
+            let mut out = Vec::new();
+            crate::exported_items::candidates(node, &mut out);
+            crate::work::metered("absolute_paths", || crate::syntax::absolute_paths::candidates(node, config, &mut out));
+            return out;
+        }
+        let mut out = gated::candidates(node);
+        exported_docs::candidates(node, self.may_have_sections, false, &mut out);
+        if self.calls_main {
+            crate::main_recursion::candidates(node, &mut out);
+        }
+        if self.has_async {
+            crate::syntax::uses::unused_async::candidates(node, &mut out);
+        }
+        if self.has_unsafe {
+            crate::metavars::candidates(node, &mut out);
+        }
+        // Those of a module's items are theirs.
+        if node.kind() != SyntaxKind::MODULE && !those_in(&self.loops, node).is_empty() {
+            loops::candidates(node, &mut out);
+        }
+        out
     }
 
     /// The candidates of `node` that wait for what the crate exports, after the items that it made.
     fn gated(&self, node: &SyntaxNode, attrs: &Attrs, before: usize, out: &mut Vec<Item>) {
         let exportable = gated::may_export(node);
-        let mut candidates = gated::candidates(node);
-        exported_docs::candidates(node, self.may_have_sections, &mut candidates);
-        if self.calls_main {
-            crate::main_recursion::candidates(node, &mut candidates);
-        }
-        if self.has_async {
-            crate::syntax::uses::unused_async::candidates(node, &mut candidates);
-        }
-        if self.has_unsafe {
-            crate::metavars::candidates(node, &mut candidates);
-        }
-        // Those of a module's items are theirs.
-        if node.kind() != SyntaxKind::MODULE && !those_in(&self.loops, node).is_empty() {
-            loops::candidates(node, &mut candidates);
-        }
+        let candidates = self.candidates(node);
         // What each node between says, once for all the candidates in it: a long body has many.
         let mut said: HashMap<SyntaxNode, Option<Attrs>> = HashMap::new();
         for c in candidates {
@@ -678,6 +738,7 @@ impl Reader<'_> {
                 Via::Jumps(calls) => Gate::Jumps(calls.clone()),
                 Via::Expands { name, public } => Gate::Expands { name: name.clone(), public: *public },
                 // What nothing exports waits for its traits, if it has any.
+                Via::Never if c.asks.is_some() => Gate::Never,
                 _ if !c.traits.is_empty() || !c.hides.is_empty() => Gate::Never,
                 _ => continue,
             };
@@ -706,6 +767,7 @@ impl Reader<'_> {
                 gate,
                 traits: c.traits,
                 hides: c.hides,
+                asks: c.asks,
                 unbuilt: c.unbuilt,
                 spare: c.spare,
             }));
@@ -748,7 +810,14 @@ impl Reader<'_> {
                 let undocumented = t.unsafe_token().and_then(|_| self.undocumented(node, &attrs, vis(t) == Vis::Public));
                 let mut blocks = Vec::new();
                 let methods = self.methods(t.assoc_item_list(), &mut blocks);
-                out.push(Item::Trait { name: name(t), vis: vis(t), attrs: attrs.clone(), undocumented, methods });
+                out.push(Item::Trait {
+                    name: name(t),
+                    vis: vis(t),
+                    attrs: attrs.clone(),
+                    undocumented,
+                    methods,
+                    lifetimes: has_lifetimes(t),
+                });
                 if !blocks.is_empty() {
                     out.push(Item::Block { attrs, items: blocks });
                 }
@@ -766,7 +835,7 @@ impl Reader<'_> {
                 }
             }
             ast::Item::Struct(s) => {
-                out.push(Item::Type { name: name(s), vis: vis(s), cfg: attrs.cfg.clone(), alias: Vec::new() });
+                out.push(type_item(s, attrs.cfg.clone(), Vec::new()));
                 out.extend(constructor(s, &attrs.cfg));
             }
             ast::Item::ExternCrate(c) => {
@@ -774,22 +843,15 @@ impl Reader<'_> {
                 let name = c.rename().map_or_else(|| of.clone(), |r| name(&r));
                 out.push(Item::Use(Use { vis: vis(c), path: vec![String::new(), of], name: Some(name), cfg: attrs.cfg }));
             }
-            ast::Item::ExternBlock(b) => {
-                for item in b.extern_item_list().into_iter().flat_map(|l| l.extern_items()) {
-                    let Some(own) = attrs_of(metas(item.syntax())) else { continue };
-                    let cfg = attrs.then(&own).cfg;
-                    match &item {
-                        ast::ExternItem::Fn(f) => out.push(Item::Value { name: name(f), vis: vis(f), cfg }),
-                        ast::ExternItem::Static(s) => out.push(Item::Value { name: name(s), vis: vis(s), cfg }),
-                        ast::ExternItem::TypeAlias(t) => out.push(Item::Type { name: name(t), vis: vis(t), cfg, alias: Vec::new() }),
-                        ast::ExternItem::MacroCall(_) => {}
-                    }
-                }
+            ast::Item::ExternBlock(b) => foreign(b, &attrs, out),
+            ast::Item::Enum(e) => {
+                out.push(type_item(e, attrs.cfg.clone(), Vec::new()));
             }
-            ast::Item::Enum(e) => out.push(Item::Type { name: name(e), vis: vis(e), cfg: attrs.cfg.clone(), alias: Vec::new() }),
-            ast::Item::Union(u) => out.push(Item::Type { name: name(u), vis: vis(u), cfg: attrs.cfg.clone(), alias: Vec::new() }),
+            ast::Item::Union(u) => {
+                out.push(type_item(u, attrs.cfg.clone(), Vec::new()));
+            }
             ast::Item::TypeAlias(t) => {
-                out.push(Item::Type { name: name(t), vis: vis(t), cfg: attrs.cfg.clone(), alias: type_path(t.ty()) });
+                out.push(type_item(t, attrs.cfg.clone(), type_path(t.ty())));
             }
             ast::Item::Const(c) => {
                 out.push(Item::Value { name: name(c), vis: vis(c), cfg: attrs.cfg.clone() });

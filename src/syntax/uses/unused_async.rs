@@ -188,6 +188,7 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
         via: if elsewhere { Via::Unnamed(name) } else { Via::ByMacro(name) },
         traits: Vec::new(),
         hides: Vec::new(),
+        asks: None,
         unbuilt: None,
         spare: true,
     });

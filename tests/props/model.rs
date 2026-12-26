@@ -87,6 +87,7 @@ pub(crate) const LINTS: &[&str] = &[
 /// The lints that some of the generated code breaks, so that [`LINTS`] naming one is not enough: what `src/proven.rs` reads.
 /// `no_clippy` holds that nagz finds each.
 pub(crate) const GENERATED: &[&str] = &[
+    "clippy::absolute_paths",
     "clippy::allow_attributes",
     "clippy::allow_attributes_without_reason",
     "clippy::almost_complete_range",
@@ -141,6 +142,8 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::empty_structs_with_brackets",
     "clippy::enum_glob_use",
     "clippy::enum_variant_names",
+    "clippy::exhaustive_enums",
+    "clippy::exhaustive_structs",
     "clippy::expect_used",
     "clippy::explicit_write",
     "clippy::extra_unused_lifetimes",
@@ -162,6 +165,8 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::inherent_to_string",
     "clippy::init_numbered_fields",
     "clippy::inline_always",
+    "clippy::inline_asm_x86_att_syntax",
+    "clippy::inline_asm_x86_intel_syntax",
     "clippy::inline_fn_without_body",
     "clippy::inline_modules",
     "clippy::inline_trait_bounds",
@@ -187,6 +192,8 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::min_ident_chars",
     "clippy::misrefactored_assign_op",
     "clippy::missing_assert_message",
+    "clippy::missing_errors_doc",
+    "clippy::missing_inline_in_public_items",
     "clippy::missing_safety_doc",
     "clippy::mistyped_literal_suffixes",
     "clippy::mixed_attributes_style",
@@ -272,6 +279,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::suspicious_doc_comments",
     "clippy::suspicious_op_assign_impl",
     "clippy::suspicious_open_options",
+    "clippy::suspicious_operation_groupings",
     "clippy::suspicious_unary_op_formatting",
     "clippy::suspicious_xor_used_as_pow",
     "clippy::tabs_in_doc_comments",

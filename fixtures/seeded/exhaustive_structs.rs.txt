@@ -1,0 +1,68 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::exhaustive_structs)]
+
+pub struct Unit; //~ clippy::exhaustive_structs
+
+pub struct Tuple(pub u8, pub u16); //~ clippy::exhaustive_structs
+
+pub struct NoFields {} //~ clippy::exhaustive_structs
+
+pub struct Open { //~ clippy::exhaustive_structs
+    pub a: u8,
+    /// Docs.
+    pub b: u16,
+}
+
+#[derive(Clone)]
+pub struct Generic<T> //~ clippy::exhaustive_structs
+where
+    T: Clone,
+{
+    pub a: T,
+}
+
+pub struct OnePrivate {
+    pub a: u8,
+    b: u8,
+}
+
+pub struct OneOfTheCrate {
+    pub a: u8,
+    pub(crate) b: u8,
+}
+
+pub struct PrivateTuple(u8);
+
+#[non_exhaustive]
+pub struct NonExhaustive {
+    pub a: u8,
+}
+
+struct Private {
+    pub a: u8,
+}
+
+pub union Union {
+    pub a: u8,
+}
+
+mod hidden {
+    pub struct Hidden;
+
+    pub struct Reexported(pub u8); //~ clippy::exhaustive_structs
+}
+pub use hidden::Reexported;
+
+pub mod shown {
+    pub struct Shown { //~ clippy::exhaustive_structs
+        pub a: u8,
+    }
+}
+
+#[allow(clippy::exhaustive_structs)]
+pub struct Allowed;
+
+pub fn body() {
+    pub struct InABody;
+}
