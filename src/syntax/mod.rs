@@ -75,7 +75,7 @@ pub(crate) use idioms::{
 pub(crate) use idioms::{gap, is_null_call};
 pub(crate) use macro_calls::usual as usual_brace;
 #[cfg(feature = "types")]
-pub(crate) use uses::say_disallowed;
+pub(crate) use uses::{is_trait_of, say_disallowed};
 
 /// What takes a finding: the lint, the node whose attributes set its level, where clippy points, and what it says.
 type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, TextSize, Cow<'static, str>) + 'a;

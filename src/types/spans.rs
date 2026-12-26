@@ -250,6 +250,20 @@ impl Expansion<'_> {
         }
     }
 
+    /// Where rustc says that an item from `first` to `last` is, without the attributes above it, and whether the definition has it.
+    pub(super) fn between(&self, first: &SyntaxToken, last: &SyntaxToken) -> Option<(At, bool)> {
+        let ends = (self.written(first), self.written(last));
+        let is_given = !self.is_by_definition(first) && !self.is_by_definition(last) && self.variable(first) == self.variable(last);
+        let whole = || (ends.0.0 == ends.1.0 && ends.0.1.start() <= ends.1.1.end()).then(|| (ends.0.0, ends.0.1.cover(ends.1.1)));
+        if is_given {
+            return Some((whole()?, false));
+        }
+        match self.token(first)?.to(self.token(last)?) {
+            Span::Definition(range) => Some(((self.definition_file()?, range), true)),
+            Span::Argument(..) => Some((whole()?, false)),
+        }
+    }
+
     /// Whether the type `ty` in `<$t>::f()` is a `$t:ty`, or something else that has another place than the definition.
     pub(super) fn is_type_argument(&self, ty: &SyntaxNode) -> bool {
         let is_path = |t| matches!(self.variable(&t), Variable::Of { is_path: true, .. });
@@ -323,11 +337,35 @@ impl Expansion<'_> {
             && matches!(self.variable(token), Variable::Of { kind: Kind::Name, .. } | Variable::Of { is_path: true, .. })
     }
 
-    /// Where the definition has the `$name:path` that is all of the expression `node`: rustc has the expression there, and not in the arguments.
+    /// Where the definition has the `$name:path` that is all of the expression or type `node`: rustc has it there, and not in the arguments.
     pub(super) fn path_argument(&self, node: &SyntaxNode) -> Option<At> {
-        let Variable::Of { is_path: true, at, .. } = self.variable(&tokens(node).next()?) else { return None };
-        let is_all = tokens(node).all(|t| matches!(self.variable(&t), Variable::Of { at: of, .. } if of == at));
+        let (first, last) = (tokens(node).next()?, tokens(node).last()?);
+        let Variable::Of { is_path: true, at, .. } = self.variable(&first) else { return None };
+        let is_of_it = |t: &SyntaxToken| matches!(self.variable(t), Variable::Of { at: of, .. } if of == at);
+        // An argument in it, as the `u8` of a `Vec<u8>`, is where it is written.
+        let beside = [solid(&first, SyntaxToken::prev_token).next(), solid(&last, SyntaxToken::next_token).next()];
+        let is_all = tokens(node).all(|t| is_of_it(&t)) && !beside.iter().flatten().any(is_of_it);
         is_all.then(|| Some((self.definition_file()?, at)))?
+    }
+
+    /// Whether the definition has a `$name:ident` for `token`.
+    pub(super) fn is_an_ident(&self, token: &SyntaxToken) -> bool {
+        !self.is_by_definition(token) && matches!(self.variable(token), Variable::Of { kind: Kind::Name, .. })
+    }
+
+    /// Where rustc has the type or the start of a path `node`, whose last name `name` [`is_an_ident`](Self::is_an_ident). A type is where the
+    /// definition has it; one that `is_before` another name is joined with the name alone, which rustc has at the first use of the `$name`, unless
+    /// an outer macro's `$name` gave it. None when this can't tell.
+    pub(super) fn named_type(&self, node: &SyntaxNode, name: &SyntaxToken, is_before: bool) -> Option<At> {
+        let Variable::Of { at, .. } = self.variable(name) else { return None };
+        let ends = (self.token(&tokens(node).next()?)?, self.token(&tokens(node).last()?)?);
+        let Span::Definition(range) = ends.0.to(ends.1) else { return None };
+        let range = match self.outer(name) {
+            Outer::Unknown if is_before => return None,
+            Outer::None if is_before => range.cover(self.first_use(at)?),
+            _ => range,
+        };
+        Some((self.definition_file()?, range))
     }
 
     /// The file of the definition.

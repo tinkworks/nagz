@@ -16,13 +16,15 @@ use super::disallowed::{self, Items, Paths, Wanted};
 use super::made::{self, Made};
 use super::shapes::{has_cfg, may_have, shapes};
 use super::spans::{Spans, expression, has_parens};
-use super::{awaits, bounds, comparisons, constants, manual_map, stores, struct_pattern};
+use super::{awaits, bounds, comparisons, constants, listed_types, manual_map, stores, struct_pattern};
 use crate::config::Aside;
 use crate::modtree::attr_text;
 use crate::syntax::{ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
 use crate::{Lint, source};
 use ra_ap_hir as hir;
-use ra_ap_hir_def::expr_store::{Body, ExprOrPatSource, ExpressionStore, ExpressionStoreSourceMap, StoreVisitor, path::Path as HirPath};
+use ra_ap_hir_def::expr_store::{
+    Body, ExprOrPatSource, ExpressionStore, ExpressionStoreDiagnostics, ExpressionStoreSourceMap, StoreVisitor, path::Path as HirPath,
+};
 use ra_ap_hir_def::hir::{ArithOp, BinaryOp, CmpOp, Expr, ExprId, Literal, PatId};
 use ra_ap_hir_def::nameres::diagnostics::DefDiagnosticKind;
 use ra_ap_hir_def::nameres::{DefMap, crate_def_map};
@@ -75,7 +77,7 @@ pub(crate) struct Site {
     pub(crate) constant: bool,
     /// The attributes above it in the code that macros made of what is around it, outermost first, as [`attr_text`] gives them.
     pub(crate) attrs: Vec<String>,
-    /// The configured paths that name what is called: of `disallowed_methods`.
+    /// The configured paths that name what is here: of `disallowed_methods` and `disallowed_types`.
     pub(crate) paths: Paths,
 }
 
@@ -192,6 +194,29 @@ impl Answers {
         })
     }
 
+    /// Puts what one body gives with these, and gives the items in it that have code of their own.
+    fn take(&mut self, found: Found) -> Vec<Owner> {
+        self.inferred += usize::from(found.inferred);
+        self.gaps.extend(found.gaps);
+        for (file, at) in found.looked_at {
+            self.looked_at.entry(file).or_default().insert(at);
+        }
+        for (file, made) in found.made {
+            let all = self.made.entry(file).or_default();
+            if !all.contains(&made) {
+                all.push(made);
+            }
+        }
+        for (file, site) in found.sites {
+            let sites = self.sites.entry(file).or_default();
+            // A file that two crates have gives each site twice.
+            if !sites.contains(&site) {
+                sites.push(site);
+            }
+        }
+        found.nested
+    }
+
     /// Puts `more`, of another build of the same crates, with these.
     pub(super) fn add(&mut self, more: Answers) {
         fn join<T: PartialEq>(to: &mut HashMap<FileId, Vec<T>>, from: HashMap<FileId, Vec<T>>) {
@@ -244,31 +269,27 @@ pub(super) fn read(db: &RootDatabase, crates: &[Crate], run: &Run, lints: &Wante
         }
     }
     let spans = Spans::default();
+    let uses = |db: &RootDatabase, krate: &Crate| {
+        let mut found = Found::default();
+        listed_types::uses(db, crate_def_map(db, *krate), &items, lints, &spans, &mut found);
+        found
+    };
+    for (krate, found) in crates.iter().zip(each(db, crates, threads, uses)) {
+        match found {
+            Ok(found) => {
+                out.take(found);
+            }
+            Err(why) => {
+                let why = format!("rust-analyzer panicked on the `use`s of the crate: {why}");
+                out.gaps.push((krate.data(db).root_file_id, TextRange::default(), why));
+            }
+        }
+    }
     while !todo.is_empty() {
         let mut nested = Vec::new();
         for (def, found) in todo.iter().zip(each(db, &todo, threads, |db, def| body(db, *def, lints, &items, &spans))) {
             match found {
-                Ok(found) => {
-                    out.inferred += usize::from(found.inferred);
-                    out.gaps.extend(found.gaps);
-                    nested.extend(found.nested);
-                    for (file, at) in found.looked_at {
-                        out.looked_at.entry(file).or_default().insert(at);
-                    }
-                    for (file, made) in found.made {
-                        let all = out.made.entry(file).or_default();
-                        if !all.contains(&made) {
-                            all.push(made);
-                        }
-                    }
-                    found.sites.into_iter().for_each(|(file, site)| {
-                        let sites = out.sites.entry(file).or_default();
-                        // A file that two crates have gives each site twice.
-                        if !sites.contains(&site) {
-                            sites.push(site);
-                        }
-                    });
-                }
+                Ok(found) => nested.extend(out.take(found)),
                 Err(why) => {
                     let root = def.krate(db).data(db).root_file_id;
                     let (file, range) = catch_unwind(AssertUnwindSafe(|| written(db, *def))).unwrap_or((root, TextRange::default()));
@@ -484,26 +505,41 @@ fn bodies_of(db: &RootDatabase, map: &DefMap, out: &mut Vec<Owner>) {
     }
 }
 
+/// The macro calls in a body that rust-analyzer can't expand and that may have something to find.
+fn unexpanded_in(db: &RootDatabase, map: &ExpressionStoreSourceMap, lints: &Wanted) -> Vec<(FileId, TextRange, String)> {
+    let failed = map.expansions().filter(|(call, id)| {
+        let node = || call.map(|ptr| ptr.to_node(&call.file_id.parse_or_expand(db)));
+        id.parse_macro_expansion(db).err.is_some() && may_find_in(node().value.syntax(), lints)
+    });
+    // Nothing else says that the arguments of a macro that isn't known have a type.
+    let unknown = map.diagnostics().iter().filter_map(|d| match d {
+        ExpressionStoreDiagnostics::UnresolvedMacroCall { node, .. } => Some(node),
+        _ => None,
+    });
+    let unknown = unknown.filter(|call| {
+        let node = call.value.to_node(&call.file_id.parse_or_expand(db));
+        lints.is_type_named_in(&node.syntax().text().to_string())
+    });
+    let gap = |(file, range): (FileId, TextRange)| (file, range, "rust-analyzer can't expand this macro call".to_owned());
+    failed.map(|(call, _)| call).chain(unknown).map(|call| gap(in_file(db, call.file_id, call.value.text_range()))).collect()
+}
+
 /// Reads one body, or the constants in the types of one item.
 fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Spans) -> Found {
     let (body, map) = ExpressionStore::with_source_map(db, def);
     let mut out = Found::default();
+    let of = made::Of { db, def, body, map, spans };
+    listed_types::read(&of, items, lints, &mut out);
+    out.gaps.extend(unexpanded_in(db, map, lints));
     // Most types have no constant.
     if body.expr_roots().next().is_none() {
         return out;
     }
     for (_, scope) in body.blocks(db) {
         bodies_of(db, scope, &mut out.nested);
+        listed_types::uses(db, scope, items, lints, spans, &mut out);
         out.gaps.extend(unexpanded(db, scope, lints));
     }
-    for (call, id) in map.expansions() {
-        let node = || call.map(|ptr| ptr.to_node(&call.file_id.parse_or_expand(db)));
-        if id.parse_macro_expansion(db).err.is_some() && may_find_in(node().value.syntax(), lints) {
-            let (file, range) = in_file(db, call.file_id, call.value.text_range());
-            out.gaps.push((file, range, "rust-analyzer can't expand this macro call".to_owned()));
-        }
-    }
-    let of = made::Of { db, def, body, map, spans };
     let (mut seen, looked_at) = of.read(lints);
     out.looked_at = looked_at;
     for values in [constants::read(&of, lints), bounds::read(&of, lints), comparisons::read(&of, lints)] {
