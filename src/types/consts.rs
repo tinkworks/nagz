@@ -2,12 +2,14 @@
 //! (1.100.0), which folds a few kinds of expression and asks the compiler for the named constants. What clippy doesn't fold
 //! has no value here either (a cast, a call, an element of an array but a float), however constant it is.
 
+use super::spans::{Expansion, Spans};
 use ra_ap_hir_def::expr_store::path::Path as HirPath;
 use ra_ap_hir_def::expr_store::{ExpressionStore, ExpressionStoreSourceMap};
 use ra_ap_hir_def::hir::type_ref::TypeRef;
 use ra_ap_hir_def::hir::{ArithOp, Array, BinaryOp, CmpOp, Expr, ExprId, Literal, LogicOp, Ordering, UnaryOp};
 use ra_ap_hir_def::resolver::{HasResolver, TypeNs, ValueNs};
 use ra_ap_hir_def::{AdtId, ConstId, ExpressionStoreOwnerId, HasModule, ItemContainerId, Lookup, VariantId};
+use ra_ap_hir_expand::MacroCallId;
 use ra_ap_hir_ty::consteval::try_const_usize;
 use ra_ap_hir_ty::db::{GeneralConstId, HirDatabase};
 use ra_ap_hir_ty::method_resolution::{CandidateId, lookup_impl_const};
@@ -64,6 +66,24 @@ enum Value<'db> {
 
 type Result<T> = std::result::Result<T, No>;
 
+impl Value<'_> {
+    /// Clippy's `==`: two structs are never one.
+    fn is_one(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Value::Int(l), Value::Int(r)) => l == r,
+            (Value::Bool(l), Value::Bool(r)) => l == r,
+            (Value::Char(l), Value::Char(r)) => l == r,
+            (Value::Str(l), Value::Str(r)) => l == r,
+            (Value::Ref(l), Value::Ref(r)) => l.is_one(r),
+            (Value::List(l), Value::List(r)) | (Value::Tuple(l), Value::Tuple(r)) => {
+                l.len() == r.len() && l.iter().zip(r).all(|(l, r)| l.is_one(r))
+            }
+            (Value::Repeat(l, many), Value::Repeat(r, times)) => many == times && l.is_one(r),
+            (l, r) => is_same_float(l, r),
+        }
+    }
+}
+
 /// What a body's constants are read with.
 pub(crate) struct Consts<'db> {
     pub(crate) db: &'db RootDatabase,
@@ -73,6 +93,8 @@ pub(crate) struct Consts<'db> {
     pub(crate) infer: &'db InferenceResult<'db>,
     /// Whether what was read since [`Consts::local`] began is all from the expression itself: clippy's `ConstantSource`.
     is_local: Cell<bool>,
+    /// The macro whose definition has what is asked for its local value, or none for a file.
+    within: Cell<Option<(&'db Spans, MacroCallId)>>,
 }
 
 /// Clippy's `eval_int` for what needs no type: an integer literal, and one with a `-` before it.
@@ -155,7 +177,7 @@ impl<'db> Consts<'db> {
         (body, map): (&'db ExpressionStore, &'db ExpressionStoreSourceMap),
         infer: &'db InferenceResult<'db>,
     ) -> Consts<'db> {
-        Consts { db, def, body, map, infer, is_local: Cell::new(false) }
+        Consts { db, def, body, map, infer, is_local: Cell::new(false), within: Cell::new(None) }
     }
 
     /// Clippy's `eval_local`, for an expression that is written in a file: the bits of an integer, behind `refs` references. A value
@@ -176,6 +198,33 @@ impl<'db> Consts<'db> {
         }
     }
 
+    /// Whether `left` and `right`, both from one file or both from the definition of the macro `within`, have local values that are one: an
+    /// equality of clippy's `Constant`s.
+    pub(super) fn are_one(&self, left: ExprId, right: ExprId, within: Option<(&'db Spans, MacroCallId)>) -> Result<bool> {
+        self.within.set(within);
+        let local = |expr: ExprId| {
+            self.is_local.set(true);
+            let value = self.expr(expr);
+            if self.is_local.replace(false) { value } else { Err(No::Constant) }
+        };
+        let values = (local(left), local(right));
+        self.within.set(None);
+        match values {
+            (Ok(left), Ok(right)) => Ok(left.is_one(&right)),
+            (Err(No::Constant), _) | (_, Err(No::Constant)) => Ok(false),
+            _ => Err(No::Answer),
+        }
+    }
+
+    /// Whether clippy has a value for `expr`.
+    pub(super) fn has_value(&self, expr: ExprId) -> Result<bool> {
+        match self.expr(expr) {
+            Ok(_) => Ok(true),
+            Err(No::Constant) => Ok(false),
+            Err(No::Answer) => Err(No::Answer),
+        }
+    }
+
     /// The number that `bits` are in the type `ty`, if it is an integer's.
     pub(super) fn number(&self, bits: u128, ty: Ty<'_>) -> Result<Int> {
         let int = self.width(ty).ok_or_else(|| unless_known(ty))?;
@@ -189,6 +238,12 @@ impl<'db> Consts<'db> {
 
     /// Clippy's `check_ctxt` and what `block` asks of the text: whether `expr` itself is from where the whole is.
     fn is_written(&self, expr: ExprId) -> bool {
+        if let Some((spans, of)) = self.within.get() {
+            let Ok(source) = self.map.expr_syntax(expr) else { return false };
+            let node = source.value.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(self.db));
+            let call = source.file_id.macro_file();
+            return call.is_some_and(|call| Expansion { db: self.db, spans, call }.context(&node) == Some(of));
+        }
         let Some((node, ..)) = super::bodies::written_at(self.db, self.map, expr) else { return false };
         let Some(block) = ast::BlockExpr::cast(node.value) else { return true };
         // Nothing before the value but the brace: a statement under a `cfg` or a macro that makes none is something.

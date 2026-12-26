@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 36] = [
+const LINTS: [&str; 40] = [
     "clippy::absurd_extreme_comparisons",
     "clippy::approx_constant",
     "clippy::await_holding_lock",
@@ -22,7 +22,10 @@ const LINTS: [&str; 36] = [
     "clippy::expect_used",
     "clippy::explicit_write",
     "clippy::identity_op",
+    "clippy::impossible_comparisons",
     "clippy::ineffective_bit_mask",
+    "clippy::iter_nth_zero",
+    "clippy::iter_skip_zero",
     "clippy::iterator_step_by_zero",
     "clippy::manual_c_str_literals",
     "clippy::manual_map",
@@ -34,6 +37,7 @@ const LINTS: [&str; 36] = [
     "clippy::print_literal",
     "clippy::print_with_newline",
     "clippy::println_empty_string",
+    "clippy::redundant_comparisons",
     "clippy::reversed_empty_ranges",
     "clippy::unneeded_struct_pattern",
     "clippy::unwrap_used",
@@ -431,6 +435,78 @@ fn a_comparison_without_an_answer_is_said() {
     assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
     let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
     assert_eq!(lines, BTreeSet::from(["2", "3", "8", "9", "10", "15", "16", "17"]), "{err}");
+}
+
+/// The lints on two comparisons of one thing, and on the 0 of an iterator's `skip` and `nth`, on in nagz.
+const PAIRS: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::impossible_comparisons\", \"clippy::redundant_comparisons\", \
+                     \"clippy::iter_nth_zero\", \"clippy::iter_skip_zero\"]\n";
+
+/// Their seeded fixtures, two expressions of each kind that are the same or aren't, and what macros make of all that.
+#[test]
+fn the_lints_on_pairs_and_iterators_are_clippys() {
+    let marked = [
+        ("impossible_comparisons", include_str!("../fixtures/seeded/impossible_comparisons.rs.txt")),
+        ("iter_nth_zero", include_str!("../fixtures/seeded/iter_nth_zero.rs.txt")),
+        ("iter_skip_zero", include_str!("../fixtures/seeded/iter_skip_zero.rs.txt")),
+        ("redundant_comparisons", include_str!("../fixtures/seeded/redundant_comparisons.rs.txt")),
+    ];
+    let dir = Dir::new("pairs");
+    let member = |name: &str, rest: &str| {
+        let head = format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n");
+        dir.write(&format!("{name}/Cargo.toml"), &format!("{head}{rest}"));
+    };
+    dir.write("Cargo.toml", &format!("[workspace]\nmembers = [\"far\", \"one\", \"pm\"]\nresolver = \"3\"\n\n{PAIRS}"));
+    member("far", "");
+    member("one", "[dependencies]\nfar.path = \"../far\"\npm.path = \"../pm\"\n");
+    member("pm", "[lib]\nproc-macro = true\n");
+    let mut lib = "#![allow(unused, clippy::all)]\n#![warn(clippy::impossible_comparisons, clippy::redundant_comparisons)]\n\
+                   #![warn(clippy::iter_nth_zero, clippy::iter_skip_zero)]\npub mod iters;\npub mod macros;\npub mod pairs;\n"
+        .to_owned();
+    for (name, text) in marked {
+        dir.write(&format!("one/src/{name}.rs"), text);
+        lib += &format!("pub mod {name};\n");
+    }
+    dir.write("one/src/lib.rs", &lib)
+        .write("one/src/iters.rs", include_str!("types/iters.rs.txt"))
+        .write("one/src/macros.rs", include_str!("types/made/pairs.rs.txt"))
+        .write("one/src/pairs.rs", include_str!("types/pairs.rs.txt"))
+        .write("far/src/lib.rs", include_str!("types/comparisons_far.rs.txt"))
+        .write("pm/src/lib.rs", include_str!("types/bounds_macros.rs.txt"));
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for (name, text) in marked {
+        let file = format!("one/src/{name}.rs");
+        assert_eq!(lines_of(&ours, &file), marks(&file, text), "{file}");
+        assert!(marks(&file, text).len() > 9, "{file}");
+    }
+    for (file, least) in [("iters", 60), ("macros", 30), ("pairs", 100)] {
+        assert!(lines_of(&ours, &format!("one/src/{file}.rs")).len() > least, "{file}: {ours:#?}");
+    }
+}
+
+/// A comparison or a call of what has no type, or with what has no value, two that only a value makes the same, and arguments that no macro
+/// takes: what looks like a finding is said, and nothing else is.
+#[test]
+fn a_pair_without_an_answer_is_said() {
+    let lib = "pub fn no_type(v: missing::V) {\n    let _ = v < 1 && v > 2;\n    let _ = v.skip(0);\n    let _ = v.nth(0);\n    \
+               let _ = v > 1 && v < 2;\n    let _ = v.skip(1);\n}\n\n\
+               pub fn no_value(x: u8, y: u8) {\n    let _ = x < 1 && x < missing::HIGH;\n    let _ = x < 1 && y < missing::HIGH;\n    \
+               let _ = x < 1 && x < missing::high();\n}\n\n\
+               pub fn no_macro(x: u8, y: u8, v: Vec<u8>) {\n    missing!(x < 1 && x > 2);\n    missing!(x < 1 && 2 > x);\n    \
+               missing!(v.iter().skip(0));\n    missing!(a, v.iter().nth(0));\n    \
+               missing!(x > 1 && x < 2, x < 1 && y < 2, v.iter().skip(1), v.iter().nth(n));\n}\n\n\
+               pub fn lengths(q: *const u8) {\n    \
+               let _ = (q as *const [u8; 2] as usize) < 1 && (q as *const [u8; 1 + 1] as usize) < 2;\n    \
+               let _ = (q as *const [u8; 2] as usize) < 1 && (q as *const [u8; 3] as usize) < 2;\n}\n";
+    let dir = Dir::new("pairs-unknown");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{PAIRS}")).write("src/lib.rs", lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, BTreeSet::from(["2", "3", "4", "10", "16", "17", "18", "19", "24"]), "{err}");
 }
 
 /// The lints on what a future keeps, which only types answer, on in nagz.

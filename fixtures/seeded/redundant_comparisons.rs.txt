@@ -1,0 +1,66 @@
+//! What `redundant_comparisons` finds: two comparisons of one thing with constants, of which one says all that both do.
+#![allow(dead_code, unused, unused_comparisons, unused_parens, clippy::all)]
+#![warn(clippy::redundant_comparisons)]
+
+const LIMIT: u16 = 500;
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! twice {
+    ($x:ident) => { $x < 1 && $x < 9 }; //~ clippy::redundant_comparisons
+}
+
+fn numbers(x: u16) {
+    let _ = x < 200 && x <= 299; //~ clippy::redundant_comparisons
+    let _ = x > 200 && x >= 299; //~ clippy::redundant_comparisons
+    let _ = x >= 500 && x > 500; //~ clippy::redundant_comparisons
+}
+
+fn numbers_2(x: u16) {
+    let _ = x < 5 && x < 5; //~ clippy::redundant_comparisons
+    let _ = 5 > x && x < LIMIT; //~ clippy::redundant_comparisons
+    let _ = (x > 1) && (x > 0x2); //~ clippy::redundant_comparisons
+}
+
+fn other_types(c: char, t: (u8, &str), o: std::num::Wrapping<u8>) {
+    let _ = c > 'a' && c > 'b'; //~ clippy::redundant_comparisons
+    let _ = t < (1, "a") && t < (1, "b"); //~ clippy::redundant_comparisons
+    let _ = t.0 < 1 && t.0 < 2; //~ clippy::redundant_comparisons
+}
+
+fn other_places(x: u16, v: &[u16]) {
+    if x > 1 && x > 2 {} //~ clippy::redundant_comparisons
+    let _ = v.iter().any(|x| *x < 1 && *x < 2); //~ clippy::redundant_comparisons
+    let _ = v[0] < 1 && v[0x0] < 2; //~ clippy::redundant_comparisons
+}
+
+fn in_macros(x: u16) {
+    let _ = twice!(x);
+    let _ = same!(x < 1 && x < 2); //~ clippy::redundant_comparisons
+    let _ = x < same!(1) && x < 2; //~ clippy::redundant_comparisons
+}
+
+fn fine(x: u16, y: u16, v: &[u16]) {
+    let _ = x <= 5 && x <= 5;
+    let _ = x > 1 && x < 2;
+    let _ = x < 1 || x < 2;
+}
+
+fn fine_2(x: u16, y: u16, v: &[u16]) {
+    let _ = x < 1 && y < 2;
+    let _ = x < y && x < 2;
+    let _ = (x < 1) & (x < 2);
+}
+
+fn fine_3(x: u16, b: bool, v: &[u16]) {
+    let _ = x < 1 && b && x < 2;
+    let _ = v[0] < 1 && v[1] < 2;
+    let _ = v.len() < 1 && v.len() < 2;
+}
+
+#[allow(clippy::redundant_comparisons)]
+fn allowed(x: u16) {
+    let _ = x < 1 && x < 2;
+}

@@ -80,6 +80,7 @@ pub enum Lint {
     IfSameThenElse,
     IgnoreWithoutReason,
     ImplHashBorrowWithStrAndBytes,
+    ImpossibleComparisons,
     InconsistentDigitGrouping,
     IndexingSlicing,
     IneffectiveBitMask,
@@ -95,6 +96,8 @@ pub enum Lint {
     InvisibleCharacters,
     ItemsAfterStatements,
     ItemsAfterTestModule,
+    IterNthZero,
+    IterSkipZero,
     IteratorStepByZero,
     JustUnderscoresAndDigits,
     LargeDigitGroups,
@@ -174,6 +177,7 @@ pub enum Lint {
     PubWithShorthand,
     PubWithoutShorthand,
     RedundantAtRestPattern,
+    RedundantComparisons,
     RedundantFieldNames,
     RedundantPattern,
     RedundantStaticLifetimes,
@@ -329,6 +333,7 @@ impl Lint {
         Lint::IfSameThenElse,
         Lint::IgnoreWithoutReason,
         Lint::ImplHashBorrowWithStrAndBytes,
+        Lint::ImpossibleComparisons,
         Lint::InconsistentDigitGrouping,
         Lint::IndexingSlicing,
         Lint::IneffectiveBitMask,
@@ -344,6 +349,8 @@ impl Lint {
         Lint::InvisibleCharacters,
         Lint::ItemsAfterStatements,
         Lint::ItemsAfterTestModule,
+        Lint::IterNthZero,
+        Lint::IterSkipZero,
         Lint::IteratorStepByZero,
         Lint::JustUnderscoresAndDigits,
         Lint::LargeDigitGroups,
@@ -423,6 +430,7 @@ impl Lint {
         Lint::PubWithShorthand,
         Lint::PubWithoutShorthand,
         Lint::RedundantAtRestPattern,
+        Lint::RedundantComparisons,
         Lint::RedundantFieldNames,
         Lint::RedundantPattern,
         Lint::RedundantStaticLifetimes,
@@ -572,6 +580,7 @@ impl Lint {
             Lint::IfSameThenElse => "clippy::if_same_then_else",
             Lint::IgnoreWithoutReason => "clippy::ignore_without_reason",
             Lint::ImplHashBorrowWithStrAndBytes => "clippy::impl_hash_borrow_with_str_and_bytes",
+            Lint::ImpossibleComparisons => "clippy::impossible_comparisons",
             Lint::InconsistentDigitGrouping => "clippy::inconsistent_digit_grouping",
             Lint::IndexingSlicing => "clippy::indexing_slicing",
             Lint::IneffectiveBitMask => "clippy::ineffective_bit_mask",
@@ -587,6 +596,8 @@ impl Lint {
             Lint::InvisibleCharacters => "clippy::invisible_characters",
             Lint::ItemsAfterStatements => "clippy::items_after_statements",
             Lint::ItemsAfterTestModule => "clippy::items_after_test_module",
+            Lint::IterNthZero => "clippy::iter_nth_zero",
+            Lint::IterSkipZero => "clippy::iter_skip_zero",
             Lint::IteratorStepByZero => "clippy::iterator_step_by_zero",
             Lint::JustUnderscoresAndDigits => "clippy::just_underscores_and_digits",
             Lint::LargeDigitGroups => "clippy::large_digit_groups",
@@ -666,6 +677,7 @@ impl Lint {
             Lint::PubWithShorthand => "clippy::pub_with_shorthand",
             Lint::PubWithoutShorthand => "clippy::pub_without_shorthand",
             Lint::RedundantAtRestPattern => "clippy::redundant_at_rest_pattern",
+            Lint::RedundantComparisons => "clippy::redundant_comparisons",
             Lint::RedundantFieldNames => "clippy::redundant_field_names",
             Lint::RedundantPattern => "clippy::redundant_pattern",
             Lint::RedundantStaticLifetimes => "clippy::redundant_static_lifetimes",
@@ -756,11 +768,15 @@ impl Lint {
                 | Lint::BadBitMask
                 | Lint::ErasingOp
                 | Lint::IdentityOp
+                | Lint::ImpossibleComparisons
                 | Lint::IneffectiveBitMask
+                | Lint::IterNthZero
+                | Lint::IterSkipZero
                 | Lint::IteratorStepByZero
                 | Lint::ManualMap
                 | Lint::ManualRangeContains
                 | Lint::OutOfBoundsIndexing
+                | Lint::RedundantComparisons
                 | Lint::ReversedEmptyRanges
                 | Lint::UnneededStructPattern
         )
@@ -853,10 +869,12 @@ impl Lint {
             | Lint::DerivedHashWithManualEq
             | Lint::ErasingOp
             | Lint::ImplHashBorrowWithStrAndBytes
+            | Lint::ImpossibleComparisons
             | Lint::IneffectiveBitMask
             | Lint::InherentToStringShadowDisplay
             | Lint::InlineFnWithoutBody
             | Lint::InvisibleCharacters
+            | Lint::IterSkipZero
             | Lint::IteratorStepByZero
             | Lint::LintGroupsPriority
             | Lint::MistypedLiteralSuffixes
@@ -865,6 +883,7 @@ impl Lint {
             | Lint::NonsensicalOpenOptions
             | Lint::OptionEnvUnwrap
             | Lint::OutOfBoundsIndexing
+            | Lint::RedundantComparisons
             | Lint::PossibleMissingComma
             | Lint::ReversedEmptyRanges
             | Lint::SelfAssignment
@@ -924,6 +943,7 @@ impl Lint {
             | Lint::InitNumberedFields
             | Lint::IntPlusOne
             | Lint::ItemsAfterTestModule
+            | Lint::IterNthZero
             | Lint::JustUnderscoresAndDigits
             | Lint::LegacyNumericConstants
             | Lint::LetWithTypeUnderscore
@@ -1057,10 +1077,12 @@ impl Lint {
             | Lint::DerivedHashWithManualEq
             | Lint::ErasingOp
             | Lint::ImplHashBorrowWithStrAndBytes
+            | Lint::ImpossibleComparisons
             | Lint::IneffectiveBitMask
             | Lint::InherentToStringShadowDisplay
             | Lint::InlineFnWithoutBody
             | Lint::InvisibleCharacters
+            | Lint::IterSkipZero
             | Lint::IteratorStepByZero
             | Lint::LintGroupsPriority
             | Lint::MistypedLiteralSuffixes
@@ -1069,6 +1091,7 @@ impl Lint {
             | Lint::NonsensicalOpenOptions
             | Lint::OptionEnvUnwrap
             | Lint::OutOfBoundsIndexing
+            | Lint::RedundantComparisons
             | Lint::PossibleMissingComma
             | Lint::ReversedEmptyRanges
             | Lint::SelfAssignment
@@ -1098,6 +1121,7 @@ impl Lint {
             | Lint::InherentToString
             | Lint::InitNumberedFields
             | Lint::ItemsAfterTestModule
+            | Lint::IterNthZero
             | Lint::JustUnderscoresAndDigits
             | Lint::LegacyNumericConstants
             | Lint::MainRecursion
@@ -1325,11 +1349,15 @@ impl Lint {
             | Lint::BadBitMask
             | Lint::ErasingOp
             | Lint::IdentityOp
+            | Lint::ImpossibleComparisons
             | Lint::IneffectiveBitMask
+            | Lint::IterNthZero
+            | Lint::IterSkipZero
             | Lint::IteratorStepByZero
             | Lint::ManualMap
             | Lint::ManualRangeContains
             | Lint::OutOfBoundsIndexing
+            | Lint::RedundantComparisons
             | Lint::ReversedEmptyRanges
             | Lint::UnneededStructPattern => {
                 "it has findings with `--types` alone; and there none in a file that a build script writes, in code that rust-analyzer can't \

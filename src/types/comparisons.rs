@@ -1,14 +1,15 @@
-//! The lints on what is compared with a constant, by the rules of clippy 1.100.1: `absurd_extreme_comparisons`, `bad_bit_mask` and
-//! `ineffective_bit_mask` (`operators/`), and `manual_range_contains` (`ranges.rs`).
+//! The lints on what is compared with a constant, by the rules of clippy 1.100.1: `absurd_extreme_comparisons`, `bad_bit_mask`,
+//! `ineffective_bit_mask`, `impossible_comparisons` and `redundant_comparisons` (`operators/`), and `manual_range_contains` (`ranges.rs`).
 //!
 //! The first looks only at what is written in a file. The two on masks want the comparison, its operators and its constants to be from one
-//! place, and leave alone what a macro of another crate writes. The last takes what any macro makes.
+//! place, and leave alone what a macro of another crate writes. The last three take what any macro makes.
 
 use super::bodies::is_unknown;
 use super::bounds::{has_a_variable, is_taken_for_a_proc_macro_s, node_of, place, variable};
 use super::constants::{Found, is_same, token_of};
 use super::consts::{self, Consts, Int, No};
 use super::made::{Of, Seen};
+use super::same::{Same, has_side_effects};
 use super::spans::{At, Expansion, without_parens};
 use crate::Lint;
 use ra_ap_hir_def::HasModule;
@@ -21,13 +22,25 @@ use ra_ap_syntax::{SyntaxNode, TextRange, TextSize};
 use std::cmp::Ordering;
 
 /// The lints that are answered here.
-pub(super) const LINTS: [Lint; 4] = [Lint::AbsurdExtremeComparisons, Lint::BadBitMask, Lint::IneffectiveBitMask, Lint::ManualRangeContains];
+pub(super) const LINTS: &[Lint] = &[
+    Lint::AbsurdExtremeComparisons,
+    Lint::BadBitMask,
+    Lint::ImpossibleComparisons,
+    Lint::IneffectiveBitMask,
+    Lint::ManualRangeContains,
+    Lint::RedundantComparisons,
+];
+/// Those of two comparisons of one thing.
+const ON_PAIRS: [Lint; 2] = [Lint::ImpossibleComparisons, Lint::RedundantComparisons];
 
 const ABSURD: &str =
     "this comparison involving the minimum or maximum element for this type contains a case that is always true or always false";
 const ALWAYS: &str = "this comparison is always true";
 const NEVER: &str = "this comparison is always false";
 const UNAFFECTED: &str = "this comparison's result is unaffected by the bitwise operation";
+const IMPOSSIBLE: &str = "boolean expression will never evaluate to 'true'";
+const LEFT: &str = "left-hand side of `&&` operator has no effect";
+const RIGHT: &str = "right-hand side of `&&` operator has no effect";
 
 type Answer<T> = Result<T, No>;
 
@@ -35,7 +48,7 @@ type Answer<T> = Result<T, No>;
 pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
     let mut reader = Reader { of, out: Found::default() };
     let is_on = |lint: Lint| lints.contains(&lint);
-    if !LINTS.into_iter().any(is_on) {
+    if !LINTS.iter().any(|lint| is_on(*lint)) {
         return reader.out;
     }
     for (id, expr) in of.body.exprs() {
@@ -50,6 +63,15 @@ pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
         reader.out.looked_at.extend(operator.map(|at| (at.file_id.file_id(of.db), at.range.start())));
         if let Some(is_and) = joins(op).filter(|_| is_on(Lint::ManualRangeContains)) {
             reader.ranges((id, &node), is_and, op, (lhs, rhs));
+        }
+        if op == BinaryOp::LogicOp(LogicOp::And) && ON_PAIRS.into_iter().any(is_on) {
+            let answer = reader.pair((id, &node), lhs, rhs);
+            if answer != Ok(None) {
+                for lint in ON_PAIRS.into_iter().filter(|lint| is_on(*lint)) {
+                    let of_lint = answer.map(|found| found.filter(|(of, _)| *of == lint).map(|(_, message)| message));
+                    reader.say(lint, (id, &node), of_lint);
+                }
+            }
         }
         let BinaryOp::CmpOp(op) = op else { continue };
         if is_on(Lint::AbsurdExtremeComparisons)
@@ -129,12 +151,12 @@ impl<'a> Reader<'a> {
     }
 
     fn within(&self, node: &InFile<SyntaxNode>) -> Option<Expansion<'a>> {
-        node.file_id.macro_file().map(|call| Expansion { db: self.of.db, spans: self.of.spans, call })
+        within(self.of, node)
     }
 
     /// The macro call whose definition rustc has `node` in, or none for a file: its `SyntaxContext`.
     fn context(&self, node: &InFile<SyntaxNode>) -> Option<MacroCallId> {
-        self.within(node)?.context(&node.value)
+        context(self.of, node)
     }
 
     /// Whether the types may say that `less < more`, or `less <= more` if it isn't `strict`, is absurd.
@@ -223,6 +245,50 @@ impl<'a> Reader<'a> {
         Ok(None)
     }
 
+    /// Clippy's `const_comparisons`, for `left && right`: which lint it has, and what that says.
+    fn pair(&mut self, (id, node): Whole<'_>, left: ExprId, right: ExprId) -> Answer<Option<(Lint, &'static str)>> {
+        let (Some(one), Some(other)) = (Against::of(self.of.body, left), Against::of(self.of.body, right)) else { return Ok(None) };
+        let context = self.context(node);
+        let is_a_pair = |one: &Against, other: &Against| {
+            let literal = |of: &Against| match consts::literal(self.of.body, of.value) {
+                Some(Int::Unsigned(n)) => Some(n),
+                _ => None,
+            };
+            let may_find = literal(one).zip(literal(other)).is_none_or(|(l, r)| paired(one.op, other.op, l.cmp(&r)).is_some());
+            may_find
+                && self.may_be_constant(one.value)
+                && self.may_be_constant(other.value)
+                && Same::new(self.of, context, None).exprs(one.compared, other.compared) != Ok(false)
+                && !has_side_effects(self.of, one.compared)
+        };
+        // Which side of each has a value may need the types too.
+        let may_be = [&one, &one.turned()].into_iter().any(|one| [&other, &other.turned()].into_iter().any(|other| is_a_pair(one, other)));
+        if !may_be {
+            return Ok(None);
+        }
+        let consts = self.consts(id)?;
+        let with_its_value = |of: Against| {
+            let has_value = |e: ExprId| if self.may_be_constant(e) { consts.has_value(e) } else { Ok(false) };
+            Ok(match (has_value(of.value)?, has_value(of.compared)?) {
+                (true, false) => Some(of),
+                (false, true) => Some(of.turned()),
+                _ => None,
+            })
+        };
+        let (Some(one), Some(other)) = (with_its_value(one)?, with_its_value(other)?) else { return Ok(None) };
+        if has_side_effects(self.of, one.compared) || !Same::new(self.of, context, Some(&consts)).exprs(one.compared, other.compared)? {
+            return Ok(None);
+        }
+        let (ty, with) = (consts.infer.expr_ty(one.value), consts.infer.expr_ty(other.value));
+        if [ty, with, consts.infer.expr_ty(one.compared)].into_iter().any(is_unknown) {
+            return Err(No::Answer);
+        }
+        if !is_same(ty, with) {
+            return Ok(None);
+        }
+        Ok(consts.order(one.value, other.value)?.and_then(|order| paired(one.op, other.op, order)))
+    }
+
     /// Whether the types may say something of `mask`. Most are literals that are as they should be, and need none.
     fn may_judge(&self, mask: &Mask) -> bool {
         let Mask { op, left, right, value, compared, .. } = *mask;
@@ -256,62 +322,7 @@ impl<'a> Reader<'a> {
         let krate = self.of.def.krate(self.of.db);
         self.context(node).is_some_and(|call| call.loc(self.of.db).def.krate != krate)
             || is_taken_for_a_proc_macro_s(self.of, node)
-            || !(self.has_its_end(id, node, true) && self.has_its_end(id, node, false))
-    }
-
-    /// Whether the text of the comparison starts, or ends, with what its first operand, or its last, does. Clippy takes `same!(x & 1) == 2` for
-    /// a proc macro's: the macro gives back the operand that it got, which doesn't start with a `same!`.
-    fn has_its_end(&self, id: ExprId, node: &InFile<SyntaxNode>, is_start: bool) -> bool {
-        let context = self.context(node);
-        let mut of = (id, node.clone());
-        loop {
-            let next = match self.of.body[of.0] {
-                Expr::BinaryOp { lhs, rhs, .. } => {
-                    if is_start {
-                        lhs
-                    } else {
-                        rhs
-                    }
-                }
-                Expr::MethodCall { receiver: e, .. }
-                | Expr::Field { expr: e, .. }
-                | Expr::Index { base: e, .. }
-                | Expr::Cast { expr: e, .. }
-                    if is_start =>
-                {
-                    e
-                }
-                _ => break,
-            };
-            let Some(node) = node_of(self.of, next) else { return true };
-            if self.context(&node) != context {
-                return true;
-            }
-            of = (next, node);
-        }
-        // Of a `u8::MIN` clippy has only how it ends.
-        if is_start && self.is_of_a_type(of.0) {
-            return true;
-        }
-        // Clippy takes both without the parentheses, and `(one!(1))` starts with its macro.
-        let end = |(file, range): At| {
-            let text = self.of.db.file_text(file).text(self.of.db).get(range.start().into()..range.end().into())?;
-            let is_around = |c: char| c.is_whitespace() || c == if is_start { '(' } else { ')' } || (!is_start && c == ',');
-            Some(if is_start {
-                range.end() - TextSize::of(text.trim_start_matches(is_around))
-            } else {
-                range.start() + TextSize::of(text.trim_end_matches(is_around))
-            })
-        };
-        let operand = without_parens(self.of.db, self.of.spans, &of.1).map(|(at, _)| at);
-        place(self.of, node).and_then(end) == operand.and_then(end)
-    }
-
-    /// Whether `expr` is a path that goes on from a type, as `u8::MIN`, and not a `<u8 as Trait>::NAME`.
-    fn is_of_a_type(&self, expr: ExprId) -> bool {
-        let Expr::Path(path) = &self.of.body[expr] else { return false };
-        let has_a_trait = path.segments().iter().any(|s| s.args_and_bindings.is_some_and(|args| args.has_self_type));
-        !has_a_trait && self.of.infer(expr).is_some_and(|infer| infer.assoc_resolutions_for_expr(expr).is_some())
+            || !(has_its_end(self.of, (id, node), true) && has_its_end(self.of, (id, node), false))
     }
 
     /// Clippy's `check_possible_range_contains`, for `left && right` or `left || right`. Of `a && x >= 1 && x < 9` the last two are looked at too.
@@ -386,6 +397,119 @@ impl<'a> Reader<'a> {
             _ => None,
         })
     }
+}
+
+fn within<'a>(of: &Of<'a>, node: &InFile<SyntaxNode>) -> Option<Expansion<'a>> {
+    node.file_id.macro_file().map(|call| Expansion { db: of.db, spans: of.spans, call })
+}
+
+/// See [`Reader::context`].
+fn context(of: &Of<'_>, node: &InFile<SyntaxNode>) -> Option<MacroCallId> {
+    within(of, node)?.context(&node.value)
+}
+
+/// Whether the text of `whole`, an operator's or a call's, starts, or ends, with what its first operand, or its last, does. Clippy takes
+/// `same!(x & 1) == 2` for a proc macro's: the macro gives back the operand that it got, which doesn't start with a `same!`.
+pub(super) fn has_its_end(of: &Of<'_>, (id, node): Whole<'_>, is_start: bool) -> bool {
+    let around = context(of, node);
+    let mut operand = (id, node.clone());
+    loop {
+        let next = match &of.body[operand.0] {
+            Expr::BinaryOp { lhs, rhs, .. } => *if is_start { lhs } else { rhs },
+            Expr::MethodCall { receiver: e, .. }
+            | Expr::Field { expr: e, .. }
+            | Expr::Index { base: e, .. }
+            | Expr::Cast { expr: e, .. }
+                if is_start =>
+            {
+                *e
+            }
+            Expr::MethodCall { args, .. } if !is_start && !args.is_empty() => args[args.len() - 1],
+            _ => break,
+        };
+        let Some(node) = node_of(of, next) else { return true };
+        if context(of, &node) != around {
+            return true;
+        }
+        operand = (next, node);
+    }
+    // Of a `u8::MIN` clippy has only how it ends.
+    if is_start && is_of_a_type(of, operand.0) {
+        return true;
+    }
+    // Clippy takes both without the parentheses, and `(one!(1))` starts with its macro.
+    let end = |(file, range): At| {
+        let text = of.db.file_text(file).text(of.db).get(range.start().into()..range.end().into())?;
+        let is_around = |c: char| c.is_whitespace() || c == if is_start { '(' } else { ')' } || (!is_start && c == ',');
+        Some(if is_start {
+            range.end() - TextSize::of(text.trim_start_matches(is_around))
+        } else {
+            range.start() + TextSize::of(text.trim_end_matches(is_around))
+        })
+    };
+    let alone = without_parens(of.db, of.spans, &operand.1).map(|(at, _)| at);
+    place(of, node).and_then(end) == alone.and_then(end)
+}
+
+/// Whether `expr` is a path that goes on from a type, as `u8::MIN`, and not a `<u8 as Trait>::NAME`.
+fn is_of_a_type(of: &Of<'_>, expr: ExprId) -> bool {
+    let Expr::Path(path) = &of.body[expr] else { return false };
+    let has_a_trait = path.segments().iter().any(|s| s.args_and_bindings.is_some_and(|args| args.has_self_type));
+    !has_a_trait && of.infer(expr).is_some_and(|infer| infer.assoc_resolutions_for_expr(expr).is_some())
+}
+
+/// `x < 9`, as clippy's `const_comparisons` has it: with the constant on the right.
+#[derive(Clone, Copy)]
+struct Against {
+    compared: ExprId,
+    op: Order,
+    value: ExprId,
+}
+
+impl Against {
+    fn of(body: &ExpressionStore, expr: ExprId) -> Option<Against> {
+        match body[expr] {
+            Expr::BinaryOp { lhs, rhs, op: Some(BinaryOp::CmpOp(CmpOp::Ord { ordering, strict })) } => {
+                Some(Against { compared: lhs, op: Order { is_less: ordering == Direction::Less, strict }, value: rhs })
+            }
+            _ => None,
+        }
+    }
+
+    fn turned(self) -> Against {
+        Against { compared: self.value, op: self.op.turned(), value: self.compared }
+    }
+}
+
+/// `<`, `<=`, `>` or `>=`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Order {
+    pub(super) is_less: bool,
+    pub(super) strict: bool,
+}
+
+impl Order {
+    pub(super) fn turned(self) -> Order {
+        Order { is_less: !self.is_less, ..self }
+    }
+}
+
+/// What clippy says of `x one a && x other b`, for an `a` that is `order` to `b`.
+pub(super) fn paired(one: Order, other: Order, order: Ordering) -> Option<(Lint, &'static str)> {
+    // `x >= 1 && x <= 1` is another lint's.
+    if !one.strict && !other.strict && order == Ordering::Equal {
+        return None;
+    }
+    if one.is_less != other.is_less {
+        let is_possible = order == if one.is_less { Ordering::Greater } else { Ordering::Less };
+        return (!is_possible).then_some((Lint::ImpossibleComparisons, IMPOSSIBLE));
+    }
+    let is_left_useless = match order {
+        Ordering::Equal => !one.strict,
+        Ordering::Less => !one.is_less,
+        Ordering::Greater => one.is_less,
+    };
+    Some((Lint::RedundantComparisons, if is_left_useless { LEFT } else { RIGHT }))
 }
 
 /// `left & right` and the like, compared with a value.
@@ -500,6 +624,31 @@ mod tests {
             }
         }
         assert!(found > 500, "{found}");
+    }
+
+    /// Against every number: what is impossible holds for none, and what has no effect changes nothing.
+    #[test]
+    fn a_pair_is_judged_as_it_works() {
+        let orders = [(true, true), (true, false), (false, true), (false, false)].map(|(is_less, strict)| Order { is_less, strict });
+        let holds = |of: Order, x: i32, n: i32| {
+            let order = if of.is_less { x.cmp(&n) } else { n.cmp(&x) };
+            order.is_lt() || (!of.strict && order.is_eq())
+        };
+        for (one, other) in orders.into_iter().flat_map(|one| orders.map(|other| (one, other))) {
+            for (a, b) in (1..4).flat_map(|a| (1..4).map(move |b| (a, b))) {
+                // With something between any two of them.
+                let (a, b) = (a * 2, b * 2);
+                let both = |x| holds(one, x, a) && holds(other, x, b);
+                let all = |is_so: &dyn Fn(i32) -> bool| (0..9).all(is_so);
+                match paired(one, other, a.cmp(&b)) {
+                    Some((Lint::ImpossibleComparisons, _)) => assert!(all(&|x| !both(x)), "{one:?} {a} {other:?} {b}"),
+                    Some((_, LEFT)) => assert!(all(&|x| both(x) == holds(other, x, b)), "{one:?} {a} {other:?} {b}"),
+                    Some(_) => assert!(all(&|x| both(x) == holds(one, x, a)), "{one:?} {a} {other:?} {b}"),
+                    None if one.is_less == other.is_less => assert!(a == b && !one.strict && !other.strict),
+                    None => assert!(a == b || (0..9).any(both), "{one:?} {a} {other:?} {b}"),
+                }
+            }
+        }
     }
 
     #[test]
