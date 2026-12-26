@@ -10,6 +10,7 @@
 //! - `builds`: what only a build without `cfg(test)` has;
 //! - `consts`: the value of a divisor, as clippy computes it;
 //! - `disallowed`: what the paths of clippy.toml's `disallowed-methods` name, and what calls it;
+//! - `included`: where the files that a build script wrote are loaded;
 //! - `listed_types`: what names a type or a trait of its `disallowed-types`;
 //! - `listed_macros`: what calls a macro of its `disallowed-macros`;
 //! - `made`: the lints on what macros make;
@@ -33,6 +34,7 @@ mod comparisons;
 mod constants;
 mod consts;
 pub(crate) mod disallowed;
+pub(crate) mod included;
 mod listed_macros;
 mod listed_types;
 pub(crate) mod load;
@@ -51,8 +53,9 @@ use crate::builds::NEVER;
 use crate::files::Files;
 use crate::modtree::View;
 use crate::needed::Whole;
-use crate::source::{LineIndex, Sites, lint_typed, predicate};
+use crate::source::{Crates, LineIndex, Sites, lint_syntax, lint_typed, predicate};
 use crate::suggest::Suggestion;
+use crate::syntax::arguments::StdNames;
 use crate::tree::{InCrates, Open, Spot, lint_builds_then, lint_files, on_threads, place_of, with_crates};
 use crate::units::{Built, Part, Units};
 use crate::{Build, Cache, Config, Configuration, Dir, Finding, Level, Lint, Report, cfg, nesting};
@@ -414,7 +417,7 @@ struct Tier {
     files: HashMap<PathBuf, FileId>,
     /// Those outside of it that aren't std's, by their whole paths: a macro may be defined in one.
     outside: HashMap<FileId, PathBuf>,
-    /// What is in the files of the root and in those that have a finding.
+    /// What is in the files of the root, in those that have a finding and in what is included.
     texts: HashMap<FileId, Arc<str>>,
     root: PathBuf,
     /// The crates in the root, by the directories of their packages.
@@ -478,10 +481,11 @@ impl Loaded {
         hir::attach_db(&self.db, || bodies::read(&self.db, crates, &self.run, lints, threads, limit)).map_err(Error::Load)
     }
 
-    /// What is in the files of the root and in those that `answers` has a finding in.
+    /// What is in the files of the root, in those that `answers` has a finding in and in what is included.
     fn texts(&self, answers: &Answers) -> HashMap<FileId, Arc<str>> {
         let made = answers.made.values().flatten().filter_map(|made| Some(made.at?.0));
-        self.files.values().copied().chain(made).map(|file| (file, Arc::from(&**self.db.file_text(file).text(&self.db)))).collect()
+        let all: HashSet<FileId> = self.files.values().copied().chain(made).chain(answers.included.keys().copied()).collect();
+        all.into_iter().map(|file| (file, Arc::from(&**self.db.file_text(file).text(&self.db)))).collect()
     }
 }
 
@@ -585,14 +589,64 @@ impl Tier {
         Ok(())
     }
 
+    /// The files that build scripts wrote and crates load, by an `include!` in one of `files` or in another of them, or by a `mod` there; each as
+    /// crates have it. They are linted here alone: nothing else knows of them.
+    fn written_by_scripts<'a>(&'a self, files: &[InCrates<'a>]) -> BTreeMap<&'a Path, (FileId, InCrates<'a>)> {
+        let ids: HashMap<FileId, &Path> = self.files.iter().map(|(path, id)| (*id, path.as_path())).collect();
+        let linted: HashMap<&Path, &InCrates<'a>> = files.iter().map(|file| (file.path, file)).collect();
+        let path_of = |id: FileId| ids.get(&id).copied().or_else(|| self.outside.get(&id).map(PathBuf::as_path));
+        let written = self.answers.included.keys().filter_map(|&id| {
+            let path = path_of(id).filter(|path| !linted.contains_key(path))?;
+            let crates = self.crates_that_load(id, &path_of, &linted, &mut Vec::new());
+            let text = self.texts.get(&id).filter(|_| !crates.is_empty())?;
+            Some((path, (id, InCrates { path, text, crates, under: Vec::new() })))
+        });
+        written.collect()
+    }
+
+    /// How crates have the file `id` that a build script wrote: none for another file, and for one that no file of the run loads.
+    /// `within` are the files that this one is asked for.
+    fn crates_that_load<'a>(
+        &self,
+        id: FileId,
+        path_of: &impl Fn(FileId) -> Option<&'a Path>,
+        linted: &HashMap<&Path, &InCrates<'a>>,
+        within: &mut Vec<FileId>,
+    ) -> Vec<Crates<'a>> {
+        let Some(path) = path_of(id).filter(|_| !within.contains(&id)).map(|path| self.root.join(path)) else { return Vec::new() };
+        within.push(id);
+        let mut out = Vec::new();
+        for (place, _) in self.answers.included.get(&id).into_iter().flatten() {
+            if !place.out_dir.as_ref().is_some_and(|dir| path.starts_with(dir)) {
+                continue;
+            }
+            let of_written;
+            let crates = if let Some(by) = path_of(place.by).and_then(|by| linted.get(by)) {
+                &by.crates
+            } else {
+                of_written = self.crates_that_load(place.by, path_of, linted, within);
+                &of_written
+            };
+            out.extend(crates.iter().map(|of| {
+                let views = of.views.iter().map(|view| view.included(&place.of_file, &place.around)).collect();
+                Crates { config: of.config, views, seen: of.seen }
+            }));
+        }
+        within.pop();
+        out
+    }
+
     /// Puts the answers of the types in `report`, in place of the syntax tier's.
     fn answer(&self, files: &[InCrates<'_>], lints: &Wanted, threads: usize, report: &mut Report) {
         let mut findings = std::mem::take(&mut report.findings);
         findings.retain(|(_, f)| !(lints.contains(&f.lint) && TYPED.contains(&f.lint)));
+        let written = self.written_by_scripts(files);
+        let files: Vec<&InCrates<'_>> = files.iter().chain(written.values().map(|(_, file)| file)).collect();
         let shown: Vec<String> = files.iter().map(|f| f.path.to_string_lossy().into_owned()).collect();
-        let (ids, answers) = (&self.files, &self.answers);
+        let answers = &self.answers;
+        let id_of = |path: &Path| written.get(path).map(|(id, _)| id).or_else(|| self.files.get(path));
         let sites = |path: &Path| {
-            let id = ids.get(path);
+            let id = id_of(path);
             Sites {
                 asked: id.and_then(|id| answers.sites.get(id)).map_or(&[], Vec::as_slice),
                 made: id.and_then(|id| answers.made.get(id)).map_or(&[], Vec::as_slice),
@@ -601,8 +655,8 @@ impl Tier {
         };
         // Sites are places in the text that rust-analyzer has. It is the same but for a byte order mark and
         // `\r\n`, unless the file changed.
-        let read: HashMap<&Path, &str> = files.iter().filter_map(|f| Some((f.path, &**self.texts.get(ids.get(f.path)?)?))).collect();
-        let done = on_threads(files, threads, |file| {
+        let read: HashMap<&Path, &str> = files.iter().filter_map(|f| Some((f.path, &**self.texts.get(id_of(f.path)?)?))).collect();
+        let done = on_threads(&files, threads, |file| {
             let sites = sites(file.path);
             let is_asked = bodies::may_find(file.text, lints) || made::text_has_a_part(file.text, lints);
             if sites.asked.is_empty() && sites.made.is_empty() && !is_asked {
@@ -617,6 +671,13 @@ impl Tier {
             let (answer, too_deep) = nesting::watch(|| {
                 let tree = nesting::tree_in(text, year)?;
                 let mut typed = lint_typed(text, &tree, &file.crates, lints, &sites);
+                if written.contains_key(file.path) {
+                    // The syntax tier read all others.
+                    let more = lint_syntax(text, &tree, &file.crates, &StdNames::default());
+                    typed.findings.extend(more.into_iter().filter(|f| ADDED.contains(&f.lint) && lints.contains(&f.lint)));
+                    // An edit there is gone with the next build.
+                    typed.findings.iter_mut().for_each(|f| f.suggestion = None);
+                }
                 let normal = Normal::of(file.text);
                 typed.findings.iter_mut().filter_map(|f| f.suggestion.as_mut()).for_each(|s| normal.put_back(s));
                 let unseen = std::mem::take(&mut typed.unseen).into_iter();
@@ -643,12 +704,13 @@ impl Tier {
                 untyped.insert((path.clone(), line, format!("rust-analyzer has no type or no value for what `{}` is about", lint.name())));
             }
             for (lint, line, above) in unseen {
-                if let Some(why) = self.why_unseen(file, &above) {
+                if let Some(why) = self.why_unseen(file, written.get(file.path).map(|(id, _)| id), &above) {
                     untyped.insert((path.clone(), line, format!("{why}, so `{}` has no answer", lint.name())));
                 }
             }
         }
-        let paths: HashMap<FileId, &PathBuf> = self.files.iter().map(|(path, id)| (*id, path)).collect();
+        let mut paths: HashMap<FileId, &Path> = self.files.iter().map(|(path, id)| (*id, path.as_path())).collect();
+        paths.extend(written.iter().map(|(path, (id, _))| (*id, *path)));
         findings.extend(self.in_macros(made, &paths, &findings));
         for (file, range, why) in &self.answers.gaps {
             // One in a file outside of the root is for that file's own workspace.
@@ -664,13 +726,13 @@ impl Tier {
     }
 
     /// The findings `made` in what macros make, but those that the syntax tier has in `known` and those in std.
-    fn in_macros(&self, made: ByPlace, paths: &HashMap<FileId, &PathBuf>, known: &[(String, Finding)]) -> Vec<(String, Finding)> {
+    fn in_macros(&self, made: ByPlace, paths: &HashMap<FileId, &Path>, known: &[(String, Finding)]) -> Vec<(String, Finding)> {
         let place = |path: &str, f: &Finding| (path.to_owned(), f.line, f.column, f.lint, f.level);
         let known: BTreeSet<_> = known.iter().filter(|(_, f)| ADDED.contains(&f.lint)).map(|(path, f)| place(path, f)).collect();
         let mut lines: HashMap<FileId, LineIndex> = HashMap::new();
         let mut out = Vec::new();
         for (file, start, _, lint, level, message) in made {
-            let Some(path) = paths.get(&file).copied().or_else(|| self.outside.get(&file)) else { continue };
+            let Some(path) = paths.get(&file).copied().or_else(|| self.outside.get(&file).map(PathBuf::as_path)) else { continue };
             let Some(text) = self.texts.get(&file) else { continue };
             let (line, column) = lines.entry(file).or_insert_with(|| LineIndex::new(text)).position(text, start);
             let finding = (
@@ -685,9 +747,13 @@ impl Tier {
     }
 
     /// Why the types have no answer for a call in `file` at `above`, or nothing when no build of this machine's target has it:
-    /// clippy doesn't look there.
-    fn why_unseen(&self, file: &InCrates<'_>, above: &Above) -> Option<&'static str> {
+    /// clippy doesn't look there. `written`: the file, when a build script wrote it.
+    fn why_unseen(&self, file: &InCrates<'_>, written: Option<&FileId>, above: &Above) -> Option<&'static str> {
         const NO_BODY: &str = "rust-analyzer has no body with this code";
+        if let Some(id) = written {
+            let mut owners = self.answers.included.get(id).into_iter().flatten();
+            return (!above.in_macro && owners.any(|(_, k)| k.may_have(&above.cfgs).is_some())).then_some(NO_BODY);
+        }
         if let Some(owners) = self.files.get(file.path).and_then(|id| self.answers.owners.get(id)) {
             // A macro may drop its arguments.
             return (!above.in_macro && owners.iter().any(|k| k.may_have(&above.cfgs).is_some())).then_some(NO_BODY);
