@@ -68,7 +68,7 @@ use std::sync::LazyLock;
 #[cfg(feature = "types")]
 pub(crate) use arguments::printed;
 /// What the lints of [`idioms`] get wrong, which [`Lint::gap`] says.
-pub(crate) use docs::{Footnote, Footnotes, footnotes};
+pub(crate) use docs::{Footnote, Footnotes, exported as exported_docs, footnotes, gap as docs_gap};
 pub(crate) use empty_lines::{Gap, gaps, stays};
 pub(crate) use flow::{last_reserve, peel_blocks, peel_blocks_with_stmt, repeated_operand};
 #[cfg(feature = "types")]
@@ -384,6 +384,8 @@ static FAMILIES: &[Family] = {
             Lint::InlineAlways,
             Lint::ShouldPanicWithoutExpect,
         ]),
+        given("doc_include_without_cfg", |kind| kind == K::ATTR, |node, at, sink| docs::include(node, at.config, sink))
+            .of(&[Lint::DocIncludeWithoutCfg]),
         given("literals", |kind| kind == K::LITERAL, |node, at, sink| literals::check(node, at.config, at.outside, sink)).of(&[
             Lint::InconsistentDigitGrouping,
             Lint::LargeDigitGroups,
@@ -550,8 +552,10 @@ pub(crate) fn is_doc_lint(lint: Lint) -> bool {
             | Lint::DocLazyContinuation
             | Lint::DocOverindentedListItems
             | Lint::DocNestedRefdefs
+            | Lint::DocLinkCode
             | Lint::DocLinkWithQuotes
             | Lint::DocBrokenLink
+            | Lint::DocParagraphsMissingPunctuation
             | Lint::EmptyDocs
     )
 }

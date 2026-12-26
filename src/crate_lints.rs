@@ -15,7 +15,7 @@ use crate::source::predicate;
 use crate::targets::{Target, built};
 use crate::texts::{Texts, Wanted};
 use crate::tree::on_threads;
-use crate::{Cache, Config, Finding, duplicate_mod, gated, item_names, metavars, nesting, safety_doc};
+use crate::{Cache, Config, Finding, duplicate_mod, gated, item_names, metavars, module_files, nesting, safety_doc};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -213,7 +213,7 @@ fn private_files(krate: &Crate<'_>) -> HashSet<PathBuf> {
 pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &Config, above: &Inherited) -> Vec<Finding> {
     let root = PathBuf::from("lib.rs");
     let one = crate::outline::outline_of(text, file);
-    if !may_need_safety_docs(text) && !waits_for_the_crate(&one.items, false) {
+    if !may_need_safety_docs(text) && !waits_for_the_crate(&one.items) {
         return Vec::new();
     }
     let outlines = HashMap::from([(root.clone(), one)]);
@@ -228,14 +228,12 @@ pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &C
     safety_doc::settle(sites).into_iter().chain(duplicates).map(|(_, f)| f).collect()
 }
 
-/// Whether `items` have a finding that waits for what the crate exports, or a module in a module (`module_inception`):
+/// Whether `items` have a finding that waits for what the crate exports, or a module (`module_inception`, `inline_modules`):
 /// without them and without a place for safety docs, a crate of one file has no finding of its own.
-fn waits_for_the_crate(items: &[Item], in_module: bool) -> bool {
+fn waits_for_the_crate(items: &[Item]) -> bool {
     items.iter().any(|item| match item {
-        Item::Gated(_) => true,
-        Item::Mod(Mod { items: Some(items), .. }) => in_module || waits_for_the_crate(items, true),
-        Item::Mod(_) => in_module,
-        Item::Block { items, .. } => waits_for_the_crate(items, in_module),
+        Item::Gated(_) | Item::Mod(_) => true,
+        Item::Block { items, .. } => waits_for_the_crate(items),
         _ => false,
     })
 }
@@ -255,6 +253,7 @@ fn lint_crate<'w>(
         gated::check(krate, config, texts, tree, wanted, &mut duplicates, &mut by_macro);
         item_names::module_inception(krate, config, &mut duplicates);
     });
+    crate::work::metered("module_files", || module_files::check(krate, config, tree.root(), &mut duplicates));
     crate::work::metered("macro_metavars", || metavars::check(krate, config, texts, &mut duplicates));
     (sites, duplicates, by_macro)
 }

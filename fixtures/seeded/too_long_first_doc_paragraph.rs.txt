@@ -1,0 +1,260 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::too_long_first_doc_paragraph)]
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+//~^^^ clippy::too_long_first_doc_paragraph
+pub struct Struct;
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+struct Private;
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+pub(crate) struct OfTheCrate;
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at all of what there is to say.
+pub struct OneLine;
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at all of what there is to say.
+///
+/// More.
+//~^^^ clippy::too_long_first_doc_paragraph
+pub struct OneLineAndMore;
+
+/// Short.
+///
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+pub struct Second;
+
+///
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+//~^^^^ clippy::too_long_first_doc_paragraph
+pub struct AfterAnEmptyLine;
+
+/// # A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at all of what there is to say.
+///
+/// More.
+//~^^^ clippy::too_long_first_doc_paragraph
+pub struct Heading;
+
+/// - A list
+///   A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+///   paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+///   all of what there is to say.
+//~^^^^ clippy::too_long_first_doc_paragraph
+pub struct List;
+
+/// ```text
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+/// ```
+///
+/// More.
+pub struct Code;
+
+/// `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`
+/// b.
+//~^^ clippy::too_long_first_doc_paragraph
+pub struct AtTwoHundredAndMore;
+
+/// aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+/// b
+pub struct AtTwoHundred;
+
+/// aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+/// b
+//~^^ clippy::too_long_first_doc_paragraph
+pub struct OneMore;
+
+/// éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé
+/// b
+pub struct Characters;
+
+/// [a link](aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+/// b
+pub struct Address;
+
+/** A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+all of what there is to say.
+*/
+pub struct Block;
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+//~^^^ clippy::too_long_first_doc_paragraph
+pub fn function() {
+    /// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+    /// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+    /// all of what there is to say.
+    pub struct InABody;
+}
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+//~^^^ clippy::too_long_first_doc_paragraph
+pub enum Enum {
+    /// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+    /// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+    /// all of what there is to say.
+    Variant {
+        /// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+        /// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+        /// all of what there is to say.
+        field: u8,
+    },
+}
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+//~^^^ clippy::too_long_first_doc_paragraph
+pub trait Trait {
+    /// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+    /// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+    /// all of what there is to say.
+    fn method();
+}
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+impl Struct {
+    /// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+    /// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+    /// all of what there is to say.
+    pub fn method() {}
+}
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+//~^^^ clippy::too_long_first_doc_paragraph
+pub type Alias = u8;
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+//~^^^ clippy::too_long_first_doc_paragraph
+pub const CONST: u8 = 1;
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+//~^^^ clippy::too_long_first_doc_paragraph
+pub static STATIC: u8 = 1;
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+//~^^^ clippy::too_long_first_doc_paragraph
+pub union Union {
+    a: u8,
+}
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+//~^^^ clippy::too_long_first_doc_paragraph
+#[macro_export]
+macro_rules! exported_of_docs {
+    () => {};
+}
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+macro_rules! of_the_file {
+    () => {};
+}
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+pub use std::fmt;
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+//~^^^ clippy::too_long_first_doc_paragraph
+pub mod outer_docs {}
+
+pub mod inner_docs {
+    //! A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+    //! paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+    //! all of what there is to say.
+    //~^^^ clippy::too_long_first_doc_paragraph
+}
+
+mod private_module {
+    //! A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+    //! paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+    //! all of what there is to say.
+
+    /// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+    /// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+    /// all of what there is to say.
+    pub struct NotExported;
+
+    /// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+    /// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+    /// all of what there is to say.
+    //~^^^ clippy::too_long_first_doc_paragraph
+    pub struct ReExported;
+}
+pub use private_module::ReExported;
+
+#[doc(hidden)]
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+pub struct Hidden;
+
+#[doc(hidden)]
+pub mod hidden {
+    /// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+    /// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+    /// all of what there is to say.
+    //~^^^ clippy::too_long_first_doc_paragraph
+    pub struct InHidden;
+}
+
+#[allow(clippy::too_long_first_doc_paragraph)]
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+pub struct Allowed;
+
+#[cfg(any())]
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+pub struct Off;
+
+#[doc = "A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at all of what there is to say."]
+#[doc = "More."]
+//~^^ clippy::too_long_first_doc_paragraph
+pub struct Attributes;
+
+/// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+/// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+/// all of what there is to say.
+#[doc = "More."]
+//~^^^^ clippy::too_long_first_doc_paragraph
+pub struct Mixed;
+
+pub mod file;
+mod private_file;

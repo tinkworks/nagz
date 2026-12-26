@@ -13,7 +13,9 @@ use crate::krate::{Crate, Module};
 use crate::macros::Macros;
 use crate::names::{Names, Reach};
 use crate::outline::{At, Attrs, Item, Use};
+use crate::syntax::exported_docs;
 use crate::syntax::impls::{Renamed, Written, names_of};
+use crate::syntax::scan::wanted as is_wanted;
 use crate::syntax::uses::mentions::Scan;
 use crate::syntax::uses::unused_async::Values;
 use crate::texts::{Texts, Wanted};
@@ -141,6 +143,11 @@ pub(crate) struct Pending {
     pub spare: bool,
 }
 
+/// Is `lint` for what a crate exports, and for the rest too with `check-private-items`?
+fn is_for_all(lint: Lint, config: &Config) -> bool {
+    config.check_private_items && exported_docs::LINTS.contains(&lint)
+}
+
 /// A finding that an item may have, before the exports are asked.
 pub(crate) struct Candidate {
     pub lint: Lint,
@@ -160,7 +167,7 @@ pub(crate) struct Candidate {
     pub spare: bool,
 }
 
-/// The candidates of an item, by lint.
+/// The candidates of an item, by lint, but for those of its docs ([`exported_docs::candidates`]).
 pub(crate) fn candidates(item: &SyntaxNode) -> Vec<Candidate> {
     let mut out = Vec::new();
     crate::item_names::candidates(item, &mut out);
@@ -183,7 +190,7 @@ pub(crate) fn in_modules(node: &SyntaxNode) -> bool {
 
 /// The kinds of node that [`direct`] is for.
 pub(crate) fn wants(kind: SyntaxKind) -> bool {
-    kind == SyntaxKind::MODULE || is_exported_kind(kind)
+    matches!(kind, SyntaxKind::MACRO_RULES | SyntaxKind::MODULE) || is_exported_kind(kind)
 }
 
 /// The kinds of item that a crate may export and a lint here is for.
@@ -205,11 +212,12 @@ fn is_exported_kind(kind: SyntaxKind) -> bool {
 /// Report what `item`, which is read by itself, has already, when it can't be exported: the lint of one file.
 pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Lint, &SyntaxNode, TextSize, String)) {
     crate::item_names::inception_in_a_body(item, config, sink);
-    if !is_exported_kind(item.kind()) {
-        return;
-    }
     let exportable = may_export(item);
-    for c in candidates(item) {
+    let mut found = if is_exported_kind(item.kind()) { candidates(item) } else { Vec::new() };
+    if exported_docs::LINTS.iter().any(|&lint| is_wanted(lint)) {
+        exported_docs::candidates(item, true, &mut found);
+    }
+    for c in found {
         // A method is exported through its `impl`'s type, which only the crate knows, when it is `pub`.
         let waits = match &c.via {
             Via::Item => exportable,
@@ -220,7 +228,13 @@ pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Li
         if crate::syntax::impls::has(c.lint) && !crate::syntax::impls::is_built(&c.node, config) {
             continue;
         }
-        if !waits && c.traits.is_empty() && c.hides.is_empty() && c.spare && !matches!(c.via, Via::Entry(_)) && c.when.holds(config) {
+        if !waits
+            && c.traits.is_empty()
+            && c.hides.is_empty()
+            && (c.spare || is_for_all(c.lint, config))
+            && !matches!(c.via, Via::Entry(_))
+            && c.when.holds(config)
+        {
             sink(c.lint, &c.node, c.start, c.message);
         }
     }
@@ -297,6 +311,9 @@ fn spared<'n, 'c: 'n, 'a: 'c>(
     {
         return yes();
     }
+    if is_for_all(p.lint, config) {
+        return Spared::No;
+    }
     // Clippy reports exported items too with this option off, so there is nothing to know.
     if matches!(p.gate, Gate::Entry(_)) || (p.spare && !config.items.avoid_breaking_exported_api) {
         return Spared::No;
@@ -353,6 +370,10 @@ pub(crate) fn check<'w>(
             }
             let mut levels = levels_of(krate, config, p.lint, module, &p.attrs);
             if levels.is_empty() {
+                continue;
+            }
+            // Docs that aren't shown need no section, and none is one too many.
+            if p.lint == Lint::UnnecessarySafetyDoc && !config.check_private_items && (module.attrs.hidden || p.attrs.hidden) {
                 continue;
             }
             if let Some(taken) = taken_back(p, module.file, texts, &macros, &more_values) {
@@ -541,7 +562,7 @@ pub(crate) fn levels_of(krate: &Crate<'_>, config: &Config, lint: Lint, module: 
 }
 
 /// [`levels_of`] in the builds that `counts` says yes to, by whether they have `cfg(test)`.
-fn levels_in(
+pub(crate) fn levels_in(
     krate: &Crate<'_>,
     config: &Config,
     lint: Lint,

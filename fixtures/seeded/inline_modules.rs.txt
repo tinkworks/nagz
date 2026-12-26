@@ -1,0 +1,77 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::inline_modules)]
+
+mod empty {} //~ clippy::inline_modules
+
+/// Docs.
+#[allow(unused)]
+pub mod with_attributes { //~ clippy::inline_modules
+    pub(crate) mod inside { //~ clippy::inline_modules
+        const A: u8 = 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    mod inside {}
+}
+
+#[cfg(all(test, unix))]
+mod tests_on_unix {}
+
+#[cfg(all(unix, all(test)))]
+mod tests_deeper {}
+
+#[cfg(any(test, unix))]
+mod maybe_tests {} //~ clippy::inline_modules
+
+#[cfg(not(test))]
+mod not_tests {} //~ clippy::inline_modules
+
+mod with_an_inner_attribute {
+    #![cfg(test)]
+}
+
+#[cfg(any())]
+mod off {}
+
+#[path = "elsewhere"]
+mod with_a_path {} //~ clippy::inline_modules
+
+#[allow(clippy::inline_modules)]
+mod allowed {
+    mod allowed_too {}
+
+    #[warn(clippy::inline_modules)]
+    mod not_allowed {} //~ clippy::inline_modules
+}
+
+mod allowed_inside {
+    #![allow(clippy::inline_modules)]
+}
+
+mod r#type {} //~ clippy::inline_modules
+
+mod file;
+
+#[path = "inline_modules/by_path.rs"]
+mod by_path;
+
+#[cfg(test)]
+mod file_of_tests;
+
+#[cfg(test)]
+mod inline_tests {
+    #[path = "in_inline_tests.rs"]
+    mod by_path;
+    #[cfg(any())]
+    mod gone {}
+}
+
+macro_rules! make {
+    ($name:ident) => {
+        mod $name {}
+    };
+}
+make!(written);

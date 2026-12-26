@@ -1,0 +1,216 @@
+//! The lints on how a crate lays out its modules: `inline_modules`, `mod_module_files` and `self_named_module_files`, ported from clippy's
+//! `module_style.rs` at its `rust-1.100.0` tag, and `too_long_first_doc_paragraph` on the docs in a module's file.
+//!
+//! They need what a crate's `mod`s load ([`Crate`]). An inline module of tests is left alone, and so is what a `#[path]` puts elsewhere.
+
+use crate::cfg;
+use crate::gated::{builds_of, levels_in, levels_of};
+use crate::krate::{Crate, Load};
+use crate::names::Names;
+use crate::outline::{At, Attrs, Item};
+use crate::syntax::exported_docs::TOO_LONG;
+use crate::{Config, Finding, Level, Lint};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+
+/// What takes a finding: its file, the lint, where, what it says and its levels.
+type Add<'a> = dyn FnMut(&Path, Lint, At, &str, BTreeSet<Level>) + 'a;
+
+/// What is around a module.
+#[derive(Clone, Copy, Default)]
+struct Around {
+    /// The innermost inline module, over files too, is one of tests.
+    tests: bool,
+    /// The innermost file that isn't the root is loaded by a `#[path]`.
+    by_path: bool,
+    /// That file's module.
+    file: Option<usize>,
+}
+
+/// Every finding in a crate, with its file. `root` is the tree's, which a message's path leaves out.
+pub(crate) fn check(krate: &Crate<'_>, config: &Config, root: &Path, out: &mut Vec<(PathBuf, Finding)>) {
+    let on = |lint| config.on.has(lint);
+    if ![Lint::InlineModules, Lint::ModModuleFiles, Lint::SelfNamedModuleFiles, Lint::TooLongFirstDocParagraph].into_iter().any(on) {
+        return;
+    }
+    let mut add = |file: &Path, lint: Lint, at: At, message: &str, levels: BTreeSet<Level>| {
+        if !levels.is_empty() {
+            crate::work::found(lint);
+        }
+        let At { line, column } = at;
+        let finding = |level| Finding { lint, level, line, column, message: message.to_string(), suggestion: None };
+        out.extend(levels.into_iter().map(|level| (file.to_path_buf(), finding(level))));
+    };
+    let loads: HashMap<usize, &Load> = krate.loads.iter().map(|load| (load.module, load)).collect();
+    // A module is after what it is in.
+    let mut around = vec![Around::default(); krate.modules.len()];
+    // The files that load one by its name, with the modules they load.
+    let mut holders: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, module) in krate.modules.iter().enumerate() {
+        let outer = module.parent.map_or_default(|parent| around[parent]);
+        let found = module.parent.and_then(|parent| {
+            let (item, _) = krate.modules[parent].children.iter().find(|(_, children)| children.contains(&i))?;
+            Some((parent, *item))
+        });
+        let Some((parent, item)) = found else {
+            around[i] = outer;
+            continue;
+        };
+        let Item::Mod(m) = &krate.modules[parent].items[item] else { continue };
+        if let Some(load) = loads.get(&i) {
+            if let (Some(file), false) = (outer.file, load.by_path) {
+                holders.entry(file).or_default().push(i);
+            }
+            around[i] = Around { tests: outer.tests, by_path: load.by_path, file: Some(i) };
+        } else {
+            let tests = outer.tests || m.attrs.cfg.iter().any(|cfg| asks_for_tests(cfg));
+            around[i] = Around { tests, ..outer };
+            if on(Lint::InlineModules) && !tests && !outer.by_path {
+                let levels = levels_of(krate, config, Lint::InlineModules, module, &Attrs::default());
+                add(module.file, Lint::InlineModules, m.head, "inline module found", levels);
+            }
+        }
+    }
+    let top = At { line: 1, column: 1 };
+    let own = Attrs::default();
+    for load in krate.loads.iter().filter(|load| !load.by_path) {
+        let module = &krate.modules[load.module];
+        let shown = load.file.strip_prefix(root).unwrap_or(&load.file);
+        if shown.ends_with("mod.rs") {
+            if on(Lint::ModModuleFiles) && !is_in_tests(shown) {
+                let levels = levels_of(krate, config, Lint::ModModuleFiles, module, &own);
+                add(&load.file, Lint::ModModuleFiles, top, &format!("`mod.rs` files are not allowed, found `{}`", shown.display()), levels);
+            }
+        } else if on(Lint::SelfNamedModuleFiles)
+            && let Some(inside) = holders.get(&load.module)
+        {
+            // A build that has none of the files in it has nothing to move.
+            let builds: HashSet<bool> = inside.iter().flat_map(|&m| builds_of(krate, config, &krate.modules[m], &own)).collect();
+            let levels = levels_in(krate, config, Lint::SelfNamedModuleFiles, module, &own, &|test| builds.contains(&test));
+            let message = format!("`mod.rs` files are required, found `{}`", shown.display());
+            add(&load.file, Lint::SelfNamedModuleFiles, top, &message, levels);
+        }
+    }
+    if on(Lint::TooLongFirstDocParagraph) {
+        long_docs(krate, config, &mut add);
+    }
+}
+
+/// `too_long_first_doc_paragraph` in the files of modules.
+fn long_docs(krate: &Crate<'_>, config: &Config, add: &mut Add<'_>) {
+    let lint = Lint::TooLongFirstDocParagraph;
+    let names = std::cell::OnceCell::new();
+    for load in &krate.loads {
+        let module = &krate.modules[load.module];
+        let (Some(at), Some(parent)) = (load.long_docs, module.parent) else { continue };
+        let levels = levels_of(krate, config, lint, module, &Attrs::default());
+        if levels.is_empty() {
+            continue;
+        }
+        let item = krate.modules[parent].children.iter().find(|(_, children)| children.contains(&load.module)).map(|(item, _)| *item);
+        let is_exported = |item| names.get_or_init(|| Names::new(krate)).exported(parent, item);
+        if config.check_private_items || item.is_some_and(is_exported) {
+            add(&load.file, lint, at, TOO_LONG, levels);
+        }
+    }
+}
+
+/// Clippy's `requires_test_cfg`: `test`, or an `all` with one.
+fn asks_for_tests(predicate: &str) -> bool {
+    let all = predicate.strip_prefix("all(").and_then(|rest| rest.strip_suffix(')'));
+    predicate == "test" || all.is_some_and(|list| cfg::split(list).into_iter().any(asks_for_tests))
+}
+
+/// Is `file` in a directory `tests` that no `src` is around? Tests share code in a `mod.rs` there.
+fn is_in_tests(file: &Path) -> bool {
+    let names = file.components().filter_map(|c| if let Component::Normal(name) = c { Some(name) } else { None });
+    names.take_while(|name| *name != "src").any(|name| name == "tests")
+}
+
+/// What the lints of this file get wrong, which [`Lint::gap`] says.
+pub(crate) fn gap(lint: Lint) -> &'static str {
+    match lint {
+        Lint::InlineModules => {
+            "a module in a function's body, which is left alone in most files; one that is in the arguments of a macro; one in a file that a macro's \
+             `mod` loads"
+        }
+        _ => {
+            "a file that a `mod` in a macro loads; a workspace that isn't at the root of what nagz reads, whose directory the message has and \
+             clippy's hasn't, and which may be in a directory `tests`"
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Lint;
+    use crate::crate_lints::tests::{found as found_in, found_here as found_in_here};
+
+    // The answers in these tests are clippy 1.100.1's (2026-12-26).
+
+    const NONE: [&str; 0] = [];
+
+    /// `files` with `lint` at warn in the first, which is the crate's root.
+    fn warned<'a>(files: &[(&'a str, &str)], lint: Lint) -> Vec<(&'a str, String)> {
+        let level = |i: usize| if i == 0 { format!("#![warn({})] ", lint.name()) } else { String::new() };
+        files.iter().enumerate().map(|(i, (path, text))| (*path, level(i) + text)).collect()
+    }
+
+    fn found(files: &[(&str, &str)], lint: Lint) -> Vec<String> {
+        let files = warned(files, lint);
+        found_in(&files.iter().map(|(path, text)| (*path, text.as_str())).collect::<Vec<_>>(), lint)
+    }
+
+    fn found_here(files: &[(&str, &str)], lint: Lint) -> Vec<String> {
+        let files = warned(files, lint);
+        found_in_here(&files.iter().map(|(path, text)| (*path, text.as_str())).collect::<Vec<_>>(), lint)
+    }
+
+    #[test]
+    fn an_inline_module_that_is_not_for_tests_is_found() {
+        let of = |lib: &str| found(&[("src/lib.rs", lib)], Lint::InlineModules);
+        assert_eq!(of("mod a {\nmod b {}\n}"), ["src/lib.rs:1", "src/lib.rs:2"]);
+        assert_eq!(of("#[cfg(test)]\nmod a { mod b {} }\n#[cfg(all(unix, all(test)))]\nmod c {}\nmod d { #![cfg(test)] }"), NONE);
+        assert_eq!(of("#[cfg(any(test, unix))]\nmod a {}\n#[cfg(not(test))]\nmod b {}"), ["src/lib.rs:2", "src/lib.rs:4"]);
+        assert_eq!(of("#[allow(clippy::inline_modules)]\nmod a {}"), NONE);
+    }
+
+    #[test]
+    fn what_is_around_an_inline_module_s_file_decides() {
+        let of = |lib: &str| found(&[("src/lib.rs", lib), ("src/a.rs", "mod b {}")], Lint::InlineModules);
+        assert_eq!(of("mod a;"), ["src/a.rs:1"]);
+        assert_eq!(of("#[path = \"a.rs\"]\nmod c;"), NONE);
+        // Only an inline module of tests counts.
+        assert_eq!(of("#[cfg(test)]\nmod a;"), ["src/a.rs:1"]);
+        assert_eq!(of("#[cfg(test)]\nmod t {\n#[path = \"../a.rs\"]\nmod a;\n}"), NONE);
+    }
+
+    #[test]
+    fn a_mod_rs_is_found_but_for_one_that_tests_share() {
+        let of = |files: &[(&str, &str)]| found(files, Lint::ModModuleFiles);
+        assert_eq!(
+            of(&[("src/lib.rs", "mod a;\nmod c;"), ("src/a/mod.rs", "mod b;"), ("src/a/b.rs", ""), ("src/c.rs", "")]),
+            ["src/a/mod.rs:1"]
+        );
+        assert_eq!(of(&[("tests/it.rs", "mod a;"), ("tests/a/mod.rs", "")]), NONE);
+        assert_eq!(of(&[("src/lib.rs", "mod tests;"), ("src/tests/mod.rs", "")]), ["src/tests/mod.rs:1"]);
+        assert_eq!(of(&[("src/lib.rs", "#[path = \"a/mod.rs\"]\nmod b;"), ("src/a/mod.rs", "")]), NONE);
+        assert_eq!(of(&[("src/lib.rs", "mod a;"), ("src/a/mod.rs", "#![allow(clippy::mod_module_files)]")]), NONE);
+    }
+
+    #[test]
+    fn a_named_file_that_loads_others_is_found() {
+        let of = |a: &str| {
+            found_here(&[("src/lib.rs", "mod a;"), ("src/a.rs", a), ("src/a/b.rs", ""), ("src/a/c/b.rs", "")], Lint::SelfNamedModuleFiles)
+        };
+        assert_eq!(of("mod b;"), ["src/a.rs:1"]);
+        assert_eq!(of("mod c {\nmod b;\n}"), ["src/a.rs:1"]);
+        assert_eq!(of("#[cfg(test)]\nmod b;"), ["src/a.rs:1"]);
+        for a in
+            ["", "mod c {}", "#[path = \"a/b.rs\"]\nmod d;", "#[cfg(any())]\nmod b;", "#![allow(clippy::self_named_module_files)]\nmod b;"]
+        {
+            assert_eq!(of(a), NONE, "{a}");
+        }
+        assert_eq!(found(&[("src/lib.rs", "mod a;"), ("src/a/mod.rs", "mod b;"), ("src/a/b.rs", "")], Lint::SelfNamedModuleFiles), NONE);
+    }
+}

@@ -7,6 +7,7 @@ use crate::modtree::{module_name, squeeze};
 use crate::nesting;
 use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start};
+use crate::syntax::exported_docs;
 use crate::syntax::flow::loops::{self, over_one};
 use crate::work::counted;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
@@ -161,6 +162,9 @@ pub(crate) struct Mod {
     pub start: At,
     /// Where clippy points: after them.
     pub head: At,
+    /// Whether it has docs, those inside an inline one too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub docs: bool,
     /// Its `#[path]`s in order, each with the predicate of the `cfg_attr` it is in.
     pub paths: Vec<(Option<String>, String)>,
     /// The items of an inline module; `None` for one in another file.
@@ -183,6 +187,9 @@ pub(crate) struct Use {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Outline {
     pub attrs: Attrs,
+    /// Where the file's own docs start, if their first paragraph is too long for the page of a module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long_docs: Option<At>,
     pub items: Vec<Item>,
 }
 
@@ -309,6 +316,7 @@ pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
         calls_main,
         has_async: text.contains("async"),
         has_unsafe: text.contains("unsafe"),
+        may_have_sections: safety_doc::names_safety(text),
         paths: given_paths(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
         keys: given_keys(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
         loops: over_one(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
@@ -317,7 +325,8 @@ pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
     for item in file.items() {
         reader.item(&item, &mut items);
     }
-    Outline { attrs, items }
+    let long_docs = crate::work::metered("exported_docs", || exported_docs::too_long(file.syntax()));
+    Outline { attrs, long_docs: long_docs.map(|at| reader.at(at)), items }
 }
 
 /// An attribute that applies to `node`, with the predicate of the `cfg_attr` around it when a clippy run doesn't
@@ -518,6 +527,8 @@ struct Reader<'a> {
     has_async: bool,
     /// The file has the word `unsafe`.
     has_unsafe: bool,
+    /// Whether it has a word of a safety section's heading.
+    may_have_sections: bool,
     /// Where the file may give a module's file by its path.
     paths: Vec<TextSize>,
     /// Where it has an attribute whose key a macro's call gives.
@@ -639,6 +650,7 @@ impl Reader<'_> {
     fn gated(&self, node: &SyntaxNode, attrs: &Attrs, before: usize, out: &mut Vec<Item>) {
         let exportable = gated::may_export(node);
         let mut candidates = gated::candidates(node);
+        exported_docs::candidates(node, self.may_have_sections, &mut candidates);
         if self.calls_main {
             crate::main_recursion::candidates(node, &mut candidates);
         }
@@ -716,7 +728,12 @@ impl Reader<'_> {
                 let first = node.children_with_tokens().find(|c| !comment(c.kind()));
                 let start = self.at(first.map_or(node.text_range().start(), |c| c.text_range().start()));
                 let head = self.at(crate::source::head_start(node));
-                out.push(Item::Mod(Mod { name: module_name(m).unwrap_or_default(), vis: vis(m), attrs, start, head, paths, items }));
+                let is_doc = |m: &Meta| match m {
+                    Meta::Doc(_) => true,
+                    Meta::Attr(_, m) => m.syntax().first_token().is_some_and(|t| t.text() == "doc"),
+                };
+                let docs = metas(node).iter().any(is_doc);
+                out.push(Item::Mod(Mod { name: module_name(m).unwrap_or_default(), vis: vis(m), attrs, start, head, docs, paths, items }));
             }
             ast::Item::Use(u) => {
                 if let Some(tree) = u.use_tree() {

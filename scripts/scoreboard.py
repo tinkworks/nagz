@@ -440,7 +440,15 @@ def fixtures(args):
             m = re.search(r"//~(\^*) (\S+)\s*$", l)
             if m:
                 marks.setdefault(f.name.removesuffix(".rs.txt"), set()).add((i - len(m[1]), m[2]))
-    lints = sorted({m for ms in marks.values() for _, m in ms})
+    # The marks in the files that a fixture loads: some lints are only about those.
+    loaded = {}
+    for f in files:
+        for x in sorted(f.with_name(f.name.removesuffix(".rs.txt")).rglob("*.rs.txt")):
+            at = str(x.relative_to(f.with_name(f.name.removesuffix(".rs.txt")))).removesuffix(".txt")
+            for i, l in enumerate(x.read_text().splitlines(), 1):
+                if m := re.search(r"//~(\^*) (\S+)\s*$", l):
+                    loaded.setdefault(f, set()).add((at, i - len(m[1]), m[2]))
+    lints = sorted({m for ms in marks.values() for _, m in ms} | {m for ms in loaded.values() for _, _, m in ms})
     clip, ngz, want = set(), set(), set()
     suggested, wrong, missing, unhelped = set(), [], set(), set()
     binary = nagz_binary()
@@ -463,6 +471,7 @@ def fixtures(args):
             # Only the lints that nagz has: rustc's own say things too.
             unhelped |= {(re.sub(r"^g\d+_", "", pathlib.Path(at[0]).name), at[3]) for at in none if at[3] in lints}
         want |= {(f"src/bin/{n}.rs" if n in programs else f"src/{n}.rs", line, lint) for f, n in zip(members, names) for line, lint in marks.get(f.name.removesuffix(".rs.txt"), ())}
+        want |= {(f"src/{n}/{at}", line, lint) for f, n in zip(members, names) for at, line, lint in loaded.get(f, ())}
     if want - clip:
         for x in sorted(want - clip): print("marked, clippy silent:", x)
         sys.exit("a fixture disagrees with real clippy: fix the fixture (marks are what clippy does)")
