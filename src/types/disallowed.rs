@@ -79,6 +79,8 @@ pub(crate) struct Wanted {
     calls: HashSet<String>,
     /// Those of the ones in an attribute or a `derive`.
     attributes: HashSet<String>,
+    /// What a `use .. as` calls `std::cmp`'s `min` or `max`, for `min_max`.
+    ends: HashSet<String>,
 }
 
 impl Deref for Wanted {
@@ -103,6 +105,13 @@ impl Wanted {
     /// Counts the names that the `use .. as`s of a file with `text` give to listed types and macros: one may be of something that rust-analyzer
     /// doesn't find.
     pub(super) fn add_renamed(&mut self, text: &str) {
+        if self.lints.contains(&Lint::MinMax)
+            && ["as", "cmp"].iter().all(|name| words(text).any(|word| word == *name))
+            && words(text).any(|word| matches!(word, "max" | "min"))
+            && let Some(file) = crate::nesting::tree(text)
+        {
+            self.ends.extend(crate::source::renamed(&file, &HashSet::from(["max", "min"])).into_keys());
+        }
         let lists = [&mut self.types, &mut self.macros];
         let is_listed = |list: &List| words(text).any(|word| list.paths.iter().any(|path| last(path) == word));
         if lists.iter().all(|list| list.paths.is_empty()) || !words(text).any(|word| word == "as") || !lists.iter().any(|l| is_listed(l)) {
@@ -137,6 +146,11 @@ impl Wanted {
             || has(&self.macros.names)
             || has(&self.calls)
             || (text.contains('#') && has(&self.attributes))
+    }
+
+    /// Whether `text` has another name of `std::cmp`'s `min` or `max` as a word, and `min_max` is among the lints.
+    pub(super) fn renames_an_end_in(&self, text: &str) -> bool {
+        !self.ends.is_empty() && self.lints.contains(&Lint::MinMax) && words(text).any(|word| self.ends.contains(word))
     }
 
     /// Whether `text` has the name of a listed type as a word.

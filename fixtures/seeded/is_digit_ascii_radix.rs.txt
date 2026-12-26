@@ -1,0 +1,64 @@
+//! What `is_digit_ascii_radix` finds: `char::is_digit` with a 10 or a 16 that is written there.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::is_digit_ascii_radix)]
+
+const TEN: u32 = 10;
+
+struct Other;
+
+impl Other {
+    fn is_digit(&self, _: u32) -> bool {
+        false
+    }
+}
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! digit {
+    ($a:expr, $b:expr) => {
+        $a.is_digit($b)
+    };
+}
+
+fn digits(c: char, r: &char) {
+    let _ = c.is_digit(10); //~ clippy::is_digit_ascii_radix
+    let _ = c.is_digit(16u32); //~ clippy::is_digit_ascii_radix
+    let _ = r.is_digit(0x10); //~ clippy::is_digit_ascii_radix
+}
+
+fn digits_2(b: Box<char>, s: &str) {
+    let _ = b.is_digit(8 + 2); //~ clippy::is_digit_ascii_radix
+    let _ = s.chars().all(|c| c.is_digit(10)); //~ clippy::is_digit_ascii_radix
+    let _ = '7'.is_digit((10)); //~ clippy::is_digit_ascii_radix
+}
+
+fn digits_3(c: char) {
+    let _ = c.is_digit({ 16 }); //~ clippy::is_digit_ascii_radix
+    let _ = !c.is_digit(10); //~ clippy::is_digit_ascii_radix
+    let _ = (c as char).is_digit(1 << 4); //~ clippy::is_digit_ascii_radix
+}
+
+fn in_macros(c: char) {
+    let _ = same!(c.is_digit(10)); //~ clippy::is_digit_ascii_radix
+    let _ = c.is_digit(same!(10)); //~ clippy::is_digit_ascii_radix
+    let _ = digit!(c, 10);
+}
+
+fn fine(c: char, n: u32) {
+    let _ = c.is_digit(8);
+    let _ = c.is_digit(TEN);
+    let _ = c.is_digit(n);
+}
+
+fn fine_2(c: char) {
+    let _ = char::is_digit(c, 10);
+    let _ = c.to_digit(10);
+    let _ = Other.is_digit(10);
+}
+
+#[allow(clippy::is_digit_ascii_radix)]
+fn allowed(c: char) {
+    let _ = c.is_digit(10);
+}

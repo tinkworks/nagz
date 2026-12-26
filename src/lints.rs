@@ -94,6 +94,7 @@ pub enum Lint {
     InlineFnWithoutBody,
     IntPlusOne,
     InvisibleCharacters,
+    IsDigitAsciiRadix,
     ItemsAfterStatements,
     ItemsAfterTestModule,
     IterNthZero,
@@ -120,6 +121,7 @@ pub enum Lint {
     ManySingleCharNames,
     MapUnwrapOr,
     MatchSingleBinding,
+    MinMax,
     MisrefactoredAssignOp,
     MissingEnforcedImportRenames,
     MissingSafetyDoc,
@@ -182,6 +184,7 @@ pub enum Lint {
     RedundantPattern,
     RedundantStaticLifetimes,
     RefOptionRef,
+    RepeatOnce,
     ReprPackedWithoutAbi,
     ReserveAfterInitialization,
     ReversedEmptyRanges,
@@ -206,6 +209,7 @@ pub enum Lint {
     SuspiciousElseFormatting,
     SuspiciousOpAssignImpl,
     SuspiciousOpenOptions,
+    SuspiciousSplitn,
     SuspiciousUnaryOpFormatting,
     TabsInDocComments,
     TestAttrInDoctest,
@@ -244,6 +248,7 @@ pub enum Lint {
     WriteLiteral,
     WriteWithNewline,
     WritelnEmptyString,
+    ZeroDividedByZero,
     ZeroPrefixedLiteral,
     ZeroPtr,
 }
@@ -347,6 +352,7 @@ impl Lint {
         Lint::InlineFnWithoutBody,
         Lint::IntPlusOne,
         Lint::InvisibleCharacters,
+        Lint::IsDigitAsciiRadix,
         Lint::ItemsAfterStatements,
         Lint::ItemsAfterTestModule,
         Lint::IterNthZero,
@@ -373,6 +379,7 @@ impl Lint {
         Lint::ManySingleCharNames,
         Lint::MapUnwrapOr,
         Lint::MatchSingleBinding,
+        Lint::MinMax,
         Lint::MisrefactoredAssignOp,
         Lint::MissingEnforcedImportRenames,
         Lint::MissingSafetyDoc,
@@ -435,6 +442,7 @@ impl Lint {
         Lint::RedundantPattern,
         Lint::RedundantStaticLifetimes,
         Lint::RefOptionRef,
+        Lint::RepeatOnce,
         Lint::ReprPackedWithoutAbi,
         Lint::ReserveAfterInitialization,
         Lint::ReversedEmptyRanges,
@@ -459,6 +467,7 @@ impl Lint {
         Lint::SuspiciousElseFormatting,
         Lint::SuspiciousOpAssignImpl,
         Lint::SuspiciousOpenOptions,
+        Lint::SuspiciousSplitn,
         Lint::SuspiciousUnaryOpFormatting,
         Lint::TabsInDocComments,
         Lint::TestAttrInDoctest,
@@ -497,6 +506,7 @@ impl Lint {
         Lint::WriteLiteral,
         Lint::WriteWithNewline,
         Lint::WritelnEmptyString,
+        Lint::ZeroDividedByZero,
         Lint::ZeroPrefixedLiteral,
         Lint::ZeroPtr,
     ];
@@ -594,6 +604,7 @@ impl Lint {
             Lint::InlineFnWithoutBody => "clippy::inline_fn_without_body",
             Lint::IntPlusOne => "clippy::int_plus_one",
             Lint::InvisibleCharacters => "clippy::invisible_characters",
+            Lint::IsDigitAsciiRadix => "clippy::is_digit_ascii_radix",
             Lint::ItemsAfterStatements => "clippy::items_after_statements",
             Lint::ItemsAfterTestModule => "clippy::items_after_test_module",
             Lint::IterNthZero => "clippy::iter_nth_zero",
@@ -620,6 +631,7 @@ impl Lint {
             Lint::ManySingleCharNames => "clippy::many_single_char_names",
             Lint::MapUnwrapOr => "clippy::map_unwrap_or",
             Lint::MatchSingleBinding => "clippy::match_single_binding",
+            Lint::MinMax => "clippy::min_max",
             Lint::MisrefactoredAssignOp => "clippy::misrefactored_assign_op",
             Lint::MissingEnforcedImportRenames => "clippy::missing_enforced_import_renames",
             Lint::MissingSafetyDoc => "clippy::missing_safety_doc",
@@ -682,6 +694,7 @@ impl Lint {
             Lint::RedundantPattern => "clippy::redundant_pattern",
             Lint::RedundantStaticLifetimes => "clippy::redundant_static_lifetimes",
             Lint::RefOptionRef => "clippy::ref_option_ref",
+            Lint::RepeatOnce => "clippy::repeat_once",
             Lint::ReprPackedWithoutAbi => "clippy::repr_packed_without_abi",
             Lint::ReserveAfterInitialization => "clippy::reserve_after_initialization",
             Lint::ReversedEmptyRanges => "clippy::reversed_empty_ranges",
@@ -706,6 +719,7 @@ impl Lint {
             Lint::SuspiciousElseFormatting => "clippy::suspicious_else_formatting",
             Lint::SuspiciousOpAssignImpl => "clippy::suspicious_op_assign_impl",
             Lint::SuspiciousOpenOptions => "clippy::suspicious_open_options",
+            Lint::SuspiciousSplitn => "clippy::suspicious_splitn",
             Lint::SuspiciousUnaryOpFormatting => "clippy::suspicious_unary_op_formatting",
             Lint::TabsInDocComments => "clippy::tabs_in_doc_comments",
             Lint::TestAttrInDoctest => "clippy::test_attr_in_doctest",
@@ -745,6 +759,7 @@ impl Lint {
             Lint::WriteLiteral => "clippy::write_literal",
             Lint::WriteWithNewline => "clippy::write_with_newline",
             Lint::WritelnEmptyString => "clippy::writeln_empty_string",
+            Lint::ZeroDividedByZero => "clippy::zero_divided_by_zero",
             Lint::ZeroPrefixedLiteral => "clippy::zero_prefixed_literal",
             Lint::ZeroPtr => "clippy::zero_ptr",
         }
@@ -770,15 +785,20 @@ impl Lint {
                 | Lint::IdentityOp
                 | Lint::ImpossibleComparisons
                 | Lint::IneffectiveBitMask
+                | Lint::IsDigitAsciiRadix
                 | Lint::IterNthZero
                 | Lint::IterSkipZero
                 | Lint::IteratorStepByZero
                 | Lint::ManualMap
                 | Lint::ManualRangeContains
+                | Lint::MinMax
                 | Lint::OutOfBoundsIndexing
                 | Lint::RedundantComparisons
+                | Lint::RepeatOnce
                 | Lint::ReversedEmptyRanges
+                | Lint::SuspiciousSplitn
                 | Lint::UnneededStructPattern
+                | Lint::ZeroDividedByZero
         )
     }
 
@@ -877,6 +897,7 @@ impl Lint {
             | Lint::IterSkipZero
             | Lint::IteratorStepByZero
             | Lint::LintGroupsPriority
+            | Lint::MinMax
             | Lint::MistypedLiteralSuffixes
             | Lint::ModuloOne
             | Lint::MutFromRef
@@ -888,6 +909,7 @@ impl Lint {
             | Lint::ReversedEmptyRanges
             | Lint::SelfAssignment
             | Lint::SerdeApiMisuse
+            | Lint::SuspiciousSplitn
             | Lint::UselessAttribute => Level::Deny,
             Lint::AlmostCompleteRange
             | Lint::AwaitHoldingInvalidType
@@ -942,6 +964,7 @@ impl Lint {
             | Lint::InherentToString
             | Lint::InitNumberedFields
             | Lint::IntPlusOne
+            | Lint::IsDigitAsciiRadix
             | Lint::ItemsAfterTestModule
             | Lint::IterNthZero
             | Lint::JustUnderscoresAndDigits
@@ -996,6 +1019,7 @@ impl Lint {
             | Lint::RedundantFieldNames
             | Lint::RedundantPattern
             | Lint::RedundantStaticLifetimes
+            | Lint::RepeatOnce
             | Lint::ReprPackedWithoutAbi
             | Lint::ReserveAfterInitialization
             | Lint::SelfNamedConstructors
@@ -1026,6 +1050,7 @@ impl Lint {
             | Lint::WriteLiteral
             | Lint::WriteWithNewline
             | Lint::WritelnEmptyString
+            | Lint::ZeroDividedByZero
             | Lint::ZeroPrefixedLiteral
             | Lint::ZeroPtr => Level::Warn,
         }
@@ -1061,6 +1086,7 @@ impl Lint {
             | Lint::PartialeqNeImpl
             | Lint::Precedence
             | Lint::RedundantAtRestPattern
+            | Lint::RepeatOnce
             | Lint::ReserveAfterInitialization
             | Lint::SingleElementLoop
             | Lint::SomeFilter
@@ -1068,6 +1094,7 @@ impl Lint {
             | Lint::TypeComplexity
             | Lint::UnneededWildcardPattern
             | Lint::UselessConcat
+            | Lint::ZeroDividedByZero
             | Lint::ZeroPrefixedLiteral => &["clippy::all", "clippy::complexity"],
             Lint::AbsurdExtremeComparisons
             | Lint::ApproxConstant
@@ -1085,6 +1112,7 @@ impl Lint {
             | Lint::IterSkipZero
             | Lint::IteratorStepByZero
             | Lint::LintGroupsPriority
+            | Lint::MinMax
             | Lint::MistypedLiteralSuffixes
             | Lint::ModuloOne
             | Lint::MutFromRef
@@ -1096,6 +1124,7 @@ impl Lint {
             | Lint::ReversedEmptyRanges
             | Lint::SelfAssignment
             | Lint::SerdeApiMisuse
+            | Lint::SuspiciousSplitn
             | Lint::UselessAttribute => &["clippy::all", "clippy::correctness"],
             Lint::BlocksInConditions
             | Lint::BuiltinTypeShadow
@@ -1120,6 +1149,7 @@ impl Lint {
             | Lint::InfallibleDestructuringMatch
             | Lint::InherentToString
             | Lint::InitNumberedFields
+            | Lint::IsDigitAsciiRadix
             | Lint::ItemsAfterTestModule
             | Lint::IterNthZero
             | Lint::JustUnderscoresAndDigits
@@ -1351,15 +1381,20 @@ impl Lint {
             | Lint::IdentityOp
             | Lint::ImpossibleComparisons
             | Lint::IneffectiveBitMask
+            | Lint::IsDigitAsciiRadix
             | Lint::IterNthZero
             | Lint::IterSkipZero
             | Lint::IteratorStepByZero
             | Lint::ManualMap
             | Lint::ManualRangeContains
+            | Lint::MinMax
             | Lint::OutOfBoundsIndexing
             | Lint::RedundantComparisons
+            | Lint::RepeatOnce
             | Lint::ReversedEmptyRanges
-            | Lint::UnneededStructPattern => {
+            | Lint::SuspiciousSplitn
+            | Lint::UnneededStructPattern
+            | Lint::ZeroDividedByZero => {
                 "it has findings with `--types` alone; and there none in a file that a build script writes, in code that rust-analyzer can't \
                  read, which is an error, or in a file whose `mod` is among a macro's arguments under a `cfg` that `cfg(test)` turns off"
             }
