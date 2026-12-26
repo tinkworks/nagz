@@ -1,0 +1,64 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::rc_buffer)]
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+pub struct Shown {
+    private: Rc<String>, //~ clippy::rc_buffer
+    pub public: Rc<String>,
+}
+
+struct Fields {
+    one: Rc<String>, //~ clippy::rc_buffer
+    two: Rc<PathBuf>, //~ clippy::rc_buffer
+    three: Rc<Vec<u8>>, //~ clippy::rc_buffer
+    four: Rc<OsString>, //~ clippy::rc_buffer
+    five: Arc<String>, //~ clippy::rc_buffer
+    six: std::sync::Arc<std::path::PathBuf>, //~ clippy::rc_buffer
+    seven: Arc<Vec<Box<u8>>>, //~ clippy::rc_buffer
+    eight: Arc<OsString>, //~ clippy::rc_buffer
+    nine: Rc<str>,
+    ten: Arc<[u8]>,
+    eleven: Rc<Option<String>>,
+}
+
+enum Variants {
+    One(Rc<String>), //~ clippy::rc_buffer
+    Two { two: Option<Arc<String>> }, //~ clippy::rc_buffer
+}
+
+fn takes(one: Rc<String>, two: &Rc<Vec<u8>>, three: (Rc<String>, Arc<PathBuf>)) {} //~ clippy::rc_buffer
+
+fn returns() -> Arc<String> { //~ clippy::rc_buffer
+    let made: Arc<String> = Arc::new(String::new());
+    made
+}
+
+static MADE: Option<Arc<String>> = None; //~ clippy::rc_buffer
+
+impl Fields {
+    const NONE: Option<Rc<String>> = None; //~ clippy::rc_buffer
+    pub fn method(&self, one: Rc<String>) {} //~ clippy::rc_buffer
+}
+
+trait Given {
+    fn given(one: Rc<String>); //~ clippy::rc_buffer
+}
+
+impl Given for Fields {
+    fn given(one: Rc<String>) {}
+}
+
+type Alias = Rc<String>;
+
+#[allow(clippy::rc_buffer)]
+fn allowed(one: Rc<String>) {}
+
+mod own {
+    struct String;
+    fn takes(one: std::rc::Rc<String>) {}
+}

@@ -32,6 +32,7 @@ mod items;
 pub(crate) mod lifetimes;
 mod literals;
 mod macro_calls;
+pub(crate) mod naming;
 pub(crate) mod non_expressive_names;
 pub(crate) mod numbers;
 pub(crate) mod options;
@@ -44,6 +45,7 @@ pub(crate) mod scan;
 mod scope;
 pub(crate) use scope::{Name, resolve, segments};
 pub(crate) use std_items::{Std, which};
+pub(crate) mod shadowing;
 pub(crate) mod shadows;
 pub(crate) mod single_imports;
 mod std_items;
@@ -362,6 +364,9 @@ static FAMILIES: &[Family] = {
         declared("constructs", constructs::wants, |node, at, sink| constructs::check(node, at.config, at.outside, sink))
             .of(constructs::LINTS),
         declared("calls", calls::wants, |node, at, sink| calls::check(node, at.config, at.outside, sink)).of(calls::LINTS),
+        declared("shadowing", shadowing::wants, |node, at, sink| shadowing::check(node, at.config, at.own, at.outside, sink))
+            .of(shadowing::LINTS),
+        declared("naming", naming::wants, |node, at, sink| naming::check(node, at.config, at.outside, sink)).of(naming::LINTS),
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
                 crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));

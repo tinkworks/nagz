@@ -1,10 +1,11 @@
 //! `block_scrutinee`, `blocks_in_conditions`, `collapsible_if`, `if_same_then_else`, `needless_bool_assign` and
 //! `needless_ifs`.
 
+use super::super::arguments::is_the_match_of_a_macro;
 use super::options::{self, LET_CHAINS};
 use super::patterns::peel_blocks;
 use super::spanless::Eq;
-use super::{DEEPEST, Sink, bare, is_plain, peel_parens};
+use super::{DEEPEST, Place, Sink, bare, is_plain, peel_parens};
 use crate::source::head_start;
 use crate::work::counted;
 use crate::{Config, Lint};
@@ -199,9 +200,9 @@ fn leaks_inside(e: &ast::Expr, depth: usize) -> bool {
     }
 }
 
-/// A scrutinee in braces, before edition 2024: `match { f() } {}` and `if let A = { f() } {}`.
-pub(super) fn block_scrutinee(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
-    if config.flow.edition >= 2024 {
+/// A scrutinee in braces, before edition 2024: `match { f() } {}` and `if let A = { f() } {}`. The `match` that `matches!` makes is none of the file's.
+pub(super) fn block_scrutinee(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    if config.flow.edition >= 2024 || is_the_match_of_a_macro(node, outside) {
         return;
     }
     let scrutinee = match ast::Expr::cast(node.clone()) {
