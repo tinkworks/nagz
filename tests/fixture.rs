@@ -92,17 +92,17 @@ fn every_lint_is_in_the_fixture() {
     // no Rust to be in.
     let named: BTreeSet<_> = fixtures().iter().flat_map(|(_, text)| marks_in(text, "//~")).map(|(_, l)| l).chain(seeded_lints()).collect();
     // A file that a crate loads twice takes more than the fixture's one file: fixtures/seeded/duplicate_mod.rs.txt. One
-    // that is about the edition (fixtures/seeded/edition-2021/) or an option of clippy.toml needs a crate of its own.
+    // that is about the edition (fixtures/seeded/edition-2021/ and edition-2018/) or an option of clippy.toml needs a crate of its own.
     // The marks of `mod_module_files` are in the files that its fixture loads.
     // `macro_use_imports` needs the macros of another crate, and nagz says nothing without them.
-    let own_crate = [Lint::BlockScrutinee, Lint::MacroUseImports, Lint::ModModuleFiles];
+    let own_crate = [Lint::BlockScrutinee, Lint::EllipsisInclusiveRangePatterns, Lint::MacroUseImports, Lint::ModModuleFiles];
     let one_file = Lint::ALL.iter().filter(|l| !own_crate.contains(l));
     let all: BTreeSet<_> = one_file.map(|l| l.name().to_string()).collect();
     assert_eq!(named, all);
 }
 
 /// The lints of the attribute, doc and literal families, those that keep code from panicking and those of
-/// `src/syntax/restrictions.rs`, `src/syntax/usages.rs`, `src/syntax/constructs.rs` and `src/syntax/calls.rs`, each with its seeded fixture, whose marks real clippy agrees with.
+/// `src/syntax/restrictions.rs`, `src/syntax/usages.rs`, `src/syntax/constructs.rs` and `src/syntax/calls.rs`, and those of rustc's in `src/syntax/cases.rs` and `src/syntax/leftovers.rs`, each with its seeded fixture, whose marks real clippy agrees with.
 const SEEDED: &[(Lint, &str)] = &[
     (Lint::AsConversions, include_str!("../fixtures/seeded/as_conversions.rs.txt")),
     (Lint::AsPointerUnderscore, include_str!("../fixtures/seeded/as_pointer_underscore.rs.txt")),
@@ -176,6 +176,13 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::UnusedRounding, include_str!("../fixtures/seeded/unused_rounding.rs.txt")),
     (Lint::UseDebug, include_str!("../fixtures/seeded/use_debug.rs.txt")),
     (Lint::UselessAttribute, include_str!("../fixtures/seeded/useless_attribute.rs.txt")),
+    (Lint::NonCamelCaseTypes, include_str!("../fixtures/seeded/non_camel_case_types.rs.txt")),
+    (Lint::NonSnakeCase, include_str!("../fixtures/seeded/non_snake_case.rs.txt")),
+    (Lint::NonUpperCaseGlobals, include_str!("../fixtures/seeded/non_upper_case_globals.rs.txt")),
+    (Lint::RedundantSemicolons, include_str!("../fixtures/seeded/redundant_semicolons.rs.txt")),
+    (Lint::UnusedDocComments, include_str!("../fixtures/seeded/unused_doc_comments.rs.txt")),
+    (Lint::UnusedLabels, include_str!("../fixtures/seeded/unused_labels.rs.txt")),
+    (Lint::WhileTrue, include_str!("../fixtures/seeded/while_true.rs.txt")),
 ];
 
 #[test]
@@ -273,4 +280,32 @@ fn the_options_of_the_forbidden_usages_are_read() {
     config.apply_clippy_toml(options).expect("the fixture's clippy.toml is valid");
     let found: BTreeSet<_> = lint_source(text, &config).into_iter().map(|f| (f.line, f.lint.name().to_string())).collect();
     assert_eq!(found, marks_in(text, "//~"));
+}
+
+/// The README's table of what rustc warns of by default is rustc's list, and says of nagz's lints that they are.
+#[test]
+fn the_readme_says_who_answers_each_lint_that_rustc_warns_of() {
+    let help = std::process::Command::new("rustc").args(["-W", "help"]).output().expect("rustc runs");
+    let help = String::from_utf8(help.stdout).expect("rustc's help is text");
+    let warned = help.lines().filter_map(|l| {
+        let mut words = l.split_whitespace();
+        let name = words.next()?.replace('-', "_");
+        // `warnings` is what is at warn, and no lint.
+        (words.next()? == "warn" && name != "warnings").then_some(name)
+    });
+    let readme = include_str!("../README.md");
+    let table = readme.split("| rustc's lints | who | why |").nth(1).and_then(|rest| rest.split("\n\n").next()).expect("the table");
+    let (mut said, mut ours) = (Vec::new(), BTreeSet::new());
+    for row in table.lines().skip(2) {
+        let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+        let lints = cells[1].split(", ").map(|name| name.trim_matches('`').to_string());
+        if cells[2].starts_with("nagz") {
+            ours.extend(lints.clone());
+        }
+        said.extend(lints);
+    }
+    said.sort();
+    assert_eq!(said, warned.collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+    let ported = Lint::ALL.iter().map(|l| l.name()).filter(|n| !n.starts_with("clippy::") && *n != Lint::UnsafeCode.name());
+    assert_eq!(ours, ported.map(str::to_string).collect::<BTreeSet<_>>());
 }

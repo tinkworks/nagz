@@ -349,7 +349,8 @@ mod tests {
             }
             let Some(name) = name.strip_suffix(".rs.txt") else { continue };
             let text = read(path);
-            let edition = if path.parent().unwrap().ends_with("edition-2021") { 2021 } else { 2024 };
+            let directory = path.parent().and_then(Path::file_name).and_then(|n| n.to_str());
+            let edition = directory.and_then(|n| n.strip_prefix("edition-")).unwrap_or("2024");
             let root = if text.starts_with(b"// bin: ") { "src/main.rs" } else { "src/lib.rs" };
             let manifest = format!("[package]\nname = \"fixture\"\nedition = \"{edition}\"\n");
             let mut files = vec![(PathBuf::from("Cargo.toml"), manifest.into_bytes()), (root.into(), text)];

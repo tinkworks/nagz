@@ -13,6 +13,7 @@ bit_masks = { allocations = 780, calls = 279, lints = ["clippy::decimal_bitwise_
 branches = { allocations = 5112, calls = 810, lints = ["clippy::same_functions_in_if_condition", "clippy::unnested_or_patterns"], why = "over the budget when it was set (2026-12-21): the conditions of each `if` against each other, and the patterns of each arm, `let` and parameter for or-patterns that can be nested" }
 builtin_type_shadow = { allocations = 4, calls = 3, lints = ["clippy::builtin_type_shadow"] }
 calls = { allocations = 1962, calls = 3169, lints = ["clippy::big_endian_bytes", "clippy::create_dir", "clippy::empty_enums", "clippy::host_endian_bytes", "clippy::little_endian_bytes", "clippy::map_with_unused_argument_over_ranges", "clippy::string_lit_as_bytes", "clippy::try_err"] }
+cases = { allocations = 1502, calls = 1069, lints = ["non_camel_case_types", "non_snake_case", "non_upper_case_globals"] }
 casts_and_ranges = { allocations = 50, calls = 9, lints = ["clippy::needless_parens_on_range_literals", "clippy::zero_ptr"] }
 collapsible_else_if = { allocations = 606, calls = 92, lints = ["clippy::collapsible_else_if"] }
 comparisons = { allocations = 1326, calls = 187, lints = ["clippy::chars_last_cmp", "clippy::chars_next_cmp", "clippy::cmp_null", "clippy::modulo_one"] }
@@ -46,6 +47,7 @@ invisible_characters = { allocations = 418, calls = 418, lints = ["clippy::invis
 item_lints = { allocations = 1154, calls = 723, lints = ["clippy::borrowed_box", "clippy::init_numbered_fields", "clippy::linkedlist", "clippy::no_mangle_with_rust_abi", "clippy::pub_underscore_fields"], why = "over the budget when it was set (2026-12-21): reads the signature, fields and types of each item for `Box`, `LinkedList`, numbered fields, `no_mangle` and underscore fields" }
 items_after_statements = { allocations = 1008, calls = 389, lints = ["clippy::items_after_statements"], why = "over the budget when it was set (2026-12-20): looks at the items among the statements of each block that has one; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 items_after_test_module = { allocations = 313, calls = 31, lints = ["clippy::items_after_test_module"], why = "with the lints on panics (#103) on, the arguments of a macro of std's that have an index are read too (2026-12-23)" }
+leftovers = { allocations = 16, calls = 611, lints = ["ellipsis_inclusive_range_patterns", "redundant_semicolons", "unused_doc_comments", "unused_labels", "while_true"] }
 let_with_type_underscore = { allocations = 610, calls = 275, lints = ["clippy::let_with_type_underscore"] }
 lifetimes = { allocations = 17504, calls = 165, lints = ["clippy::elidable_lifetime_names", "clippy::extra_unused_lifetimes", "clippy::needless_lifetimes"], why = "over the budget when it was set (2026-12-21): reads the lifetimes of each function, `impl` and bound against what the signature names, which elision rules decide" }
 lint_groups_priority = { allocations = 5, calls = 1, lints = ["clippy::lint_groups_priority"] }

@@ -59,7 +59,8 @@ fn pieces() -> Vec<String> {
 /// The bodies and types of `from_over_into`'s fixture that its suggestions turn on (#108), as short, took 0.8% more.
 /// The nine fixtures of the lints on what a few constructs say (#112), of four statements a function at most, took 1.5% more.
 /// The eight of the lints on docs and on the layout of modules (#112), whose docs are long, took 3% more.
-const BUDGET: u64 = 28_000_000;
+/// The eight of rustc's own lints (#113), of a few statements a function, took 1.1% more.
+const BUDGET: u64 = 28_300_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a
@@ -513,13 +514,16 @@ fn cut_at(text: &str, ends: &[usize], config: &Config) {
 /// The lints for an older edition, on their fixtures: the package's manifest says which edition it is.
 #[test]
 fn no_file_of_an_older_edition_that_is_cut_off_makes_a_lint_panic() {
-    let manifest = "[package]\nname = \"a\"\nedition = \"2021\"\n[lints.clippy]\nall = \"warn\"\n";
+    let seeded = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/seeded");
+    let of =
+        |edition| std::fs::read_dir(seeded.join(format!("edition-{edition}"))).expect("the fixtures").map(move |entry| (edition, entry));
     let mut cuts = 0;
-    for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/seeded/edition-2021")).expect("the fixtures") {
+    for (edition, entry) in of(2018).chain(of(2021)) {
+        let manifest = format!("[package]\nname = \"a\"\nedition = \"{edition}\"\n[lints.clippy]\nall = \"warn\"\n");
         let text = std::fs::read_to_string(entry.expect("an entry").path()).expect("a fixture");
         for item in text.split_inclusive("\n}\n") {
             for (end, _) in item.char_indices() {
-                let files = [("Cargo.toml", manifest), ("src/lib.rs", &item[..end])];
+                let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", &item[..end])];
                 let files = Memory::new(files.map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec())));
                 let report = lint_files(&files, &Config::with_every_preview(), &mut Cache::default(), 1);
                 assert_eq!((report.files, report.unchecked()), (1, vec![]), "cut after {:?}", &item[..end]);

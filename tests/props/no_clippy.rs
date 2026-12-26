@@ -352,7 +352,8 @@ impl Shape {
                 None => format!("{} = \"warn\"\n", l.name()),
             })
             .collect();
-        let (clippy, rust): (Vec<_>, Vec<_>) = levels.lines().partition(|l| !l.starts_with("unsafe_code"));
+        let (clippy, rust): (Vec<_>, Vec<_>) =
+            levels.lines().partition(|l| Lint::from_name(&format!("clippy::{}", l.split(' ').next().unwrap_or(""))).is_some());
         let manifest = format!("[package]\nname = \"p\"\n[lints.clippy]\n{}\n[lints.rust]\n{}\n", clippy.join("\n"), rust.join("\n"));
         extra.insert("Cargo.toml".to_string(), manifest);
         extra.insert("src/lib.rs".to_string(), lib);

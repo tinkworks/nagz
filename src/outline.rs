@@ -165,6 +165,9 @@ pub(crate) struct Mod {
     /// Whether it has docs, those inside an inline one too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub docs: bool,
+    /// Where its name is, when that isn't in snake case and the module is in a file of its own: `non_snake_case` has the levels of that file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub odd_name: Option<At>,
     /// Its `#[path]`s in order, each with the predicate of the `cfg_attr` it is in.
     pub paths: Vec<(Option<String>, String)>,
     /// The items of an inline module; `None` for one in another file.
@@ -733,7 +736,10 @@ impl Reader<'_> {
                     Meta::Attr(_, m) => m.syntax().first_token().is_some_and(|t| t.text() == "doc"),
                 };
                 let docs = metas(node).iter().any(is_doc);
-                out.push(Item::Mod(Mod { name: module_name(m).unwrap_or_default(), vis: vis(m), attrs, start, head, docs, paths, items }));
+                let name = module_name(m).unwrap_or_default();
+                let is_odd = items.is_none() && !crate::syntax::cases::is_snake_case(&name);
+                let odd_name = m.name().filter(|_| is_odd).map(|n| self.at(n.syntax().text_range().start()));
+                out.push(Item::Mod(Mod { name, vis: vis(m), attrs, start, head, docs, odd_name, paths, items }));
             }
             ast::Item::Use(u) => {
                 if let Some(tree) = u.use_tree() {

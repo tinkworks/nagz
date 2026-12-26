@@ -812,6 +812,8 @@ fn may_find(tree: &SyntaxNode, config: &Config) -> bool {
     let forbids = super::usages::is_on();
     let constructs = super::constructs::is_on();
     let calls = super::calls::is_on();
+    let any_on = |lints: &[Lint]| lints.iter().any(|lint| config.on.has(*lint));
+    let (cases, leftovers) = (any_on(super::cases::LINTS), any_on(super::leftovers::LINTS));
     for token in tree.descendants_with_tokens().filter_map(NodeOrToken::into_token).skip(1) {
         let (kind, text) = (token.kind(), token.text());
         // A `&`, `*` or `-` after a value is an operator of two sides.
@@ -871,7 +873,9 @@ fn may_find(tree: &SyntaxNode, config: &Config) -> bool {
             || (restricted && super::restrictions::may_matter(kind, text, last, solid))
             || (forbids && super::usages::may_matter(kind, text, solid, config))
             || (constructs && super::constructs::may_matter(kind, text, solid))
-            || (calls && super::calls::may_matter(kind, text));
+            || (calls && super::calls::may_matter(kind, text))
+            || (cases && super::cases::may_matter(kind, text, solid))
+            || (leftovers && super::leftovers::may_matter(kind, text, last, solid));
         if found || ((shift || bits > 0) && arithmetic) || (at_least && one) || ((rest || binds) && wild) || equals > 1 || (masks && wide) {
             return true;
         }

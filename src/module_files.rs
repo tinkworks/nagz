@@ -1,5 +1,5 @@
 //! The lints on how a crate lays out its modules: `inline_modules`, `mod_module_files` and `self_named_module_files`, ported from clippy's
-//! `module_style.rs` at its `rust-1.100.0` tag, and `too_long_first_doc_paragraph` on the docs in a module's file.
+//! `module_style.rs` at its `rust-1.100.0` tag, and `too_long_first_doc_paragraph` on the docs in a module's file; and rustc's `non_snake_case` on the name of a module that is in a file.
 //!
 //! They need what a crate's `mod`s load ([`Crate`]). An inline module of tests is left alone, and so is what a `#[path]` puts elsewhere.
 
@@ -30,7 +30,10 @@ struct Around {
 /// Every finding in a crate, with its file. `root` is the tree's, which a message's path leaves out.
 pub(crate) fn check(krate: &Crate<'_>, config: &Config, root: &Path, out: &mut Vec<(PathBuf, Finding)>) {
     let on = |lint| config.on.has(lint);
-    if ![Lint::InlineModules, Lint::ModModuleFiles, Lint::SelfNamedModuleFiles, Lint::TooLongFirstDocParagraph].into_iter().any(on) {
+    if ![Lint::InlineModules, Lint::ModModuleFiles, Lint::NonSnakeCase, Lint::SelfNamedModuleFiles, Lint::TooLongFirstDocParagraph]
+        .into_iter()
+        .any(on)
+    {
         return;
     }
     let mut add = |file: &Path, lint: Lint, at: At, message: &str, levels: BTreeSet<Level>| {
@@ -60,6 +63,11 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, root: &Path, out: &mut V
         if let Some(load) = loads.get(&i) {
             if let (Some(file), false) = (outer.file, load.by_path) {
                 holders.entry(file).or_default().push(i);
+            }
+            if let Some(at) = m.odd_name.filter(|_| on(Lint::NonSnakeCase)) {
+                let levels = levels_of(krate, config, Lint::NonSnakeCase, module, &Attrs::default());
+                let message = format!("module `{}` should have a snake case name", m.name);
+                add(krate.modules[parent].file, Lint::NonSnakeCase, at, &message, levels);
             }
             around[i] = Around { tests: outer.tests, by_path: load.by_path, file: Some(i) };
         } else {

@@ -1,0 +1,90 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(unused_labels)]
+
+macro_rules! given {
+    ($($t:tt)*) => { $($t)* };
+}
+
+fn unused(b: bool) {
+    'a: loop { //~ unused_labels
+        break;
+    }
+    'b: while b { //~ unused_labels
+        continue;
+    }
+    'c: for _ in 0..1 {} //~ unused_labels
+    'd: { //~ unused_labels
+        let x = 1;
+    }
+    let x = 'e: { //~ unused_labels
+        1
+    };
+}
+
+fn used(b: bool) {
+    'a: loop {
+        break 'a;
+    }
+    'b: while b {
+        continue 'b;
+    }
+    let x = 'c: {
+        if b {
+            break 'c 1;
+        }
+        2
+    };
+    'd: while {
+        if b {
+            break 'd;
+        }
+        b
+    } {}
+    'e: loop {
+        loop {
+            break 'e;
+        }
+    }
+    'f: loop {
+        given!(break 'f);
+    }
+    'g: {
+        println!("{}", {
+            if b {
+                break 'g;
+            }
+            1
+        });
+    }
+    '_h: loop {
+        break;
+    }
+}
+
+#[allow(unused_labels)]
+fn allowed() {
+    'a: loop {
+        break;
+    }
+}
+
+fn hidden(b: bool) {
+    'a: loop { //~ unused_labels
+        let x = || {
+            'a: loop {
+                break 'a;
+            }
+        };
+        break;
+    }
+}
+
+fn in_arguments(b: bool) {
+    println!("{}", {
+        'a: loop { //~ unused_labels
+            break;
+        }
+        1
+    });
+}
