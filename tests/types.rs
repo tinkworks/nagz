@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 35] = [
+const LINTS: [&str; 36] = [
     "clippy::absurd_extreme_comparisons",
     "clippy::approx_constant",
     "clippy::await_holding_lock",
@@ -15,6 +15,7 @@ const LINTS: [&str; 35] = [
     "clippy::chars_next_cmp",
     "clippy::cmp_null",
     "clippy::default_instead_of_iter_empty",
+    "clippy::disallowed_macros",
     "clippy::disallowed_methods",
     "clippy::disallowed_types",
     "clippy::erasing_op",
@@ -105,6 +106,10 @@ fn clippy_with(dir: &Dir, flags: &[&str]) -> Findings {
         let span = message["spans"].as_array().expect("spans").iter().find(|s| s["is_primary"] == true).expect("a primary span");
         let (level, text) = (message["level"].as_str().expect("a level"), message["message"].as_str().expect("a message"));
         let file = span["file_name"].as_str().expect("a file");
+        // What a macro of std's calls is in std, and none of ours (README, "Types").
+        if lint == "clippy::disallowed_macros" && file.contains("/library/") {
+            continue;
+        }
         let place = format!("{level}: {text} at {file}:{}:{} by {lint}", span["line_start"], span["column_start"]);
         found.insert((place, span["byte_end"].as_u64().expect("an end")));
     }
@@ -1172,6 +1177,50 @@ fn a_renamed_type_in_a_package_that_is_no_member_is_said() {
     assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
     let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
     assert_eq!(lines, ["2", "3", "4"], "{err}");
+}
+
+/// Each kind of macro and of place for its call, by each kind of name for it, and whose levels it has.
+#[test]
+fn disallowed_macros_are_clippys() {
+    let dir = Dir::new("disallowed-macros");
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n");
+    let on = "[workspace]\n\n[workspace.metadata.nagz]\npreview = [\"clippy::disallowed_macros\"]\n\n[lints.clippy]\ndisallowed_macros = \"warn\"\n\n";
+    dir.write("Cargo.toml", &format!("{}{on}[dependencies]\ndep.path = \"dep\"\nm.path = \"m\"\n", head("names")));
+    dir.write("dep/Cargo.toml", &head("dep")).write("dep/src/lib.rs", include_str!("types/disallowed/listed_macros_dep.rs.txt"));
+    dir.write("m/Cargo.toml", &format!("{}[lib]\nproc-macro = true\n", head("m")));
+    dir.write("m/src/lib.rs", include_str!("types/disallowed/listed_macros_procs.rs.txt"));
+    dir.write("src/lib.rs", include_str!("types/disallowed/listed_macros.rs.txt"))
+        .write("src/more.rs", include_str!("types/disallowed/listed_macros_more.rs.txt"))
+        .write("clippy.toml", include_str!("types/disallowed/listed_macros.toml"));
+    is_clippys(&dir, 175);
+    // The crate's own levels in a build of its tests alone, for what only that has and for what both have.
+    let lib = "#![cfg_attr(test, allow(clippy::disallowed_macros))]\npub fn f(x: u8) -> bool {\n    println!();\n    matches!(x, 1)\n}\n\n\
+               #[cfg(test)]\nmod tests;\n";
+    dir.write("src/lib.rs", lib).write("src/tests.rs", "#[test]\nfn t() {\n    println!();\n    assert!(matches!(1, 1));\n}\n");
+    is_clippys(&dir, 2);
+}
+
+/// A call by a listed name that rust-analyzer has no macro for, or that no loaded crate has, is no clean answer.
+#[test]
+fn a_disallowed_macro_without_an_answer_is_said() {
+    let lib = "use missing::shout as say;\n\npub fn a_path() {\n    missing::shout!();\n}\n\npub fn renamed() {\n    say!();\n}\n\n\
+               missing::shout!();\n\n#[cfg(any())]\npub fn left_out() {\n    missing::shout!();\n}\n\npub fn other() {\n    shout();\n    println!();\n}\n\nfn shout() {}\n";
+    let dir = Dir::new("disallowed-macro-unknown");
+    let on = "[workspace.metadata.nagz]\npreview = [\"clippy::disallowed_macros\"]\n";
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{on}")).write("src/lib.rs", lib);
+    dir.write("clippy.toml", "disallowed-macros = [\"std::shout\"]\n");
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, BTreeSet::from(["11", "4", "8"]), "{err}");
+    // A file that no crate of the workspace has.
+    dir.write("src/lib.rs", "").write("tool/Cargo.toml", &PACKAGE.replace("one", "tool").replace("[workspace]\n", ""));
+    dir.write("tool/src/lib.rs", "pub fn f() {\n    std::shout!();\n}\n");
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(4), "{err}");
+    assert!(err.contains("line 2") && err.contains("clippy::disallowed_macros"), "{err}");
 }
 
 /// The repro of #110: the syntax has the call on a variable, and only the types the one on a field. The reason goes with both.

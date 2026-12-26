@@ -1,0 +1,25 @@
+use proc_macro::TokenStream;
+#[proc_macro]
+pub fn nap(_: TokenStream) -> TokenStream { "::std::println!(\"nap\")".parse().unwrap() }
+#[proc_macro]
+pub fn given(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(Quiet, attributes(quiet))]
+pub fn quiet(_: TokenStream) -> TokenStream { TokenStream::new() }
+#[proc_macro_derive(Loud)]
+pub fn loud(_: TokenStream) -> TokenStream { "const _: () = { fn loud() { println!(\"derived\"); } };".parse().unwrap() }
+#[proc_macro_derive(Marked)]
+pub fn marked(_: TokenStream) -> TokenStream { "#[automatically_derived] const _: () = {};".parse().unwrap() }
+#[proc_macro_attribute]
+pub fn same(_: TokenStream, item: TokenStream) -> TokenStream { item }
+#[proc_macro_attribute]
+pub fn mark(_: TokenStream, item: TokenStream) -> TokenStream {
+    let mut out: TokenStream = "#[allow(dead_code)]".parse().unwrap();
+    out.extend(item);
+    out
+}
+#[proc_macro_attribute]
+pub fn wrap(_: TokenStream, item: TokenStream) -> TokenStream {
+    let mut out: TokenStream = "const WRAPPED: u8 = 1;".parse().unwrap();
+    out.extend(item);
+    out
+}
