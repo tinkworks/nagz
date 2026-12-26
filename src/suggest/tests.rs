@@ -1008,6 +1008,11 @@ fn an_into_has_no_edit_where_clippy_has_none_or_it_would_mean_something_else() {
         "impl<T> Into<Box<T>> for G<Box<T>> { fn into(self) -> Box<T> { self.0 } }",
         // `Self` would be the other type.
         "impl Into<u8> for S where Self: Sized { fn into(self) -> u8 { 1 } }",
+        "impl<T: PartialEq<Self>> Into<u8> for G<T> { fn into(self) -> u8 { 1 } }",
+        // The `self` of a path is the module, and `val::f` is nothing.
+        "fn f() -> u8 { 1 }\nimpl Into<u8> for S { fn into(self) -> u8 { self::f() } }",
+        "fn f() -> u8 { 1 }\nimpl Into<u8> for S { fn into(self) -> u8 { println!(\"{}\", self::f()); 1 } }",
+        "impl Into<u8> for S { fn into(self) -> u8 { let a: self :: S = self; 1 } }",
         // Another `From`.
         "trait From<T> {}\nimpl Into<u8> for S { fn into(self) -> u8 { 1 } }",
         // A type that isn't told.

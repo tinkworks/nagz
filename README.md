@@ -189,7 +189,7 @@ A finding has no suggestion here, though clippy has one, where that turns on wha
 - `disallowed_methods` on a path with generic arguments, as `size_of::<T>()`: clippy writes the `replacement` over all of it, and they would go. The help stays in what the finding says;
 - `doc_comment_double_space_linebreaks` on a line that ends in more than two spaces: after clippy's edit it ends in `\ `, which is no break;
 - `from_over_into`: when the body gives `self` to a macro other than std's `format!`, `assert!`, `vec!` and their kin, or has code under a `cfg`, which clippy
-  leaves with a `self` that is gone; when a bound says `Self`, which is the other type after the edit; where `Self` is a value or a pattern of a type
+  leaves with a `self` that is gone; when it has a path from its module (`self::f()`), which clippy writes as `val::f()`; when a bound says `Self`, which is the other type after the edit; where `Self` is a value or a pattern of a type
   with arguments, as clippy writes `S<u8>(1)`; when the target is a type parameter, for which no crate may have an `impl`; where `From` may be another trait;
   and when the file doesn't say how rustc names the type: one by a path (`(u8, m::S)`), a `dyn`, a length that isn't a plain number, an item in a closure or a method;
 - `infallible_destructuring_match` on a pattern with a `..` or a `&`, which clippy drops, and on a `let` with a type;

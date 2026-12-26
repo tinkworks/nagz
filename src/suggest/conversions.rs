@@ -85,8 +85,9 @@ fn edits(at: &At<'_>, imp: &ast::Impl, segment: &ast::PathSegment, (target, self
         // `m::Into` is `m::From` after it, which is there in std alone.
         let has_from = if segment.parent_path().qualifier().is_some() { bare(name.text()) == "Into" } else { gives_from(imp) };
         // What stands for the type in a bound would be the other type.
-        let bounds = [imp.where_clause(), function.where_clause()];
-        let bounds_self = bounds.into_iter().flatten().any(|w| tokens(w.syntax()).any(|t| t.kind() == SyntaxKind::SELF_TYPE_KW));
+        let wheres = [imp.where_clause(), function.where_clause()].into_iter().flatten().map(|w| w.syntax().clone());
+        let mut bounds = wheres.chain(imp.generic_param_list().map(|l| l.syntax().clone()));
+        let bounds_self = bounds.any(|b| tokens(&b).any(|t| t.kind() == SyntaxKind::SELF_TYPE_KW));
         let is_plain = own_attrs(function.syntax()).all(|a| is_builtin(&a) && !a.starts_with("cfg"));
         // `impl<T> From<S> for T` is no `impl` that a crate may have.
         if !is_written_as(target)
@@ -178,6 +179,8 @@ fn in_body(body: &SyntaxNode, text: &str) -> Option<InBody> {
             NodeOrToken::Node(_) => {}
             NodeOrToken::Token(token) => match token.kind() {
                 SyntaxKind::SELF_TYPE_KW => types.push(token),
+                // Clippy has an edit for the module too, which no code compiles with.
+                SyntaxKind::SELF_KW if starts_a_path(&token) => return None,
                 SyntaxKind::SELF_KW => values.push(token.text_range()),
                 SyntaxKind::IDENT => has_val |= bare(token.text()) == "val",
                 _ => {}
@@ -203,6 +206,7 @@ fn in_macro(call: &ast::MacroCall, text: &str, (types, values): (&mut Vec<Syntax
     for (i, token) in all.iter().enumerate() {
         match token.kind() {
             SyntaxKind::SELF_TYPE_KW => types.push(token.clone()),
+            SyntaxKind::SELF_KW if starts_a_path(token) => return None,
             SyntaxKind::SELF_KW => values.push(token.text_range()),
             // It may be the name of an argument, which clippy doesn't see.
             SyntaxKind::IDENT if bare(token.text()) == "val" => return None,
@@ -236,6 +240,12 @@ fn in_format(text: &SyntaxToken) -> Option<Vec<TextRange>> {
     let is_named = |at: usize| text[..at].ends_with('{') && text[at + WORD.len()..].starts_with(['}', ':']);
     let place = |at: usize| Some(TextRange::at(start + TextSize::try_from(at).ok()?, TextSize::of(WORD)));
     text.match_indices(WORD).map(|(at, _)| is_named(at).then(|| place(at)).flatten()).collect()
+}
+
+/// Is `word` the `self` of `self::f`, which is the module?
+fn starts_a_path(word: &SyntaxToken) -> bool {
+    let after = std::iter::successors(word.next_token(), SyntaxToken::next_token).find(|t| !t.kind().is_trivia());
+    after.is_some_and(|t| matches!(t.kind(), SyntaxKind::COLON | SyntaxKind::COLON2))
 }
 
 /// Is `word`, a `Self`, a type or the start of the path of one, and no value or pattern?
