@@ -1,0 +1,29 @@
+pub use std::collections::HashMap as Shown;
+pub type Alias = u8;
+pub struct Own;
+pub trait Tr {
+    type Out;
+    const C: u8 = 0;
+    fn f() -> u8 {
+        1
+    }
+}
+impl Tr for u8 {
+    type Out = u8;
+}
+pub enum En {
+    A,
+    B(u8),
+}
+#[macro_export]
+macro_rules! dep_map { () => { ::std::collections::HashMap<u8, u8> }; }
+#[macro_export]
+macro_rules! dep_fn {
+    ($n:ident, $t:ty) => {
+        pub fn $n(_: $t, _: ::std::collections::HashMap<u8, u8>) {}
+    };
+}
+pub mod sub {
+    pub struct Own;
+    pub use super::En as Again;
+}

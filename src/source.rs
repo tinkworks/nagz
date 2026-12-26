@@ -1,6 +1,8 @@
 //! One file: parse it, run every lint that isn't allowed, drop what an attribute allows.
 
 use crate::builds::{Having, surely_has};
+#[cfg(feature = "types")]
+use crate::config::DisallowedPath;
 use crate::config::{Aside, Set, sets_a_level};
 use crate::modtree::{Inherited, View, attr_text};
 use crate::syntax::arguments::{OwnMacros, StdNames};
@@ -145,36 +147,40 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
         asked.flat_map(|(at, _)| levels(lint, node, &attrs.of(node), scope, (crates, at), &macros)).collect::<BTreeSet<Level>>()
     };
     // What each crate says of an item that `is_named` finds in its list, at its levels there.
-    let of_lists = |node: &SyntaxNode, scope: &tokens::Scope, is_named: &dyn Fn(&str) -> bool| {
-        let lists = crates.iter().enumerate();
-        // Of several entries for one item, clippy keeps the last.
-        let listed = lists.filter_map(|(at, of)| Some((at, of.config.disallowed_methods.iter().rev().find(|d| is_named(&d.path))?)));
-        let said = listed.flat_map(|(at, entry)| {
-            let found = levels(Lint::DisallowedMethods, node, &attrs.of(node), scope, (crates, at), &macros);
-            found.into_iter().map(|level| (level, crate::syntax::say_disallowed("method", entry)))
+    let of_lists = |lint: Lint, node: &SyntaxNode, scope: &tokens::Scope, is_named: &dyn Fn(&str) -> bool| {
+        let said = entries_of(crates, lint, is_named).into_iter().flat_map(|(at, kind, entry)| {
+            let found = levels(lint, node, &attrs.of(node), scope, (crates, at), &macros);
+            found.into_iter().map(move |level| (level, crate::syntax::say_disallowed(kind, entry)))
         });
         said.collect::<BTreeSet<(Level, String)>>()
     };
+    let mut told = BTreeSet::new();
     for site in asked {
         let Some(node) = node_at(file, site.range) else { continue };
         // What is in a macro's arguments has no node of its own: it is where the call is.
         let call = around_macros(&node);
         let exact = call.is_some()
             || site.within.is_some()
-            || matches!(site.lint, Lint::DisallowedMethods | Lint::ReversedEmptyRanges | Lint::UnneededStructPattern);
+            || matches!(
+                site.lint,
+                Lint::DisallowedMethods | Lint::DisallowedTypes | Lint::ReversedEmptyRanges | Lint::UnneededStructPattern
+            );
         let start = if exact { site.range.start() } else { tokens::expr_start(&node) };
         let (line, column) = lines.position(text, start);
         let Some(node) = site.within.map_or(call.or(Some(node)), |within| call_or_node_at(file, within)) else { continue };
         let attrs = Rc::new(site.attrs.clone());
         let scope = tokens::Scope { attrs, constant: site.constant, allowing: site.allowing, ..tokens::Scope::default() };
-        if site.lint == Lint::DisallowedMethods {
-            let found = of_lists(&node, &scope, &|path| site.paths.iter().any(|p| **p == *path));
+        if matches!(site.lint, Lint::DisallowedMethods | Lint::DisallowedTypes) {
+            let found = of_lists(site.lint, &node, &scope, &|path| site.paths.iter().any(|p| **p == *path));
             match site.verdict {
                 Verdict::Unknown if !found.is_empty() => out.unknown.push((site.lint, line)),
                 Verdict::Quiet | Verdict::Unknown => {}
                 Verdict::Fires(_) => {
+                    // A derive may have a copy of a field's type: rustc says the same of one place once.
+                    let found =
+                        found.into_iter().filter(|said| told.insert((site.lint, site.range.start(), site.range.end(), said.clone())));
                     let finding = |(level, message)| Finding { lint: site.lint, level, line, column, message, suggestion: None };
-                    out.findings.extend(found.into_iter().map(finding));
+                    out.findings.extend(found.map(finding));
                 }
             }
             continue;
@@ -194,8 +200,8 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
     for made in made {
         let Some(node) = call_or_node_at(file, made.call) else { continue };
         let scope = tokens::Scope { attrs: Rc::new(made.attrs.clone()), constant: made.constant, ..tokens::Scope::default() };
-        if made.lint == Lint::DisallowedMethods {
-            let found = of_lists(&node, &scope, &|path| made.paths.iter().any(|p| **p == *path));
+        if matches!(made.lint, Lint::DisallowedMethods | Lint::DisallowedTypes) {
+            let found = of_lists(made.lint, &node, &scope, &|path| made.paths.iter().any(|p| **p == *path));
             match (&made.message, made.at) {
                 (Some(_), Some(at)) => out.made.extend(found.into_iter().map(|(level, message)| (at, made.lint, level, message.into()))),
                 _ if found.is_empty() => {}
@@ -228,13 +234,9 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
             out.unseen.push((lint, lines.position(text, name.text_range().start()).0, name));
         }
     }
-    if lints.contains(&Lint::DisallowedMethods) {
-        let is_seen = |at: TextSize| seen.contains(&(Lint::DisallowedMethods, at));
-        for (node, name) in listed_calls(file, crates).into_iter().filter(|(_, name)| !is_seen(name.text_range().start())) {
-            let bare = name.text().trim_start_matches("r#").to_owned();
-            if !of_lists(&node, &tokens::Scope::default(), &|path| last_of(path) == bare).is_empty() {
-                out.unseen.push((Lint::DisallowedMethods, lines.position(text, name.text_range().start()).0, name));
-            }
+    for (lint, node, name, of) in listed_names(file, crates, lints, &seen) {
+        if !of_lists(lint, &node, &tokens::Scope::default(), &|path| of.iter().any(|of| last_of(path) == of)).is_empty() {
+            out.unseen.push((lint, lines.position(text, name.text_range().start()).0, name));
         }
     }
     out
@@ -284,6 +286,121 @@ fn candidates(file: &SourceFile) -> impl Iterator<Item = (Lint, SyntaxToken, Tex
         }
         Vec::from_iter(asked_of(token, start))
     })
+}
+
+/// What clippy.toml lists for `lint`, one of the two that compare with such a list with types, and what clippy calls an entry.
+#[cfg(feature = "types")]
+pub(crate) fn list_of(config: &Config, lint: Lint) -> Option<(&'static str, &[DisallowedPath])> {
+    match lint {
+        Lint::DisallowedMethods => Some(("method", &config.disallowed_methods)),
+        Lint::DisallowedTypes => Some(("type", &config.disallowed_types)),
+        _ => None,
+    }
+}
+
+/// The entry of each of `crates`, by where that is among them, for the item that `is_named` finds in its list for `lint`, and what clippy calls it.
+#[cfg(feature = "types")]
+fn entries_of<'a>(crates: &[Crates<'a>], lint: Lint, is_named: &dyn Fn(&str) -> bool) -> Vec<(usize, &'static str, &'a DisallowedPath)> {
+    let entry = |(at, of): (usize, &Crates<'a>)| {
+        let (kind, list) = list_of(of.config, lint)?;
+        // Of several entries for one item, clippy keeps the last.
+        Some((at, kind, list.iter().rev().find(|d| is_named(&d.path))?))
+    };
+    crates.iter().enumerate().filter_map(entry).collect()
+}
+
+/// The names in `file` that may be of something that one of `crates` lists for one of `lints`, each with the node that has its levels and the last names of the
+/// paths that it may be of, but those `seen`.
+#[cfg(feature = "types")]
+fn listed_names(
+    file: &SourceFile,
+    crates: &[Crates<'_>],
+    lints: &[Lint],
+    seen: &BTreeSet<(Lint, TextSize)>,
+) -> Vec<(Lint, SyntaxNode, SyntaxToken, Vec<String>)> {
+    let mut out = Vec::new();
+    if lints.contains(&Lint::DisallowedMethods) {
+        out.extend(listed_calls(file, crates).into_iter().map(|(node, name)| {
+            let of = vec![bare(&name).to_owned()];
+            (Lint::DisallowedMethods, node, name, of)
+        }));
+    }
+    if lints.contains(&Lint::DisallowedTypes) {
+        out.extend(listed_types(file, crates).into_iter().map(|(node, name, of)| (Lint::DisallowedTypes, node, name, of)));
+    }
+    out.retain(|(lint, _, name, _)| !seen.contains(&(*lint, name.text_range().start())));
+    out
+}
+
+/// A name without its `r#`.
+#[cfg(feature = "types")]
+fn bare(name: &SyntaxToken) -> &str {
+    name.text().trim_start_matches("r#")
+}
+
+/// The names that a `use .. as` of `file` gives to something with one of `names`, or to another of these, each with those of `names` that it may be of. In
+/// whatever scope: what a name is of where it is used, only types say.
+#[cfg(feature = "types")]
+pub(crate) fn renamed(file: &SourceFile, names: &HashSet<&str>) -> BTreeMap<String, BTreeSet<String>> {
+    let given = |tree: ast::UseTree| {
+        let to = tree.rename()?.name()?.text().trim_start_matches("r#").to_owned();
+        let segment = tree.path()?.segment()?;
+        // The `self` of a `{ .. }` is what is before that.
+        let segment = if segment.self_token().is_some() {
+            tree.syntax().ancestors().skip(1).find_map(ast::UseTree::cast)?.path()?.segment()?
+        } else {
+            segment
+        };
+        Some((segment.name_ref()?.text().trim_start_matches("r#").to_owned(), to))
+    };
+    let all: Vec<(String, String)> = file.syntax().descendants().filter_map(ast::UseTree::cast).filter_map(given).collect();
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    loop {
+        let mut is_new = false;
+        for (from, to) in &all {
+            let mut of = out.get(from).cloned().unwrap_or_default();
+            of.extend(names.contains(from.as_str()).then(|| from.clone()));
+            for name in of {
+                is_new |= out.entry(to.clone()).or_default().insert(name);
+            }
+        }
+        if !is_new {
+            out.retain(|_, of| !of.is_empty());
+            return out;
+        }
+    }
+}
+
+/// The names in `file` that may be of what the `disallowed-types` of one of `crates` lists, by the last name of its path or what a `use .. as` makes of that, which
+/// each has beside it: of a type or a bound, of
+/// what is before the last name of a path, and of a `use` of one item. None in a macro's arguments: which are types there, only the macro knows.
+#[cfg(feature = "types")]
+fn listed_types(file: &SourceFile, crates: &[Crates<'_>]) -> Vec<(SyntaxNode, SyntaxToken, Vec<String>)> {
+    let names: HashSet<&str> = crates.iter().flat_map(|of| &of.config.disallowed_types).map(|d| last_of(&d.path)).collect();
+    let is_type = |name: &SyntaxToken| {
+        let path = name.parent()?.parent().and_then(ast::PathSegment::cast)?.syntax().parent().and_then(ast::Path::cast)?;
+        let whole = std::iter::successors(Some(path.clone()), ast::Path::parent_path).last()?;
+        let around = whole.syntax().parent()?;
+        let is_whole = whole.syntax() == path.syntax();
+        Some(match around.kind() {
+            SyntaxKind::PATH_TYPE => !crate::syntax::is_trait_of(&around),
+            SyntaxKind::USE_TREE => is_whole && crate::types::one_item(&ast::Use::cast(around.parent()?)?).is_some(),
+            SyntaxKind::PATH_EXPR
+            | SyntaxKind::PATH_PAT
+            | SyntaxKind::RECORD_EXPR
+            | SyntaxKind::RECORD_PAT
+            | SyntaxKind::TUPLE_STRUCT_PAT => !is_whole,
+            _ => false,
+        })
+    };
+    let tokens = file.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token);
+    let renamed = renamed(file, &names);
+    let listed = tokens.filter(|t| t.kind() == SyntaxKind::IDENT).filter_map(|name| {
+        let given = renamed.get(bare(&name)).into_iter().flatten().cloned();
+        let of: Vec<String> = names.get(bare(&name)).map(|name| (*name).to_owned()).into_iter().chain(given).collect();
+        (!of.is_empty()).then_some((name, of))
+    });
+    listed.filter(|(name, _)| is_type(name).unwrap_or(false)).filter_map(|(name, of)| Some((name.parent()?, name, of))).collect()
 }
 
 /// The names in `file` that may be of a call of what the `disallowed-methods` of one of `crates` lists, by the last name of its path: of a method,

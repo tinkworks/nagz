@@ -1,0 +1,33 @@
+use proc_macro::TokenStream;
+#[proc_macro]
+pub fn map(_: TokenStream) -> TokenStream {
+    "pub fn from_bang(_: std::collections::HashMap<u8, u8>) {}".parse().unwrap()
+}
+#[proc_macro_derive(Mapped)]
+pub fn mapped(_: TokenStream) -> TokenStream {
+    "pub fn from_derive(_: std::collections::HashMap<u8, u8>) {}".parse().unwrap()
+}
+#[proc_macro]
+pub fn ty(_: TokenStream) -> TokenStream {
+    "std::collections::HashMap<u8, u8>".parse().unwrap()
+}
+#[proc_macro_attribute]
+pub fn same(_: TokenStream, item: TokenStream) -> TokenStream {
+    item
+}
+#[proc_macro_derive(Quiet, attributes(quiet))]
+pub fn quiet(_: TokenStream) -> TokenStream {
+    TokenStream::new()
+}
+/// `pub fn copied(_: T) {}`, with the type `T` of the first field, where the struct has it.
+#[proc_macro_derive(Copied)]
+pub fn copied(item: TokenStream) -> TokenStream {
+    let Some(proc_macro::TokenTree::Group(fields)) = item.into_iter().last() else { return TokenStream::new() };
+    let after = fields.stream().into_iter().skip_while(|t| t.to_string() != ":").skip(1);
+    let ty: TokenStream = after.take_while(|t| t.to_string() != ",").collect();
+    let colon: TokenStream = "_:".parse().unwrap();
+    let group = proc_macro::Group::new(proc_macro::Delimiter::Parenthesis, colon.into_iter().chain(ty).collect());
+    let mut out: TokenStream = "pub fn copied".parse().unwrap();
+    out.extend([proc_macro::TokenTree::from(group), proc_macro::Group::new(proc_macro::Delimiter::Brace, TokenStream::new()).into()]);
+    out
+}
