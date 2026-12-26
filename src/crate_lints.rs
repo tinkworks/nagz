@@ -590,6 +590,16 @@ pub(crate) mod tests {
         }
     }
 
+    /// Docs that only a build with `docsrs` has don't hide that there is no safety section in any. Clippy 1.100.1 reports lines 2 and 5
+    /// with `docsrs` set and without it, and line 7 only without it (2026-12-26).
+    #[test]
+    fn docs_under_another_tools_name_hide_a_finding_only_where_they_may_have_the_section() {
+        let lib = "#[cfg_attr(docsrs, doc = \"text\")]\npub unsafe fn f() {}\n/// Doc.\n#[cfg_attr(docsrs, doc = \"text\")]\npub unsafe fn g() {}\n#[cfg_attr(docsrs, doc = \"# Safety\")]\npub unsafe fn h() {}\n";
+        let script = "fn main() {\n    println!(\"cargo::rustc-cfg=docsrs\");\n}\n";
+        assert_eq!(found(&[("src/lib.rs", lib)], Lint::MissingSafetyDoc), ["src/lib.rs:2", "src/lib.rs:5", "src/lib.rs:7"]);
+        assert_eq!(found(&[("src/lib.rs", lib), ("build.rs", script)], Lint::MissingSafetyDoc), ["src/lib.rs:2", "src/lib.rs:5"]);
+    }
+
     /// The file is in both crates, and only one of them may have what is under the name.
     #[test]
     fn a_file_of_two_packages_has_the_items_that_each_may_have() {

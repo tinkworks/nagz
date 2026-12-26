@@ -60,10 +60,14 @@ impl Docs {
     }
 }
 
+/// Docs with more conditional parts than this are too many to try: 2^4 builds.
+const MOST_CONDITIONAL: usize = 4;
+
 /// The docs of an item with these attributes; `None` when they have a safety section, may have one that nagz
 /// can't see, or are ones clippy doesn't judge.
 pub(crate) fn docs(metas: &[Meta]) -> Option<Docs> {
-    let mut pieces = Vec::new();
+    // Each with whether a `cfg` that nagz can't settle has it.
+    let mut pieces: Vec<(bool, Piece)> = Vec::new();
     for meta in metas {
         match meta {
             Meta::Doc(comment) => {
@@ -73,14 +77,10 @@ pub(crate) fn docs(metas: &[Meta]) -> Option<Docs> {
                     return None;
                 }
                 let kind = if comment.shape().is_block() { Kind::Block } else { Kind::Line };
-                pieces.push(Piece::Text(kind, comment.text().replace("\r\n", "\n").trim_end_matches('\r').to_string()));
+                pieces.push((false, Piece::Text(kind, comment.text().replace("\r\n", "\n").trim_end_matches('\r').to_string())));
             }
             Meta::Attr(when, ast::Meta::KeyValueMeta(kv)) if kv.path().is_some_and(|p| p.syntax().text() == "doc") => {
-                // Docs under a `cfg` that nagz can't settle may have the section.
-                if when.is_some() {
-                    return None;
-                }
-                pieces.push(doc_value(&kv.expr()?)?);
+                pieces.push((when.is_some(), doc_value(&kv.expr()?)?));
             }
             Meta::Attr(_, ast::Meta::TokenTreeMeta(m)) if m.path().is_some_and(|p| p.syntax().text() == "doc") => {
                 let list = squeeze(m.token_tree()?.syntax());
@@ -91,11 +91,25 @@ pub(crate) fn docs(metas: &[Meta]) -> Option<Docs> {
             Meta::Attr(..) => {}
         }
     }
-    if pieces.iter().any(|p| matches!(p, Piece::Include(_))) {
-        return Some(Docs(pieces));
+    let conditional = pieces.iter().filter(|(when, _)| *when).count();
+    if pieces.iter().any(|(_, p)| matches!(p, Piece::Include(_))) {
+        // The file is read later, and only as every build has it.
+        return (conditional == 0).then(|| Docs(pieces.into_iter().map(|(_, p)| p).collect()));
     }
-    let pieces = pieces.into_iter().filter_map(|p| if let Piece::Text(kind, text) = p { Some((kind, text)) } else { None }).collect();
-    (!has_safety_heading(&markdown(pieces))).then(Docs::default)
+    if conditional > MOST_CONDITIONAL {
+        return None;
+    }
+    // A finding only where no build has the section, whichever of the conditional parts it has.
+    let has_section = |build: u32| {
+        let mut nth = 0;
+        let text = pieces.iter().filter_map(|(when, piece)| {
+            let is_there = !when || build >> nth & 1 == 1;
+            nth += u32::from(*when);
+            if let (true, Piece::Text(kind, text)) = (is_there, piece) { Some((*kind, text.clone())) } else { None }
+        });
+        has_safety_heading(&markdown(text.collect()))
+    };
+    (!(0..1 << conditional).any(has_section)).then(Docs::default)
 }
 
 /// The value of a `#[doc = ..]`: a string, `include_str!` of one or `concat!` of some. `None` for another macro's.
@@ -399,10 +413,24 @@ mod tests {
     fn docs_that_nagz_can_t_read_may_have_the_section() {
         assert!(!missing("#[doc = my_docs!()]"));
         assert!(!missing("#[doc = include_str!(\"gone.md\")]"));
-        assert!(!missing("#[cfg_attr(unix, doc = \"x\")]"));
+        assert!(!missing("#[cfg_attr(unix, doc = my_docs!())]"));
+        assert!(!missing("#[cfg_attr(unix, doc = \"# Safety\")]"));
         assert!(missing("#[cfg_attr(docsrs, doc = \"# Safety\")]"));
         assert!(!missing("#[cfg_attr(not(docsrs), doc(hidden))]"));
         assert!(missing("#[cfg_attr(docsrs, doc(hidden))]"));
+    }
+
+    /// As real clippy 1.100.1 has it with `docsrs` set and without it (2026-12-26): it reports in both what is a finding here.
+    #[test]
+    fn docs_under_a_cfg_count_where_a_build_may_have_the_section() {
+        assert!(missing("#[cfg_attr(unix, doc = \"text\")]"));
+        assert!(missing("/// Doc.\n#[cfg_attr(unix, doc = \"text\")]\n#[cfg_attr(windows, doc = \"more\")]"));
+        assert!(!missing("/// # Safety\n/// x\n#[cfg_attr(unix, doc = \"text\")]"));
+        // One part makes the other code, or no code.
+        assert!(!missing("#[cfg_attr(unix, doc = \"```\")]\n/// # Safety"));
+        assert!(!missing("/// ```\n#[cfg_attr(unix, doc = \"```\")]\n#[cfg_attr(windows, doc = \"# Safety\")]"));
+        // Too many to try.
+        assert!(!missing(&"#[cfg_attr(unix, doc = \"text\")]\n".repeat(MOST_CONDITIONAL + 1)));
     }
 
     #[test]
