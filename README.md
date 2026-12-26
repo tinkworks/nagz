@@ -1216,8 +1216,9 @@ Findings, by file, line, column and message: 27,536 on simee and 72 on clap_buil
   stopped at 4,100 MiB after 33.6 s. Cargo, the build scripts and the proc macro server aren't counted. The line `types:` on stderr has the peak
   as `peak_mib` on Linux, to choose a limit by.
 - **Threads** are as many as the runner gives the process (`--threads N` for fewer). Fewer don't save memory: with one, simee took 81.5 s and 6.0 GB.
-- **A build for a release** (`--target x86_64-unknown-linux-musl`) gives the same findings, and is slower where many threads allocate: 47.7 s on
-  waaagh with the dependencies built where the build for glibc took 19.8 s, and 5.5 s on clap_builder where that took 3.8 s.
+- **A build for a release** (`--target x86_64-unknown-linux-musl --features types`) gives the same findings, and with mimalloc in place of
+  musl's allocator is as fast as one for glibc ("Speed" has the table).
+- **On nagz itself** CI's job `types` runs `nagz . --types -D warnings`, with the binary that its tests ran, and fails on a finding or on what has no answer.
 - It needs none of the spike's patched crates: a run reads each database once and edits nothing after it asked, and the hole in
   rust-analyzer's solver cache needs an edit.
 
@@ -2546,6 +2547,20 @@ instructions, which without a cache vary by under 1%, and not the times:
 |---|--:|--:|--:|--:|
 | large (1,833 files) | 125.4 to 90.4 G instructions (-28%) | 4.2 to 4.1 G | 1.49 to 1.46 G | 147 to 154 MB |
 | small (11 files) | 1,123 to 844 M instructions (-25%) | 52 to 52 M | 1,297 to 995 M (-23%) | 11 to 11 MB |
+
+**The releases for Linux** are musl builds, and musl's allocator has one lock for all threads. They have mimalloc instead
+(`Cargo.toml`), without huge pages, which doubled the memory of a run on a few files. Measured on 2026-12-26, Intel Xeon @ 2.10GHz, 4 vCPU,
+15 GB, Linux 6.18, 4 threads, `cargo build --release --target x86_64-unknown-linux-musl`, main at faf9c2f before and this change after, in turn;
+medians of 5 runs of `nagz . --preview all -W clippy::pedantic --message-format short`, and with `--types` (a build with the feature, the build scripts and proc macros
+built) of 3 on clap_builder and 2 on waaagh with the three lints of "Types", In CI. The output is the same in every run:
+
+| workspace | before | after | a build for glibc | peak memory |
+|---|--:|--:|--:|--:|
+| find-msvc-tools 0.1.18 (11 files) | 0.12 s | 0.02 s | | 15 to 15 MiB |
+| tinkworks/waaagh at 190af4e | 1.90 s | 0.12 s | | 20 to 35 MiB |
+| nagz (278 files) | 9.84 s | 0.47 s | | 54 to 85 MiB |
+| clap_builder 4.6.10, `--types` | 6.6 s | 4.0 s | 4.1 s | 629 to 631 MiB |
+| tinkworks/waaagh at 190af4e, `--types` | 57.5 s | 21.7 s | 24.4 s | 1,652 to 1,628 MiB |
 
 ## License
 
