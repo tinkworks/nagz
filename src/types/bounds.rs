@@ -12,7 +12,7 @@ use super::made::{Of, Seen};
 use super::spans::{At, Expansion, expression, tokens};
 use crate::Lint;
 use ra_ap_hir_def::expr_store::ExpressionStore;
-use ra_ap_hir_def::hir::{BinaryOp, Expr, ExprId};
+use ra_ap_hir_def::hir::{BinaryOp, BindingId, Expr, ExprId};
 use ra_ap_hir_def::resolver::{HasResolver, ValueNs};
 use ra_ap_hir_expand::InFile;
 use ra_ap_hir_ty::next_solver::TyKind;
@@ -64,14 +64,14 @@ pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
     out
 }
 
-fn node_of(of: &Of<'_>, expr: ExprId) -> Option<InFile<SyntaxNode>> {
+pub(super) fn node_of(of: &Of<'_>, expr: ExprId) -> Option<InFile<SyntaxNode>> {
     let source = of.map.expr_syntax(expr).ok()?;
     Some(source.map(|ptr| ptr.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(of.db))))
 }
 
-/// Clippy's `is_from_proc_macro` for the index `node`: whether the text where rustc has it doesn't begin or end as it does. So it is for what
+/// Clippy's `is_from_proc_macro` for `node`, an index or a comparison: whether the text where rustc has it doesn't begin or end as it does. So it is for what
 /// a proc macro wrote, and for a definition's `$name[9]` or `$name $index`, where the first is an `ident` and the other has the brackets.
-fn is_taken_for_a_proc_macro_s(of: &Of<'_>, node: &InFile<SyntaxNode>) -> bool {
+pub(super) fn is_taken_for_a_proc_macro_s(of: &Of<'_>, node: &InFile<SyntaxNode>) -> bool {
     let Some(call) = node.file_id.macro_file() else { return false };
     // Clippy takes the text without the parentheses that it begins with.
     let first = tokens(&node.value).find(|token| token.kind() != SyntaxKind::L_PAREN);
@@ -85,7 +85,7 @@ fn is_taken_for_a_proc_macro_s(of: &Of<'_>, node: &InFile<SyntaxNode>) -> bool {
 }
 
 /// Where rustc has the expression `node`: without the attributes before it, and what a proc macro wrote at its call.
-fn place(of: &Of<'_>, node: &InFile<SyntaxNode>) -> Option<At> {
+pub(super) fn place(of: &Of<'_>, node: &InFile<SyntaxNode>) -> Option<At> {
     let within = node.file_id.macro_file().map(|call| Expansion { db: of.db, spans: of.spans, call });
     if let Some(within) = &within
         && let Some(at) = tokens(&node.value).find_map(|token| within.by_proc_macro(&token))
@@ -141,15 +141,27 @@ fn may_be_constant(of: &Of<'_>, expr: ExprId) -> bool {
     consts::may_fold(of.body, expr) && !has_a_variable(of, of.body, expr)
 }
 
-fn has_a_variable(of: &Of<'_>, body: &ExpressionStore, expr: ExprId) -> bool {
+/// The variable that `expr` is.
+pub(super) fn variable(of: &Of<'_>, body: &ExpressionStore, expr: ExprId) -> Option<BindingId> {
+    let Expr::Path(path) = &body[expr] else { return None };
+    if path.segments().len() > 1 {
+        return None;
+    }
+    let mut resolver = of.def.resolver(of.db);
+    let _ = resolver.update_to_inner_scope(of.db, of.def, expr);
+    match resolver.resolve_path_in_value_ns_fully(of.db, path, body.expr_path_hygiene(expr)) {
+        Some(ValueNs::LocalBinding(variable)) => Some(variable),
+        _ => None,
+    }
+}
+
+pub(super) fn has_a_variable(of: &Of<'_>, body: &ExpressionStore, expr: ExprId) -> bool {
     match &body[expr] {
-        Expr::Path(path) if path.segments().len() == 1 => {
-            let mut resolver = of.def.resolver(of.db);
-            let _ = resolver.update_to_inner_scope(of.db, of.def, expr);
-            let named = resolver.resolve_path_in_value_ns_fully(of.db, path, body.expr_path_hygiene(expr));
-            matches!(named, Some(ValueNs::LocalBinding(_)))
+        Expr::Path(_) => variable(of, body, expr).is_some(),
+        Expr::Tuple { exprs } => exprs.iter().any(|e| has_a_variable(of, body, *e)),
+        Expr::UnaryOp { expr, .. } | Expr::Field { expr, .. } | Expr::Ref { expr, .. } | Expr::Index { base: expr, .. } => {
+            has_a_variable(of, body, *expr)
         }
-        Expr::UnaryOp { expr, .. } | Expr::Field { expr, .. } => has_a_variable(of, body, *expr),
         // `false && x` has a value.
         Expr::BinaryOp { lhs, rhs, op: Some(BinaryOp::ArithOp(_)) } => [lhs, rhs].into_iter().any(|e| has_a_variable(of, body, *e)),
         _ => false,

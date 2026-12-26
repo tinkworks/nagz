@@ -1,0 +1,9 @@
+//! Macros that another crate calls.
+#[macro_export]
+macro_rules! far_range { ($x:expr) => {{ let x = $x; x >= 1 && x < 9 }}; }
+#[macro_export]
+macro_rules! far_mask { ($x:expr) => { $x & 1 == 2 }; }
+#[macro_export]
+macro_rules! far_absurd { ($x:expr) => { $x < 0 }; }
+#[macro_export]
+macro_rules! far_same { ($($t:tt)*) => { $($t)* }; }
