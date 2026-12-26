@@ -7,7 +7,7 @@ use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 
 /// The delimiter std's macros are called with; `clippy.toml` can say more (`standard-macro-braces`).
-fn usual(name: &str, config: &Config) -> Option<char> {
+pub(crate) fn usual(name: &str, config: &Config) -> Option<char> {
     let own = config.macro_braces.iter().rev().find(|(n, _)| n == name);
     own.map(|(_, open)| *open).or(match name {
         "assert_matches"

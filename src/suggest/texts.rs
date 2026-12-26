@@ -1,8 +1,9 @@
 //! The suggestions on literals, comments, attributes and a whole `use`.
 
-use super::{At, Suggestion, edit, span, sure};
+use super::sugg::{peel_parens, with_parens};
+use super::{Applicability, At, Suggestion, edit, span, sure, unsure};
 use crate::source::head_start;
-use ra_ap_syntax::ast::{self, AstNode, AstToken, HasAttrs};
+use ra_ap_syntax::ast::{self, AstNode, AstToken, HasArgList, HasAttrs};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use unicode_normalization::UnicodeNormalization as _;
 
@@ -134,4 +135,52 @@ pub(super) fn doc_comments(at: &At<'_>) -> Option<Suggestion> {
     }
     let one = "make this a doc comment by removing one `/`";
     sure(if edits.len() == 1 { one } else { "turn these into doc comments by removing one `/`" }, edits)
+}
+
+/// `CStr::from_bytes_with_nul(b"a\0").unwrap()` as `c"a"`.
+pub(super) fn c_string(at: &At<'_>) -> Option<Suggestion> {
+    let help = "use a `c\"\"` literal";
+    let rewritten = |of: &SyntaxNode| {
+        let new = format!("c{}", at.source(of.text_range()).trim_start_matches('b'));
+        let quote = new.rfind('"')?;
+        let text = ["\0", "\\x00", "\\0"].into_iter().find_map(|nul| new[..quote].strip_suffix(nul))?;
+        Some(format!("{text}{}", &new[quote..]))
+    };
+    if ast::Literal::can_cast(at.node.kind()) {
+        return unsure(Applicability::HasPlaceholders, help, vec![edit(with_parens(at.node).text_range(), rewritten(at.node)?)]);
+    }
+    let call = ast::CallExpr::cast(at.node.clone())?;
+    let ast::Expr::PathExpr(function) = peel_parens(call.expr()?)? else { return None };
+    let function = function.path()?.segment()?.name_ref()?.text().to_string();
+    let argument = call.arg_list()?.args().next()?;
+    let unwrap = with_parens(call.syntax()).parent().and_then(ast::MethodCallExpr::cast).filter(|m| {
+        // Not where the call is an argument, whose parent is a list.
+        m.name_ref().is_some_and(|n| matches!(n.text(), "unwrap" | "expect"))
+    });
+    let (literal, range) = match (function.as_str(), &unwrap) {
+        ("from_ptr", _) => {
+            let mut e = peel_parens(argument)?;
+            let literal = loop {
+                e = peel_parens(match e {
+                    ast::Expr::CastExpr(c) => c.expr()?,
+                    ast::Expr::MethodCallExpr(m) => m.receiver()?,
+                    ast::Expr::Literal(l) => break l,
+                    _ => return None,
+                })?;
+            };
+            (literal.syntax().clone(), at.node.text_range())
+        }
+        (_, Some(unwrap)) => (argument.syntax().clone(), unwrap.syntax().text_range()),
+        ("from_bytes_with_nul_unchecked", _) => (argument.syntax().clone(), at.node.text_range()),
+        _ => return unsure(Applicability::HasPlaceholders, help, vec![edit(at.node.text_range(), rewritten(argument.syntax())?)]),
+    };
+    // Clippy writes `(b"a\0")` as `c(b"a")`, and a nul in the middle isn't one of a C string's.
+    let token = ast::Literal::cast(literal.clone())?.token();
+    let value = match token.kind() {
+        SyntaxKind::BYTE_STRING => ast::ByteString::cast(token)?.value().ok()?.into_owned(),
+        SyntaxKind::STRING => ast::String::cast(token)?.value().ok()?.as_bytes().to_vec(),
+        _ => return None,
+    };
+    (value.iter().position(|&b| b == 0) == value.len().checked_sub(1) && range.start() == at.start)
+        .then(|| sure(help, vec![edit(range, rewritten(&literal)?)]))?
 }

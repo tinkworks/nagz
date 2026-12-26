@@ -148,7 +148,7 @@ nearest directory's `include!` is for tests and another module loads the file. T
 
 ### Suggestions and `--fix`
 
-For 67 of its lints (`LINTS` in `src/suggest/mod.rs`) nagz says what clippy would write instead: a `= help:` line under the finding, and in `json` a
+For 83 of its lints (`LINTS` in `src/suggest/mod.rs`) nagz says what clippy would write instead: a `= help:` line under the finding, and in `json` a
 child with clippy's `help`, `suggested_replacement` and `suggestion_applicability` for each edit, which is what rustfix reads. The rest of #108's
 lints have none yet.
 
@@ -178,8 +178,32 @@ A finding has no suggestion here, though clippy has one, where that turns on wha
 - `non_ascii_literal` on a text that isn't composed: what clippy writes is up to the level of `unicode_not_nfc`;
 - `single_component_path_imports` under an attribute, which would go to the next item;
 - `needless_return`: on `return m!() + 1`, as the macro may expand to a block; on a `return` in an arm of a `match` whose other arms have a value; and on one with an attribute;
+- any lint whose edit moves lines to another indentation, such as `manual_async_fn` and `match_single_binding`, on code with a string of several lines
+  that would have other spaces in it;
+- `match_single_binding` on `match a { mut a => .. }`: the arm has a copy of `a`, and clippy's edit, the body alone, changes `a` itself;
 - `needless_ifs`: when a macro, a struct or what looks like a constructor in the condition says whether it does anything;
-- `redundant_pattern` on `r#type @ _`: clippy writes `type`, which isn't Rust.
+- `redundant_pattern` on `r#type @ _`: clippy writes `type`, which isn't Rust;
+- `disallowed_methods` on a path with generic arguments, as `size_of::<T>()`: clippy writes the `replacement` over all of it, and they would go. The help stays in what the finding says;
+- `doc_comment_double_space_linebreaks` on a line that ends in more than two spaces: after clippy's edit it ends in `\ `, which is no break;
+- `infallible_destructuring_match` on a pattern with a `..` or a `&`, which clippy drops, and on a `let` with a type;
+  and on a `let` with a `mut`, a `ref`, a `&` or a macro in its pattern: where the `match` is on a reference, they mean something else inside the variant's;
+- `items_after_test_module` beside an item with an attribute that may write others, a `use` with a list or a macro's call: what clippy sees
+  before the module, or last, may not end where the item does;
+- `manual_c_str_literals` on a literal in parentheses or with a nul in the middle, which clippy writes as no literal of Rust's;
+- `nonstandard_macro_braces` on a call in braces that a block ends in, other than `print!` and its kin: clippy ends it with a `;`, and the value would go;
+  and on one in braces in a `macro_rules!` with no `;` after it, where clippy writes none;
+- `print_literal` and `write_literal` when a width or a precision is an argument by its index (`{:1$}`), which may be another's after the edit;
+  and on a literal with a brace written as an escape (`"\x7b"`), which would open a placeholder, or with a `\` at the end of a line;
+- `single_element_loop` on `&mut [a]` or `[a].iter_mut()`: the array has a copy of the variable `a`, and clippy's `let x = &mut a` changes `a` itself;
+  on `[a].into_iter()` before edition 2021, where it gives a `&a` and clippy writes `let x = a`;
+  and where a call, a macro or an operator's result is borrowed inside the element, as in `[String::from("a").as_str()]`: the loop keeps it to its end, and a `let` drops it;
+  and before edition 2024, where the body ends in an expression that may keep a temporary, as in `{ x.borrow_mut().push(1) }` with no `;`: it would outlive `x`;
+- `unnested_or_patterns` on a range that needs its parentheses, after a `&` or, as `1..`, in a slice: clippy drops them;
+  and where rustc's printer would write what isn't touched in another way: a macro, generic arguments, or more than 78 characters.
+
+Some lints whose edits clippy marks as machine-applicable have none here at all: `enum_glob_use` and `wildcard_imports` (the names that the file uses
+of the glob), `from_over_into` (its help has the path of the type in the crate), and `missing_enforced_import_renames`, whose edit leaves every use of
+the old name behind. `cargo clippy --fix` takes such an edit back when the crate no longer compiles, and nagz can't. The help of the last is in what the finding says.
 
 `scripts/scoreboard.py fixtures --check` compares each suggestion on the fixtures with clippy's, help and edits, and what `cargo clippy --fix` and
 `nagz --fix` write of the fixtures of each lint, with that lint alone on. One that differs fails it, and it lists where nagz has none.

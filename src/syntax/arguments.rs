@@ -631,6 +631,32 @@ pub(crate) fn printed(text: &str, name: &str, year: u16) -> Vec<(Lint, TextSize,
     out
 }
 
+/// The arguments of `call`, of one of std's macros that take a format string, as a call's: its name, and how far a place in them is from its place in the file.
+fn printing_call(call: &SyntaxNode, year: u16) -> Option<(SyntaxToken, ast::CallExpr, impl Fn(TextRange) -> Option<TextRange> + use<>)> {
+    let (name, tree) = name_and_tree(call)?;
+    let takes = takes(bare(name.text())).filter(|t| matches!(t, Takes::Values(Some(_))))?;
+    let (root, shift) = parse(&tree, takes, year)?;
+    let wrapper = root.descendants().filter(|n| n.text_range().start() == TextSize::from(CALL_AT)).find_map(ast::CallExpr::cast)?;
+    let opens = tree.text_range().start();
+    Some((name, wrapper, move |range: TextRange| Some(range.checked_sub(shift)? + opens)))
+}
+
+/// What clippy edits for `print_literal` and `write_literal` in `call`, and where the finding is.
+pub(crate) fn literal_edits(call: &SyntaxNode, year: u16) -> Option<(TextSize, Vec<(TextRange, String)>)> {
+    let (name, wrapper, in_file) = printing_call(call, year)?;
+    let (first, edits) = super::idioms::print::literal_edits(bare(name.text()), &wrapper)?;
+    let edits: Option<Vec<_>> = edits.into_iter().map(|(range, new)| Some((in_file(range)?, new))).collect();
+    Some((in_file(TextRange::empty(first))?.start(), edits?))
+}
+
+/// The name of `call`, a `write!`, a `writeln!` or a `format_args!`, where it has what `print!` takes, and whether a macro writes its format string.
+pub(crate) fn printed_inputs(call: &SyntaxNode, year: u16) -> Option<(SyntaxToken, TextRange, bool)> {
+    let (name, wrapper, in_file) = printing_call(call, year)?;
+    let format = super::idioms::print::format_index(bare(name.text())).unwrap_or(0);
+    let (inputs, by_macro) = super::idioms::print::printed_inputs(&wrapper, format)?;
+    Some((name, in_file(inputs)?, by_macro))
+}
+
 /// The attributes on `node` and what is around it, outermost first.
 fn attrs(node: &SyntaxNode) -> Vec<String> {
     let mut chain: Vec<SyntaxNode> = node.ancestors().collect();
