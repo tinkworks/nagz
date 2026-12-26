@@ -1875,6 +1875,32 @@ fn a_module_named_tests_is_test_code_only_under_cfg_test() {
     same_as_clippy(&files, &[], &[], false);
 }
 
+/// As clippy 1.100.1 finds them (2026-12-26): a `#[cfg(test)]` on the `mod` that loads a file is around the tests in it, and one with more in
+/// the `cfg` isn't, nor is the `tests` directory. An assertion needs no message in the first and the last.
+#[test]
+fn a_test_is_in_a_test_module_by_the_mod_that_loads_its_file() {
+    let manifest = format!("{PACKAGE}[lints.clippy]\ntests_outside_test_module = \"deny\"\nmissing_assert_message = \"deny\"\n");
+    let test = "#[test]\nfn a() {\n    b(1);\n}\nfn b(c: u8) {\n    assert!(c == 1);\n}\n";
+    let lib =
+        "#[cfg(test)]\nmod inside;\n#[cfg(all(test, not(any())))]\nmod outside;\nmod own;\n#[cfg(test)]\nmod above {\n    mod below;\n}\n";
+    let own = format!("#![cfg(test)]\n{test}");
+    let files = [
+        ("Cargo.toml", manifest.as_str()),
+        ("src/lib.rs", lib),
+        ("src/inside.rs", test),
+        ("src/outside.rs", test),
+        ("src/own.rs", &own),
+        ("src/above/below.rs", test),
+        ("tests/of_the_package.rs", test),
+    ];
+    let want = [
+        "error missing_assert_message src/outside.rs:6",
+        "error tests_outside_test_module src/outside.rs:2",
+        "error tests_outside_test_module tests/of_the_package.rs:2",
+    ];
+    same_as_clippy(&files, &[], &want, true);
+}
+
 const LINTS: &str = "[lints.clippy]\nunwrap_used = \"deny\"\ndbg_macro = \"deny\"\nprint_stdout = \"deny\"\n";
 const ALLOW_IN_TESTS: &str = "allow-unwrap-in-tests = true\nallow-dbg-in-tests = true\nallow-print-in-tests = true\n";
 const HELPER: &str = "fn helper(o: Option<u8>) -> u8 {\n    println!(\"x\");\n    dbg!(1);\n    o.unwrap()\n}\n";

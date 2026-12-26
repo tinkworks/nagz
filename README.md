@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 234 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
+lints that need a parse and nothing else (or no more than what the syntax settles), 243 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
 only once it is proven to be as correct as clippy's, and none is yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
@@ -460,7 +460,7 @@ kind of machine):
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 234 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 243 lints,
 all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -578,7 +578,7 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
   it fails nothing: the nagz that mek pins (06c7d635, next point) gives `needless_range_loop` once on nagz's main at ad1f85a, in
   `spike/hir/patched/`, and nagz at ad1f85a gives nothing there (`nagz . -D warnings` with each, 2026-12-25, on a Linux x86_64 VM with 4 cores).
   mek also counts one file as not checked, for an `include!` of a computed path: `tests/doc-links-workspace/links/src/lib.rs` (its check on #217).
-- mek runs the nagz that its `Cargo.toml` names. On 2026-12-23 and on its main at 80cf35d (read 2026-12-25) that was 06c7d635, which has 85 of the 234 lints, and of the 8 above only
+- mek runs the nagz that its `Cargo.toml` names. On 2026-12-23 and on its main at 80cf35d (read 2026-12-25) that was 06c7d635, which has 85 of the 243 lints, and of the 8 above only
   `type_complexity` and `useless_concat`. So mek has to move to a newer one before any repository switches.
 
 ### A change against its base
@@ -941,8 +941,8 @@ crates.io) over generated crates. A crate is one package or two in a workspace, 
 targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 2024, a `[lints]` table (or the workspace's) with
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
-nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 143
-(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 186 of the 234 have a finding in 1,000 generated crates,
+nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 152
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 195 of the 243 have a finding in 1,000 generated crates,
 at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
@@ -1547,6 +1547,47 @@ and column with the same message.
 **Time**, against main at 85e5e42 with the lints off (2026-12-26, 4 vCPU Intel Xeon @ 2.10GHz, 15 GB, Linux 6.18): waaagh's 89 files with no cache take 2,582 to 2,585 M instructions
 on one thread (+0.1%, `valgrind --tool=cachegrind --cache-sim=no`), and `scripts/speed.py table --reps 9 --threads 4` finds no change in time on this repository's 645 files or on those 89 that it can
 tell, and the same findings. In the speed record the meter `usages` has 9,824 allocations for the 11 lints.
+
+### Third batch of #112: 9 lints on what a few constructs say
+
+`as_pointer_underscore`, `empty_drop`, `empty_structs_with_brackets`, `map_err_ignore`, `missing_assert_message`, `redundant_test_prefix`,
+`string_lit_chars_any`, `suspicious_xor_used_as_pow` and `tests_outside_test_module` of clippy's `restriction` group, ported from clippy's source at its
+`rust-1.100.0` tag, in `src/syntax/constructs.rs`. All are late passes in clippy; what is written decides them, but for `map_err_ignore`, which is about a
+`Result`: a receiver whose type the file doesn't show is taken for one, unless it is awaited after the call or comes from a method named `poll..`. They are off,
+as clippy's are, until something turns one on, and in preview. With `--check-cfg-off` they look at code that the run is known to leave out too.
+
+- `tests_outside_test_module` finds each test of an integration test's file, as clippy does: only a `#[cfg(test)]` with nothing more in the `cfg` is a test module's.
+- `missing_assert_message` leaves tests alone, and `assert_eq!` and `assert_ne!` where the module imports them from `pretty_assertions`.
+- An assertion that is a whole argument of `vec!`, `dbg!` or a macro that prints is left alone, as clippy does.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-26, Linux, 4 vCPU, toolchain 1.100.1; 253 fixtures, with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::as_pointer_underscore` | 11 | 0 | 0 |
+| `clippy::empty_drop` | 9 | 0 | 0 |
+| `clippy::empty_structs_with_brackets` | 12 | 0 | 0 |
+| `clippy::map_err_ignore` | 9 | 0 | 0 |
+| `clippy::missing_assert_message` | 178 | 0 | 3 |
+| `clippy::redundant_test_prefix` | 8 | 0 | 0 |
+| `clippy::string_lit_chars_any` | 9 | 0 | 0 |
+| `clippy::suspicious_xor_used_as_pow` | 14 | 0 | 0 |
+| `clippy::tests_outside_test_module` | 36 | 0 | 0 |
+
+The 3 that only clippy gives are in the arguments of a macro of the fixture's own.
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/release/nagz --lints <the 9> --work DIR --target DIR --out result.json --
+<177 crates of a local cargo registry: 170 picked at random, and tokio, mio and others by name>` (2026-12-26, Linux, 4 vCPU, clippy 1.100.1); 85 of them build offline. Both give 523 findings on
+the same line and column with the same message.
+
+- nagz alone gives 2,521. The script puts 2,258 of them down to a `cfg` that is off, test code or a file that the build didn't read. The other 263 are 261 in
+  `tokio`, which builds here without its features and whose own macros declare its files, and 2 in a file of `mio` that its `cfg_net!` leaves out.
+- clippy alone gives 18, all read: code under a `cfg` that the target, a build script or a feature decides, and code in the text of a macro.
+- `empty_drop`, `string_lit_chars_any` and `suspicious_xor_used_as_pow` have no finding there: only the fixtures and the property tests speak for them.
+
+**Time**, against main at 477a3a0 with the lints off (2026-12-26, 4 vCPU Intel Xeon @ 2.30GHz, 16 GB, Linux 6.18): waaagh's 89 files with no cache take 2,588 to 2,590 M instructions on one
+thread (+0.07%, `valgrind --tool=cachegrind --cache-sim=no`), and `scripts/speed.py table --reps 9 --threads 4` on this repository's 694 files and on those 89 finds no real difference in 15 of its 16
+metrics and can't tell for one, with the same findings.
 
 ### Batch 1 of #61: 23 lints
 

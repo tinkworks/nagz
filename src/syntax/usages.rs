@@ -113,7 +113,7 @@ fn with_parentheses(node: &SyntaxNode) -> SyntaxNode {
 }
 
 /// Where a late pass of clippy's finds the expression `node` to start.
-fn late_start(node: &SyntaxNode) -> TextSize {
+pub(super) fn late_start(node: &SyntaxNode) -> TextSize {
     head_start(&with_parentheses(node))
 }
 

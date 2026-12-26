@@ -468,7 +468,7 @@ fn test_file(path: &Path) -> bool {
 /// What a file inherits that no `mod` that nagz sees reaches: where it is says what it is for. It is test code to clippy
 /// only in the workspace's own `tests` directory, as a crate's root is ([`crate::modtree`]).
 fn unreached(path: &Path) -> Inherited {
-    Inherited { attrs: Vec::new(), test: test_file(path), test_code: path.starts_with("tests") }
+    Inherited { attrs: Vec::new(), test: test_file(path), test_code: path.starts_with("tests"), cfg_test: false }
 }
 
 /// What the files read say of others: a change may alter it where the file it is said of stays the same.
@@ -617,6 +617,7 @@ fn alone_as<'a>(path: &Path, root: &Path, (tree, guessed): (&ModTree, &Guessed),
         // Where the file is says so still.
         view.above.test |= above.test;
         view.above.test_code |= above.test_code;
+        view.above.cfg_test |= above.cfg_test;
         if !out.contains(&view) {
             out.push(view);
         }

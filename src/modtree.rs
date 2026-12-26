@@ -12,7 +12,7 @@ use crate::config::sets_a_level;
 use crate::files::{Files, normalize};
 use crate::needed::any_in;
 use crate::nesting;
-use crate::source::{cfg_attr, is_test_attr, needs_test, predicate};
+use crate::source::{cfg_attr, is_cfg_test, is_test_attr, needs_test, predicate};
 use crate::syntax::arguments::{self, StdNames};
 use crate::targets::{self, Builds};
 use crate::work::step;
@@ -36,6 +36,8 @@ pub struct Inherited {
     /// The file is what clippy calls test code, which `allow-unwrap-in-tests` and the like are about: a module above it
     /// has a `#[cfg(test)]` and nothing more in that `cfg`, or its crate is in the workspace's own `tests` directory.
     pub test_code: bool,
+    /// A module above the file has a `#[cfg(test)]` and nothing more in that `cfg`, wherever its crate is.
+    pub cfg_test: bool,
 }
 
 impl Inherited {
@@ -127,6 +129,7 @@ fn kept_texts(texts: &[String], out: &mut Inherited) {
         let text = text.clone();
         out.test |= needs_test(&text);
         out.test_code |= is_test_attr(&text);
+        out.cfg_test |= is_cfg_test(&text);
         if text == "cfg(test)" {
             // Said by `test`.
         } else if let Some(predicate) = text.strip_prefix("cfg(").and_then(|t| t.strip_suffix(')')) {
@@ -950,6 +953,7 @@ impl View {
             above.attrs.extend(more.attrs.iter().cloned());
             above.test |= more.test;
             above.test_code |= more.test_code;
+            above.cfg_test |= more.cfg_test;
         }
         let of_mod = Some(above.attrs.len() - decl.own);
         View {
@@ -1036,7 +1040,7 @@ impl ModTree {
                 let attrs = if target.is_built(on) { Vec::new() } else { vec![format!("cfg({NEVER})")] };
                 // Clippy looks at the path that cargo gives rustc, which starts at the workspace's root.
                 let test_code = target.root.strip_prefix(files.root()).is_ok_and(|p| p.starts_with("tests"));
-                let start = Inherited { attrs, test: target.test, test_code };
+                let start = Inherited { attrs, test: target.test, test_code, cfg_test: false };
                 let view = View {
                     above: start,
                     builds: target.builds,
@@ -1264,6 +1268,7 @@ impl ModTree {
         let of_crate = of_mod.map_or(here.attrs.len(), |_| of_crate);
         here.test |= summary.inner.test;
         here.test_code |= summary.inner.test_code;
+        here.cfg_test |= summary.inner.cfg_test;
         around.push(file.to_path_buf());
         for decl in &summary.mods {
             let built = built && may_build(&decl.cfgs, here.test || decl.above.test);
@@ -1278,6 +1283,7 @@ impl ModTree {
                 inherited.attrs.extend(decl.above.attrs.iter().cloned());
                 inherited.test |= decl.above.test;
                 inherited.test_code |= decl.above.test_code;
+                inherited.cfg_test |= decl.above.cfg_test;
                 inherited
             };
             let below = |above: Inherited, mod_rs: bool, unsaid: bool| View {

@@ -75,7 +75,7 @@ type Constants = (SyntaxNode, HashMap<SyntaxNode, Rc<HashSet<String>>>);
 
 /// Does a scope around `node`, up to its module, have a constant, a static or a unit or tuple struct called `name`, which an
 /// identifier pattern means instead of a new binding? A module doesn't see the names around it.
-fn names_a_constant(node: &SyntaxNode, name: &str) -> bool {
+pub(super) fn names_a_constant(node: &SyntaxNode, name: &str) -> bool {
     thread_local! {
         static LAST: RefCell<Option<Constants>> = const { RefCell::new(None) };
     }
