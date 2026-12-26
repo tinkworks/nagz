@@ -9,6 +9,7 @@
 mod attributes;
 mod branches;
 mod control;
+mod conversions;
 mod docs;
 mod expressions;
 mod helps;
@@ -146,6 +147,7 @@ pub(crate) const LINTS: &[Lint] = &[
     Lint::ExplicitWrite,
     Lint::ExtraUnusedTypeParameters,
     Lint::FourForwardSlashes,
+    Lint::FromOverInto,
     Lint::IfNotElse,
     Lint::InconsistentDigitGrouping,
     Lint::IneffectiveOpenOptions,
@@ -276,7 +278,10 @@ pub(crate) fn of(
     let at = At { text, node, start, said, config, docs };
     let helps = helps::of(lint, &at);
     match edits(lint, &at) {
-        Some(suggestion) => Some(Suggestion { before: helps, ..suggestion }),
+        Some(mut suggestion) => {
+            suggestion.before.splice(..0, helps);
+            Some(suggestion)
+        }
         None => Suggestion::said(helps),
     }
 }
@@ -306,6 +311,7 @@ fn edits(lint: Lint, at: &At<'_>) -> Option<Suggestion> {
         Lint::ElidableLifetimeNames | Lint::NeedlessLifetimes => lifetimes::elided(at),
         Lint::ExplicitWrite => prints::explicit_write(at),
         Lint::FourForwardSlashes => texts::doc_comments(at),
+        Lint::FromOverInto => conversions::from(at),
         Lint::IfNotElse => branches::swapped(at),
         Lint::InfallibleDestructuringMatch => matches::destructured(at),
         Lint::InitNumberedFields => operators::tuple_struct(at),

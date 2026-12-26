@@ -148,12 +148,12 @@ nearest directory's `include!` is for tests and another module loads the file. T
 
 ### Suggestions and `--fix`
 
-For 115 of its lints (`LINTS` in `src/suggest/mod.rs`) nagz says what clippy would write instead: a `= help:` line under the finding, and in `json` a
+For 116 of its lints (`LINTS` in `src/suggest/mod.rs`) nagz says what clippy would write instead: a `= help:` line under the finding, and in `json` a
 child with clippy's `help`, `suggested_replacement` and `suggestion_applicability` for each edit, which is what rustfix reads. Where clippy
 has more than one for a finding, as `12` and `0o12` for `012`, each has a line and a child.
 
-Clippy also says what to do without an edit: "consider refactoring to an associated function". nagz has that help for 41 more lints (`ALONE` in
-`src/suggest/helps.rs`), and beside the edits of those of the 115 that clippy has it for. It is a `= help:` line and a child with no spans, before those with an edit.
+Clippy also says what to do without an edit: "consider refactoring to an associated function". nagz has that help for 43 more lints (`ALONE` in
+`src/suggest/helps.rs`), and beside the edits of those of the 116 that clippy has it for. It is a `= help:` line and a child with no spans, before those with an edit.
 
 `nagz --fix` applies the suggestions that clippy marks as machine-applicable, of the findings that the run would report, and then reports what is
 left, with the exit code of that. Like `cargo clippy --fix`:
@@ -188,6 +188,10 @@ A finding has no suggestion here, though clippy has one, where that turns on wha
 - `redundant_pattern` on `r#type @ _`: clippy writes `type`, which isn't Rust;
 - `disallowed_methods` on a path with generic arguments, as `size_of::<T>()`: clippy writes the `replacement` over all of it, and they would go. The help stays in what the finding says;
 - `doc_comment_double_space_linebreaks` on a line that ends in more than two spaces: after clippy's edit it ends in `\ `, which is no break;
+- `from_over_into`: when the body gives `self` to a macro other than std's `format!`, `assert!`, `vec!` and their kin, or has code under a `cfg`, which clippy
+  leaves with a `self` that is gone; when it has a path from its module (`self::f()`), which clippy writes as `val::f()`; when a bound says `Self`, which is the other type after the edit; where `Self` is a value or a pattern of a type
+  with arguments, as clippy writes `S<u8>(1)`; when the target is a type parameter, for which no crate may have an `impl`; where `From` may be another trait;
+  and when the file doesn't say how rustc names the type: one by a path (`(u8, m::S)`), a `dyn`, a length that isn't a plain number, an item in a closure or a method;
 - `infallible_destructuring_match` on a pattern with a `..` or a `&`, which clippy drops, and on a `let` with a type;
   and on a `let` with a `mut`, a `ref`, a `&` or a macro in its pattern: where the `match` is on a reference, they mean something else inside the variant's;
 - `items_after_test_module` beside an item with an attribute that may write others, a `use` with a list or a macro's call: what clippy sees
@@ -221,17 +225,21 @@ The same goes for the lints whose edits clippy only shows, and `--fix` leaves al
 `needless_range_loop` has none at all: whether clippy writes `.iter()` or `.iter_mut()`, and a `.take(3)` or not, is up to the types.
 
 Some lints whose edits clippy marks as machine-applicable have none here at all: `enum_glob_use` and `wildcard_imports` (the names that the file uses
-of the glob), `from_over_into` (its help has the path of the type in the crate), and `missing_enforced_import_renames`, whose edit leaves every use of
+of the glob) and `missing_enforced_import_renames`, whose edit leaves every use of
 the old name behind. `cargo clippy --fix` takes such an edit back when the crate no longer compiles, and nagz can't. The help of the last is in what the finding says.
 
 There is no help without an edit where clippy has one:
 
-- `from_over_into`, `inherent_to_string` and `inherent_to_string_shadow_display`: it has the path of the type in the crate, or turns on what the crate defines;
+- `from_over_into`: on the orphan rules, for a target that another file may have, but for one by a path from the crate's root (`crate::m::S`), which is taken to be the crate's;
+- `inherent_to_string` and `inherent_to_string_shadow_display` on a type that rustc names in a way that the file doesn't say, as for `from_over_into`;
 - `octal_escapes`: clippy says that `\0` is always null for the first of a crate only;
 - `empty_loop` in a package with `no_std` in its `src/lib.rs`, its `src/main.rs` or the file: clippy says something else in a crate that has it;
 - `unneeded_field_pattern` in a macro's arguments, and where a field has an attribute;
 - `must_use_unit` beside an attribute that may be a macro;
 - what `--types` alone finds, as `await_holding_lock`.
+
+The help of those three lints names a type by its path in the crate, `m::S`. For a file that two `mod`s load by different paths, or that no crate is seen to load, it is the path in
+the file.
 
 Nor does nagz have clippy's notes, as "if this value is `None`, it will panic".
 
