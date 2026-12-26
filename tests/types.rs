@@ -1050,6 +1050,32 @@ fn other_modes_and_directories_are_refused() {
     assert!(stderr(&inner).contains("no Cargo.toml"), "{}", stderr(&inner));
 }
 
+/// A run over its limit on memory has no findings, rather than some, and one under it has all.
+#[test]
+fn a_run_over_its_memory_is_said() {
+    let dir = Dir::library("memory", "pub fn f() {\n    Some(1).unwrap();\n}\n");
+    // rust-analyzer has more than this once std is read.
+    let over = dir.nagz(&["--types", "--max-memory", "16"]);
+    assert_eq!(over.status.code(), Some(4), "{}", stderr(&over));
+    assert!(stderr(&over).contains("over the 16 MiB of --max-memory, so nothing was checked"), "{}", stderr(&over));
+    assert!(over.stdout.is_empty(), "{}", String::from_utf8_lossy(&over.stdout));
+    let configured = dir.nagz(&["--types", "--workspace", "--max-memory", "16"]);
+    assert_eq!(configured.status.code(), Some(4), "{}", stderr(&configured));
+    assert!(configured.stdout.is_empty(), "{}", String::from_utf8_lossy(&configured.stdout));
+    let under = dir.nagz(&["--types", "--max-memory", "100000"]);
+    assert_eq!((under.status.code(), nagz(&under).len()), (Some(0), 1), "{}", stderr(&under));
+}
+
+#[test]
+fn a_limit_on_memory_that_would_not_hold_is_refused() {
+    let dir = Dir::library("memory-refused", "pub fn f() {}\n");
+    for args in
+        [&["--max-memory", "4096"][..], &["--types", "--max-memory", "0"], &["--types", "--max-memory", "4G"], &["--types", "--max-memory"]]
+    {
+        assert_eq!(dir.nagz(args).status.code(), Some(2), "{args:?}");
+    }
+}
+
 /// What clippy.toml's `disallowed-methods` names, by what a receiver's type and a path say.
 const DISALLOWED: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::disallowed_methods\"]\n";
 

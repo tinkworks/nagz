@@ -323,7 +323,13 @@ mod types {
     use super::*;
 
     fn by_types(root: &Path, set: &[Configuration]) -> Result<(Report, Vec<Vec<usize>>), String> {
-        let found = nagz::types::lint_builds_typed(root, &Config::with_every_preview(), set, &mut Cache::default(), 2);
+        let found = nagz::types::lint_builds_typed(
+            root,
+            &Config::with_every_preview(),
+            set,
+            &mut Cache::default(),
+            &nagz::types::Resources { threads: 2, max_memory: None },
+        );
         found.map(|(found, _)| found).map_err(|e| e.to_string())
     }
 

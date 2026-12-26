@@ -14,6 +14,7 @@ use super::builds::{Options, Run};
 use super::consts::{self, Consts, Int, No};
 use super::disallowed::{self, Items, Paths, Wanted};
 use super::made::{self, Made};
+use super::memory::Limit;
 use super::shapes::{has_cfg, may_have, shapes};
 use super::spans::{Spans, expression, has_parens};
 use super::{
@@ -269,8 +270,15 @@ impl Answers {
     }
 }
 
-/// Reads every body of `crates` for `lints`, on `threads` threads.
-pub(super) fn read(db: &RootDatabase, crates: &[Crate], run: &Run, lints: &Wanted, threads: usize) -> Answers {
+/// Reads every body of `crates` for `lints`, on `threads` threads. The error is that `limit` has no room for it.
+pub(super) fn read(
+    db: &RootDatabase,
+    crates: &[Crate],
+    run: &Run,
+    lints: &Wanted,
+    threads: usize,
+    limit: &Limit,
+) -> Result<Answers, String> {
     let mut out = Answers::default();
     let mut todo = Vec::new();
     let mut lints = lints.clone();
@@ -278,8 +286,8 @@ pub(super) fn read(db: &RootDatabase, crates: &[Crate], run: &Run, lints: &Wante
     let lints = &lints;
     // A macro of one crate may be called in another.
     let writes = disallowed::is_named_by_others(db, crates, lints)
-        || each(db, crates, threads, |db, krate| macros_may_write(db, *krate, lints)).into_iter().any(|w| w.unwrap_or(true));
-    for (krate, list) in crates.iter().zip(each(db, crates, threads, |db, krate| list_crate(db, *krate, lints, writes))) {
+        || each(db, crates, threads, limit, |db, krate| macros_may_write(db, *krate, lints))?.into_iter().any(|w| w.unwrap_or(true));
+    for (krate, list) in crates.iter().zip(each(db, crates, threads, limit, |db, krate| list_crate(db, *krate, lints, writes))?) {
         match list {
             Ok(List { files, defs, bodies, gaps }) => {
                 let options = Arc::new(Options::of(db, *krate, run));
@@ -303,7 +311,7 @@ pub(super) fn read(db: &RootDatabase, crates: &[Crate], run: &Run, lints: &Wante
         listed_macros::of_items(db, crate_def_map(db, *krate), &items, lints, &spans, &mut found);
         found
     };
-    for (krate, found) in crates.iter().zip(each(db, crates, threads, uses)) {
+    for (krate, found) in crates.iter().zip(each(db, crates, threads, limit, uses)?) {
         match found {
             Ok(found) => {
                 out.take(found);
@@ -316,7 +324,7 @@ pub(super) fn read(db: &RootDatabase, crates: &[Crate], run: &Run, lints: &Wante
     }
     while !todo.is_empty() {
         let mut nested = Vec::new();
-        for (def, found) in todo.iter().zip(each(db, &todo, threads, |db, def| body(db, *def, lints, &items, &spans))) {
+        for (def, found) in todo.iter().zip(each(db, &todo, threads, limit, |db, def| body(db, *def, lints, &items, &spans))?) {
             match found {
                 Ok(found) => nested.extend(out.take(found)),
                 Err(why) => {
@@ -328,17 +336,18 @@ pub(super) fn read(db: &RootDatabase, crates: &[Crate], run: &Run, lints: &Wante
         }
         todo = nested;
     }
-    out
+    Ok(out)
 }
 
-/// `work` on each of `items`, on `threads` threads that each have a handle on the database; in the items' order. The error is
-/// the first line of a panic's message.
+/// `work` on each of `items`, on `threads` threads that each have a handle on the database; in the items' order. The error of an
+/// item is the first line of a panic's message, and that of all of them that `limit` has no room for the rest.
 fn each<T: Sync, R: Send>(
     db: &RootDatabase,
     items: &[T],
     threads: usize,
+    limit: &Limit,
     work: impl Fn(&RootDatabase, &T) -> R + Sync,
-) -> Vec<Result<R, String>> {
+) -> Result<Vec<Result<R, String>>, String> {
     /// Neighbors share the parse of their file.
     const RUN: usize = 8;
     /// Inference recurses deeply.
@@ -350,7 +359,7 @@ fn each<T: Sync, R: Send>(
             loop {
                 let start = next.fetch_add(RUN, Ordering::Relaxed);
                 let run = items.iter().enumerate().skip(start).take(RUN);
-                if run.len() == 0 {
+                if run.len() == 0 || limit.has_room().is_err() {
                     break;
                 }
                 mine.extend(run.map(|(i, item)| (i, catch_unwind(AssertUnwindSafe(|| work(&db, item))).map_err(|why| said(&*why)))));
@@ -366,8 +375,10 @@ fn each<T: Sync, R: Send>(
         let workers: Vec<_> = (0..threads.max(1)).map(start).collect();
         workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
     });
+    // What the last items took too: a thread that stopped left some out.
+    limit.look()?;
     done.sort_by_key(|(i, _)| *i);
-    done.into_iter().map(|(_, r)| r).collect()
+    Ok(done.into_iter().map(|(_, r)| r).collect())
 }
 
 fn said(why: &(dyn std::any::Any + Send)) -> String {
