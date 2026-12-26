@@ -88,6 +88,34 @@ const ZERO_PREFIXED: &str = "this is a decimal constant";
 /// The lengths of a UUID's groups of digits.
 const UUID: [usize; 5] = [8, 4, 4, 4, 12];
 
+/// The digits of `part` in groups of `size`, from the right or, for a fraction, from the left; with zeros before them when `pads`.
+fn group(out: &mut String, part: &str, size: usize, from_the_right: bool, pads: bool) -> Option<()> {
+    let part = part.replace('_', "");
+    let digits = part.strip_prefix('-').unwrap_or(&part);
+    out.push_str(&part[..part.len() - digits.len()]);
+    let first = if from_the_right { digits.len().checked_sub(1)? % size + 1 } else { size };
+    if pads {
+        out.extend(std::iter::repeat_n('0', size - first));
+    }
+    for (i, digit) in digits.chars().enumerate() {
+        if i >= first && (i - first).is_multiple_of(size) {
+            out.push('_');
+        }
+        out.push(digit);
+    }
+    Some(())
+}
+
+/// The number `text` with its digits in groups, as clippy writes it.
+pub(crate) fn grouped(text: &str) -> Option<String> {
+    Number::of(text)?.grouped()
+}
+
+/// The number `text`, which ends in a suffix without its letter, with that.
+pub(crate) fn with_letter(text: &str) -> Option<String> {
+    Number::of(text)?.with_letter()
+}
+
 /// A number as it is written.
 struct Number<'a> {
     text: &'a str,
@@ -143,6 +171,61 @@ impl<'a> Number<'a> {
         }
         // `0x` alone and the like.
         integer.bytes().any(|b| b != b'_').then_some(Number { text, radix, integer, fraction, exponent, suffix, float })
+    }
+
+    /// How clippy writes it: in groups of three digits, or of four when it is binary or hexadecimal. `None` where a part has no digit.
+    fn grouped(&self) -> Option<String> {
+        let (prefix, size) = match self.radix {
+            16 => ("0x", 4),
+            8 => ("0o", 3),
+            2 => ("0b", 4),
+            _ => ("", 3),
+        };
+        let mut out = prefix.to_string();
+        group(&mut out, self.integer, size, true, self.radix == 16)?;
+        if let Some(fraction) = self.fraction {
+            out.push('.');
+            group(&mut out, fraction, size, false, false)?;
+        }
+        if let Some(exponent) = self.exponent {
+            if !exponent.is_empty() && exponent != "0" {
+                // The `e`, and the underscore before it.
+                let at = self.text.find(['e', 'E'])?;
+                out.push_str(&self.text[if self.text[..at].ends_with('_') { at - 1 } else { at }..=at]);
+                group(&mut out, exponent, size, true, false)?;
+            } else if exponent == "0" && self.fraction.is_none() && self.suffix.is_empty() {
+                out.push_str(".0");
+            }
+        }
+        if !self.suffix.is_empty() {
+            out.push_str(if out.ends_with('.') { "0_" } else { "_" });
+            out.push_str(self.suffix);
+        }
+        Some(out)
+    }
+
+    /// `1_32` as `1_i32`.
+    fn with_letter(mut self) -> Option<String> {
+        if !self.is_mistyped() {
+            return None;
+        }
+        let part = self.exponent.as_mut().unwrap_or(&mut self.integer);
+        let (_, last) = part.rsplit_once('_')?;
+        // The underscore stays, as in clippy, for which an exponent of `0_` isn't one of `0`.
+        *part = &part[..part.len() - last.len()];
+        let letter = if self.exponent.is_some() {
+            'f'
+        } else {
+            let value = u64::from_str_radix(&self.integer.replace('_', ""), self.radix).ok()?;
+            let is_signed = match last {
+                "8" => i8::try_from(value).is_ok(),
+                "16" => i16::try_from(value).is_ok(),
+                "32" => i32::try_from(value).is_ok(),
+                _ => i64::try_from(value).is_ok(),
+            };
+            if is_signed { 'i' } else { 'u' }
+        };
+        Some(format!("{}_{letter}{last}", self.grouped()?))
     }
 
     /// `fractions` is `unreadable-literal-lint-fractions` in clippy.toml.

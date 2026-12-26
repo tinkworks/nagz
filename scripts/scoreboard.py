@@ -234,7 +234,7 @@ def fixed(lint, members, edition, config, binary):
     does, and those that nagz says an edit would break: clippy, told to keep such code, writes them. A fixture may not compile once it is
     fixed: it is there to be linted."""
     left, broken, alone = [], set(), ["-A", "clippy::all", "-W", lint]
-    for fix in (["cargo", "clippy", "--fix", "--allow-no-vcs", "--broken-code", "--all-targets", "--quiet", "--", "--cap-lints=warn", "-A", "unused", "-A", "mismatched_lifetime_syntaxes", *alone],
+    for fix in (["cargo", "clippy", "--fix", "--allow-no-vcs", "--broken-code", "--all-targets", "--quiet", "--", "--cap-lints=warn", "-A", "unused", "-A", "mismatched_lifetime_syntaxes", "-A", "missing_abi", *alone],
                 [str(binary), ".", "--fix", "--allow-no-vcs", "--preview", lint, *alone]):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)

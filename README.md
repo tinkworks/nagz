@@ -148,9 +148,9 @@ nearest directory's `include!` is for tests and another module loads the file. T
 
 ### Suggestions and `--fix`
 
-For 83 of its lints (`LINTS` in `src/suggest/mod.rs`) nagz says what clippy would write instead: a `= help:` line under the finding, and in `json` a
-child with clippy's `help`, `suggested_replacement` and `suggestion_applicability` for each edit, which is what rustfix reads. The rest of #108's
-lints have none yet.
+For 115 of its lints (`LINTS` in `src/suggest/mod.rs`) nagz says what clippy would write instead: a `= help:` line under the finding, and in `json` a
+child with clippy's `help`, `suggested_replacement` and `suggestion_applicability` for each edit, which is what rustfix reads. Where clippy
+has more than one for a finding, as `12` and `0o12` for `012`, each has a line and a child. The rest of #108's lints have none yet.
 
 `nagz --fix` applies the suggestions that clippy marks as machine-applicable, of the findings that the run would report, and then reports what is
 left, with the exit code of that. Like `cargo clippy --fix`:
@@ -200,6 +200,22 @@ A finding has no suggestion here, though clippy has one, where that turns on wha
   and before edition 2024, where the body ends in an expression that may keep a temporary, as in `{ x.borrow_mut().push(1) }` with no `;`: it would outlive `x`;
 - `unnested_or_patterns` on a range that needs its parentheses, after a `&` or, as `1..`, in a slice: clippy drops them;
   and where rustc's printer would write what isn't touched in another way: a macro, generic arguments, or more than 78 characters.
+
+The same goes for the lints whose edits clippy only shows, and `--fix` leaves alone. A finding of theirs has none:
+
+- `almost_complete_range` with a comment before the dots, or for a Rust before 1.26;
+- `borrowed_box` on an `impl` of several bounds that a function returns, where clippy leaves out the parentheses that it needs, and on a trait
+  without a `dyn` before edition 2021;
+- `doc_suspicious_footnotes`, when two that differ are in one string of a `#[doc = ".."]` and nagz has one place for both;
+- `empty_line_after_doc_comments` and `empty_line_after_outer_attr`: under a `cfg_attr` or an attribute that may be a macro; on the first item of a file,
+  when clippy would make it document or apply to "the parent module" or the crate, as the file doesn't say which it is; on an item that
+  comes after ones that a `cfg` or a macro may take away; and in a file whose lines end in `\r\n`;
+- `no_mangle_with_rust_abi` with a comment that says `fn` before the name;
+- `some_filter` on `Some(m!())`, whose text clippy doesn't have;
+- `unused_async_trait_impl` on a body with a `return`, a `?` or a macro, or on a function with no return type;
+- `useless_attribute` when two attributes are on the line, or a `cfg_attr` gives more than one.
+
+`needless_range_loop` has none at all: whether clippy writes `.iter()` or `.iter_mut()`, and a `.take(3)` or not, is up to the types.
 
 Some lints whose edits clippy marks as machine-applicable have none here at all: `enum_glob_use` and `wildcard_imports` (the names that the file uses
 of the glob), `from_over_into` (its help has the path of the type in the crate), and `missing_enforced_import_renames`, whose edit leaves every use of

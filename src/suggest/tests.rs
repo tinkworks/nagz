@@ -673,3 +673,156 @@ fn fixed_to_the_end(path: &std::path::Path, text: &str, lint: Lint) -> usize {
     }
     applied
 }
+
+/// Each was compared with what clippy 1.100.1 suggests, as every fixture is (`scripts/scoreboard.py fixtures`). `--fix` leaves them alone.
+#[test]
+fn what_clippy_only_shows_is_what_it_does() {
+    let cases = [
+        (Lint::AlmostCompleteRange, "fn f() { let a = 'a'..('z'); }", "fn f() { let a = 'a'..=('z'); }"),
+        (Lint::AlmostCompleteRange, "fn f() { assert!(matches!(a, 'a'..'z')); }", "fn f() { assert!(matches!(a, 'a'..='z')); }"),
+        (Lint::BorrowedBox, "fn f(x: &'a Box<(dyn A + Send)>) {}", "fn f(x: &'a (dyn A + Send)) {}"),
+        (Lint::BorrowedBox, "fn f(x: &'_ (Box<impl A>)) {}", "fn f(x: &impl A) {}"),
+        (Lint::DocNestedRefdefs, "/// - [a]: http://x\nfn f() {}\n", "/// - [a][]: http://x\nfn f() {}\n"),
+        (Lint::DocSuspiciousFootnotes, "/// a[^1]\nfn f() {}\n", "/// a[^1]\n///\n/// [^1]: <!-- description -->\nfn f() {}\n"),
+        (Lint::DocSuspiciousFootnotes, "/** a[^1] */\nfn f() {}\n", "/** a[^1] */\n/** [^1]: <!-- description --> */\nfn f() {}\n"),
+        (Lint::ExtraUnusedTypeParameters, "fn f<'b: 'a, T: A, U>(u: U) { g() }", "fn f<'b: 'a, U>(u: U) { g() }"),
+        (Lint::ExtraUnusedTypeParameters, "fn f<U, S, T: Clone,>(u: U) { g() }", "fn f<U,>(u: U) { g() }"),
+        (Lint::ExtraUnusedTypeParameters, "fn f<S, T>() { g() }", "fn f() { g() }"),
+        (Lint::InconsistentDigitGrouping, "const A: f64 = 1_23_4_E1_0;", "const A: f64 = 1_234_E10;"),
+        (Lint::LargeDigitGroups, "const A: u64 = 1_23456u64;", "const A: u64 = 123_456_u64;"),
+        (
+            Lint::ManualNonExhaustive,
+            "mod m {\n    pub struct S;\n}\n\tpub struct S(pub u8, ());",
+            "mod m {\n    pub struct S;\n}\n\t#[non_exhaustive]\n\tpub struct S(pub u8, ());",
+        ),
+        (Lint::MistypedLiteralSuffixes, "const A: u8 = 0x1_64;", "const A: u8 = 0x0001_i64;"),
+        (Lint::MistypedLiteralSuffixes, "const A: u8 = 2147483648_32;", "const A: u8 = 2_147_483_648_u32;"),
+        (Lint::NonMinimalCfg, "#[cfg(any(a = \"b\" , ))]\nfn f() {}\n", "#[cfg(a = \"b\")]\nfn f() {}\n"),
+        (Lint::OnlyUsedInRecursion, "fn f(r#type: u8) { f(r#type) }", "fn f(_type: u8) { f(r#type) }"),
+        (Lint::RefOptionRef, "fn f(x: &'a (Option<(&u8)>)) {}", "fn f(x: Option<&u8>) {}"),
+        (
+            Lint::ReserveAfterInitialization,
+            "fn f() { let mut v: Vec<u8> = vec![]; v.reserve(1); v.reserve(a + 2); g() }",
+            "fn f() { let mut v: Vec<u8> = Vec::with_capacity(a + 2); g() }",
+        ),
+        (
+            Lint::ShouldPanicWithoutExpect,
+            "#[test]\n#[should_panic]\nfn f() {}\n",
+            "#[test]\n#[should_panic(expected = /* panic message */)]\nfn f() {}\n",
+        ),
+        (Lint::SomeFilter, "fn f() { let a = Some(b).filter(|_| { !c }); }", "fn f() { let a = (!c).then_some(b); }"),
+        (Lint::SomeFilter, "fn f() { let a = Some(b).filter(|_| { /* d */ c }); }", "fn f() { let a = { /* d */ c }.then_some(b); }"),
+        (Lint::SuspiciousDocComments, "///! a\n/// b\n/**! c */\nfn f() {}\n", "//! a\n/// b\n/*! c */\nfn f() {}\n"),
+        (
+            Lint::SuspiciousOpenOptions,
+            "use std::fs::OpenOptions;\nfn f() { OpenOptions::new().create(true).write(true).open(a); }",
+            "use std::fs::OpenOptions;\nfn f() { OpenOptions::new().create(true).truncate(true).write(true).open(a); }",
+        ),
+        (Lint::TabsInDocComments, "/// a\t\tb\nfn f() {}\n", "/// a        b\nfn f() {}\n"),
+        (Lint::UnnecessarySelfImports, "use a::{b::{self as c}, d};", "use a::{b as c, d};"),
+        (Lint::UnreadableLiteral, "const A: u64 = 0x1234567;", "const A: u64 = 0x0123_4567;"),
+        (
+            Lint::UnusedAsyncTraitImpl,
+            "impl T for S { async  fn f(&self) -> u8 { 1 } }",
+            "impl T for S { fn f(&self) -> impl Future<Output = u8> { std::future::ready(1) } }",
+        ),
+        (Lint::UnusualByteGroupings, "const A: u8 = 0b1_0000_000;", "const A: u8 = 0b1000_0000;"),
+        (Lint::UpperCaseAcronyms, "struct r#HTTP;", "struct Http;"),
+        (Lint::UselessAttribute, "#[allow(a)] // b\nuse c;\nfn f() {}\n", "#![allow(a)] // b\nuse c;\nfn f() {}\n"),
+        (Lint::VerboseBitMask, "fn f() { let a = (-b & 0b111) == 0; }", "fn f() { let a = (-b).trailing_zeros() >= 3; }"),
+    ];
+    for (lint, before, after) in cases {
+        let (all, none) = suggested(lint, before, &only(lint));
+        let [one] = all.as_slice() else { panic!("{lint:?}: {} findings and {none} with nothing in {before}", all.len()) };
+        assert_ne!(one.applicability, Applicability::MachineApplicable, "{lint:?}");
+        assert_eq!(apply(before, &all).0, after, "{lint:?}");
+    }
+}
+
+/// The text after each of the suggestions for the one finding.
+fn each_way(lint: Lint, text: &str, config: &Config) -> Vec<(String, String)> {
+    let (all, none) = suggested(lint, text, config);
+    assert_eq!((all.len(), none), (1, 0), "{lint:?}: one finding, with a suggestion, in {text}");
+    all[0].all().map(|s| (s.help.to_string(), apply(text, std::slice::from_ref(s)).0)).collect()
+}
+
+#[test]
+fn a_finding_has_each_of_clippys_suggestions() {
+    let of = |lint, text: &str| each_way(lint, text, &only(lint)).into_iter().map(|(_, text)| text).collect::<Vec<_>>();
+    assert_eq!(of(Lint::ZeroPrefixedLiteral, "const A: i64 = 0_17_i64;"), ["const A: i64 = 17_i64;", "const A: i64 = 0o17_i64;"]);
+    // No octal digit.
+    assert_eq!(of(Lint::ZeroPrefixedLiteral, "const A: u8 = 09;"), ["const A: u8 = 9;"]);
+    assert_eq!(of(Lint::OctalEscapes, r#"const A: &str = "\0334";"#), [r#"const A: &str = "\x1b4";"#, r#"const A: &str = "\x00334";"#]);
+    assert_eq!(
+        of(Lint::NoMangleWithRustAbi, "#[unsafe(no_mangle)]\npub unsafe fn f() {}\n"),
+        ["#[unsafe(no_mangle)]\npub unsafe extern \"C\" fn f() {}\n", "#[unsafe(no_mangle)]\npub unsafe extern \"Rust\" fn f() {}\n"]
+    );
+    let assigned = each_way(Lint::MisrefactoredAssignOp, "fn f() { a -= a - b; }", &only(Lint::MisrefactoredAssignOp));
+    assert_eq!(assigned[0].0, "did you mean `a = a - b` or `a = a - (a - b)`? Consider replacing it with");
+    assert_eq!((assigned[0].1.as_str(), assigned[1].1.as_str()), ("fn f() { a -= b; }", "fn f() { a = a - (a - b); }"));
+}
+
+/// clippy goes to the outermost `if`, or to the first `while` around.
+#[test]
+fn a_scrutinee_in_a_block_is_bound_before_the_statement() {
+    let lint = Lint::BlockScrutinee;
+    let mut config = only(lint);
+    config.flow.edition = 2021;
+    let of = |text: &str| each_way(lint, text, &config);
+    let found = of("fn f() {\n    match { a.b() } { _ => 1 }\n}\n");
+    assert_eq!(found[0].1, "fn f() {\n    match a.b() { _ => 1 }\n}\n");
+    assert_eq!(found[1].1, "fn f() {\n    let res = a.b();\n    match res { _ => 1 }\n}\n");
+    let found = of("fn f() {\n    if a {\n        if let Some(b) = { c } {}\n    }\n}\n");
+    assert_eq!(found[1].1, "fn f() {\n    let res = c;\n    if a {\n        if let Some(b) = res {}\n    }\n}\n");
+    let found = of("fn f() { while a { if let Some(b) = { c } {} } }");
+    assert_eq!(found[0].0, "to drop temporaries after the surrounding `while let`, remove the block");
+}
+
+#[test]
+fn empty_lines_go_or_say_what_they_are_for() {
+    let docs = Lint::EmptyLineAfterDocComments;
+    let of = |lint, text: &str| each_way(lint, text, &only(lint));
+    let found = of(docs, "mod m {\n    /// a\n\n    /// b\n    fn f() {}\n}\n");
+    let texts: Vec<&str> = found.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "mod m {\n    /// a\n    /// b\n    fn f() {}\n}\n",
+            "mod m {\n    //! a\n\n    /// b\n    fn f() {}\n}\n",
+            "mod m {\n    /// a\n    ///\n    /// b\n    fn f() {}\n}\n",
+        ]
+    );
+    let found = of(docs, "fn g() {}\n/** a */\n\n// struct A;\n\nstruct r#B;\n");
+    assert_eq!(found[0].0, "if the empty lines are unintentional, remove them");
+    assert_eq!(
+        found[1],
+        (
+            "if the doc comment should not document struct `B` then comment it out".to_string(),
+            "fn g() {}\n/* a */\n\n// struct A;\n\nstruct r#B;\n".to_string(),
+        )
+    );
+    let attrs = Lint::EmptyLineAfterOuterAttr;
+    let found = of(attrs, "mod m {\n    #[allow(a)]\n    #[inline]\n\n    fn f() {}\n}\n");
+    assert_eq!(found[1].1, "mod m {\n    #![allow(a)]\n    #[inline]\n\n    fn f() {}\n}\n");
+    // Whether an item before it is there is up to the build, and whether the file is a whole crate isn't said.
+    for text in ["mod m {\n#[cfg(unix)]\nfn g() {}\n#[allow(a)]\n\nfn f() {}\n}\n", "#[allow(a)]\n\nfn f() {}\n"] {
+        assert_eq!(suggested(attrs, text, &only(attrs)), (Vec::new(), 1), "{text}");
+    }
+}
+
+#[test]
+fn what_is_only_shown_is_no_guess_either() {
+    let cases = [
+        // Clippy has the edit in the comment.
+        (Lint::NoMangleWithRustAbi, "#[unsafe(no_mangle)]\nfn /* a fn */ f() {}\n"),
+        // A where-clause would be left with nothing to bound.
+        (Lint::ExtraUnusedTypeParameters, "fn f<T>() where T: Clone { g() }"),
+        // Each `return` has an edit, also one that a macro makes.
+        (Lint::UnusedAsyncTraitImpl, "impl T for S { async fn f(&self) -> u8 { if a { return 2; } 1 } }"),
+        (Lint::SomeFilter, "fn f() { let a = Some(vec![1]).filter(|_| b); }"),
+    ];
+    for (lint, text) in cases {
+        let (found, _) = suggested(lint, text, &only(lint));
+        assert_eq!(found, Vec::new(), "{lint:?} in {text}");
+    }
+}
