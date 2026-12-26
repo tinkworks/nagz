@@ -16,6 +16,7 @@
 //! - `calls`: those of these that look at calls, as `print!` in a macro's arguments;
 //! - `awaits`, `bounds`, `comparisons`, `constants`, `manual_map`, `results` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
 //! - `map_unwrap_or`: that lint, whose receiver the text may not tell;
+//! - `memory`: the most of it that a run may take;
 //! - `same`: whether two expressions are the same to clippy;
 //! - `shapes`: where code looks like a finding of theirs;
 //! - `spans`: where rustc says that what a macro makes is;
@@ -38,6 +39,7 @@ pub(crate) mod load;
 pub(crate) mod made;
 mod manual_map;
 pub(crate) mod map_unwrap_or;
+mod memory;
 mod results;
 mod same;
 pub(crate) mod shapes;
@@ -57,6 +59,8 @@ use bodies::Answers;
 use builds::{Options, Run, With};
 use disallowed::Wanted;
 use made::ADDED;
+use memory::Limit;
+pub use memory::Resources;
 use ra_ap_cfg::{CfgAtom, CfgDiff, CfgExpr};
 use ra_ap_hir as hir;
 use ra_ap_ide_db::RootDatabase;
@@ -143,12 +147,19 @@ pub struct Work {
     pub inferred: usize,
 }
 
+/// The most bytes of memory that this process had resident so far, where the system says (Linux).
+#[must_use]
+pub fn peak_memory() -> Option<u64> {
+    memory::peak()
+}
+
 /// [`lint_tree`](crate::lint_tree) with the answers of types for the lints in [`TYPED`], and what those cost: nothing when
 /// none of them is on.
 ///
 /// # Errors
 /// The workspace can't be loaded.
-pub fn lint_tree_typed(root: &Path, base: &Config, cache: &mut Cache, threads: usize) -> Result<(Report, Option<Work>), Error> {
+pub fn lint_tree_typed(root: &Path, base: &Config, cache: &mut Cache, with: &Resources) -> Result<(Report, Option<Work>), Error> {
+    let threads = with.threads;
     let source = Dir::new(root);
     let mut base = base.clone();
     base.types = true;
@@ -165,7 +176,7 @@ pub fn lint_tree_typed(root: &Path, base: &Config, cache: &mut Cache, threads: u
             return Err(Error::Argument(format!("{}: no Cargo.toml in it, which --types needs", root.display())));
         }
         refuse_too_deep(&report)?;
-        let (tier, work) = Tier::read(root, files, &lints, threads)?;
+        let (tier, work) = Tier::read(root, files, &lints, with)?;
         tier.answer(files, &lints, threads, &mut report);
         Ok(Some(work))
     })?;
@@ -185,11 +196,12 @@ pub fn lint_builds_typed(
     base: &Config,
     configurations: &[Configuration],
     cache: &mut Cache,
-    threads: usize,
+    with: &Resources,
 ) -> Result<(InConfigurations, Option<Work>), Error> {
     let mut base = base.clone();
     base.types = true;
-    let mut tiers = Tiers { root: canonical(root)?, threads, workspaces: Vec::new(), last: None, work: None };
+    let threads = with.threads;
+    let mut tiers = Tiers { root: canonical(root)?, with: *with, workspaces: Vec::new(), last: None, work: None };
     let found = lint_builds_then(&Dir::new(root), &base, configurations, cache, threads, &mut |whole, base, build, report| {
         with_crates(whole, base, threads, |files| tiers.answer(whole, build, files, report))
     })?;
@@ -209,7 +221,7 @@ fn canonical(root: &Path) -> Result<PathBuf, Error> {
 /// What the types say of the builds of a run with flags of cargo's, one after the other.
 struct Tiers {
     root: PathBuf,
-    threads: usize,
+    with: Resources,
     /// Cargo and the build scripts ran once for each of these.
     workspaces: Vec<(load::Flags, load::Workspace)>,
     /// The last answers, with what was asked, in the same order: a build that hangs on what nagz can't tell is linted twice, and the second time
@@ -241,7 +253,7 @@ impl Tiers {
             let mut found: Vec<BTreeMap<Spot, Finding>> = Vec::new();
             for tier in ways {
                 report.findings.clone_from(&before);
-                tier.answer(files, &asked.lints, self.threads, report);
+                tier.answer(files, &asked.lints, self.with.threads, report);
                 found.push(std::mem::take(&mut report.findings).into_iter().map(|found| (place_of(&found), found.1)).collect());
                 untyped.extend(std::mem::take(&mut report.untyped));
             }
@@ -302,12 +314,12 @@ impl Tiers {
             let at = if let Some(at) = self.workspaces.iter().position(|(of, _)| of == flags) {
                 at
             } else {
-                let build = load::Build { without: &[], tests: true, threads: self.threads, flags: Some(flags.clone()) };
+                let build = load::Build { without: &[], tests: true, threads: self.with.threads, flags: Some(flags.clone()) };
                 self.workspaces.push((flags.clone(), load::workspace(&self.root, &build).map_err(Error::Load)?));
                 self.workspaces.len() - 1
             };
             let load = start.elapsed();
-            let (tier, more) = Tier::of(&self.workspaces[at].1, &self.root, &Selected::Part(part), &asked.lints, self.threads)?;
+            let (tier, more) = Tier::of(&self.workspaces[at].1, &self.root, &Selected::Part(part), &asked.lints, &self.with)?;
             let work = self.work.get_or_insert_default();
             work.load += load + more.load;
             work.infer += more.infer;
@@ -428,8 +440,8 @@ impl Loaded {
         hir::attach_db(&self.db, || builds::told_apart(&self.db, &self.crates, &self.run))
     }
 
-    fn read(&self, crates: &[Crate], lints: &Wanted, threads: usize) -> Answers {
-        hir::attach_db(&self.db, || bodies::read(&self.db, crates, &self.run, lints, threads))
+    fn read(&self, crates: &[Crate], lints: &Wanted, threads: usize, limit: &Limit) -> Result<Answers, Error> {
+        hir::attach_db(&self.db, || bodies::read(&self.db, crates, &self.run, lints, threads, limit)).map_err(Error::Load)
     }
 
     /// What is in the files of the root and in those that `answers` has a finding in.
@@ -468,15 +480,16 @@ fn dir_of(db: &RootDatabase, krate: Crate) -> Option<PathBuf> {
 }
 
 impl Tier {
-    fn read(root: &Path, linted: &[InCrates<'_>], lints: &Wanted, threads: usize) -> Result<(Tier, Work), Error> {
+    fn read(root: &Path, linted: &[InCrates<'_>], lints: &Wanted, with: &Resources) -> Result<(Tier, Work), Error> {
         let start = Instant::now();
         let root = canonical(root)?;
-        let workspace = load::workspace(&root, &load::Build { without: &[], tests: true, threads, flags: None }).map_err(Error::Load)?;
+        let workspace =
+            load::workspace(&root, &load::Build { without: &[], tests: true, threads: with.threads, flags: None }).map_err(Error::Load)?;
         let load = start.elapsed();
         // Cargo doesn't build a target whose `required-features` are off.
         let unbuilt = linted.iter().filter(|f| !f.crates.is_empty() && f.crates.iter().flat_map(|c| &c.views).all(is_unbuilt));
         let unbuilt: BTreeSet<&Path> = unbuilt.map(|f| f.path).collect();
-        let (tier, work) = Tier::of(&workspace, &root, &Selected::AllBut(unbuilt), lints, threads)?;
+        let (tier, work) = Tier::of(&workspace, &root, &Selected::AllBut(unbuilt), lints, with)?;
         Ok((tier, Work { load: work.load + load, ..work }))
     }
 
@@ -485,8 +498,9 @@ impl Tier {
         root: &Path,
         selected: &Selected<'_>,
         lints: &Wanted,
-        threads: usize,
+        with: &Resources,
     ) -> Result<(Tier, Work), Error> {
+        let limit = Limit::new(with.max_memory);
         let start = Instant::now();
         let one = Loaded::of(workspace, With::Test, root, selected)?;
         if one.crates.is_empty() {
@@ -494,7 +508,7 @@ impl Tier {
         }
         let mut load = start.elapsed();
         let start = Instant::now();
-        let answers = one.read(&one.crates, lints, threads);
+        let answers = one.read(&one.crates, lints, with.threads, &limit)?;
         let is_told_apart = !one.told_apart().is_empty();
         let (texts, outside) = (one.texts(&answers), files_outside(&one.db, &one.vfs, root));
         let options = |k: &Crate| Arc::new(Options::of(&one.db, *k, &one.run));
@@ -510,7 +524,7 @@ impl Tier {
             let other = Loaded::of(workspace, With::NoTest, root, selected)?;
             load += start.elapsed();
             let start = Instant::now();
-            let answers = other.read(&other.told_apart(), lints, threads);
+            let answers = other.read(&other.told_apart(), lints, with.threads, &limit)?;
             let texts = other.texts(&answers);
             tier.add(answers, texts, |file| vfs.file_id(other.vfs.file_path(file)).map(|(file, _)| file))?;
             infer += start.elapsed();

@@ -694,6 +694,7 @@ library source: `rustup component add rust-src`.
 
 ```bash
 nagz [root] --types        # with every other option but --base, --skip and --doc-links; `skip` in nagz's table counts
+nagz [root] --types --max-memory 6144   # stops with exit code 4 when nagz has more MiB than this
 ```
 
 For fourteen more it adds what macros make to what the syntax gives: `clippy::approx_constant`, `clippy::cmp_null`,
@@ -808,6 +809,34 @@ With cargo's flags too, compared by file, line and lint on `cargo clippy` with t
 | tinkworks/waaagh at 22c8596 | `--locked --all-targets --all-features --profile ci` | 457 | 0 | 14 |
 | the same | `--workspace --exclude waaagh --lib --release` | 5 | 0 | 0 |
 | the same | `-p waaagh-db --features postgres` | 2 | 0 | 0 |
+
+**In CI**, on a machine that starts cold, against `cargo clippy --all-targets --workspace` for `unwrap_used`, `expect_used` and `disallowed_methods`: one run
+each on 2026-12-26 on a cloud VM with 4 cores (Intel Xeon @ 2.30GHz, 15 GB, x86_64 Linux), nagz with 4 threads, by
+`scripts/cold.py <release nagz> <simee at its pin> <waaagh at 190af4e> <clap_builder 4.6.10>`. "Dependencies built" is a target directory without the
+workspace's own crates, as a CI cache has it. The memory is that of all processes of the tool together.
+
+| | built before | `nagz --types` | peak memory | `cargo clippy` | peak memory |
+| --- | --- | ---: | ---: | ---: | ---: |
+| simee, 170 crates | nothing | 54.5 s | 5.9 GB | 71.2 s | 4.6 GB |
+| the same | dependencies | 42.9 s | 5.9 GB | 60.1 s | 4.0 GB |
+| tinkworks/waaagh | nothing | 25.1 s | 1.9 GB | 23.3 s | 1.7 GB |
+| the same | dependencies | 18.8 s | 1.9 GB | 2.2 s | 1.5 GB |
+| clap_builder | nothing | 5.7 s | 0.7 GB | 3.4 s | 1.1 GB |
+| the same | dependencies | 3.4 s | 0.7 GB | 1.0 s | 0.7 GB |
+
+Findings, by file, line, column and message: 27,536 on simee and 72 on clap_builder, the same for both tools; on waaagh both have 464 and clippy 11 more, all the
+`expect` that `#[tokio::test]` writes. Only waaagh has a `disallowed-methods` list: 29 of the 464 are of it.
+
+- **`--max-memory MIB`** ends a run when nagz itself has more than that, with exit code 4 and no findings, where a full machine would
+  kill some process. It is looked at once the workspace is loaded, and then before every 8 bodies of a thread, at most every 50 ms, so a
+  run can go over by what the loading or up to 8 bodies on each thread take: with 4096, simee
+  stopped at 4,100 MiB after 33.6 s. Cargo, the build scripts and the proc macro server aren't counted. The line `types:` on stderr has the peak
+  as `peak_mib` on Linux, to choose a limit by.
+- **Threads** are as many as the runner gives the process (`--threads N` for fewer). Fewer don't save memory: with one, simee took 81.5 s and 6.0 GB.
+- **A build for a release** (`--target x86_64-unknown-linux-musl`) gives the same findings, and is slower where many threads allocate: 47.7 s on
+  waaagh with the dependencies built where the build for glibc took 19.8 s, and 5.5 s on clap_builder where that took 3.8 s.
+- It needs none of the spike's patched crates: a run reads each database once and edits nothing after it asked, and the hole in
+  rust-analyzer's solver cache needs an edit.
 
 `map_unwrap_or` alone, compared the same way on 2026-12-26 on such a VM, by file, line, column and message, with `--lib` for the crates of crates.io:
 
