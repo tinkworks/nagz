@@ -222,7 +222,7 @@ const KEEPING: &[&str] =
 /// Whether an attribute of `node` (an item) can be a macro that gets its tokens, and so rewrite the docs: as
 /// [`may_be_rewritten`](super::items::may_be_rewritten), but an attribute that is a helper of a derive on the same item is
 /// not, nor is one of the macros that keep the docs.
-fn may_be_rewritten(node: &SyntaxNode, even_if_kept: bool) -> bool {
+pub(super) fn may_be_rewritten(node: &SyntaxNode, even_if_kept: bool) -> bool {
     if !ast::Item::can_cast(node.kind()) {
         return false;
     }

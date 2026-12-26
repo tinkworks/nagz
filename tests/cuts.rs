@@ -58,7 +58,8 @@ fn pieces() -> Vec<String> {
 /// The 12 fixtures of the lints that forbid the use of something (#112), of four statements a function at most, took 1.9% more.
 /// The bodies and types of `from_over_into`'s fixture that its suggestions turn on (#108), as short, took 0.8% more.
 /// The nine fixtures of the lints on what a few constructs say (#112), of four statements a function at most, took 1.5% more.
-const BUDGET: u64 = 27_200_000;
+/// The eight of the lints on docs and on the layout of modules (#112), whose docs are long, took 3% more.
+const BUDGET: u64 = 28_000_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a

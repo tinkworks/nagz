@@ -1,0 +1,16 @@
+// This file loads others, and a `mod.rs` it isn't. //~ clippy::self_named_module_files
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::self_named_module_files)]
+
+mod leaf;
+mod parent;
+mod by_mod_rs;
+mod holds_a_path;
+mod holds_an_inline;
+mod holds_tests;
+mod holds_nothing;
+mod allows;
+#[path = "self_named_module_files/by_path.rs"]
+mod by_path;
+#[allow(clippy::self_named_module_files)]
+mod allowed;

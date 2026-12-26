@@ -119,8 +119,9 @@ mod tests {
     const SLACK_PERCENT: u64 = 2;
 
     /// The ported lints that no fixture has a finding of: `macro_use_imports` needs the macros of another crate, and nagz says
-    /// nothing without them.
-    const NEVER_FOUND: &[Lint] = &[Lint::MacroUseImports];
+    /// nothing without them. `self_named_module_files` is about files that a module loads by its name, and here a fixture is the root of
+    /// its crate, which finds the files beside it by a `#[path]` alone.
+    const NEVER_FOUND: &[Lint] = &[Lint::MacroUseImports, Lint::SelfNamedModuleFiles];
 
     #[derive(Debug, Deserialize)]
     #[serde(deny_unknown_fields)]

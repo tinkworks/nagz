@@ -1,0 +1,14 @@
+// The files with a `mod.rs` are in the directory beside this one, and the marks are in them (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::mod_module_files)]
+
+mod a;
+mod named;
+#[cfg(test)]
+mod of_tests;
+mod tests;
+#[path = "mod_module_files/by_path/mod.rs"]
+mod by_path;
+#[allow(clippy::mod_module_files)]
+mod allowed;
+mod allows;

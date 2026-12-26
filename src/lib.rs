@@ -40,6 +40,7 @@ mod main_recursion;
 mod manifest;
 mod metavars;
 mod modtree;
+mod module_files;
 mod module_paths;
 mod names;
 mod needed;

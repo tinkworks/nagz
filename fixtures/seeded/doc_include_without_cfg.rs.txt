@@ -1,0 +1,68 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::doc_include_without_cfg)]
+
+#[doc = include_str!("doc_include_without_cfg/a.txt")] //~ clippy::doc_include_without_cfg
+pub struct Plain;
+
+#[doc=include_str!("doc_include_without_cfg/a.txt")] //~ clippy::doc_include_without_cfg
+pub struct WithoutSpace;
+
+#[doc =
+    include_str!("doc_include_without_cfg/a.txt")
+] //~^^ clippy::doc_include_without_cfg
+pub struct Lines;
+
+#[cfg_attr(doc, doc = include_str!("doc_include_without_cfg/a.txt"))]
+pub struct UnderDoc;
+
+#[cfg_attr(not(doc), doc = include_str!("doc_include_without_cfg/a.txt"))]
+pub struct UnderACfg;
+
+#[doc = concat!("a", include_str!("doc_include_without_cfg/a.txt"))]
+pub struct Concat;
+
+#[doc = std::include_str!("doc_include_without_cfg/a.txt")]
+pub struct ByAPath;
+
+#[doc = "`include_str!`"]
+pub struct Text;
+
+/// a
+#[doc = include_str!("doc_include_without_cfg/a.txt")] //~ clippy::doc_include_without_cfg
+pub enum Enum {
+    #[doc = include_str!("doc_include_without_cfg/a.txt")] //~ clippy::doc_include_without_cfg
+    Variant {
+        #[doc = include_str!("doc_include_without_cfg/a.txt")] //~ clippy::doc_include_without_cfg
+        field: u8,
+    },
+}
+
+impl Plain {
+    #[doc = include_str!("doc_include_without_cfg/a.txt")] //~ clippy::doc_include_without_cfg
+    fn f() {
+        #![doc = include_str!("doc_include_without_cfg/a.txt")] //~ clippy::doc_include_without_cfg
+        #[doc = include_str!("doc_include_without_cfg/a.txt")] //~ clippy::doc_include_without_cfg
+        let a = 1;
+    }
+}
+
+mod inner {
+    #![doc = include_str!("doc_include_without_cfg/a.txt")] //~ clippy::doc_include_without_cfg
+
+    #[allow(clippy::doc_include_without_cfg)]
+    #[doc = include_str!("doc_include_without_cfg/a.txt")]
+    struct Allowed;
+
+    #[cfg(any())]
+    #[doc = include_str!("doc_include_without_cfg/a.txt")]
+    struct Off;
+}
+
+macro_rules! make {
+    ($name:ident) => {
+        #[doc = include_str!("doc_include_without_cfg/a.txt")]
+        struct $name;
+    };
+}
+make!(Written);

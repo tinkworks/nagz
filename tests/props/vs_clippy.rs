@@ -859,7 +859,10 @@ fn every_snippet(attr: &str) -> (String, Vec<(usize, &'static str)>) {
 #[test]
 fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them() {
     let groups = ["all", "pedantic", "nursery", "restriction"].map(|g| format!("{g} = {{ level = \"warn\", priority = -1 }}\n")).concat();
-    let manifest = format!("{MANIFEST_2021}[features]\nextra = []\n[lints.clippy]\n{groups}ref_patterns = \"allow\"\n[workspace]\n");
+    // The module around each snippet is one of `inline_modules`, which needs a module to be in a build.
+    let manifest = format!(
+        "{MANIFEST_2021}[features]\nextra = []\n[lints.clippy]\n{groups}ref_patterns = \"allow\"\ninline_modules = \"allow\"\n[workspace]\n"
+    );
     let off = if cfg!(windows) { "unix" } else { "windows" };
     let ours = |files: &std::collections::BTreeMap<String, String>, check_cfg_off: bool| {
         let dir = Scratch::new("cfg-off");

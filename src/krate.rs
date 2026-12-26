@@ -39,6 +39,10 @@ pub(crate) struct Load {
     pub(crate) from: PathBuf,
     pub(crate) at: At,
     pub(crate) attrs: Attrs,
+    /// By a `#[path]`.
+    pub(crate) by_path: bool,
+    /// Where the docs in the file start, if they are too long ([`Outline::long_docs`]) and the `mod` has none.
+    pub(crate) long_docs: Option<At>,
 }
 
 #[derive(Default)]
@@ -213,7 +217,7 @@ impl<'a> Walk<'a, '_> {
                 };
                 children.push(self.module(Place { file, name: &m.name, parent: Some(parent), block: false }, items, attrs, &dir));
             } else if let Some((found, inside)) = self.find(&m.name, path, dir) {
-                children.extend(self.load(file, m, &found, attrs, parent, &inside));
+                children.extend(self.load(file, m, (&found, path.is_some()), attrs, parent, &inside));
             }
             match when {
                 Some(when) => not.push(format!("not({when})")),
@@ -242,7 +246,15 @@ impl<'a> Walk<'a, '_> {
         self.files.has(&nested).then_some((nested, inside))
     }
 
-    fn load(&mut self, from: &'a Path, m: &'a Mod, file: &Path, attrs: Attrs, parent: usize, dir: &Dir) -> Option<usize> {
+    fn load(
+        &mut self,
+        from: &'a Path,
+        m: &'a Mod,
+        (file, by_path): (&Path, bool),
+        attrs: Attrs,
+        parent: usize,
+        dir: &Dir,
+    ) -> Option<usize> {
         let Some((file, outline)) = self.outlines.get_key_value(file) else {
             self.out.missing.insert(file.to_path_buf());
             return None;
@@ -257,7 +269,15 @@ impl<'a> Walk<'a, '_> {
         let above = std::mem::replace(&mut self.above, attrs.cfg.len());
         let attrs = attrs.then(&outline.attrs);
         let module = self.out.modules.len();
-        self.out.loads.push(Load { file: file.clone(), module, from: from.to_path_buf(), at: m.start, attrs: attrs.clone() });
+        self.out.loads.push(Load {
+            file: file.clone(),
+            module,
+            from: from.to_path_buf(),
+            at: m.start,
+            attrs: attrs.clone(),
+            by_path,
+            long_docs: outline.long_docs.filter(|_| !m.docs && !m.attrs.hidden),
+        });
         self.active.push(file);
         let child = self.module(Place { file, name: &m.name, parent: Some(parent), block: false }, &outline.items, attrs, dir);
         self.active.pop();

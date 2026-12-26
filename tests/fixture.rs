@@ -93,8 +93,9 @@ fn every_lint_is_in_the_fixture() {
     let named: BTreeSet<_> = fixtures().iter().flat_map(|(_, text)| marks_in(text, "//~")).map(|(_, l)| l).chain(seeded_lints()).collect();
     // A file that a crate loads twice takes more than the fixture's one file: fixtures/seeded/duplicate_mod.rs.txt. One
     // that is about the edition (fixtures/seeded/edition-2021/) or an option of clippy.toml needs a crate of its own.
+    // The marks of `mod_module_files` are in the files that its fixture loads.
     // `macro_use_imports` needs the macros of another crate, and nagz says nothing without them.
-    let own_crate = [Lint::BlockScrutinee, Lint::MacroUseImports];
+    let own_crate = [Lint::BlockScrutinee, Lint::MacroUseImports, Lint::ModModuleFiles];
     let one_file = Lint::ALL.iter().filter(|l| !own_crate.contains(l));
     let all: BTreeSet<_> = one_file.map(|l| l.name().to_string()).collect();
     assert_eq!(named, all);
@@ -114,6 +115,9 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::DeprecatedCfgAttr, include_str!("../fixtures/seeded/deprecated_cfg_attr.rs.txt")),
     (Lint::DeprecatedClippyCfgAttr, include_str!("../fixtures/seeded/deprecated_clippy_cfg_attr.rs.txt")),
     (Lint::DeprecatedSemver, include_str!("../fixtures/seeded/deprecated_semver.rs.txt")),
+    (Lint::DocIncludeWithoutCfg, include_str!("../fixtures/seeded/doc_include_without_cfg.rs.txt")),
+    (Lint::DocLinkCode, include_str!("../fixtures/seeded/doc_link_code.rs.txt")),
+    (Lint::DocParagraphsMissingPunctuation, include_str!("../fixtures/seeded/doc_paragraphs_missing_punctuation.rs.txt")),
     (Lint::DocSuspiciousFootnotes, include_str!("../fixtures/seeded/doc_suspicious_footnotes.rs.txt")),
     (Lint::DuplicatedAttributes, include_str!("../fixtures/seeded/duplicated_attributes.rs.txt")),
     (Lint::ElseIfWithoutElse, include_str!("../fixtures/seeded/else_if_without_else.rs.txt")),
@@ -128,6 +132,7 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::ImplTraitInParams, include_str!("../fixtures/seeded/impl_trait_in_params.rs.txt")),
     (Lint::IndexingSlicing, include_str!("../fixtures/seeded/indexing_slicing.rs.txt")),
     (Lint::InlineFnWithoutBody, include_str!("../fixtures/seeded/inline_fn_without_body.rs.txt")),
+    (Lint::InlineModules, include_str!("../fixtures/seeded/inline_modules.rs.txt")),
     (Lint::InlineTraitBounds, include_str!("../fixtures/seeded/inline_trait_bounds.rs.txt")),
     (Lint::InvisibleCharacters, include_str!("../fixtures/seeded/invisible_characters.rs.txt")),
     (Lint::LittleEndianBytes, include_str!("../fixtures/seeded/little_endian_bytes.rs.txt")),
@@ -159,9 +164,11 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::SuspiciousXorUsedAsPow, include_str!("../fixtures/seeded/suspicious_xor_used_as_pow.rs.txt")),
     (Lint::TestAttrInDoctest, include_str!("../fixtures/seeded/test_attr_in_doctest.rs.txt")),
     (Lint::TestsOutsideTestModule, include_str!("../fixtures/seeded/tests_outside_test_module.rs.txt")),
+    (Lint::TooLongFirstDocParagraph, include_str!("../fixtures/seeded/too_long_first_doc_paragraph.rs.txt")),
     (Lint::TryErr, include_str!("../fixtures/seeded/try_err.rs.txt")),
     (Lint::Unimplemented, include_str!("../fixtures/seeded/unimplemented.rs.txt")),
     (Lint::UnnecessaryClippyCfg, include_str!("../fixtures/seeded/unnecessary_clippy_cfg.rs.txt")),
+    (Lint::UnnecessarySafetyDoc, include_str!("../fixtures/seeded/unnecessary_safety_doc.rs.txt")),
     (Lint::UnnecessarySelfImports, include_str!("../fixtures/seeded/unnecessary_self_imports.rs.txt")),
     (Lint::UnneededFieldPattern, include_str!("../fixtures/seeded/unneeded_field_pattern.rs.txt")),
     (Lint::Unreachable, include_str!("../fixtures/seeded/unreachable.rs.txt")),
