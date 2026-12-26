@@ -1,13 +1,14 @@
 //! `--fix`: write what clippy would for the findings whose suggestion is machine-applicable, as `cargo clippy --fix` does.
 //!
-//! A round lints the tree and applies the edits of each file that don't overlap, the outermost first; what an edit leaves or
+//! A round lints as the run does, the tree or a change alone, and applies the edits of each file that don't overlap, the outermost first; what an edit leaves or
 //! uncovers is for the next round. An edit that a file wouldn't parse after isn't made: clippy has a few of those.
 
 use crate::suggest::{Applicability, Edit, Suggestion};
-use crate::{Cache, Config, Report, lint_tree};
+use crate::{Cache, Change, Config, Finding, Report, lint_tree};
 use ra_ap_syntax::{Edition, SourceFile};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::path::Path;
 
 /// What [`fix_tree`] did.
@@ -26,15 +27,49 @@ impl Fixes {
     pub const ROUNDS: usize = 4;
 }
 
+/// What a run found: [`fix`] applies what its findings suggest.
+pub trait Found {
+    /// Each finding with the path of its file from the root.
+    fn found(&self) -> impl Iterator<Item = (&str, &Finding)>;
+}
+
+impl Found for Report {
+    fn found(&self) -> impl Iterator<Item = (&str, &Finding)> {
+        self.findings.iter().map(|(path, finding)| (path.as_str(), finding))
+    }
+}
+
+/// A report with something beside it, such as the configurations of each finding.
+impl<T> Found for (Report, T) {
+    fn found(&self) -> impl Iterator<Item = (&str, &Finding)> {
+        self.0.found()
+    }
+}
+
+/// What the change adds, and nothing that was there before it.
+impl Found for Change {
+    fn found(&self) -> impl Iterator<Item = (&str, &Finding)> {
+        self.added.iter().map(|added| (added.at.path.as_str(), &added.at.finding))
+    }
+}
+
 /// Fix the files under `root`, and lint them as [`lint_tree`] does: the report is of what is left.
 #[must_use]
 pub fn fix_tree(root: &Path, base: &Config, cache: &mut Cache, threads: usize) -> (Report, Fixes) {
+    let (Ok(report), fixes) = fix(root, || Ok::<_, Infallible>(lint_tree(root, base, cache, threads)));
+    (report, fixes)
+}
+
+/// Fix what `lint` finds in the files under `root`. It is called again after each round, on what that wrote, and what it gives last is
+/// what is left. When it fails the fixes of the rounds before it stay, and come with its error.
+pub fn fix<R: Found, E>(root: &Path, mut lint: impl FnMut() -> Result<R, E>) -> (Result<R, E>, Fixes) {
     let mut fixes = Fixes::default();
-    let mut report = lint_tree(root, base, cache, threads);
+    let mut left = lint();
     for _ in 0..Fixes::ROUNDS {
+        let Ok(found) = &left else { return (left, fixes) };
         // Every text is made before one is written: two paths may lead to one file, by a link, and the edits are to the text that was linted.
         let mut texts = Vec::new();
-        for (path, suggestions) in to_apply(&report) {
+        for (path, suggestions) in to_apply(found) {
             match fixed_text(&root.join(&path), &suggestions) {
                 Ok(fixed) => texts.push((path, fixed)),
                 Err(why) => drop(fixes.refused.insert(path, why)),
@@ -58,21 +93,21 @@ pub fn fix_tree(root: &Path, base: &Config, cache: &mut Cache, threads: usize) -
             }
         }
         if !wrote {
-            return (report, fixes);
+            return (left, fixes);
         }
-        report = lint_tree(root, base, cache, threads);
+        left = lint();
     }
-    fixes.more = to_apply(&report).keys().any(|path| !fixes.refused.contains_key(path));
-    (report, fixes)
+    fixes.more = left.as_ref().is_ok_and(|found| to_apply(found).keys().any(|path| !fixes.refused.contains_key(path)));
+    (left, fixes)
 }
 
-/// The suggestions of `report` to apply in each file.
-fn to_apply(report: &Report) -> BTreeMap<String, Vec<Suggestion>> {
+/// The suggestions of what is `found` to apply in each file.
+fn to_apply(found: &impl Found) -> BTreeMap<String, Vec<Suggestion>> {
     let mut out: BTreeMap<String, Vec<Suggestion>> = BTreeMap::new();
-    for (path, finding) in &report.findings {
+    for (path, finding) in found.found() {
         let sure = finding.suggestion.as_ref().filter(|s| s.applicability == Applicability::MachineApplicable);
         if let Some(suggestion) = sure {
-            out.entry(path.clone()).or_default().push(suggestion.clone());
+            out.entry(path.to_string()).or_default().push(suggestion.clone());
         }
     }
     out
