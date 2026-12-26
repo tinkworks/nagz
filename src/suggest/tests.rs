@@ -121,7 +121,9 @@ fn a_match_a_loop_and_a_call_are_written_as_clippy_does() {
         (Lint::InfallibleDestructuringMatch, "let a = match b { W(mut c) => { c } };", "let W(mut a) = b;"),
         (Lint::ManualCStrLiterals, "std::ffi::CStr::from_bytes_with_nul(b\"a\\0\").unwrap();", "c\"a\";"),
         (Lint::ManualCStrLiterals, "std::ffi::CStr::from_ptr(b\"a\\x00\".as_ptr().cast());", "c\"a\";"),
+        (Lint::InfallibleDestructuringMatch, "let (a, d) = match b { W(c) => c };", "let W((a, d)) = b;"),
         (Lint::MatchSingleBinding, "match a { _ => g() } h()", "g(); h()"),
+        (Lint::MatchSingleBinding, "match (a, b) { (a, b) => g(a, b) } h()", "g(a, b); h()"),
         (Lint::NonstandardMacroBraces, "let a = std::vec! { 1, 2 };", "let a = std::vec![ 1, 2 ];"),
         (Lint::NonstandardMacroBraces, "println! { \"a\" } g()", "println!( \"a\" ); g()"),
         (Lint::NonstandardMacroBraces, "println! { \"a\" }; g()", "println!( \"a\" ); g()"),
@@ -294,6 +296,14 @@ fn no_edit_changes_what_binds() {
         (Lint::MatchSingleBinding, "let a = match b { _ => (c || d) } && e;"),
         (Lint::MatchSingleBinding, "if let true = match a { _ => b || c } {}"),
         (Lint::MatchSingleBinding, "let a = 1..match b { _ => c..d };"),
+        // The arm has a copy, and the edit would change `a` itself.
+        (Lint::MatchSingleBinding, "match a { mut a => { a += 1; g(a) } } h(a);"),
+        (Lint::MatchSingleBinding, "match (a, b) { (a, mut b) => { b += a; g(b) } } h(b);"),
+        // `b` may be a reference, and `a` then something else in the variant's pattern.
+        (Lint::InfallibleDestructuringMatch, "let mut a = match &b { W(c) => c };"),
+        (Lint::InfallibleDestructuringMatch, "let ref a = match b { W(c) => c };"),
+        (Lint::InfallibleDestructuringMatch, "let &a = match &b { W(c) => c };"),
+        (Lint::InfallibleDestructuringMatch, "let (a, mut d) = match b { W(c) => c };"),
         // Clippy's isn't Rust, or a value would go.
         (Lint::InfallibleDestructuringMatch, "let mut a = match b { W(mut c) => c };"),
         (Lint::InfallibleDestructuringMatch, "let a = match b { W(c, ..) => c };"),

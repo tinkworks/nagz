@@ -26,13 +26,20 @@ pub(super) fn destructured(at: &At<'_>) -> Option<Suggestion> {
     };
     // `mut mut a` is nothing, and a type would go.
     let is_name = matches!(&local, ast::Pat::IdentPat(i) if i.ref_token().is_none() && i.mut_token().is_none() && i.pat().is_none());
-    if !(prefix.is_empty() || is_name) || stmt.ty().is_some() {
+    // Around the variant's name, what the `let` does to a value may be done to a reference: that is up to the type of `b`.
+    let is_bound_otherwise = binds_with(local.syntax(), &[SyntaxKind::MUT_KW, SyntaxKind::REF_KW, SyntaxKind::AMP, SyntaxKind::MACRO_CALL]);
+    if !(prefix.is_empty() || is_name) || is_bound_otherwise || stmt.ty().is_some() {
         return None;
     }
     let source = |node: &SyntaxNode| at.source(node.text_range());
     let (path, target) = (variant.path()?, matched.expr()?);
     let new = format!("let {}({prefix}{}) = {};", source(path.syntax()), source(local.syntax()), source(target.syntax()));
     sure("consider using `let`", vec![edit(span(at.start, stmt.syntax().text_range().end())?, new)])
+}
+
+/// Whether `pat` has one of `kinds` in it, tokens or nodes.
+fn binds_with(pat: &SyntaxNode, kinds: &[SyntaxKind]) -> bool {
+    pat.descendants_with_tokens().any(|e| kinds.contains(&e.kind()))
 }
 
 /// `for a in [b] { .. }` as `{ let a = b; .. }`.
@@ -183,6 +190,10 @@ pub(super) fn single_binding(at: &At<'_>) -> Option<Suggestion> {
         body.push(';');
     }
     if at.said.ends_with("by its body itself") {
+        // `match a { mut a => .. }` has a copy, and the body alone would change `a` itself.
+        if binds_with(arm.pat()?.syntax(), &[SyntaxKind::MUT_KW]) {
+            return None;
+        }
         // Without the `match` around it, what is beside it may take a part of the body.
         let is_whole = matches!(Sugg::of(at, &value)?, Sugg::Plain(_)) && !body.starts_with('{');
         // A `&&`, a `||`, a `let` or a `..` binds loosely, and a body such as `a || b` no tighter.
