@@ -384,7 +384,7 @@ impl<'a> Asker<'a> {
             && resolver.resolve_path_in_value_ns_fully(db, path, self.of.body.expr_path_hygiene(expr)).is_none()
     }
 
-    /// Clippy's `is_hir_ty_cfg_dependant`: whether `ty` is an alias with a `cfg` of its own.
+    /// What clippy asks of the type of every cast: whether `ty` is an alias with a `cfg` of its own.
     fn is_under_a_cfg(&self, ty: TypeRefId) -> bool {
         let TypeRef::Path(path) = &self.of.body[ty] else { return false };
         let db = self.of.db;
