@@ -488,6 +488,20 @@ fn the_lints_on_comparisons_are_clippys() {
     suggestions_are_clippys(&dir, &["one/src/macros.rs"]);
 }
 
+/// What a macro makes of the operands of two calls is one finding in its definition, where clippy has it: what the calls would have for a
+/// suggestion isn't said, so nothing would tell two apart.
+#[test]
+fn a_definition_is_said_once_for_calls_with_other_operands() {
+    let lib = "macro_rules! range_to {\n    ($x:ident, $lo:expr, $hi:expr) => { $x >= $lo && $x < $hi };\n}\n\n\
+               pub fn f(a: u32, b: u32) -> bool {\n    range_to!(a, 1, 9) || range_to!(b, 2, 8)\n}\n";
+    let dir = Dir::new("comparisons-operands");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{COMPARISONS}")).write("src/lib.rs", lib);
+    let out = dir.nagz(&["--types"]);
+    let ours = nagz(&out);
+    assert_eq!(ours.values().collect::<Vec<_>>(), [&1], "{ours:#?} {}", stderr(&out));
+    assert_eq!(ours, clippy(&dir), "{}", stderr(&out));
+}
+
 /// A comparison of what has no type, with what has no value, and in arguments that no macro takes.
 #[test]
 fn a_comparison_without_an_answer_is_said() {

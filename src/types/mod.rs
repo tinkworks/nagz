@@ -410,6 +410,9 @@ pub(crate) fn one_item(of: &ast::Use) -> Option<ast::Path> {
 /// Findings by their file, their start and end, their lint, their level and what they say, with what the types say of them.
 type ByPlace = BTreeSet<(FileId, TextSize, TextSize, Lint, Level, Cow<'static, str>, Told)>;
 
+/// What was suggested for each of those, without what the types say.
+type Suggested = BTreeMap<(FileId, TextSize, TextSize, Lint, Level, Cow<'static, str>), Vec<Option<Suggestion>>>;
+
 /// What the types of a workspace say, without its databases: those hold most of the memory.
 struct Tier {
     answers: Answers,
@@ -745,6 +748,8 @@ impl Tier {
         let mut lines: HashMap<FileId, LineIndex> = HashMap::new();
         let mut trees: HashMap<FileId, Option<SourceFile>> = HashMap::new();
         let files: HashMap<&Path, &InCrates<'_>> = files.iter().map(|f| (f.path, *f)).collect();
+        // What was told apart may suggest the same, or nothing: that is one finding.
+        let mut said = Suggested::new();
         let mut out = Vec::new();
         for (file, start, end, lint, level, message, told) in made {
             let Some(path) = paths.get(&file).copied().or_else(|| self.outside.get(&file).map(PathBuf::as_path)) else { continue };
@@ -766,6 +771,11 @@ impl Tier {
                 (Told::Help(help), ..) => Suggestion::said(vec![help.clone().into()]),
                 _ => crate::suggest::always_of(lint),
             };
+            let before = said.entry((file, start, end, lint, level, message.clone())).or_default();
+            if before.contains(&suggestion) {
+                continue;
+            }
+            before.push(suggestion.clone());
             let finding =
                 (path.to_string_lossy().into_owned(), Finding { lint, level, line, column, message: message.into_owned(), suggestion });
             if !known.contains(&place(&finding.0, &finding.1)) {
