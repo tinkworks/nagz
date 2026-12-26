@@ -157,7 +157,7 @@ jobs:
           target/ci/nagz . --types -D warnings 2>"$RUNNER_TEMP/nagz.txt" || code=$?
           cat "$RUNNER_TEMP/nagz.txt"
           types=$(grep '^types: ' "$RUNNER_TEMP/nagz.txt") || { echo "::error::nagz loaded no types"; exit 1; }
-          printf 'nagz --types on its own source: exit code %s, `%s`\n' "$code" "$types" >>"$GITHUB_STEP_SUMMARY"
+          echo "nagz --types on its own source: exit code $code, \`$types\`" >>"$GITHUB_STEP_SUMMARY"
           exit "$code"
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/types
