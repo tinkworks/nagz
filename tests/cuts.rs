@@ -52,7 +52,8 @@ fn pieces() -> Vec<String> {
 /// fixtures of the lints on panics (#103) left it 49 too, so it grew by 5% again,
 /// and so did the 12 fixtures of the lints on `impl`s and signatures (#43): 4.6% more.
 /// The four on the value of a constant (#111), whose functions are short for it, left it 49 again: 3.2% more.
-const BUDGET: u64 = 25_600_000;
+/// The four on a comparison with a constant (#111), of three statements a function at most, took 0.4% more.
+const BUDGET: u64 = 25_700_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a

@@ -338,3 +338,14 @@ impl From<Local> for Twice {
 }
 pub fn in_a_pointer(#[allow(clippy::disallowed_types)] f: fn(char) -> Local) {}
 pub fn in_two(#[allow(clippy::disallowed_types)] f: fn(fn(char)), g: impl Fn(char)) {}
+pub fn before_a_value<I: Iterator, T: Tr>()
+where
+    I::Item: Default,
+    T::Out: Default + PartialEq,
+{
+    let a = <I as Iterator>::Item::default();
+    let b = <T as Tr>::Out::default;
+    let c = I::Item::default();
+    let d = <I as Iterator>::size_hint;
+    let e = <<I as Iterator>::Item as Default>::default();
+}

@@ -42,7 +42,7 @@ use std::sync::Arc;
 pub(crate) type Paths = Arc<[Arc<str>]>;
 
 /// What the crates of a run list for one lint.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct List {
     /// The paths that any of them has.
     paths: Vec<Arc<str>>,
@@ -108,6 +108,11 @@ impl Wanted {
             self.types.names.insert(name.clone());
             self.types.renamed.entry(name).or_default().extend(of);
         }
+    }
+
+    /// Whether `other` looks for the same, before a workspace was read for it.
+    pub(super) fn is_as(&self, other: &Wanted) -> bool {
+        self.lints == other.lints && self.methods == other.methods && self.types == other.types
     }
 
     /// These for the lints that `keep` takes.

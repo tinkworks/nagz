@@ -1,0 +1,99 @@
+//! What `manual_range_contains` finds: two comparisons that say whether a variable is in a range of constants.
+#![allow(dead_code, unused, unused_comparisons, unused_parens, clippy::all)]
+#![warn(clippy::manual_range_contains)]
+
+const LOW: i32 = -5;
+const HALF: f64 = 0.5;
+const WORD: &str = "k";
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! in_range {
+    ($x:expr) => { $x >= 1 && $x < 9 }; //~ clippy::manual_range_contains
+}
+
+macro_rules! from {
+    ($x:expr) => { $x >= 1 };
+}
+
+fn inside(x: i32) {
+    let _ = x >= 1 && x < 9; //~ clippy::manual_range_contains
+    let _ = x <= 9 && 1 <= x; //~ clippy::manual_range_contains
+    let _ = x >= LOW && x <= -LOW; //~ clippy::manual_range_contains
+}
+
+fn inside_2(x: i32) {
+    let _ = (x >= 1) & (x < 9); //~ clippy::manual_range_contains
+    let _ = x >= -10 && x < 1 + 1; //~ clippy::manual_range_contains
+}
+
+fn outside(x: i32) {
+    let _ = x < 1 || x > 9; //~ clippy::manual_range_contains
+    let _ = x >= 9 || x < 1; //~ clippy::manual_range_contains
+    let _ = (1 > x) | (9 < x); //~ clippy::manual_range_contains
+}
+
+fn of_other_types(c: char, f: f64, s: &str, r: &i32, t: (u8, u8), a: [u8; 2]) {
+    let _ = c >= 'a' && c <= 'z'; //~ clippy::manual_range_contains
+    let _ = f >= 0.0 && f <= HALF; //~ clippy::manual_range_contains
+    let _ = s >= "a" && s < WORD; //~ clippy::manual_range_contains
+}
+
+fn of_other_types_2(c: char, f: f64, s: &str, r: &i32, t: (u8, u8), a: [u8; 2]) {
+    let _ = r >= &1 && r < &9; //~ clippy::manual_range_contains
+    let _ = t >= (1, 2) && t < (1, 5); //~ clippy::manual_range_contains
+    let _ = a >= [1, 2] && a < [2, 1]; //~ clippy::manual_range_contains
+}
+
+fn in_a_chain(x: i32, b: bool) {
+    let _ = b && x >= 1 && x < 9; //~ clippy::manual_range_contains
+    let _ = x >= 1 && x < 9 && b; //~ clippy::manual_range_contains
+    let _ = b || (x < 1) || (x > 9); //~ clippy::manual_range_contains
+}
+
+fn in_a_chain_2(x: i32, b: bool) {
+    let _ = (b && x >= 1) && x < 9;
+    let _ = x >= 1 && b && x < 9;
+}
+
+fn fine(x: i32, y: i32, f: f64) {
+    let _ = x > 1 && x < 9;
+    let _ = x >= 9 && x < 1;
+    let _ = x >= 1 && y < 9;
+}
+
+fn fine_2(x: i32, y: i32, f: f64) {
+    let _ = x >= 1 && x > 9;
+    let _ = x >= y && x < 9;
+    let _ = x <= 1 || x > 9;
+}
+
+fn fine_3(x: i32, y: i32, f: f64) {
+    let _ = x + 1 >= 1 && x + 1 < 9;
+    // A NaN is in neither.
+    let _ = f < 0.0 || f > 1.0;
+}
+
+const fn constant(x: i32) -> bool {
+    x >= 1 && x < 9
+}
+
+#[clippy::msrv = "1.34"]
+fn old(x: i32) -> bool {
+    x >= 1 && x < 9
+}
+
+fn other_places(x: i32, o: Option<i32>) {
+    let _ = in_range!(x);
+    let _ = from!(x) && x < 9; //~ clippy::manual_range_contains
+    let _ = same!(x >= 1 && x < 9); //~ clippy::manual_range_contains
+}
+
+fn other_places_2(x: i32, o: Option<i32>) {
+    if let Some(x) = o && x >= 1 && x < 9 {} //~ clippy::manual_range_contains
+    let _ = o.is_some_and(|x| x >= 1 && x < 9); //~ clippy::manual_range_contains
+    #[allow(clippy::manual_range_contains)]
+    let _ = x >= 1 && x < 9;
+}

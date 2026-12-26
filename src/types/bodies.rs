@@ -10,13 +10,13 @@
 //! of its own), so the solver cache of rust-analyzer that loses a dependency
 //! (`spike/hir/README.md`, "rust-analyzer loses a dependency") changes no answer: that needs an edit.
 
-use super::builds::Options;
+use super::builds::{Options, Run};
 use super::consts::{self, Consts, Int, No};
 use super::disallowed::{self, Items, Paths, Wanted};
 use super::made::{self, Made};
 use super::shapes::{has_cfg, may_have, shapes};
 use super::spans::{Spans, expression, has_parens};
-use super::{awaits, bounds, constants, listed_types, manual_map, stores, struct_pattern};
+use super::{awaits, bounds, comparisons, constants, listed_types, manual_map, stores, struct_pattern};
 use crate::config::Aside;
 use crate::modtree::attr_text;
 use crate::syntax::{ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
@@ -242,7 +242,7 @@ impl Answers {
 }
 
 /// Reads every body of `crates` for `lints`, on `threads` threads.
-pub(crate) fn read(db: &RootDatabase, crates: &[Crate], lints: &Wanted, threads: usize) -> Answers {
+pub(super) fn read(db: &RootDatabase, crates: &[Crate], run: &Run, lints: &Wanted, threads: usize) -> Answers {
     let mut out = Answers::default();
     let mut todo = Vec::new();
     let mut lints = lints.clone();
@@ -254,7 +254,7 @@ pub(crate) fn read(db: &RootDatabase, crates: &[Crate], lints: &Wanted, threads:
     for (krate, list) in crates.iter().zip(each(db, crates, threads, |db, krate| list_crate(db, *krate, lints, writes))) {
         match list {
             Ok(List { files, defs, bodies, gaps }) => {
-                let options = Arc::new(Options::of(db, *krate));
+                let options = Arc::new(Options::of(db, *krate, run));
                 for file in files {
                     out.owners.entry(file).or_default().push(Arc::clone(&options));
                 }
@@ -542,7 +542,7 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
     }
     let (mut seen, looked_at) = of.read(lints);
     out.looked_at = looked_at;
-    for values in [constants::read(&of, lints), bounds::read(&of, lints)] {
+    for values in [constants::read(&of, lints), bounds::read(&of, lints), comparisons::read(&of, lints)] {
         seen.extend(out.add_values(values));
     }
     disallowed::read(&of, items, lints, &mut out);
@@ -592,9 +592,10 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
     let runs = outside_constants(stores::function(def).is_none(), def, body);
     // Clippy's `is_inside_const_context` has a `const fn` too.
     let runs_after = LazyCell::new(|| outside_constants(stores::is_const(db, def), def, body));
+    let asks_for_both = |lint: Lint| matches!(lint, bounds::LINT | Lint::ManualRangeContains);
     for made::Seen { lint, expr, node, message, since, place } in seen {
         let (file, call) = in_file(db, node.file_id, node.value.text_range());
-        let constant = expr.is_some_and(|expr| !(if lint == bounds::LINT { &*runs_after } else { &runs }).contains(&expr));
+        let constant = expr.is_some_and(|expr| !(if asks_for_both(lint) { &*runs_after } else { &runs }).contains(&expr));
         out.made.push((file, Made { lint, at: place, message, since, call, constant, attrs: attrs(db, node), paths: Paths::default() }));
     }
     // A remainder by a literal has its answer without types, and one by what can't be a constant.

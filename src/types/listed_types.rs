@@ -25,7 +25,7 @@ use ra_ap_hir_def::hir::type_ref::{TypeRef, TypeRefId};
 use ra_ap_hir_def::hir::{Expr, ExprId, Pat, PatId};
 use ra_ap_hir_def::nameres::{DefMap, ModuleData, ModuleSource};
 use ra_ap_hir_def::resolver::{HasResolver, ResolveValueResult, Resolver, TypeNs};
-use ra_ap_hir_def::{AssocItemId, HasModule, Lookup as _, ModuleDefId};
+use ra_ap_hir_def::{AssocItemId, HasModule, Lookup as _, ModuleDefId, TraitId};
 use ra_ap_hir_expand::mod_path::ModPath;
 use ra_ap_hir_expand::{HirFileId, InFile};
 use ra_ap_ide_db::RootDatabase;
@@ -173,17 +173,20 @@ impl Reader<'_> {
             return if is_value || path.mod_path().is_none() { Named::Nothing } else { Named::NoAnswer };
         };
         match (item, rest) {
-            (TypeNs::TraitId(of), Some(rest)) if rest + 1 == count => {
-                let name = path.segments().last().map(|segment| segment.name);
-                let items = &of.trait_items(self.of.db).items;
-                let of = items.iter().find_map(|(of, item)| match item {
-                    AssocItemId::TypeAliasId(t) if Some(of) == name => Some((*t).into()),
-                    _ => None,
-                });
-                of.map_or(Named::Nothing, |of| Named::Type(of, 0))
-            }
+            (TypeNs::TraitId(of), Some(rest)) if rest < count => self.of_trait(of, path, rest),
             (item, rest) => before(item, count, rest.unwrap_or(count)),
         }
+    }
+
+    /// What a path has whose first `rest` names are of the trait `of`: the type of that trait that the next one names.
+    fn of_trait(&self, of: TraitId, path: &HirPath, rest: usize) -> Named {
+        let name = path.segments().get(rest).map(|segment| segment.name);
+        let items = &of.trait_items(self.of.db).items;
+        let named = items.iter().find_map(|(of, item)| match item {
+            AssocItemId::TypeAliasId(t) if Some(of) == name => Some((*t).into()),
+            _ => None,
+        });
+        named.map_or(Named::Nothing, |named| Named::Type(named, path.segments().len().saturating_sub(rest + 1)))
     }
 
     /// What the path of a `Struct { .. }` has: all of it is no type to clippy.
@@ -201,7 +204,9 @@ impl Reader<'_> {
             return Named::Nothing;
         }
         match resolver.resolve_path_in_value_ns(self.of.db, path, hygiene) {
-            Some(ResolveValueResult::ValueNs(_) | ResolveValueResult::Partial(TypeNs::TraitId(_), _)) => Named::Nothing,
+            Some(ResolveValueResult::ValueNs(_)) => Named::Nothing,
+            // The type in `<T as Trait>::Name::function`. A function of the trait itself is none.
+            Some(ResolveValueResult::Partial(TypeNs::TraitId(of), rest)) => self.of_trait(of, path, rest),
             Some(ResolveValueResult::Partial(item, rest)) => before(item, path.segments().len(), rest),
             None => Named::NoAnswer,
         }

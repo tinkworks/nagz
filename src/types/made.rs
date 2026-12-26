@@ -460,6 +460,7 @@ pub(super) fn may_write(definition: &SyntaxNode, lints: &[Lint]) -> bool {
         || (super::awaits::LINTS.iter().any(|lint| has(*lint)) && text.contains("await"))
         || (has(Lint::ModuloOne) && text.contains('%'))
         || (has(super::bounds::LINT) && text.contains('['))
+        || super::shapes::may_write_a_comparison(&text, &lints)
         || ((has(Lint::NeedlessParensOnRangeLiterals) || has(Lint::ReversedEmptyRanges)) && text.contains(".."))
 }
 

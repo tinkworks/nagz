@@ -823,7 +823,7 @@ fn is_allowed_in_consts(lint: Lint, config: &Config) -> bool {
     match lint {
         Lint::ExpectUsed => config.allow_expect_in_consts,
         // Whatever the options say.
-        Lint::ManualMap | Lint::Panic => true,
+        Lint::ManualMap | Lint::ManualRangeContains | Lint::Panic => true,
         Lint::OutOfBoundsIndexing => config.suppress_restriction_lint_in_const,
         Lint::UnwrapUsed => config.allow_unwrap_in_consts,
         _ => false,
