@@ -38,6 +38,8 @@ pub mod change;
 pub mod outline;
 #[cfg(test)]
 mod props;
+pub mod scripts;
+pub mod silent;
 pub mod store;
 
 pub type Files = BTreeMap<String, Arc<Outline>>;
@@ -75,6 +77,9 @@ pub struct Index {
     pub always: Vec<String>,
     /// The traits of the crates outside the workspace: an import of one can give a method call another meaning.
     pub external_traits: BTreeSet<String>,
+    /// The macros of those crates but for std's, derives and attributes too: where one has the name of one of std's, which of the
+    /// two a call means isn't known without resolving it.
+    pub external_macros: BTreeSet<String>,
     /// The files that `include!` and `include_str!` name.
     pub includes: BTreeMap<String, u128>,
     pub files: Files,
@@ -435,19 +440,26 @@ impl Engine {
         all.into_iter().zip(sees).map(|(p, (names, sees))| Package { names, sees: sees.into_iter().collect(), ..p }).collect()
     }
 
-    fn external_traits(&self) -> BTreeSet<String> {
+    /// The names of the traits and of the macros of the crates outside the workspace.
+    fn external_names(&self) -> (BTreeSet<String>, BTreeSet<String>) {
         let ours: HashSet<Crate> = self.crates().into_iter().collect();
         let others: Vec<Crate> =
             self.on_a_thread(|db| all_crates(db).iter().copied().filter(|k| !ours.contains(k)).collect()).expect("crates");
         let (names, _) = self.each(&others, |db, krate, out| {
+            let of_std = |k: Crate| k.data(db).origin.is_lang();
             for (_, module) in crate_def_map(db, krate).modules() {
                 out.extend(module.scope.declarations().filter_map(|item| match item {
-                    ModuleDefId::TraitId(t) => Some(super::trait_name(db, t)),
+                    ModuleDefId::TraitId(t) => Some((true, super::trait_name(db, t))),
                     _ => None,
                 }));
+                // Under every name that a module gives one, but not std's own by another way.
+                let macros = module.scope.macros().filter(|(_, m)| !of_std(m.def.krate(db)));
+                out.extend(macros.map(|(name, _)| (false, name.as_str().to_owned())));
             }
         });
-        names.into_iter().collect()
+        let (traits, macros): (Vec<_>, Vec<_>) = names.into_iter().partition(|(is_trait, _)| *is_trait);
+        let names = |of: Vec<(bool, String)>| of.into_iter().map(|(_, name)| name).collect();
+        (names(traits), names(macros))
     }
 }
 
@@ -469,10 +481,12 @@ fn places(now: &Now) -> HashMap<&str, Places> {
 /// that the index calls more clean than is known, and must not be kept.
 pub fn build(engine: &mut Engine, now: &Now) -> (Index, Vec<String>) {
     let (facts, missing) = engine.facts(now, None);
+    let (external_traits, external_macros) = engine.external_names();
     let index = Index {
         key: now.key.clone(),
         always: engine.run_at_compile_time(),
-        external_traits: engine.external_traits(),
+        external_traits,
+        external_macros,
         packages: engine.packages(&now.packages),
         includes: now.includes.clone(),
         files: now.files.clone(),
@@ -510,6 +524,7 @@ pub fn update(engine: &mut Engine, old: &Index, now: &Now, red: &Red) -> (Index,
         key: now.key.clone(),
         always: engine.run_at_compile_time(),
         external_traits: old.external_traits.clone(),
+        external_macros: old.external_macros.clone(),
         packages: engine.packages(&now.packages),
         includes: now.includes.clone(),
         files: now.files.clone(),
@@ -562,6 +577,32 @@ pub fn check(old: &Index, now: &Now, red: &Red) -> BTreeSet<Finding> {
         let threads: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
         threads.into_iter().flat_map(|t| t.join().expect("the parser doesn't panic")).collect()
     })
+}
+
+/// What of `red` has no answer: all but the units in which no lint can fire, by the text of now ([`silent`]). Those have no
+/// finding, whatever their facts are. The facts of the index are still not theirs: [`check`] and [`update`] take `red` itself.
+pub fn unanswered(old: &Index, now: &Now, red: &Red) -> Red {
+    if let Some(why) = &red.all {
+        return Red { all: Some(why.clone()), ..Red::default() };
+    }
+    let taken = silent::taken(now.files.values().map(|o| &**o));
+    let is_silent = |file: &str, unit: u32| {
+        let names = &now.files[file].units[unit as usize].silent;
+        names.as_ref().is_some_and(|names| !names.iter().any(|n| taken.contains(n.as_str()) || old.external_macros.contains(n)))
+    };
+    let left = |(file, units): (&String, &BTreeSet<u32>)| {
+        let units: BTreeSet<u32> = units.iter().copied().filter(|&unit| !is_silent(file, unit)).collect();
+        (!units.is_empty()).then(|| (file.clone(), units))
+    };
+    Red { all: None, units: red.units.iter().filter_map(left).collect(), edited: red.edited }
+}
+
+/// The silent items of an index that have a finding: none, if the rule is right.
+pub fn not_silent(index: &Index, now: &Now) -> Vec<String> {
+    let every = |(file, o): (&String, &Arc<Outline>)| (file.clone(), (0..).zip(&o.units).map(|(n, _)| n).collect());
+    let red = unanswered(index, now, &Red { units: now.files.iter().map(every).collect(), ..Red::default() });
+    let sites = index.facts.values().flatten().flat_map(|f| &f.sites).filter(|s| !red.has(&s.file, s.unit));
+    sites.map(|s| format!("{} {} has a {}", s.file, now.files[&s.file].units[s.unit as usize].key, s.lint.name())).collect()
 }
 
 /// How many sites of the old index are on facts that aren't known now: what a check may have missed, by lint.

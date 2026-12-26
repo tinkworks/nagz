@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use super::silent::silent;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility};
 use ra_ap_syntax::{AstNode, AstToken, Edition, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 
@@ -106,6 +107,8 @@ pub struct Unit {
     pub constant: bool,
     /// The names after a dot, in the signature's constants too: methods and fields, which no path finds.
     pub dotted: Vec<String>,
+    /// Whether no lint can fire in it, by its text alone, and the names that must be std's macros for that ([`silent`]).
+    pub silent: Option<Vec<String>>,
 }
 
 /// `mod name;`: which files it can load, and whether it can hide or rename what is in them.
@@ -136,7 +139,7 @@ fn trivia(token: &SyntaxToken) -> bool {
     matches!(token.kind(), WHITESPACE | COMMENT | OUTER_DOC_COMMENT | INNER_DOC_COMMENT)
 }
 
-fn tokens(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> {
+pub(super) fn tokens(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> {
     node.descendants_with_tokens().filter_map(|e| e.into_token()).filter(|t| !trivia(t))
 }
 
@@ -405,8 +408,14 @@ impl Walk<'_> {
         let own = generics(node);
         let in_body = paths(&body).0;
         bare.retain(|n| !own.contains(n) || in_body.contains(n));
+        let functions = match kind {
+            Kind::Impl => functions_of(ast::Impl::cast(node.clone()).and_then(|i| i.assoc_item_list())),
+            Kind::Trait => functions_of(ast::Trait::cast(node.clone()).and_then(|t| t.assoc_item_list())),
+            _ => Vec::new(),
+        };
         let globs = node.descendants().filter_map(ast::UseTree::cast).any(|t| t.star_token().is_some());
         self.out.units.push(Unit {
+            silent: silent(node, &functions),
             through: through(&paths(&sig).1),
             constant: parts.constant,
             plain: parts.plain,

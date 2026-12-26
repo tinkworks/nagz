@@ -9,6 +9,7 @@ use std::time::Instant;
 use crate::Facts;
 use crate::engine::Engine;
 use crate::engine::facts::change::{Red, red};
+use crate::engine::facts::scripts::Inputs;
 use crate::engine::facts::{self, Index, Now, store};
 
 pub struct Run {
@@ -36,6 +37,8 @@ impl Run {
         let had = had.and_then(|old| {
             let dirs = facts::outside_of(&old.key);
             facts::outside(&mut key, dirs.iter().map(PathBuf::as_path))?;
+            // A script reads other files or variables only once it is another, or one of those is.
+            Inputs::of_key(&old.key).add_to(&mut key, root)?;
             Ok(old)
         });
         let mut now = Now::new(key, texts, had.as_ref().ok(), |path| std::fs::read(root.join(path)).ok());
@@ -82,9 +85,12 @@ impl Run {
         }
         let found = facts::check(old, &self.now, red);
         crate::print(&found);
+        let left = facts::unanswered(old, &self.now, red);
+        let answered = red.count() - left.count();
+        say(&format!("{answered} of the unknown items can have no finding, by their text; {} are left", left.count()));
         // Every one of them while they can be read, by file after that.
-        let few = red.count() <= 200;
-        for (file, units) in &red.units {
+        let few = left.count() <= 200;
+        for (file, units) in &left.units {
             if !few {
                 eprintln!("nagz-hir: not known: {file}: {} of {} items", units.len(), self.now.files[file].units.len());
                 continue;
@@ -95,19 +101,25 @@ impl Run {
                 eprintln!("nagz-hir: not known: {file}:{line} {}", unit.key);
             }
         }
-        for (lint, n) in facts::lost(old, &self.now, red) {
+        for (lint, n) in facts::lost(old, &self.now, &left) {
             say(&format!("{lint}: {n} places of the index are on items that aren't known now"));
         }
         say(&format!("checked in {:.3} s, peak RSS {}", self.start.elapsed().as_secs_f64(), crate::peak()));
-        Some(if red.count() == 0 { 0 } else { 3 })
+        Some(if left.count() == 0 { 0 } else { 3 })
     }
 
     /// The engine read the files after [`Run::new`] did, and cargo writes a lockfile that wasn't there: the index is of what
     /// both saw, or there is none.
-    fn as_loaded(&mut self, outside: &[PathBuf]) -> Result<(), String> {
+    fn as_loaded(&mut self, outside: &[PathBuf], scripts: &Inputs) -> Result<(), String> {
         let (texts, others) = facts::walk(&self.root)?;
         let mut key = facts::key(&self.root, &texts, &others)?;
         facts::outside(&mut key, outside.iter().map(PathBuf::as_path))?;
+        scripts.add_to(&mut key, &self.root)?;
+        if self.old.as_ref().map_or(true, |(_, red)| red.all.is_some()) {
+            // A new index, maybe of scripts that read something else.
+            Inputs::take_from(&mut self.now.key);
+            scripts.add_to(&mut self.now.key, &self.root)?;
+        }
         if self.old.is_err() {
             // Nothing has said yet where they are.
             facts::outside(&mut self.now.key, outside.iter().map(PathBuf::as_path))?;
@@ -122,9 +134,9 @@ impl Run {
         if texts == self.now.texts && key == self.now.key { Ok(()) } else { Err("the workspace changed while it was read".into()) }
     }
 
-    pub fn with_engine(mut self, mut engine: Engine, not_linted: &[String], outside: &[PathBuf]) -> i32 {
+    pub fn with_engine(mut self, mut engine: Engine, not_linted: &[String], outside: &[PathBuf], scripts: &Inputs) -> i32 {
         not_linted.iter().for_each(|what| eprintln!("nagz-hir: not linted: {what}"));
-        if let Err(why) = self.as_loaded(outside) {
+        if let Err(why) = self.as_loaded(outside, scripts) {
             say(&format!("not saved: {why}"));
             return 3;
         }
@@ -153,7 +165,8 @@ impl Run {
         if self.what == Facts::Verify {
             let t = Instant::now();
             let (new, _) = facts::build(&mut engine, &self.now);
-            let differ = differences(&index, &new);
+            let mut differ = differences(&index, &new);
+            differ.extend(facts::not_silent(&new, &self.now));
             differ.iter().for_each(|d| eprintln!("nagz-hir: verify: {d}"));
             say(&format!("verified in {:.2} s: {} differences", t.elapsed().as_secs_f64(), differ.len()));
             code = i32::from(!differ.is_empty() || store::write(&new) != bytes);
@@ -207,6 +220,7 @@ pub fn differences(a: &Index, b: &Index) -> Vec<String> {
     let mut part = |name: &str, same: bool| out.extend((!same).then(|| format!("{name} differ")));
     part("the sources of what runs at compile time", a.always == b.always);
     part("the traits of other crates", a.external_traits == b.external_traits);
+    part("the macros of other crates", a.external_macros == b.external_macros);
     part("the packages", a.packages == b.packages);
     part("the included files", a.includes == b.includes);
     part("the outlines", a.files == b.files);
