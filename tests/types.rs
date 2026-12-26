@@ -930,14 +930,30 @@ fn what_the_syntax_misses_is_clippys() {
     assert!(nagz(&dir.nagz(&[])).is_empty());
 }
 
+/// What an `include!` loads, and what it loads itself.
+const UNWRAPPED_AND_INCLUDED: &str = r#"pub fn included(row: &unwrapped_far::Row, text: String, other: String) {
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(0);
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or_else(|| 0);
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or_default();
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(include!("one.rs"));
+    let _ = row.margin("a").map(|_| "").unwrap_or(concat!("a", "b"));
+    let _ = row.margin("a").map(|_| text.clone()).unwrap_or(text);
+    let _ = row.margin("a").map(|_| String::new()).unwrap_or(other);
+}
+"#;
+
 /// `map_unwrap_or`, whose receiver another file may give: what clippy says, by the rules that it has for a variable that is used twice, for
 /// what a macro makes and for each `msrv`.
 #[test]
 fn a_map_that_is_unwrapped_is_clippys() {
-    let dir = alone("unwrapped", "map_unwrap_or", "pub mod unwrapped;\npub mod unwrapped_far;\n");
+    let dir = alone("unwrapped", "map_unwrap_or", "pub mod unwrapped;\npub mod unwrapped_far;\ninclude!(\"included.rs\");\n");
     dir.write("src/unwrapped.rs", include_str!("types/unwrapped.rs.txt"));
     dir.write("src/unwrapped_far.rs", include_str!("types/unwrapped_far.rs.txt"));
-    is_clippys(&dir, 75);
+    // Code that an `include!` loads is written there, and no macro's.
+    dir.write("src/included.rs", UNWRAPPED_AND_INCLUDED).write("src/one.rs", "1\n");
+    is_clippys(&dir, 80);
+    let found = lines_of(&nagz(&dir.nagz(&["--types"])), "src/included.rs");
+    assert_eq!(found.len(), 5, "{found:?}");
     // Clippy's suggestion is there, as without types.
     let out = String::from_utf8(dir.nagz(&["--types"]).stdout).expect("utf-8");
     assert!(out.matches("help: use `map_or(<a>, <f>)` instead").count() > 15, "{out}");

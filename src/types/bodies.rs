@@ -698,7 +698,7 @@ fn is_written(db: &RootDatabase, map: &ExpressionStoreSourceMap, expr: ExprId) -
     let name = call.and_then(|call| calls::name_in_std(db, call.loc(db).def));
     match name.as_deref() {
         Some("line" | "column" | "file") => true,
-        Some("concat" | "concat_bytes" | "env" | "include" | "include_bytes" | "include_str" | "option_env") => false,
+        Some("concat" | "concat_bytes" | "env" | "include_bytes" | "include_str" | "option_env") => false,
         _ => written_at(db, map, expr).is_some(),
     }
 }
