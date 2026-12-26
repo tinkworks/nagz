@@ -11,6 +11,7 @@ use super::constants::{Found, ordering, token_of};
 use super::consts::{self, Consts, No, Value};
 use super::made::{Of, Seen};
 use crate::Lint;
+use crate::suggest::Told;
 use ra_ap_hir_def::hir::{ArithOp, BinaryOp, Expr, ExprId};
 use ra_ap_hir_def::resolver::{HasResolver, ValueNs};
 use ra_ap_hir_def::signatures::{FunctionSignature, TraitSignature};
@@ -47,12 +48,17 @@ pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
         let token = token_of(&node.value).and_then(|token| node.with_value(token).original_file_range_opt(of.db));
         out.looked_at.extend(token.map(|at| (at.file_id.file_id(of.db), at.range.start())));
         let asker = Asker { of, id };
+        let mut told = Told::Nothing;
         let (answer, message) = match *expr {
             Expr::BinaryOp { lhs, rhs, .. } => {
                 if !(asker.may_be_constant(lhs) && asker.may_be_constant(rhs)) {
                     continue;
                 }
-                (asker.is_nan(lhs, rhs), NAN)
+                let answer = asker.is_nan(lhs, rhs);
+                if answer == Ok(true) {
+                    told = asker.named_nan(lhs);
+                }
+                (answer, NAN)
             }
             _ => match asker.nested() {
                 Some((outer, inner)) => (asker.is_constant(&outer, &inner), CONSTANT),
@@ -66,7 +72,7 @@ pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
             Err(No::Answer) => None,
         };
         let place = place(of, &node);
-        out.seen.push(Seen { lint, expr: Some(id), node, message, since: 0, place });
+        out.seen.push(Seen { lint, expr: Some(id), node, message, since: 0, place, told });
     }
     out
 }
@@ -210,6 +216,16 @@ impl<'a> Asker<'a> {
             (Ok(false) | Err(No::Constant), _) | (_, Ok(false) | Err(No::Constant)) => Ok(false),
             _ => Err(No::Answer),
         }
+    }
+
+    /// What to write for a `0.0 / 0.0` whose operands are of the type of `zero`.
+    fn named_nan(&self, zero: ExprId) -> Told {
+        let is_f32 = self
+            .of
+            .infer(self.id)
+            .is_some_and(|infer| matches!(infer.expr_ty(zero).inner().internee, TyKind::Float(of) if of.bit_width() == 32));
+        let ty = if is_f32 { "f32" } else { "f64" };
+        Told::Help(format!("consider using `{ty}::NAN` if you would like a constant representing NaN"))
     }
 }
 

@@ -4,7 +4,7 @@
 //! A suggestion is worked out only for a finding that is reported, from the place it is reported at: a lint that finds nothing pays
 //! nothing. [`LINTS`] names the lints that have one here. A finding of theirs in a macro's arguments has none where the arguments
 //! are only tokens to nagz, and neither has one whose edit needs what the file doesn't say: no edit is a guess.
-//! What clippy says without an edit is in [`helps`].
+//! What clippy says without an edit is in [`helps`], and what it suggests for the findings of `--types` in `typed`.
 
 mod attributes;
 mod branches;
@@ -25,10 +25,14 @@ mod statements;
 mod sugg;
 mod texts;
 mod tokens;
+#[cfg(feature = "types")]
+mod typed;
 mod types;
 
 pub(crate) use docs::Docs;
 pub(crate) use helps::{always_of, expect_instead};
+#[cfg(feature = "types")]
+pub(crate) use typed::{Told, typed};
 
 use crate::source::head_start;
 use crate::{Config, Lint};
@@ -113,7 +117,7 @@ impl Suggestion {
     }
 }
 
-/// The lints whose findings have a suggestion with an edit. Those with help alone are in [`helps::ALONE`].
+/// The lints whose findings have a suggestion with an edit, but for those that only types answer. Those with help alone are in [`helps::ALONE`].
 pub(crate) const LINTS: &[Lint] = &[
     Lint::AllowAttributes,
     Lint::AlmostCompleteRange,
@@ -234,7 +238,7 @@ pub(crate) const LINTS: &[Lint] = &[
 ];
 
 impl Lint {
-    /// Whether nagz gives a finding of this lint clippy's suggestion or its help, where it can work it out.
+    /// Whether nagz gives a finding of this lint clippy's suggestion or its help, where it can work it out without types.
     #[must_use]
     pub fn suggests(self) -> bool {
         LINTS.contains(&self) || helps::ALONE.contains(&self)

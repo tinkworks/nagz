@@ -41,7 +41,7 @@ pub(super) fn double_comparison(at: &At<'_>) -> Option<Suggestion> {
     sure("try", vec![edit(outer.text_range(), new)])
 }
 
-fn is_macro(e: &ast::Expr) -> bool {
+pub(super) fn is_macro(e: &ast::Expr) -> bool {
     matches!(peel_parens(e.clone()), Some(ast::Expr::MacroExpr(_)) | None)
 }
 

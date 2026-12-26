@@ -22,6 +22,7 @@ use super::{
 };
 use crate::config::Aside;
 use crate::modtree::attr_text;
+use crate::suggest::Told;
 use crate::syntax::{ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
 use crate::{Lint, source};
 use ra_ap_hir as hir;
@@ -87,6 +88,8 @@ pub(crate) struct Site {
     /// The minor version of Rust 1 that the crate's `msrv` has to allow, or 0, and one that it mustn't.
     pub(crate) since: u32,
     pub(crate) until: Option<u32>,
+    /// What the types say for clippy's suggestion.
+    pub(crate) told: Told,
 }
 
 impl Site {
@@ -105,6 +108,7 @@ impl Site {
             paths: Paths::default(),
             since: 0,
             until: None,
+            told: Told::Nothing,
         }
     }
 }
@@ -648,7 +652,7 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
             at.ok().and_then(|at| place_of(db, at)).is_some()
         };
         for (candidate, file, mut site) in maps {
-            (site.verdict, site.allowing) = reader.verdict(&candidate, &written);
+            (site.verdict, site.allowing, site.told) = reader.verdict(&candidate, &written);
             out.sites.push((file, site));
         }
     }
@@ -662,11 +666,11 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
     // Clippy's `is_inside_const_context` has a `const fn` too.
     let runs_after = LazyCell::new(|| outside_constants(stores::is_const(db, def), def, body));
     let asks_for_both = |lint: Lint| matches!(lint, bounds::LINT | Lint::ManualRangeContains);
-    for made::Seen { lint, expr, node, message, since, place } in seen {
+    for made::Seen { lint, expr, node, message, since, place, told } in seen {
         let (file, call) = in_file(db, node.file_id, node.value.text_range());
         let constant = expr.is_some_and(|expr| !(if asks_for_both(lint) { &*runs_after } else { &runs }).contains(&expr));
         let (attrs, paths) = (attrs(db, node), Paths::default());
-        out.made.push((file, Made { lint, at: place, message, since, call, constant, of_crate: false, attrs, paths }));
+        out.made.push((file, Made { lint, at: place, message, since, call, constant, of_crate: false, attrs, paths, told }));
     }
     // A remainder by a literal has its answer without types, and one by what can't be a constant.
     for Asked { id, lint, ask, file, range, key, attrs } in asked {

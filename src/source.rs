@@ -160,6 +160,11 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
     let mut told = BTreeSet::new();
     for site in asked {
         let Some(node) = node_at(file, site.range) else { continue };
+        let there = node.clone();
+        let suggest = |message: &str| {
+            let config = crates.first()?.config;
+            crate::suggest::typed(site.lint, text, (&there, site.range), message, &site.told, config)
+        };
         // What is in a macro's arguments has no node of its own: it is where the call is.
         let call = around_macros(&node);
         let in_macro = call.is_some();
@@ -175,17 +180,10 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
             tokens::Scope { attrs, constant: site.constant, allowing: site.allowing, of_crate: site.of_crate, ..tokens::Scope::default() };
         if is_listed(site.lint) {
             let found = of_lists(site.lint, &node, &scope, &|path| site.paths.iter().any(|p| **p == *path));
-            match site.verdict {
-                Verdict::Unknown if !found.is_empty() => out.unknown.push((site.lint, line)),
-                Verdict::Quiet | Verdict::Unknown => {}
-                Verdict::Fires(_) => {
-                    // A derive may have a copy of a field's type: rustc says the same of one place once.
-                    let found =
-                        found.into_iter().filter(|said| told.insert((site.lint, site.range.start(), site.range.end(), said.clone())));
-                    let finding = |(level, message)| Finding { lint: site.lint, level, line, column, message, suggestion: None };
-                    out.findings.extend(found.map(finding));
-                }
-            }
+            // A derive may have a copy of a field's type: rustc says the same of one place once.
+            let fires = matches!(site.verdict, Verdict::Fires(_));
+            let is_new = |said: &(Level, String)| !fires || told.insert((site.lint, site.range.start(), site.range.end(), said.clone()));
+            put_listed(site, found.into_iter().filter(is_new).collect(), (line, column), &suggest, &mut out);
             continue;
         }
         let found = at_levels(site.lint, &node, &scope, (site.since, site.until));
@@ -194,7 +192,14 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
             Verdict::Unknown if found.is_empty() => {}
             Verdict::Unknown => out.unknown.push((site.lint, line)),
             Verdict::Fires(message) => {
-                let suggestion = if in_macro { None } else { typed_suggestion(site.lint, text, (&node, start), message, crates) };
+                // As for a lint that is looked for only where another is allowed.
+                let allowed = tokens::Scope { shadow: Some(Lint::ExpectUsed), ..scope };
+                let suggestion = match site.lint {
+                    _ if found.is_empty() => None,
+                    Lint::UnwrapUsed if at_levels(site.lint, &node, &allowed, (0, None)).is_empty() => None,
+                    Lint::UnwrapUsed => crate::suggest::expect_instead(message),
+                    _ => suggest(message),
+                };
                 let finding =
                     |level| Finding { lint: site.lint, level, line, column, message: message.into(), suggestion: suggestion.clone() };
                 out.findings.extend(found.into_iter().map(finding));
@@ -206,20 +211,17 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
         let Some(node) = call_or_node_at(file, made.call) else { continue };
         let attrs_there = Rc::new(made.attrs.clone());
         let scope = tokens::Scope { attrs: attrs_there, constant: made.constant, of_crate: made.of_crate, ..tokens::Scope::default() };
-        if is_listed(made.lint) {
+        let found: Vec<(Level, Cow<'static, str>)> = if is_listed(made.lint) {
             let found = of_lists(made.lint, &node, &scope, &|path| made.paths.iter().any(|p| **p == *path));
-            match (&made.message, made.at) {
-                (Some(_), Some(at)) => out.made.extend(found.into_iter().map(|(level, message)| (at, made.lint, level, message.into()))),
-                _ if found.is_empty() => {}
-                _ => out.unknown.push((made.lint, lines.position(text, made.call.start()).0)),
-            }
-            continue;
-        }
-        let found = at_levels(made.lint, &node, &scope, (made.since, None));
-        match (&made.message, made.at) {
-            (Some(message), Some(at)) => out.made.extend(found.into_iter().map(|level| (at, made.lint, level, message.clone()))),
-            _ if found.is_empty() => {}
-            _ => out.unknown.push((made.lint, lines.position(text, made.call.start()).0)),
+            found.into_iter().map(|(level, message)| (level, message.into())).collect()
+        } else {
+            let found = at_levels(made.lint, &node, &scope, (made.since, None));
+            found.into_iter().map(|level| (level, made.message.clone().unwrap_or_default())).collect()
+        };
+        match made.at.filter(|_| made.message.is_some()) {
+            Some(at) => out.made.extend(found.into_iter().map(|(level, message)| (at, made.lint, level, message, made.told.clone()))),
+            None if found.is_empty() => {}
+            None => out.unknown.push((made.lint, lines.position(text, made.call.start()).0)),
         }
     }
     let seen: BTreeSet<(Lint, TextSize)> = asked.iter().map(|s| (s.lint, s.key)).collect();
@@ -244,27 +246,32 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
     out
 }
 
+/// Puts what `found` says of `site`, of a lint that has a list, in `out`.
+#[cfg(feature = "types")]
+fn put_listed(
+    site: &Site,
+    found: Vec<(Level, String)>,
+    (line, column): (u32, u32),
+    suggest: &dyn Fn(&str) -> Option<Suggestion>,
+    out: &mut Typed,
+) {
+    match site.verdict {
+        Verdict::Unknown if !found.is_empty() => out.unknown.push((site.lint, line)),
+        Verdict::Quiet | Verdict::Unknown => {}
+        Verdict::Fires(_) => out.findings.extend(found.into_iter().map(|(level, message)| {
+            let suggestion = suggest(&message);
+            let message = crate::diagnostic::without_help(message, suggestion.is_some());
+            Finding { lint: site.lint, level, line, column, message, suggestion }
+        })),
+    }
+}
+
 /// Whether `lint` looks at `node` in a crate with `config`: its `msrv` has to allow `since`, and not `until` if there is one, as a [`Site`] has
 /// them.
 #[cfg(feature = "types")]
 fn looks_at(config: &Config, lint: Lint, node: &SyntaxNode, constant: bool, (since, until): (u32, Option<u32>)) -> bool {
     let has = |version: u32| crate::syntax::msrv_has(node, config, version);
     !(constant && is_allowed_in_consts(lint, config)) && has(since) && until.is_none_or(|until| !has(until))
-}
-
-/// What clippy suggests for a finding of the types that is at `node` and starts at `start`: for the one lint whose findings take the place of
-/// some that the syntax tier has with a suggestion.
-#[cfg(feature = "types")]
-fn typed_suggestion(
-    lint: Lint,
-    text: &str,
-    (node, start): (&SyntaxNode, TextSize),
-    message: &str,
-    crates: &[Crates<'_>],
-) -> Option<Suggestion> {
-    let config = crates.first().filter(|_| lint == Lint::MapUnwrapOr)?.config;
-    let call = node.descendants().find(|n| n.kind() == SyntaxKind::METHOD_CALL_EXPR)?;
-    crate::suggest::of(lint, text, (&call, start), message, config, &crate::suggest::Docs::default())
 }
 
 /// The minor version of Rust 1 without which `lint` has nothing to say of the call of `name`, or 0.
@@ -276,7 +283,7 @@ fn since(lint: Lint, name: &SyntaxToken) -> u32 {
 
 /// The smallest node of `file` that has all of `range`.
 #[cfg(feature = "types")]
-fn node_at(file: &SourceFile, range: ra_ap_syntax::TextRange) -> Option<SyntaxNode> {
+pub(crate) fn node_at(file: &SourceFile, range: ra_ap_syntax::TextRange) -> Option<SyntaxNode> {
     match file.syntax().covering_element(range) {
         NodeOrToken::Node(node) => Some(node),
         NodeOrToken::Token(token) => token.parent(),
@@ -739,7 +746,7 @@ fn compared_chars(name: &SyntaxToken) -> Option<Lint> {
 pub(crate) struct Typed {
     pub(crate) findings: Vec<Finding>,
     /// Those in what macros make, each with its place, which may be in another file.
-    pub(crate) made: Vec<(At, Lint, Level, Cow<'static, str>)>,
+    pub(crate) made: Vec<(At, Lint, Level, Cow<'static, str>, crate::suggest::Told)>,
     /// The sites whose receiver has no type, or whose divisor has no value, and that aren't allowed, by lint and line.
     pub(crate) unknown: Vec<(Lint, u32)>,
     /// The calls, comparisons and remainders that no site is for and that aren't allowed, by lint, line and token.

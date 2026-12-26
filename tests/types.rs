@@ -144,6 +144,66 @@ fn nagz(out: &Output) -> Findings {
     found
 }
 
+/// What the diagnostics in `json`, rustc's, suggest: by file, line, column and lint, each help, with where its edits are, what they write and
+/// how sure clippy is. A finding may be there without any.
+type Suggested = BTreeMap<String, BTreeSet<Vec<String>>>;
+
+fn suggested(json: &[u8]) -> Suggested {
+    let mut out = Suggested::new();
+    for line in String::from_utf8(json.to_vec()).expect("utf-8").lines() {
+        let json: serde_json::Value = serde_json::from_str(line).expect("json");
+        let message = if json["message"].is_object() { &json["message"] } else { &json };
+        let Some(lint) = message["code"]["code"].as_str().filter(|c| LINTS.contains(c)) else { continue };
+        let of = |json: &serde_json::Value| json.as_array().expect("a list").clone();
+        let span = of(&message["spans"]).into_iter().find(|s| s["is_primary"] == true).expect("a primary span");
+        let at = format!("{}:{}:{} {lint}", span["file_name"].as_str().expect("a file"), span["line_start"], span["column_start"]);
+        let helps = of(&message["children"]).into_iter().filter(|c| c["level"] == "help");
+        let mut said: Vec<String> = Vec::new();
+        for child in helps.filter(|c| !c["message"].as_str().is_some_and(|m| m.starts_with("for further information"))) {
+            let mut edits: Vec<String> = of(&child["spans"])
+                .iter()
+                .filter(|s| s["suggested_replacement"].is_string())
+                .map(|s| format!("{}..{} {} {}", s["byte_start"], s["byte_end"], s["suggested_replacement"], s["suggestion_applicability"]))
+                .collect();
+            edits.sort();
+            said.push(format!("{} {edits:?}", child["message"].as_str().expect("a help")));
+        }
+        out.entry(at).or_default().insert(said);
+    }
+    out
+}
+
+/// Each suggestion of nagz's on `dir`, help and edits, is clippy's. It has none where clippy has one only in `made`, the files, or their lines, of what macros
+/// make, in a `macro_rules!`, on a line with a macro's call, and on one that says `//- none`, for which the README says why.
+fn suggestions_are_clippys(dir: &Dir, made: &[&str]) {
+    let mut command = Command::new("cargo");
+    command.args(["clippy", "--keep-going", "--message-format=json", "--target-dir", "target/clippy", "--workspace", "--all-targets"]);
+    let theirs = command.current_dir(&dir.0).env_remove("CLIPPY_CONF_DIR").output().expect("cargo runs");
+    let (theirs, ours) = (suggested(&theirs.stdout), suggested(&dir.nagz(&["--types", "--message-format", "json"]).stdout));
+    let (mut others, mut same) = (Vec::new(), 0);
+    let may_have_none = |at: &str| {
+        let mut parts = at.split(':');
+        let (file, line) = (parts.next().expect("a file"), parts.next().and_then(|n| n.parse::<usize>().ok()).expect("a line"));
+        let text = std::fs::read_to_string(dir.0.join(file)).expect("a file");
+        let above: Vec<&str> = text.lines().take(line).collect();
+        let is_defined = above.iter().rfind(|l| l.starts_with(char::is_alphabetic)).is_some_and(|l| l.starts_with("macro_rules!"));
+        let line = above[line - 1];
+        let calls_a_macro =
+            line.match_indices('!').any(|(at, _)| line[at + 1..].starts_with(['(', '[', '{']) && !line[..at].ends_with([' ', '(']));
+        made.iter().any(|m| at.starts_with(m)) || is_defined || calls_a_macro || line.contains("//- none")
+    };
+    for (at, ours) in &ours {
+        let theirs = theirs.get(at).unwrap_or_else(|| panic!("{at} is no finding of clippy's"));
+        if ours == theirs {
+            same += usize::from(ours.iter().any(|said| !said.is_empty()));
+        } else if !(ours.iter().all(|said| said.is_empty() || theirs.contains(said)) && may_have_none(at)) {
+            others.push((at, ours, theirs));
+        }
+    }
+    assert!(others.is_empty(), "{others:#?}");
+    assert!(same > 0);
+}
+
 fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
@@ -241,6 +301,7 @@ fn the_lints_that_need_types_are_clippys() {
     }
     assert_eq!(lines_of(&ours, "b/").len(), 3, "{ours:#?}");
     assert_eq!(lines_of(&ours, "c/").len(), 1, "{ours:#?}");
+    suggestions_are_clippys(&dir, &["a/src/manual_map.rs:454:"]);
 }
 
 /// A run without the types says that it didn't check them, and one that denies them doesn't pass.
@@ -316,6 +377,7 @@ fn the_lints_on_values_are_clippys() {
         assert!(marks(&file, text).len() > 15, "{file}");
     }
     assert!(lines_of(&ours, "src/values.rs").len() > 50 && lines_of(&ours, "src/reversed.rs").len() > 15, "{ours:#?}");
+    suggestions_are_clippys(&dir, &["src/reversed.rs"]);
 }
 
 /// A value or a type that isn't there, and arguments that no macro takes: what looks like a finding is said, and nothing else is.
@@ -423,6 +485,7 @@ fn the_lints_on_comparisons_are_clippys() {
         assert!(marks(&file, text).len() > 10, "{file}");
     }
     assert!(lines_of(&ours, "one/src/edge.rs").len() > 100 && lines_of(&ours, "one/src/macros.rs").len() > 30, "{ours:#?}");
+    suggestions_are_clippys(&dir, &["one/src/macros.rs"]);
 }
 
 /// A comparison of what has no type, with what has no value, and in arguments that no macro takes.
@@ -489,6 +552,7 @@ fn the_lints_on_pairs_and_iterators_are_clippys() {
     for (file, least) in [("iters", 60), ("macros", 30), ("pairs", 100)] {
         assert!(lines_of(&ours, &format!("one/src/{file}.rs")).len() > least, "{file}: {ours:#?}");
     }
+    suggestions_are_clippys(&dir, &["one/src/macros.rs"]);
 }
 
 /// A comparison or a call of what has no type, or with what has no value, two that only a value makes the same, and arguments that no macro
@@ -570,6 +634,7 @@ fn the_lints_on_results_and_numbers_are_clippys() {
         assert!(lines_of(&ours, &format!("one/src/{file}.rs")).len() > least, "{file}: {ours:#?}");
     }
     assert_eq!(lines_of(&ours, "old/").len(), 1, "{ours:#?}");
+    suggestions_are_clippys(&dir, &["one/src/macros.rs"]);
 }
 
 /// A bound or a number that has no value, a receiver without a type, and arguments that no macro takes: what looks like a finding is said, and
@@ -592,6 +657,51 @@ fn a_result_without_an_answer_is_said() {
     assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
     let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
     assert_eq!(lines, BTreeSet::from(["4", "5", "6", "7", "15", "16", "21", "22", "23", "24", "25", "26"]), "{err}");
+}
+
+/// Awkward places for the edits of what types find: what is around them, what they copy, and what the syntax tier finds too.
+#[test]
+fn what_types_find_is_suggested_and_fixed_as_by_clippy() {
+    let lints = [
+        "chars_next_cmp",
+        "disallowed_methods",
+        "identity_op",
+        "is_digit_ascii_radix",
+        "iter_nth_zero",
+        "iter_skip_zero",
+        "manual_map",
+        "manual_range_contains",
+        "map_unwrap_or",
+        "repeat_once",
+        "reversed_empty_ranges",
+        "unneeded_struct_pattern",
+        "unwrap_used",
+    ];
+    let make = |name: &str, code: &str| {
+        let dir = Dir::new(name);
+        let named = |lint: &str| format!("\"clippy::{lint}\"");
+        let preview = lints.iter().map(|l| named(l)).collect::<Vec<_>>().join(", ");
+        dir.write("Cargo.toml", &format!("{PACKAGE}\n[workspace.metadata.nagz]\npreview = [{preview}]\n"));
+        dir.write("clippy.toml", "disallowed-methods = [\n    { path = \"std::time::Instant::elapsed\", replacement = \"since\", reason = \"by our clock\" },\n    { path = \"std::mem::drop\", replacement = \"crate::gone\" },\n]\n");
+        let warn: String = lints.iter().map(|lint| format!("#![warn(clippy::{lint})]\n")).collect();
+        dir.write("src/lib.rs", &format!("#![allow(unused, clippy::all)]\n{warn}{code}"));
+        dir
+    };
+    let dir = make("suggested", include_str!("types/suggested.rs.txt"));
+    is_clippys(&dir, 90);
+    suggestions_are_clippys(&dir, &[]);
+    let fixed = include_str!("types/fixed.rs.txt");
+    let (theirs, ours) = (make("types-fixed-by-clippy", fixed), make("types-fixed", fixed));
+    let mut clippy = Command::new("cargo");
+    clippy.args(["clippy", "--fix", "--allow-no-vcs", "--allow-dirty", "--all-targets", "--target-dir", "target/clippy"]);
+    let out = clippy.current_dir(&theirs.0).env_remove("CLIPPY_CONF_DIR").output().expect("cargo runs");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = ours.nagz(&["--types", "--fix", "--allow-no-vcs"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let read = |dir: &Dir| std::fs::read_to_string(dir.0.join("src/lib.rs")).expect("a file");
+    assert_eq!(read(&ours), read(&theirs));
+    assert!(nagz(&out).is_empty(), "{out:?}");
+    assert_ne!(read(&ours), read(&make("types-not-fixed", fixed)));
 }
 
 /// The lints on what a future keeps, which only types answer, on in nagz.
@@ -628,6 +738,7 @@ fn the_lints_on_awaits_are_clippys() {
     }
     let (old, new) = (lines_of(&ours, "old/src/awaits.rs"), lines_of(&ours, "new/src/awaits.rs"));
     assert!(new.len() > 60 && old.len() > new.len(), "{ours:#?}");
+    suggestions_are_clippys(&dir, &[]);
 }
 
 /// A value without a type that is kept over an `.await`, and an `.await` in a macro that isn't there.
@@ -663,6 +774,7 @@ fn remainders_and_comparisons_are_clippys() {
     // The syntax alone has fewer, and none that clippy hasn't.
     let without = nagz(&dir.nagz(&[]));
     assert!(without.len() < clippys.len() && without.keys().all(|f| clippys.contains_key(f)), "{without:#?}");
+    suggestions_are_clippys(&dir, &[]);
 }
 
 /// What a table of the root says to have the lints on in nagz that see what macros make.
@@ -685,6 +797,7 @@ fn what_macros_make_is_clippys() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let without = nagz(&dir.nagz(&[]));
     assert!(without.len() < clippys.len() / 2 && without.keys().all(|f| clippys.contains_key(f)), "{without:#?}");
+    suggestions_are_clippys(&dir, &["src/bodies.rs", "src/forms.rs", "src/items.rs", "src/places.rs"]);
 }
 
 /// Nagz has the findings that clippy has on `dir`, `least` or more of them, and an answer for everything.
@@ -1185,6 +1298,20 @@ fn a_file_with_a_mark_and_returns_is_fixed_where_the_call_is() {
         assert_eq!(out.status.code(), Some(0), "{name}: {}", stderr(&out));
         assert_eq!(std::fs::read_to_string(dir.0.join("src/lib.rs")).expect("a file"), text(&fixed), "{name}");
     }
+}
+
+/// The same for a finding that is told by its place alone, as one that a macro's definition may have.
+#[test]
+fn a_range_in_a_file_with_a_mark_and_returns_is_fixed_where_it_is() {
+    let code = "pub fn f(x: i32) -> bool {\n    // é\n    x >= 1 && x < 9\n}\n";
+    let dir = alone("fixed-range", "manual_range_contains", "");
+    let head = "\u{feff}#![allow(clippy::all)]\r\n#![warn(clippy::manual_range_contains)]\r\n";
+    let text = |code: &str| format!("{head}{}", code.replace('\n', "\r\n"));
+    dir.write("src/lib.rs", &text(code));
+    let out = dir.nagz(&["--types", "--fix", "--allow-no-vcs"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let fixed = std::fs::read_to_string(dir.0.join("src/lib.rs")).expect("a file");
+    assert_eq!(fixed, text(&code.replace("x >= 1 && x < 9", "(1..9).contains(&x)")));
 }
 
 /// One whose receiver has no type has no answer, and neither has one that a macro was given that can't be expanded. No `msrv` below 1.98 asks for
