@@ -1,0 +1,31 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::as_pointer_underscore)]
+
+fn plain(p: *const u8, q: &u8, r: &mut u8, n: usize) {
+    let a = p as *const _ as *const i8; //~ clippy::as_pointer_underscore
+    let b = r as *mut _; //~ clippy::as_pointer_underscore
+    let c: *const u8 = n as *const _; //~ clippy::as_pointer_underscore
+}
+
+fn parentheses(q: &u8) {
+    let a = q as (*const _); //~ clippy::as_pointer_underscore
+    let b = q as *const (_); //~ clippy::as_pointer_underscore
+}
+
+fn over_lines(q: &u8) {
+    let a = q
+        as *const _; //~ clippy::as_pointer_underscore
+}
+
+fn in_arguments(q: &u8) {
+    let a = vec![q as *const _]; //~ clippy::as_pointer_underscore
+    println!("{:?}", q as *const _); //~ clippy::as_pointer_underscore
+}
+
+fn others(p: *const u8, q: &u8) {
+    let a = &[1u8] as *const [_; 1];
+    let b = q as *const u8;
+    let c: *const _ = q;
+    let d: u64 = 1u8 as _;
+}

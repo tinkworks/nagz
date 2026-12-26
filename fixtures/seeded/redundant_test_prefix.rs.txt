@@ -1,0 +1,48 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::redundant_test_prefix)]
+
+#[test]
+fn test_a() {} //~ clippy::redundant_test_prefix
+
+#[test]
+#[should_panic(expected = "a")]
+pub fn test_b() { panic!("a") } //~ clippy::redundant_test_prefix
+
+#[test]
+fn r#test_c() {} //~ clippy::redundant_test_prefix
+
+#[test]
+fn test_1() {} //~ clippy::redundant_test_prefix
+
+#[test]
+fn test_() {} //~ clippy::redundant_test_prefix
+
+#[core::prelude::v1::test]
+fn test_d() {} //~ clippy::redundant_test_prefix
+
+#[cfg_attr(test, test)]
+fn test_e() {} //~ clippy::redundant_test_prefix
+
+#[test]
+fn testing() {}
+
+#[test]
+fn a_test_f() {}
+
+fn test_g() {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_a() {} //~ clippy::redundant_test_prefix
+
+    #[test]
+    fn b() {}
+
+    fn test_helper() {}
+
+    struct S;
+
+    impl S { fn test_c(&self) {} }
+}

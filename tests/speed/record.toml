@@ -15,6 +15,7 @@ builtin_type_shadow = { allocations = 4, calls = 3, lints = ["clippy::builtin_ty
 casts_and_ranges = { allocations = 50, calls = 9, lints = ["clippy::needless_parens_on_range_literals", "clippy::zero_ptr"] }
 collapsible_else_if = { allocations = 606, calls = 92, lints = ["clippy::collapsible_else_if"] }
 comparisons = { allocations = 1326, calls = 187, lints = ["clippy::chars_last_cmp", "clippy::chars_next_cmp", "clippy::cmp_null", "clippy::modulo_one"] }
+constructs = { allocations = 7260, calls = 1264, lints = ["clippy::as_pointer_underscore", "clippy::empty_drop", "clippy::empty_structs_with_brackets", "clippy::map_err_ignore", "clippy::redundant_test_prefix", "clippy::string_lit_chars_any", "clippy::suspicious_xor_used_as_pow", "clippy::tests_outside_test_module"] }
 crate_lints = { allocations = 27276, calls = 8, lints = ["clippy::duplicate_mod", "clippy::missing_safety_doc"], why = "over the budget when it was set (2026-12-20): the outline of every file (its items, docs and modules), which missing_safety_doc and duplicate_mod read crate by crate; also 0.7% more with the lints of batch 12 and of batch 1 of #61 together (2026-12-21); also 1.9% more for the `impl`s of `Display` and `From` in the outlines (#43, 2026-12-23); also 2.2% more for what its workers do outside of a meter, which was in `rest` (#67, 2026-12-25)" }
 disallowed_fields = { allocations = 0, calls = 233, lints = ["clippy::disallowed_fields"] }
 disallowed_macros = { allocations = 0, calls = 93, lints = ["clippy::disallowed_macros"] }
@@ -49,6 +50,7 @@ macro_arguments = { allocations = 2127, calls = 90, lints = [], also = ["clippy:
 macro_definitions = { allocations = 38, calls = 1, lints = ["clippy::crate_in_macro_def"], also = ["clippy::nonstandard_macro_braces"] }
 macro_metavars = { allocations = 0, calls = 1, lints = ["clippy::macro_metavars_in_unsafe"] }
 manual_assert = { allocations = 1241, calls = 92, lints = ["clippy::manual_assert"], why = "over the budget when it was set (2026-12-20): reads the condition, the branches and the macro call of each `if` that has a `panic!` alone" }
+missing_assert_message = { allocations = 2766, calls = 93, lints = ["clippy::missing_assert_message"], why = "over the budget when it was set (2026-12-26): the attributes around each assertion without a message, of which the corpus has 53, say whether a build has it; one that has a message costs nothing, and none does while the lint is off" }
 missing_enforced_import_renames = { allocations = 0, calls = 113, lints = ["clippy::missing_enforced_import_renames"] }
 multiple_bound_locations = { allocations = 1250, calls = 133, lints = ["clippy::multiple_bound_locations"], why = "over the budget when it was set (2026-12-20): reads the generics and the where clause of each function; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 mut_from_ref = { allocations = 2651, calls = 133, lints = ["clippy::mut_from_ref"], why = "over the budget when it was set (2026-12-21): walks the return type of each function for `&mut`, then its parameters and its body for `unsafe`" }

@@ -1,0 +1,65 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::string_lit_chars_any)]
+
+const SPACE: char = ' ';
+
+fn plain(c: char) {
+    let a = "abc".chars().any(|x| x == c); //~ clippy::string_lit_chars_any
+    let a = r"\.+".chars().any(move |x| c == x); //~ clippy::string_lit_chars_any
+    let a = !("abc").chars().any(|x: char| x == c); //~ clippy::string_lit_chars_any
+    let a = "abc".chars().any(|mut x| (x) == (c)); //~ clippy::string_lit_chars_any
+}
+
+fn blocks(c: char) {
+    let a = "abc".chars().any(|x| { x == c }); //~ clippy::string_lit_chars_any
+    let a = "abc".chars().any((|x| { ; { x == c } })); //~ clippy::string_lit_chars_any
+    let a = "abc".chars().any(|x| unsafe { x == c });
+    let a = "abc".chars().any({ |x| x == c });
+}
+
+fn over_lines(c: char) {
+    let a = "abc" //~ clippy::string_lit_chars_any
+        .chars()
+        .any(|x| x == c);
+}
+
+fn in_arguments(c: char) {
+    assert!("abc".chars().any(|x| x == c), "a"); //~ clippy::string_lit_chars_any
+}
+
+trait Known { fn is_known(self) -> bool; }
+
+impl Known for char {
+    fn is_known(self) -> bool { "abc".chars().any(|x| x == self) } //~ clippy::string_lit_chars_any
+}
+
+fn constants(c: char) {
+    let a = "abc".chars().any(|x| x == SPACE);
+    let a = "abc".chars().any(|x| x == 'a');
+    const b: char = 'b';
+    let a = "abc".chars().any(|x| x == b);
+}
+
+fn parameter<const C: char>() {
+    let a = "abc".chars().any(|x| x == C);
+}
+
+fn comparisons(c: char, d: &char) {
+    let a = "abc".chars().any(|x| x != c);
+    let a = "abc".chars().any(|x| x == x);
+    let a = "abc".chars().any(|x| x == *d);
+    let a = "abc".chars().any(|x| x == c || x == 'd');
+}
+
+fn receivers(a: &str, c: char) {
+    let b = a.chars().any(|x| x == c);
+    let b = "abc".chars().rev().any(|x| x == c);
+    let b = "abc".chars().all(|x| x == c);
+    let b = concat!("a", "b").chars().any(|x| x == c);
+}
+
+#[clippy::msrv = "1.41"]
+fn old(c: char) {
+    let a = "abc".chars().any(|x| x == c);
+}

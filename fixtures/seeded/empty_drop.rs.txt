@@ -1,0 +1,86 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::empty_drop)]
+
+struct A;
+impl Drop for A { //~ clippy::empty_drop
+    fn drop(&mut self) {}
+}
+
+struct B;
+impl Drop for B { //~ clippy::empty_drop
+    fn drop(&mut self) {
+        // Nothing to do.
+    }
+}
+
+struct C;
+impl Drop for C { //~ clippy::empty_drop
+    fn drop(&mut self) {
+        {}
+    }
+}
+
+struct D;
+impl Drop for D { //~ clippy::empty_drop
+    fn drop(&mut self) {
+        unsafe {}
+    }
+}
+
+struct E<T>(T);
+impl<T> std::ops::Drop for E<T> { //~ clippy::empty_drop
+    #[inline]
+    fn drop(&mut self) {
+        ;
+    }
+}
+
+struct F;
+#[allow(unused)]
+impl Drop for F { fn drop(&mut self) { ({ 'a: {} }) } } //~ clippy::empty_drop
+
+struct G;
+impl Drop for G {
+    fn drop(&mut self) {
+        {};
+    }
+}
+
+struct H;
+impl Drop for H { fn drop(&mut self) { () } }
+
+struct I;
+impl Drop for I { fn drop(&mut self) { fn f() {} } }
+
+struct J;
+impl Drop for J { fn drop(&mut self) { unsafe { {} } } }
+
+struct K;
+impl Drop for K { fn drop(&mut self) { const {} } }
+
+struct L;
+impl Drop for L { fn drop(&mut self) { return; } }
+
+mod own {
+    trait Drop {
+        fn drop(&mut self);
+    }
+    struct A;
+    impl Drop for A {
+        fn drop(&mut self) {}
+    }
+}
+
+mod renamed {
+    use std::ops::Drop as Release;
+    struct A;
+    impl Release for A { //~ clippy::empty_drop
+        fn drop(&mut self) {}
+    }
+}
+
+fn in_a_function() {
+    struct A;
+    impl Drop for A { fn drop(&mut self) {} } //~ clippy::empty_drop
+}

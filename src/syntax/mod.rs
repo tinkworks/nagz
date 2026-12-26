@@ -13,6 +13,7 @@ pub(crate) mod blocks;
 mod borrows;
 pub(crate) mod branches;
 pub(crate) mod cognitive;
+pub(crate) mod constructs;
 pub(crate) mod declarations;
 pub(crate) mod doc_breaks;
 pub(crate) mod doc_markdown;
@@ -95,6 +96,13 @@ pub(crate) struct Place<'a> {
     format: Option<usize>,
     /// How many calls are around that one.
     depth: usize,
+}
+
+impl Place<'_> {
+    /// The call in the file that the others are in.
+    fn outermost(&self) -> &SyntaxNode {
+        std::iter::successors(Some(self), |p| p.outside).last().map_or(self.call, |p| p.call)
+    }
 }
 
 /// The scope of a finding on an attribute that a `cfg_attr` gives in the builds with `cfg` alone, if it says one.
@@ -350,6 +358,8 @@ static FAMILIES: &[Family] = {
         declared("restrictions", restrictions::wants, |node, at, sink| restrictions::check(node, at.config, at.outside, sink))
             .of(restrictions::LINTS),
         declared("usages", usages::wants, |node, at, sink| usages::check(node, at.config, at.outside, sink)).of(usages::LINTS),
+        declared("constructs", constructs::wants, |node, at, sink| constructs::check(node, at.config, at.outside, sink))
+            .of(constructs::LINTS),
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
                 crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));

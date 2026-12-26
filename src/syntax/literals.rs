@@ -60,6 +60,11 @@ pub(super) fn decimal(text: &str) -> Option<u128> {
     number.integer.replace('_', "").parse().ok()
 }
 
+/// Is `text` an integer, in any radix? `1f32` isn't.
+pub(super) fn integer(text: &str) -> bool {
+    Number::of(text).is_some_and(|n| !n.float)
+}
+
 /// The value of the float `text`, `1f32` too.
 pub(super) fn float(text: &str) -> Option<f64> {
     let number = Number::of(text).filter(|n| n.radix == 10 && n.float)?;
