@@ -949,3 +949,95 @@ fn the_lines_of_a_finding_have_each_help_once() {
     );
     assert!(two[0].contains("see\n          https://"), "{two:?}");
 }
+
+/// Each was compared with what clippy 1.100.1 suggests.
+#[test]
+fn an_into_is_written_the_other_way_round_as_clippy_does() {
+    let cases = [
+        (
+            "impl Into<u8> for S { fn into(mut self) -> u8 { self.0 += 1; self.0 } }",
+            "impl From<S> for u8 { fn from(mut val: S) -> Self { val.0 += 1; val.0 } }",
+        ),
+        (
+            "impl std::convert::Into<()> for S { fn into(self: Self) { let Self(a) = self; } }",
+            "impl std::convert::From<S> for () { fn from(val: S) { let S(a) = val; } }",
+        ),
+        (
+            "impl Into<String> for S { fn into(self) -> String { format!(\"{self}{self:?}{}\", self.0) } }",
+            "impl From<S> for String { fn from(val: S) -> Self { format!(\"{val}{val:?}{}\", val.0) } }",
+        ),
+        (
+            "impl Into<u8> for G<u8> { fn into(self) -> u8 { let a: Vec<Self> = Vec::<Self>::new(); fn f(val: u8) {} 1 } }",
+            "impl From<G<u8>> for u8 { fn from(val: G<u8>) -> Self { let a: Vec<G<u8>> = Vec::<G<u8>>::new(); fn f(val: u8) {} 1 } }",
+        ),
+    ];
+    for (before, after) in cases {
+        let types = "struct S(u8);\nstruct G<T>(T);\n";
+        assert_eq!(fixed(Lint::FromOverInto, &format!("{types}{before}\n")).0, format!("{types}{after}\n"));
+    }
+}
+
+#[test]
+fn an_into_has_no_edit_where_clippy_has_none_or_it_would_mean_something_else() {
+    let edits = |text: &str| {
+        let text = format!("struct S(u8);\nstruct G<T>(T);\nstruct T1;\n{text}\n");
+        let mut found: Vec<_> =
+            lint_source(&text, &only(Lint::FromOverInto)).into_iter().filter(|f| f.lint == Lint::FromOverInto).collect();
+        assert_eq!(found.len(), 1, "{text}");
+        found.remove(0).suggestion.map(|s| (s.edits.len(), s.lines().last().unwrap_or_default()))
+    };
+    // Clippy has the help alone.
+    let alone = |ty: &str| Some((0, format!("replace the `Into` implementation with `From<{ty}>`")));
+    assert_eq!(edits("impl Into<u8> for S { fn into(self) -> u8 { let val = 1; val } }"), alone("S"));
+    assert_eq!(edits("impl Into<Vec<Self>> for S { fn into(self) -> Vec<Self> { vec![self] } }"), alone("S"));
+    assert_eq!(edits("impl Into<T1> for &str { fn into(self) -> T1 { let a: Self = self; T1 } }"), alone("&str"));
+    let none = [
+        // A macro may do anything with it, or not have it once.
+        "impl Into<u8> for S { fn into(self) -> u8 { m!(self) } }",
+        "impl Into<u8> for S { fn into(self) -> u8 { println!(\"{}\", stringify!(self)); 1 } }",
+        "impl Into<u8> for S { fn into(self) -> u8 { println!(\"{:self$}\", 1); 1 } }",
+        "impl Into<u8> for S { fn into(self) -> u8 { println!(\"{val}\", val = 1); 1 } }",
+        "impl Into<u8> for S { fn into(self) -> u8 { println!(\"{}\", \"{self}\"); 1 } }",
+        // Clippy leaves what a build lacks as it is.
+        "impl Into<u8> for S { fn into(self) -> u8 { #[cfg(a)] { return self.0; } 1 } }",
+        // `G<u8>(a)` isn't Rust.
+        "impl Into<u8> for G<u8> { fn into(self) -> u8 { let Self(a) = self; a } }",
+        // No crate may have `impl<T> From<G<T>> for T`.
+        "impl<T> Into<T> for G<T> { fn into(self) -> T { self.0 } }",
+        "impl<'a, T> Into<&'a T> for G<&'a T> { fn into(self) -> &'a T { self.0 } }",
+        "impl<T> Into<Box<T>> for G<Box<T>> { fn into(self) -> Box<T> { self.0 } }",
+        // `Self` would be the other type.
+        "impl Into<u8> for S where Self: Sized { fn into(self) -> u8 { 1 } }",
+        // Another `From`.
+        "trait From<T> {}\nimpl Into<u8> for S { fn into(self) -> u8 { 1 } }",
+        // A type that isn't told.
+        "impl Into<T1> for (u8, a::B) { fn into(self) -> T1 { T1 } }",
+    ];
+    for text in none {
+        assert_eq!(edits(text), None, "{text}");
+    }
+}
+
+#[test]
+fn an_into_for_a_foreign_type_has_a_word_on_the_orphan_rules() {
+    let told = |text: &str| helps(Lint::FromOverInto, &format!("struct S(u8);\nstruct T1;\n{text}\n"), &only(Lint::FromOverInto));
+    let of = |target: &str| told(&format!("impl Into<{target}> for S {{ fn into(self) -> {target} {{ g() }} }}"));
+    for foreign in ["u8", "&'static str", "Vec<T1>", "(T1, T1)"] {
+        assert!(of(foreign).iter().any(|help| help.starts_with("`impl From<Local> for Foreign` is allowed")), "{foreign}");
+    }
+    // Where another file has the type, nothing says whether it is of the crate, but for a path from its root.
+    for other in ["T1", "&'static T1", "crate::T1", "a::B"] {
+        assert_eq!(of(other), [""; 0], "{other}");
+    }
+}
+
+#[test]
+fn a_to_string_is_told_of_display() {
+    let method = "pub fn to_string(&self) -> String { String::new() }";
+    let text = format!("mod m {{ struct S<'a, T = u8>(&'a T);\nimpl S<'_> {{ {method} }} }}\n");
+    let help = "implement trait `Display` for type `m::S<'_>` instead";
+    assert_eq!(helps(Lint::InherentToString, &text, &only(Lint::InherentToString)), [help]);
+    let text = format!("struct S;\nimpl S {{ {method} }}\nimpl std::fmt::Display for S {{}}\n");
+    let help = "remove the inherent method from type `S`";
+    assert_eq!(helps(Lint::InherentToStringShadowDisplay, &text, &only(Lint::InherentToStringShadowDisplay)), [help]);
+}
