@@ -335,7 +335,7 @@ fn shape(call: &ast::MacroExpr, own: &OwnMacros<'_>) -> Shape {
     if shape == Shape::Unknown || is_std(&call, own) { shape } else { Shape::Unknown }
 }
 
-/// Is the expression a block to rustc, an `unsafe` or a labelled one too?
+/// Is the expression a block to rustc, an `unsafe` or one with a label too?
 fn is_block(block: &ast::BlockExpr) -> bool {
     matches!(block.modifier(), None | Some(ast::BlockModifier::Label(_) | ast::BlockModifier::Unsafe(_)))
 }
