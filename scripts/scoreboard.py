@@ -67,10 +67,13 @@ RUSTC_LINTS = {
     "non_camel_case_types",
     "non_snake_case",
     "non_upper_case_globals",
+    "path_statements",
     "redundant_semicolons",
     "unsafe_code",
+    "unused_braces",
     "unused_doc_comments",
     "unused_labels",
+    "unused_parens",
     "while_true",
 }
 # The fixtures whose module isn't `pub`: clippy doesn't look for `single_component_path_imports` in a `pub` one. A

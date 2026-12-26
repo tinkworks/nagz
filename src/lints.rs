@@ -192,6 +192,7 @@ pub enum Lint {
     PanicInResultFn,
     PartialPubFields,
     PartialeqNeImpl,
+    PathStatements,
     PermissionsSetReadonlyFalse,
     PointersInNomemAsmBlock,
     PossibleMissingComma,
@@ -284,8 +285,10 @@ pub enum Lint {
     UnseparatedLiteralSuffix,
     UnusedAsync,
     UnusedAsyncTraitImpl,
+    UnusedBraces,
     UnusedDocComments,
     UnusedLabels,
+    UnusedParens,
     UnusedRounding,
     UnusedSelf,
     UnusedUnit,
@@ -503,6 +506,7 @@ impl Lint {
         Lint::PanicInResultFn,
         Lint::PartialPubFields,
         Lint::PartialeqNeImpl,
+        Lint::PathStatements,
         Lint::PermissionsSetReadonlyFalse,
         Lint::PointersInNomemAsmBlock,
         Lint::PossibleMissingComma,
@@ -595,8 +599,10 @@ impl Lint {
         Lint::UnseparatedLiteralSuffix,
         Lint::UnusedAsync,
         Lint::UnusedAsyncTraitImpl,
+        Lint::UnusedBraces,
         Lint::UnusedDocComments,
         Lint::UnusedLabels,
+        Lint::UnusedParens,
         Lint::UnusedRounding,
         Lint::UnusedSelf,
         Lint::UnusedUnit,
@@ -808,6 +814,7 @@ impl Lint {
             Lint::PanicInResultFn => "clippy::panic_in_result_fn",
             Lint::PartialPubFields => "clippy::partial_pub_fields",
             Lint::PartialeqNeImpl => "clippy::partialeq_ne_impl",
+            Lint::PathStatements => "path_statements",
             Lint::PermissionsSetReadonlyFalse => "clippy::permissions_set_readonly_false",
             Lint::PointersInNomemAsmBlock => "clippy::pointers_in_nomem_asm_block",
             Lint::PossibleMissingComma => "clippy::possible_missing_comma",
@@ -893,8 +900,10 @@ impl Lint {
             Lint::UnneededStructPattern => "clippy::unneeded_struct_pattern",
             Lint::UnneededWildcardPattern => "clippy::unneeded_wildcard_pattern",
             Lint::UnnestedOrPatterns => "clippy::unnested_or_patterns",
+            Lint::UnusedBraces => "unused_braces",
             Lint::UnusedDocComments => "unused_doc_comments",
             Lint::UnusedLabels => "unused_labels",
+            Lint::UnusedParens => "unused_parens",
             Lint::UnusedRounding => "clippy::unused_rounding",
             Lint::UseDebug => "clippy::use_debug",
             // Spelled in two parts so scripts/check-unsafe.sh, which greps for the lint's name, passes.
@@ -1216,6 +1225,7 @@ impl Lint {
             | Lint::OctalEscapes
             | Lint::OnlyUsedInRecursion
             | Lint::PartialeqNeImpl
+            | Lint::PathStatements
             | Lint::PermissionsSetReadonlyFalse
             | Lint::PointersInNomemAsmBlock
             | Lint::PossibleMissingElse
@@ -1252,8 +1262,10 @@ impl Lint {
             | Lint::UnneededStructPattern
             | Lint::UnneededWildcardPattern
             | Lint::UnsafeRemovedFromName
+            | Lint::UnusedBraces
             | Lint::UnusedDocComments
             | Lint::UnusedLabels
+            | Lint::UnusedParens
             | Lint::UnusedUnit
             | Lint::UnusualByteGroupings
             | Lint::UpperCaseAcronyms
@@ -1562,7 +1574,12 @@ impl Lint {
             Lint::UnsafeCode | Lint::WhileTrue => &[],
             Lint::EllipsisInclusiveRangePatterns => &["rust_2018_idioms", "rust_2021_compatibility"],
             Lint::NonCamelCaseTypes | Lint::NonSnakeCase | Lint::NonUpperCaseGlobals => &["bad_style", "nonstandard_style"],
-            Lint::RedundantSemicolons | Lint::UnusedDocComments | Lint::UnusedLabels => &["unused"],
+            Lint::PathStatements
+            | Lint::RedundantSemicolons
+            | Lint::UnusedBraces
+            | Lint::UnusedDocComments
+            | Lint::UnusedLabels
+            | Lint::UnusedParens => &["unused"],
         }
     }
 
@@ -1941,6 +1958,7 @@ impl Lint {
             | Lint::UnusedDocComments
             | Lint::UnusedLabels
             | Lint::WhileTrue => crate::syntax::leftovers::gap(self),
+            Lint::PathStatements | Lint::UnusedBraces | Lint::UnusedParens => crate::syntax::unused::gap(self),
             Lint::BigEndianBytes
             | Lint::CreateDir
             | Lint::EmptyEnums
