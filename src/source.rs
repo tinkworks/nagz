@@ -96,6 +96,7 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
         out.extend(crate_wide);
         out.sort_by_key(|f| (f.line, f.column));
     }
+    crate::module_paths::settle_in_root(&mut out);
     out
 }
 

@@ -360,7 +360,7 @@
     "clippy_only": 0
   },
   "clippy::from_over_into": {
-    "both": 9,
+    "both": 17,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -430,7 +430,7 @@
     "clippy_only": 0
   },
   "clippy::inherent_to_string": {
-    "both": 5,
+    "both": 6,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1005,7 +1005,7 @@
     "clippy_only": 0
   },
   "clippy::single_char_lifetime_names": {
-    "both": 398,
+    "both": 401,
     "nagz_only": 0,
     "clippy_only": 0
   },

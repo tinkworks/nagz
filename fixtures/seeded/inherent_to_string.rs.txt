@@ -154,3 +154,13 @@ impl ItsByMacro {
 pub fn calls() {
     its_display!(ItsByMacro);
 }
+
+pub mod its_nested {
+    pub struct ItsArguments<'a, T, U = Vec<T>>(&'a T, U);
+
+    impl<T: Copy> ItsArguments<'_, T, [T; 2]> {
+        pub fn to_string(&self) -> String { //~ clippy::inherent_to_string
+            String::new()
+        }
+    }
+}

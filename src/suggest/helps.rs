@@ -30,6 +30,8 @@ pub(super) const ALONE: &[Lint] = &[
     Lint::IgnoreWithoutReason,
     Lint::ImplHashBorrowWithStrAndBytes,
     Lint::IndexingSlicing,
+    Lint::InherentToString,
+    Lint::InherentToStringShadowDisplay,
     Lint::Linkedlist,
     Lint::MacroMetavarsInUnsafe,
     Lint::MainRecursion,
@@ -81,6 +83,8 @@ pub(super) fn of(lint: Lint, at: &At<'_>) -> Vec<Help> {
         }
         Lint::FourForwardSlashes => super::texts::slashes_with_a_bare_return(at).map(Into::into),
         Lint::IndexingSlicing => indexed(at).map(Into::into),
+        Lint::InherentToString => type_with_method(at).map(|ty| format!("implement trait `Display` for type `{ty}` instead").into()),
+        Lint::InherentToStringShadowDisplay => type_with_method(at).map(|ty| format!("remove the inherent method from type `{ty}`").into()),
         Lint::InvisibleCharacters | Lint::NonAsciiLiteral => at
             .token()
             .is_some_and(|t| t.kind() == SyntaxKind::STRING && t.text().starts_with('r'))
@@ -105,6 +109,12 @@ pub(super) fn of(lint: Lint, at: &At<'_>) -> Vec<Help> {
         _ => None,
     };
     one.into_iter().collect()
+}
+
+/// The type whose `impl` has the method that the finding is on.
+fn type_with_method(at: &At<'_>) -> Option<String> {
+    let imp = at.node.ancestors().find_map(ast::Impl::cast)?;
+    crate::syntax::impls::type_name(&imp.self_ty()?)
 }
 
 /// The help that every finding of `lint` has, whatever it is on.

@@ -129,3 +129,76 @@ impl Into<FoiTarget> for FoiInConst {
         FoiTarget
     }
 }
+
+#[derive(Debug)]
+pub enum FoiBody {
+    One(u8),
+    Other,
+}
+
+impl Into<String> for FoiBody { //~ clippy::from_over_into
+    #[inline]
+    fn into(self) -> String {
+        assert!(!matches!(self, Self::Other), "one of {}", 2);
+        let own = |of: Self| format!("{self:?} {of:?} {:?}", self);
+        own(Self::One(1))
+    }
+}
+
+impl Into<Vec<FoiOther>> for FoiBody { //~ clippy::from_over_into
+    fn into(mut self) -> Vec<FoiOther> {
+        fn nested(val: u8) -> FoiOther {
+            FoiOther(val)
+        }
+        self = Self::One(3);
+        match self {
+            Self::One(n) => vec![nested(n)],
+            Self::Other => Vec::new(),
+        }
+    }
+}
+
+// Clippy has no edit for a body with a `val`, a target with a `Self`, or a `Self` that isn't a path.
+impl Into<u8> for FoiBody { //~ clippy::from_over_into
+    fn into(self) -> u8 {
+        let val = 1;
+        val
+    }
+}
+
+impl Into<Vec<Self>> for FoiOther { //~ clippy::from_over_into
+    fn into(self) -> Vec<Self> {
+        vec![self]
+    }
+}
+
+impl Into<FoiTarget> for &'static [u8] { //~ clippy::from_over_into
+    fn into(self) -> FoiTarget {
+        let _: Self = self;
+        FoiTarget
+    }
+}
+
+pub struct FoiArguments<'a, T, U = Vec<T>, const N: usize = 3>(&'a [T; N], Option<U>);
+
+impl<'a, T> Into<&'a [T]> for FoiArguments<'a, T, u8, 4> { //~ clippy::from_over_into
+    fn into(self: Self) -> &'a [T] {
+        self.0
+    }
+}
+
+impl Into<FoiTarget> for FoiArguments<'_, Box<u8>, u8> { //~ clippy::from_over_into
+    fn into(self) -> FoiTarget {
+        FoiTarget
+    }
+}
+
+pub mod nested {
+    pub struct FoiNested(pub u8);
+
+    impl std::convert::Into<(u8, std::rc::Rc<u8>)> for FoiNested { //~ clippy::from_over_into
+        fn into(self) -> (u8, std::rc::Rc<u8>) {
+            (self.0, std::rc::Rc::new(self.0))
+        }
+    }
+}

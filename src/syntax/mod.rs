@@ -596,7 +596,7 @@ fn between(first: &SyntaxNode, second: &SyntaxNode) -> String {
 }
 
 /// `r#type` is the name `type`.
-fn bare(name: &str) -> &str {
+pub(crate) fn bare(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 
