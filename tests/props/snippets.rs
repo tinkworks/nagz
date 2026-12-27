@@ -253,6 +253,7 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
     ("clippy::writeln_empty_string", "pub fn f_N(s: &mut String) {\n    use std::fmt::Write;\n    let _ = writeln!(s, \"\");\n}"),
     ("clippy::zero_prefixed_literal", "pub fn f_N() -> u8 {\n    012\n}"),
     ("clippy::zero_ptr", "pub fn f_N() -> *const u8 {\n    0 as *const u8\n}"),
+    ("deprecated", "#[deprecated]\npub fn old_N() {}\n---\npub fn f_N() {\n    old_N();\n}"),
     ("non_camel_case_types", "pub struct s_N;"),
     ("non_snake_case", "pub fn oneName_N() {}"),
     ("non_upper_case_globals", "pub const c_N: u8 = 1;"),

@@ -63,7 +63,8 @@ fn pieces() -> Vec<String> {
 /// The eight of rustc's own lints (#113), of a few statements a function, took 1.1% more.
 /// The four on parentheses, braces and paths that do nothing (#113), of four statements a function at most, took 0.35% more.
 /// The one of `unexpected_cfgs` (#113), a longer one with many items, took 1.4% more.
-const BUDGET: u64 = 29_300_000;
+/// The one of `deprecated` (#113), whose items stand together in modules, left the thinnest piece 49 cuts: 1% more.
+const BUDGET: u64 = 29_600_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a

@@ -42,6 +42,12 @@ const KNOWN: &[Known] = &[
         note: "Lint::gap: an item (or unsafe code) that a macro writes",
     },
     Known {
+        tag: "legacy:constant",
+        lints: &["deprecated"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: an item of another crate, std's too: rustc 1.100 deprecates `std::u32::MAX`",
+    },
+    Known {
         tag: "return:in-closure",
         lints: &["clippy::needless_return"],
         way: Way::NagzSilent,
@@ -316,6 +322,7 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
     let lib = |text: &str| vec![("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", text.to_string())];
     vec![
         ("safety:macro-writes-fn", lib("macro_rules! m {\n    () => {\n        pub unsafe fn g() {}\n    };\n}\nm!();\n")),
+        ("legacy:constant", lib("pub fn f() -> u32 {\n    #[allow(clippy::legacy_numeric_constants)]\n    std::u32::MAX\n}\n")),
         ("return:in-closure", lib("pub fn f() -> u8 {\n    let g = || {\n        return 1;\n    };\n    g()\n}\n")),
         (
             "unwrap:user-type",
@@ -789,7 +796,8 @@ fn a_checked_cast_is_found_beside_a_module_with_the_name_of_an_integer() {
     let code = "pub fn f(x: u32) -> bool {\n    x <= i32::MAX as u32\n}\npub fn g() -> i32 {\n    i32::max_value()\n}\n";
     let uses = ["std::fmt as u8", "std::fmt as i32", "std::u32", "std::i32", "std::{i32, u32}"];
     let modules = uses.iter().enumerate().map(|(n, of)| format!("pub mod m{n} {{\nuse {of};\n{code}}}\n"));
-    let lib = format!("#![allow(unused_imports)]\n{}", modules.collect::<String>());
+    // `i32::max_value()` is deprecated too, which nagz says of the crate's own items alone.
+    let lib = format!("#![allow(unused_imports, deprecated)]\n{}", modules.collect::<String>());
     let manifest = format!("{MANIFEST_2021}[lints.clippy]\nchecked_conversions = \"warn\"\n[workspace]\n");
     let files = [("Cargo.toml".to_string(), manifest), ("src/lib.rs".to_string(), lib)].into_iter().collect();
     let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
@@ -871,6 +879,7 @@ type Expected = &'static [(&'static str, u32, &'static str)];
 #[rustfmt::skip]
 const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("safety:macro-writes-fn", &[("src/lib.rs", 3, "clippy::missing_safety_doc")], &[]),
+    ("legacy:constant", &[("src/lib.rs", 3, "deprecated")], &[]),
     ("return:in-closure", &[("src/lib.rs", 3, "clippy::needless_return")], &[]),
     ("unwrap:user-type", &[], &[("src/lib.rs", 8, "clippy::unwrap_used")]),
     ("map-unwrap-or:unsettled", &[("src/lib.rs", 2, "clippy::map_unwrap_or")], &[]),
@@ -980,8 +989,8 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
         // What nagz can't tell of a target's `cfg` it can't tell of this one, whatever the setting.
         let gap = KNOWN.iter().find(|k| k.tag == "cfg-target").expect("an entry");
         let new: Vec<String> = only(&less, &more).into_iter().filter(|lint| !gap.lints.contains(&lint.as_str())).collect();
-        // This one waits for the whole crate, so it takes another tool's name for off all the same (README, `any(test, has_x)`; #197).
-        let silent: &[&str] = if cfg == "docsrs" { &["clippy::macro_metavars_in_unsafe"] } else { &[] };
+        // These wait for the whole crate, so they take another tool's name for off all the same (README, `any(test, has_x)`; #197).
+        let silent: &[&str] = if cfg == "docsrs" { &["clippy::macro_metavars_in_unsafe", "deprecated"] } else { &[] };
         assert_eq!(new, silent, "{cfg} with a build script");
         assert!(of_lib(&found).len() * 2 > all.len(), "{cfg}: {}", of_lib(&found).len());
     }

@@ -44,7 +44,7 @@ mod pedantic_attrs;
 pub(crate) mod raw_strings;
 pub(crate) mod restrictions;
 pub(crate) mod scan;
-mod scope;
+pub(crate) mod scope;
 pub(crate) use scope::{Name, resolve, segments};
 pub(crate) use std_items::{Std, which};
 pub(crate) mod shadowing;

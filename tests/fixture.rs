@@ -189,6 +189,7 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::UnusedRounding, include_str!("../fixtures/seeded/unused_rounding.rs.txt")),
     (Lint::UseDebug, include_str!("../fixtures/seeded/use_debug.rs.txt")),
     (Lint::UselessAttribute, include_str!("../fixtures/seeded/useless_attribute.rs.txt")),
+    (Lint::Deprecated, include_str!("../fixtures/seeded/deprecated.rs.txt")),
     (Lint::NonCamelCaseTypes, include_str!("../fixtures/seeded/non_camel_case_types.rs.txt")),
     (Lint::NonSnakeCase, include_str!("../fixtures/seeded/non_snake_case.rs.txt")),
     (Lint::NonUpperCaseGlobals, include_str!("../fixtures/seeded/non_upper_case_globals.rs.txt")),

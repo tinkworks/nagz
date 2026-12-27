@@ -17,6 +17,7 @@ mod conf;
 mod config;
 mod crate_lints;
 mod dependents;
+mod deprecated;
 pub mod diagnostic;
 #[cfg(feature = "types")]
 pub mod doclinks;

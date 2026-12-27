@@ -1449,6 +1449,11 @@
     "nagz_only": 0,
     "clippy_only": 0
   },
+  "deprecated": {
+    "both": 90,
+    "nagz_only": 0,
+    "clippy_only": 12
+  },
   "ellipsis_inclusive_range_patterns": {
     "both": 6,
     "nagz_only": 0,

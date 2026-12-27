@@ -41,6 +41,7 @@ pub enum Lint {
     DecimalLiteralRepresentation,
     DefaultInsteadOfIterEmpty,
     DefinitionInModuleRoot,
+    Deprecated,
     DeprecatedCfgAttr,
     DeprecatedClippyCfgAttr,
     DeprecatedSemver,
@@ -357,6 +358,7 @@ impl Lint {
         Lint::DecimalLiteralRepresentation,
         Lint::DefaultInsteadOfIterEmpty,
         Lint::DefinitionInModuleRoot,
+        Lint::Deprecated,
         Lint::DeprecatedCfgAttr,
         Lint::DeprecatedClippyCfgAttr,
         Lint::DeprecatedSemver,
@@ -667,6 +669,7 @@ impl Lint {
             Lint::DecimalLiteralRepresentation => "clippy::decimal_literal_representation",
             Lint::DefaultInsteadOfIterEmpty => "clippy::default_instead_of_iter_empty",
             Lint::DefinitionInModuleRoot => "clippy::definition_in_module_root",
+            Lint::Deprecated => "deprecated",
             Lint::DeprecatedCfgAttr => "clippy::deprecated_cfg_attr",
             Lint::DeprecatedClippyCfgAttr => "clippy::deprecated_clippy_cfg_attr",
             Lint::DeprecatedSemver => "clippy::deprecated_semver",
@@ -1147,6 +1150,7 @@ impl Lint {
             | Lint::CollapsibleIf
             | Lint::CrateInMacroDef
             | Lint::DefaultInsteadOfIterEmpty
+            | Lint::Deprecated
             | Lint::DeprecatedCfgAttr
             | Lint::DeprecatedClippyCfgAttr
             | Lint::DisallowedFields
@@ -1579,7 +1583,7 @@ impl Lint {
             | Lint::UnusedSelf
             | Lint::VerboseBitMask
             | Lint::WildcardImports => &["clippy::pedantic"],
-            Lint::UnexpectedCfgs | Lint::UnsafeCode | Lint::WhileTrue => &[],
+            Lint::Deprecated | Lint::UnexpectedCfgs | Lint::UnsafeCode | Lint::WhileTrue => &[],
             Lint::EllipsisInclusiveRangePatterns => &["rust_2018_idioms", "rust_2021_compatibility"],
             Lint::NonCamelCaseTypes | Lint::NonSnakeCase | Lint::NonUpperCaseGlobals => &["bad_style", "nonstandard_style"],
             Lint::PathStatements
@@ -1968,6 +1972,7 @@ impl Lint {
             | Lint::UnusedLabels
             | Lint::WhileTrue => crate::syntax::leftovers::gap(self),
             Lint::PathStatements | Lint::UnusedBraces | Lint::UnusedParens => crate::syntax::unused::gap(self),
+            Lint::Deprecated => crate::deprecated::GAP,
             Lint::UnexpectedCfgs => crate::syntax::unexpected_cfgs::GAP,
             Lint::UnusedAttributes => crate::syntax::unused_attributes::GAP,
             Lint::BigEndianBytes

@@ -358,7 +358,7 @@ fn outside(name: &str, prefix: bool, shadowed: bool) -> Name {
 }
 
 /// Does `scope` (an item with generics) have a generic parameter called `name`?
-fn declares_parameter(scope: &SyntaxNode, name: &str) -> bool {
+pub(crate) fn declares_parameter(scope: &SyntaxNode, name: &str) -> bool {
     let Some(item) = ast::AnyHasGenericParams::cast(scope.clone()) else { return false };
     item.generic_param_list().is_some_and(|list| {
         list.generic_params().any(|p| match p {

@@ -6,8 +6,8 @@
 //! calls of those macros against their rules ([`rules`]) and walks what each writes as clippy does ([`walk`]). What it can't tell
 //! gives no finding, which [`GAP`] lists. Only the files that have such a macro's name are parsed.
 
-mod rules;
-mod walk;
+pub(crate) mod rules;
+pub(crate) mod walk;
 
 use crate::gated::{Candidate, Gate, Via, When, builds_of, in_modules, levels_of};
 use crate::krate::Crate;
