@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 280 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
+lints that need a parse and nothing else (or no more than what the syntax settles), 281 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
 only once it is proven to be as correct as clippy's, as few are yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
@@ -640,6 +640,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::unseparated_literal_suffix` | preview | a difference in the fixtures; a difference on a corpus; gap; known: cfg-target |
 | `clippy::unused_async` | preview | a difference on a corpus; gap; nothing generated |
 | `clippy::unused_async_trait_impl` | preview | gap; nothing generated |
+| `unused_attributes` | preview | a corpus compared without it; gap |
 | `unused_braces` | preview | a corpus compared without it; gap |
 | `unused_doc_comments` | preview | a corpus compared without it; gap |
 | `unused_labels` | preview | a corpus compared without it; gap |
@@ -782,13 +783,13 @@ kind of machine):
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 280 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 281 lints,
 nearly all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
 - Every other lint, and what a ported lint misses: "Which repositories can switch" below has the failures of CI that
   nagz would have missed.
-- rustc's own warnings, which `-D warnings` denies in that step: `dead_code`, `unused_imports`, `deprecated` and the rest, but for 12 that nagz ports ("What `-D warnings` gates beside clippy's lints", below).
+- rustc's own warnings, which `-D warnings` denies in that step: `dead_code`, `unused_imports`, `deprecated` and the rest, but for 13 that nagz ports ("What `-D warnings` gates beside clippy's lints", below).
 - Compiling: every feature set, the examples, and the code for another target (`clippy --target` for macOS and Windows).
   With the same flags nagz lints that code, but doesn't check that it compiles: `cargo check` does, by the command there.
 
@@ -864,7 +865,7 @@ What rustc 1.100.1 has at warn by default (`rustc -W help`), and who answers it.
 | rustc's lints | who | why |
 |---|---|---|
 | `ellipsis_inclusive_range_patterns`, `non_camel_case_types`, `non_snake_case`, `non_upper_case_globals`, `path_statements`, `redundant_semicolons`, `unused_braces`, `unused_doc_comments`, `unused_labels`, `unused_parens`, `while_true` | nagz, in preview | what is written decides them; `Lint::gap` says what each misses |
-| `unused_attributes` | `cargo check` | most of it needs no more than syntax: to port (#113) |
+| `unused_attributes` | nagz, in preview | what an attribute is on and the others beside it decide it; what only the root of a crate may have is left to `cargo check` in the attributes of a file itself |
 | `unexpected_cfgs` | nagz, in preview | the manifest, cargo's flags and what the build script prints in plain strings declare the names; with a script that nagz can't read whole, only features are judged |
 | `dead_code`, `deprecated`, `unused_imports`, `unused_macros` | `cargo check` | names and the module tree decide them: to port when nagz follows a `use` through globs and macros (#113) |
 | `unreachable_code`, `unreachable_patterns`, `unused_assignments`, `unused_must_use`, `unused_mut`, `unused_unsafe`, `unused_variables` | `cargo check` | they need types, liveness or borrows |
@@ -1294,8 +1295,8 @@ crates.io) over generated crates. A crate is one package or two in a workspace, 
 targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 2024, a `[lints]` table (or the workspace's) with
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
-nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 181
-(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 231 of the 280 have a finding in 1,000 generated crates,
+nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 186
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 232 of the 281 have a finding in 1,000 generated crates,
 at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
@@ -2163,6 +2164,35 @@ Both give 294 with the same line, column and message.
 **Time**, against main at bdcfbd2 with the lint off (2026-12-26, 4 vCPU Intel Xeon @ 2.30GHz, 16 GB, Linux 6.18): waaagh's 89 files with no cache take 1,906 M instructions on one thread with either
 build, and 1,918 M with the lint on (`valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4 --default` on this repository's 709 files and on those 89 finds no real
 difference in 8 of its 16 metrics and can't tell for 6. Two are slower, both peak memory on the 89 files: 14.6 to 15.5 MB cached, 20.7 to 21.5 MB with one file changed.
+
+### Fourth batch of #113: `unused_attributes`
+
+Ported from rustc 1.100.1, in `src/syntax/unused_attributes.rs`. It is at warn as in rustc, and in preview, and has no suggestion yet. With it the lints that syntax decides are done.
+
+- **On what it can't be on**: `#[must_use]` on a `mod`, `#[inline]` on a field, `#[no_std]` anywhere but at the root. Which attribute may be where is in one table (`rule`), from the lists in rustc's parsers. A test (`an_attribute_is_unused_where_rustc_says_so`)
+  puts 39 attributes in up to 39 places and compares with real clippy. Where rustc has an error instead, nagz says nothing.
+- **On a macro's call**, where nearly all of them do nothing: `#[allow(..)] println!()`.
+- **Once more** (`#[inline]` twice), **with nothing in it** (`#[allow()]`, `#[cfg_attr(unix,)]`), or made useless by what is beside it: `#[inline]` on a function with `#[no_mangle]`, `#[path]` on an inline module that has no file in it.
+- **For a lint that only a whole crate can set**: `#[allow(non_ascii_idents)]` on an item. `unused_crate_dependencies` is one too, but cargo sets it by `--force-warn`, and then rustc says nothing.
+- An empty `cfg_attr` has the level of the crate, and an attribute on a macro's call that of what is around it: an `allow` beside them doesn't count, as in rustc.
+- In the attributes of a file itself, what only a crate's root may have is left alone: the file doesn't say whether it is one. So is an item with an attribute that may be a macro, and what is directly in it.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-27, Linux, 4 vCPU, toolchain 1.100.1), against the rustc in clippy's driver, with every lint on in each:
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `unused_attributes` | 55 | 0 | 0 |
+
+**Random attributes**: stacks of two to four attributes in 75 kinds of places, against `rustc` itself, in editions 2021 and 2024 (a throwaway tool, not in the repository). In the 4,382 that compile both give the same
+9,526 findings, with the same line, column and message.
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints unused_attributes --work DIR --target DIR --out result.json` on the 446 crates of a local cargo registry
+(2026-12-27, Linux, 4 vCPU, clippy 1.100.1); 221 of them build offline. Both give the same 3, `#[inline]` on methods without a body in `subtle`, and neither has one alone. Published crates have few left, so that shows no false
+positives and little about misses.
+
+**Time**, against main at 9681387 with the lint off (2026-12-27, 4 vCPU Intel Xeon @ 2.10GHz, 16 GB, Linux 6.18): waaagh's 89 files with no cache take 1,909 M instructions on one thread with main's build and
+1,913 M with this one, and 1,923 M with the lint on (`valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4 --default` on this repository's 709 files and on those 89 finds no real
+difference in 9 of its 16 metrics, can't tell for 6 and has one better, the peak memory of a cached run on the 89 files (15.4 to 14.7 MB).
 
 ### Batch 1 of #61: 23 lints
 

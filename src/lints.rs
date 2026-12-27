@@ -286,6 +286,7 @@ pub enum Lint {
     UnseparatedLiteralSuffix,
     UnusedAsync,
     UnusedAsyncTraitImpl,
+    UnusedAttributes,
     UnusedBraces,
     UnusedDocComments,
     UnusedLabels,
@@ -601,6 +602,7 @@ impl Lint {
         Lint::UnseparatedLiteralSuffix,
         Lint::UnusedAsync,
         Lint::UnusedAsyncTraitImpl,
+        Lint::UnusedAttributes,
         Lint::UnusedBraces,
         Lint::UnusedDocComments,
         Lint::UnusedLabels,
@@ -903,6 +905,7 @@ impl Lint {
             Lint::UnneededStructPattern => "clippy::unneeded_struct_pattern",
             Lint::UnneededWildcardPattern => "clippy::unneeded_wildcard_pattern",
             Lint::UnnestedOrPatterns => "clippy::unnested_or_patterns",
+            Lint::UnusedAttributes => "unused_attributes",
             Lint::UnusedBraces => "unused_braces",
             Lint::UnusedDocComments => "unused_doc_comments",
             Lint::UnusedLabels => "unused_labels",
@@ -1266,6 +1269,7 @@ impl Lint {
             | Lint::UnneededStructPattern
             | Lint::UnneededWildcardPattern
             | Lint::UnsafeRemovedFromName
+            | Lint::UnusedAttributes
             | Lint::UnusedBraces
             | Lint::UnusedDocComments
             | Lint::UnusedLabels
@@ -1580,6 +1584,7 @@ impl Lint {
             Lint::NonCamelCaseTypes | Lint::NonSnakeCase | Lint::NonUpperCaseGlobals => &["bad_style", "nonstandard_style"],
             Lint::PathStatements
             | Lint::RedundantSemicolons
+            | Lint::UnusedAttributes
             | Lint::UnusedBraces
             | Lint::UnusedDocComments
             | Lint::UnusedLabels
@@ -1964,6 +1969,7 @@ impl Lint {
             | Lint::WhileTrue => crate::syntax::leftovers::gap(self),
             Lint::PathStatements | Lint::UnusedBraces | Lint::UnusedParens => crate::syntax::unused::gap(self),
             Lint::UnexpectedCfgs => crate::syntax::unexpected_cfgs::GAP,
+            Lint::UnusedAttributes => crate::syntax::unused_attributes::GAP,
             Lint::BigEndianBytes
             | Lint::CreateDir
             | Lint::EmptyEnums

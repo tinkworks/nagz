@@ -194,6 +194,7 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::NonUpperCaseGlobals, include_str!("../fixtures/seeded/non_upper_case_globals.rs.txt")),
     (Lint::PathStatements, include_str!("../fixtures/seeded/path_statements.rs.txt")),
     (Lint::RedundantSemicolons, include_str!("../fixtures/seeded/redundant_semicolons.rs.txt")),
+    (Lint::UnusedAttributes, include_str!("../fixtures/seeded/unused_attributes.rs.txt")),
     (Lint::UnusedBraces, include_str!("../fixtures/seeded/unused_braces.rs.txt")),
     (Lint::UnusedDocComments, include_str!("../fixtures/seeded/unused_doc_comments.rs.txt")),
     (Lint::UnusedLabels, include_str!("../fixtures/seeded/unused_labels.rs.txt")),

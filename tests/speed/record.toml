@@ -106,6 +106,7 @@ unnecessary_literal_bound = { allocations = 1985, calls = 136, lints = ["clippy:
 unsafe_code = { allocations = 1734, calls = 9272, lints = ["unsafe_code"], why = "over the budget when it was set (2026-12-20): looks at the attributes of each item; batch 22 of #61 looks at types, `use`s, fields and `let`s too, so more nodes are visited (2026-12-23)" }
 unsafe_removed_from_name = { allocations = 755, calls = 39, lints = ["clippy::unsafe_removed_from_name"] }
 unused = { allocations = 400, calls = 738, lints = ["path_statements", "unused_braces", "unused_parens"] }
+unused_attributes = { allocations = 98, calls = 7613, lints = ["unused_attributes"] }
 unused_async = { allocations = 1157, calls = 120, lints = ["clippy::unused_async", "clippy::unused_async_trait_impl"], why = "over the budget when it was set (2026-12-20): reads the body of each `async fn` for an `.await`, and the file's names once" }
 unused_self = { allocations = 3519, calls = 120, lints = ["clippy::unused_self"], why = "over the budget when it was set (2026-12-20): looks for `self` in the body of each method that takes it" }
 unwrap_and_bytes = { allocations = 6691, calls = 1430, lints = ["clippy::byte_char_slices", "clippy::expect_used", "clippy::unwrap_used"], why = "over the budget when it was set (2026-12-20): reads the receiver and the arguments of each method call" }
