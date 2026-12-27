@@ -1,0 +1,461 @@
+// Uses of what `#[deprecated]` is on, or on what it is in. What is in the same deprecated item may use it.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::nursery, clippy::restriction)]
+#![warn(deprecated)]
+
+use std::fmt::Write as _;
+
+pub mod old {
+    #[deprecated]
+    pub fn f() {}
+    #[deprecated = "use g"]
+    pub fn with_a_note() {}
+    #[deprecated(since = "1.0", note = "use \"g\"")]
+    pub fn with_both() {}
+    #[deprecated(since = "1.0")]
+    pub fn since() {}
+    #[deprecated]
+    pub fn r#type() {}
+
+    #[deprecated]
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Record {
+        pub a: u8,
+        next: Option<Box<Record>>,
+    }
+    #[deprecated]
+    pub struct Tuple(pub u8, pub u8, pub u8);
+    #[deprecated]
+    pub struct Unit;
+    #[deprecated]
+    pub enum Enum {
+        A,
+        B(u8),
+        C { a: u8 },
+    }
+    #[deprecated]
+    pub trait Trait {
+        const N: u8 = 1;
+        type Of;
+        fn method(&self) {}
+        fn function() {}
+    }
+    #[deprecated]
+    pub type Alias = u8;
+    #[deprecated]
+    pub const MAX: usize = 1;
+    #[deprecated]
+    pub static STATIC: u8 = 1;
+    #[deprecated]
+    pub union Union {
+        pub a: u8,
+    }
+
+    #[deprecated]
+    pub mod module {
+        pub struct Inside;
+        pub fn f() {
+            g();
+            super::module::deep::f();
+        }
+        pub fn g() {}
+        #[deprecated(note = "of its own")]
+        pub fn own() {
+            g(); //~ deprecated
+        }
+        pub mod deep {
+            pub fn f() {}
+        }
+    }
+
+    pub mod by_file {
+        #![deprecated]
+        pub fn f() {}
+    }
+}
+
+pub mod parts {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum Mode {
+        #[deprecated]
+        Unit,
+        #[deprecated]
+        Tuple(u8),
+        #[deprecated]
+        Record {
+            a: u8,
+        },
+        New,
+    }
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct Fields {
+        #[deprecated]
+        pub a: u8,
+        pub b: u8,
+    }
+    pub struct Pair(#[deprecated] pub u8, pub u8);
+    pub trait Trait {
+        #[deprecated]
+        const N: u8 = 1;
+        #[deprecated]
+        type Of;
+        #[deprecated]
+        fn method(&self) {}
+        #[deprecated]
+        fn function() {}
+        fn new_method(&self) {}
+    }
+    pub struct Type;
+    impl Type {
+        #[deprecated]
+        pub const N: u8 = 1;
+        #[deprecated]
+        pub fn new() -> Self {
+            // In itself.
+            let _ = Self::new;
+            Self
+        }
+        pub fn other() -> Self {
+            Self::new() //~ deprecated
+        }
+    }
+    #[deprecated]
+    impl Type {
+        pub fn first() {
+            Self::second();
+        }
+        pub fn second() {}
+    }
+    pub struct Generic<'a, T, const N: usize>(pub &'a [T; N]);
+    impl<'a, T, const N: usize> Generic<'a, T, N> {
+        #[deprecated]
+        pub fn make() {}
+    }
+    impl Mode {
+        fn unit() -> Self {
+            Self::Unit //~ deprecated
+        }
+        fn record() -> Self {
+            Self::Record { a: 1 } //~ deprecated
+        }
+        fn number(self) -> u8 {
+            match self {
+                Self::Unit => 1, //~ deprecated
+                Self::Tuple(a) => a, //~ deprecated
+                Self::Record { a } => a, //~ deprecated
+                Self::New => 2,
+            }
+        }
+    }
+}
+
+mod imports {
+    pub use super::old::Enum; //~ deprecated
+    pub use super::old::Enum::*; //~ deprecated
+    pub use super::old::module::Inside; //~ deprecated
+    pub use super::old::module::{self as renamed, deep}; //~ deprecated
+    pub use super::old::{
+        self,
+        Tuple as Renamed, //~ deprecated
+        Unit, //~ deprecated
+        module::*, //~ deprecated
+        with_a_note, //~ deprecated
+    };
+    pub use super::parts::Mode::{New, Unit as Variant}; //~ deprecated
+    pub use super::parts::*;
+
+    fn by_import() {
+        with_a_note(); //~ deprecated
+        old::with_both(); //~ deprecated
+        old::f(); //~ deprecated
+        deep::f(); //~ deprecated
+        renamed::g(); //~ deprecated
+        let _ = Renamed(1, 2, 3); //~ deprecated
+        let _ = Variant; //~ deprecated
+        let _ = New;
+    }
+}
+
+mod values {
+    use super::old;
+    use super::parts::*;
+
+    fn calls() {
+        old::f(); //~ deprecated
+        super::old::since(); //~ deprecated
+        super::values::old::r#type(); //~ deprecated
+        old::module::f(); //~ deprecated
+        old::by_file::f(); //~ deprecated
+        let g = old::f; //~ deprecated
+        g();
+        let _ = [old::MAX; 1]; //~ deprecated
+        let _ = [1; old::MAX]; //~ deprecated
+        let _ = &old::STATIC; //~ deprecated
+        let _ = old::Unit; //~ deprecated
+        let _ = old::Union { a: 1 }; //~ deprecated
+        let _ = generic::<{ old::MAX }>(); //~ deprecated
+    }
+    fn generic<const N: usize>() {}
+
+    fn members(x: Type) {
+        let _ = Type::new(); //~ deprecated
+        let _ = <Type>::new(); //~ deprecated
+        let _ = Type::N; //~ deprecated
+        Type::first(); //~ deprecated
+        Generic::<u8, 1>::make(); //~ deprecated
+        let _ = Type::other();
+    }
+
+    fn enums() {
+        let _ = Mode::Unit; //~ deprecated
+        let _ = Mode::Tuple(1); //~ deprecated
+        let _ = Mode::Record { a: 1 }; //~ deprecated
+        let _ = Mode::New;
+        let _ = old::Enum::A; //~ deprecated
+        type Alias = Mode;
+        let _ = Other::Unit; //~ deprecated
+        let _ = Other::New;
+    }
+    type Other = Mode;
+
+    fn fields() {
+        let a = 1;
+        let _ = Fields { a, b: 1 }; //~ deprecated
+        let _ = Fields {
+            a: 1, //~ deprecated
+            b: 1,
+        };
+        let _ = Fields { b: 1, ..Default::default() };
+        let Fields { a, .. } = Fields::default(); //~ deprecated
+        let Fields { a: _, b } = Fields::default(); //~ deprecated
+        let Fields { b, .. } = Fields::default();
+        let Pair(first, _) = Pair(1, 2); //~ deprecated
+        let Pair(.., second) = Pair(1, 2);
+        let Pair { 0: first, .. } = Pair(1, 2); //~ deprecated
+    }
+
+    fn patterns(x: Mode, n: usize) {
+        use super::old::{MAX, Unit}; //~ deprecated
+        match x {
+            Mode::Unit | Mode::Tuple(_) => {} //~ deprecated
+            Mode::Record { .. } => {} //~ deprecated
+            Mode::New => {}
+        }
+        match n {
+            MAX => {} //~ deprecated
+            other => {}
+        }
+        let Unit = Unit; //~ deprecated
+    }
+}
+
+mod types {
+    use super::old;
+    use super::parts;
+
+    type A = old::Record; //~ deprecated
+    type B<T> = fn(T) -> old::Alias; //~ deprecated
+    struct Holds {
+        a: Vec<old::Record>, //~ deprecated
+        b: [u8; old::MAX], //~ deprecated
+    }
+    struct Bound<T: old::Trait>(T); //~ deprecated
+    trait Below: old::Trait {} //~ deprecated
+    impl old::Trait for u8 { //~ deprecated
+        type Of = u8;
+    }
+    impl parts::Trait for u8 {
+        type Of = u8;
+        fn method(&self) {}
+    }
+    impl old::Record { //~ deprecated
+        fn make() -> Self {
+            loop {}
+        }
+    }
+    fn takes(a: &dyn Fn(old::Unit)) {} //~ deprecated
+    fn gives() -> impl old::Trait<Of = u8> { //~ deprecated
+        1u8
+    }
+    fn of_a_trait() {
+        <u8 as parts::Trait>::function(); //~ deprecated
+        <u8 as parts::Trait>::new_method(&1);
+        parts::Trait::method(&1u8); //~ deprecated
+        let _: <u8 as parts::Trait>::Of = 1; //~ deprecated
+        let _ = <u8 as old::Trait>::N; //~ deprecated
+    }
+    fn associated(a: impl parts::Trait<Of = u8>) {} //~ deprecated
+}
+
+mod in_macros {
+    use super::old;
+    use super::old::{MAX, STATIC}; //~ deprecated
+    use super::parts::Mode;
+    use std::fmt::Write as _;
+
+    fn std_macros(mode: Mode, some: Option<usize>) {
+        assert_eq!(old::MAX, 1); //~ deprecated
+        assert!(
+            matches!(mode, Mode::Unit), //~ deprecated
+            "{}",
+            old::STATIC //~ deprecated
+        );
+        let _ = matches!(some, Some(MAX) if true); //~ deprecated
+        let _ = vec![old::MAX, 1]; //~ deprecated
+        let _ = vec![1; old::MAX]; //~ deprecated
+        let _ = format!("{}", format!("{}", old::MAX)); //~ deprecated
+        let _ = format!("{MAX}"); //~ deprecated
+        let _ = format!("{STATIC:>3} {STATIC}"); //~ deprecated
+        let _ = format!("{MAX}", MAX = 1);
+        let _ = format!("{{MAX}} {}", "{MAX}");
+        let _ = write!(String::new(), r#"{MAX:?}"#); //~ deprecated
+    }
+}
+
+mod off_in_another_build {
+    pub struct Handle;
+    #[cfg(windows)]
+    mod sys {
+        impl super::Handle {
+            #[deprecated]
+            pub fn open() {}
+        }
+    }
+    #[cfg(not(windows))]
+    mod sys {
+        impl super::Handle {
+            pub fn open() {}
+        }
+    }
+    fn g() {
+        Handle::open();
+    }
+}
+
+mod names {
+    use super::old::f; //~ deprecated
+
+    fn a_call() {
+        f(); //~ deprecated
+    }
+    fn a_parameter(f: fn()) {
+        f();
+    }
+    fn a_variable() {
+        let f = || ();
+        f();
+    }
+    fn a_pattern() {
+        for f in [|| ()] {
+            f();
+        }
+        [a_call as fn()].map(|f: fn()| f());
+    }
+    fn an_item() {
+        fn f() {}
+        f();
+    }
+    fn an_import() {
+        use std::process::abort as f;
+        f();
+    }
+    fn an_import_of_it() {
+        use super::old::since; //~ deprecated
+        since(); //~ deprecated
+    }
+    macro_rules! bind {
+        ($a:ident) => {
+            let $a = || ();
+        };
+    }
+    fn a_macro_s() {
+        bind!(f);
+        f();
+    }
+    struct Field {
+        f: fn(),
+    }
+    fn a_field(x: Field) {
+        (x.f)();
+        let Field { f } = x;
+    }
+    fn a_label<'f>(x: &'f u8) {
+        'f: loop {
+            break 'f;
+        }
+    }
+    struct Unit;
+    fn a_type_parameter<Record>(x: Record) {
+        let y: Record = x;
+        let _ = Unit;
+    }
+}
+
+mod globs {
+    use super::old::*;
+    fn g() {
+        f(); //~ deprecated
+    }
+    mod hides {
+        use super::super::old::*;
+        fn f() {}
+        fn g() {
+            f();
+        }
+    }
+    mod may_be_written {
+        use super::super::old::*;
+        macro_rules! write_f {
+            () => {
+                fn f() {}
+            };
+        }
+        write_f!();
+        fn g() {
+            f();
+        }
+    }
+}
+
+mod levels {
+    use super::old;
+
+    #[allow(deprecated)]
+    fn allowed() {
+        old::f();
+        #[warn(deprecated)]
+        fn inner() {
+            old::f(); //~ deprecated
+        }
+    }
+    mod a_module {
+        #![allow(deprecated)]
+        fn g() {
+            super::old::f();
+        }
+    }
+    fn a_statement(x: super::parts::Mode) {
+        #[allow(deprecated)]
+        old::f();
+        #[allow(deprecated)]
+        let y = old::f();
+        match x {
+            #[allow(deprecated)]
+            super::parts::Mode::Unit => old::f(),
+            _ => old::f(), //~ deprecated
+        }
+        let _ = super::parts::Fields {
+            #[allow(deprecated)]
+            a: 1,
+            b: 1,
+        };
+    }
+    #[deprecated]
+    fn also_deprecated() {
+        // In another one than what it uses.
+        old::f(); //~ deprecated
+        also_deprecated();
+        fn inner() {
+            also_deprecated();
+        }
+    }
+}

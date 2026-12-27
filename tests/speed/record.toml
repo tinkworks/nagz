@@ -19,6 +19,7 @@ collapsible_else_if = { allocations = 606, calls = 92, lints = ["clippy::collaps
 comparisons = { allocations = 1326, calls = 187, lints = ["clippy::chars_last_cmp", "clippy::chars_next_cmp", "clippy::cmp_null", "clippy::modulo_one"] }
 constructs = { allocations = 7203, calls = 1267, lints = ["clippy::as_pointer_underscore", "clippy::empty_drop", "clippy::empty_structs_with_brackets", "clippy::map_err_ignore", "clippy::redundant_test_prefix", "clippy::string_lit_chars_any", "clippy::suspicious_xor_used_as_pow", "clippy::tests_outside_test_module"] }
 crate_lints = { allocations = 27423, calls = 8, lints = ["clippy::duplicate_mod", "clippy::missing_safety_doc"], why = "over the budget when it was set (2026-12-20): the outline of every file (its items, docs and modules), which missing_safety_doc and duplicate_mod read crate by crate; also 0.7% more with the lints of batch 12 and of batch 1 of #61 together (2026-12-21); also 1.9% more for the `impl`s of `Display` and `From` in the outlines (#43, 2026-12-23); also 2.2% more for what its workers do outside of a meter, which was in `rest` (#67, 2026-12-25); also a file's outline has what `rc_buffer` and `rc_mutex` may report too (#112, 2026-12-26)" }
+deprecated = { allocations = 5, calls = 8, lints = ["deprecated"] }
 disallowed_fields = { allocations = 0, calls = 233, lints = ["clippy::disallowed_fields"] }
 disallowed_macros = { allocations = 0, calls = 93, lints = ["clippy::disallowed_macros"] }
 disallowed_methods = { allocations = 0, calls = 2749, lints = ["clippy::disallowed_methods"] }

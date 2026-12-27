@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 281 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
+lints that need a parse and nothing else (or no more than what the syntax settles), 282 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
 only once it is proven to be as correct as clippy's, as few are yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
@@ -398,6 +398,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::decimal_literal_representation` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::default_instead_of_iter_empty` | preview | gap; nothing generated |
 | `clippy::definition_in_module_root` | preview | a corpus compared without it; gap |
+| `deprecated` | preview | a corpus compared without it; a difference in the fixtures; gap; known: legacy:constant |
 | `clippy::deprecated_cfg_attr` | preview | gap; nothing generated |
 | `clippy::deprecated_semver` | preview | gap; nothing generated |
 | `clippy::derive_ord_xor_partial_ord` | preview | gap; known: cfg-target |
@@ -783,13 +784,13 @@ kind of machine):
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 281 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 282 lints,
 nearly all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
 - Every other lint, and what a ported lint misses: "Which repositories can switch" below has the failures of CI that
   nagz would have missed.
-- rustc's own warnings, which `-D warnings` denies in that step: `dead_code`, `unused_imports`, `deprecated` and the rest, but for 13 that nagz ports ("What `-D warnings` gates beside clippy's lints", below).
+- rustc's own warnings, which `-D warnings` denies in that step: `dead_code`, `unused_imports`, `unused_variables` and the rest, but for 14 that nagz ports ("What `-D warnings` gates beside clippy's lints", below).
 - Compiling: every feature set, the examples, and the code for another target (`clippy --target` for macOS and Windows).
   With the same flags nagz lints that code, but doesn't check that it compiles: `cargo check` does, by the command there.
 
@@ -867,7 +868,8 @@ What rustc 1.100.1 has at warn by default (`rustc -W help`), and who answers it.
 | `ellipsis_inclusive_range_patterns`, `non_camel_case_types`, `non_snake_case`, `non_upper_case_globals`, `path_statements`, `redundant_semicolons`, `unused_braces`, `unused_doc_comments`, `unused_labels`, `unused_parens`, `while_true` | nagz, in preview | what is written decides them; `Lint::gap` says what each misses |
 | `unused_attributes` | nagz, in preview | what an attribute is on and the others beside it decide it; what only the root of a crate may have is left to `cargo check` in the attributes of a file itself |
 | `unexpected_cfgs` | nagz, in preview | the manifest, cargo's flags and what the build script prints in plain strings declare the names; with a script that nagz can't read whole, only features are judged |
-| `dead_code`, `deprecated`, `unused_imports`, `unused_macros` | `cargo check` | names and the module tree decide them: to port when nagz follows a `use` through globs and macros (#113) |
+| `deprecated` | nagz, in preview | the paths that name an item of the same crate; what another crate deprecates, std and the workspace's own too, and a method or a field of a value are left to `cargo check` |
+| `dead_code`, `unused_imports`, `unused_macros` | `cargo check` | names and the module tree decide them: to port when nagz follows a `use` through globs and macros (#113) |
 | `unreachable_code`, `unreachable_patterns`, `unused_assignments`, `unused_must_use`, `unused_mut`, `unused_unsafe`, `unused_variables` | `cargo check` | they need types, liveness or borrows |
 | `ambiguous_derive_helpers`, `ambiguous_glob_imported_traits`, `ambiguous_glob_reexports`, `ambiguous_import_visibilities`, `ambiguous_panic_imports`, `ambiguous_wide_pointer_comparisons`, `anonymous_parameters`, `array_into_iter`, `asm_sub_register`, `async_fn_in_trait`, `bad_asm_style`, `bare_trait_objects`, `boxed_slice_into_iter`, `break_with_label_and_loop`, `c_void_returns`, `clashing_extern_declarations`, `coherence_leak_check`, `confusable_idents`, `const_evaluatable_unchecked`, `const_item_interior_mutations`, `const_item_mutation`, `dangling_pointers_from_locals`, `dangling_pointers_from_temporaries`, `deprecated_where_clause_location`, `double_negations`, `drop_bounds`, `dropping_copy_types`, `dropping_references`, `duplicate_macro_attributes`, `dyn_drop`, `exported_private_dependencies`, `float_literal_f32_fallback`, `for_loops_over_fallibles`, `forbidden_lint_groups`, `forgetting_copy_types`, `forgetting_references`, `function_casts_as_integer`, `function_item_references`, `hidden_glob_reexports`, `improper_ctypes`, `improper_ctypes_definitions`, `improper_gpu_kernel_arg`, `incomplete_features`, `inline_no_sanitize`, `integer_to_ptr_transmutes`, `internal_eq_trait_method_impls`, `internal_features`, `invalid_doc_attributes`, `invalid_from_utf8`, `invalid_nan_comparisons`, `invalid_value`, `irrefutable_let_patterns`, `large_assignments`, `late_bound_lifetime_arguments`, `linker_messages`, `malformed_diagnostic_attributes`, `malformed_diagnostic_filters`, `malformed_diagnostic_format_literals`, `map_unit_fn`, `method_call_on_diverging_infer_var`, `mismatched_lifetime_syntaxes`, `misplaced_diagnostic_attributes`, `missing_abi`, `missing_gpu_kernel_export_name`, `mixed_script_confusables`, `named_arguments_used_positionally`, `non_contiguous_range_endpoints`, `non_fmt_panics`, `non_local_definitions`, `non_shorthand_field_patterns`, `noop_method_call`, `opaque_hidden_inferred_bound`, `overlapping_range_endpoints`, `private_bounds`, `private_interfaces`, `ptr_to_integer_transmute_in_consts`, `recursion_depth_exceeding_limit`, `refining_impl_trait_internal`, `refining_impl_trait_reachable`, `renamed_and_removed_lints`, `repeated_reprs`, `repr_c_enums_larger_than_int`, `rtsan_nonblocking_async`, `self_constructor_from_outer_item`, `semicolon_in_expressions_from_non_local_macros`, `special_module_name`, `stable_features`, `static_mut_refs`, `suspicious_double_ref_op`, `suspicious_runtime_symbol_definitions`, `tail_call_track_caller`, `trivial_bounds`, `type_alias_bounds`, `tyvar_behind_raw_pointer`, `uncommon_codepoints`, `unconditional_recursion`, `uncovered_param_in_projection`, `unfulfilled_lint_expectations`, `ungated_async_fn_track_caller`, `unknown_diagnostic_attributes`, `unknown_lints`, `unnameable_test_items`, `unnecessary_transmutes`, `unpredictable_function_pointer_comparisons`, `unreachable_cfg_select_predicates`, `unstable_name_collisions`, `unstable_syntax_pre_expansion`, `unsupported_calling_conventions`, `unused_allocation`, `unused_associated_type_bounds`, `unused_comparisons`, `unused_features`, `unused_visibilities`, `useless_ptr_null_checks`, `uses_power_alignment` | `cargo check` | not looked at one by one: most need types, or are about a build's flags |
 
@@ -1295,8 +1297,8 @@ crates.io) over generated crates. A crate is one package or two in a workspace, 
 targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 2024, a `[lints]` table (or the workspace's) with
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
-nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 186
-(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 232 of the 281 have a finding in 1,000 generated crates,
+nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 187
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 233 of the 282 have a finding in 1,000 generated crates,
 at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
@@ -2193,6 +2195,36 @@ positives and little about misses.
 **Time**, against main at 9681387 with the lint off (2026-12-27, 4 vCPU Intel Xeon @ 2.10GHz, 16 GB, Linux 6.18): waaagh's 89 files with no cache take 1,909 M instructions on one thread with main's build and
 1,913 M with this one, and 1,923 M with the lint on (`valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4 --default` on this repository's 709 files and on those 89 finds no real
 difference in 9 of its 16 metrics, can't tell for 6 and has one better, the peak memory of a cached run on the 89 files (15.4 to 14.7 MB).
+
+### Fifth batch of #113: `deprecated`
+
+Ported from rustc 1.100.1, in `src/deprecated.rs`. It is at warn as in rustc, and in preview, and has no suggestion. It is the first of rustc's lints here that asks what a name means: a path is followed through
+the scopes around it, the crate's modules, imports, globs and type aliases, into enums, traits and inherent `impl`s.
+
+- **What is deprecated**: an item, a variant, a field or a member of a trait or an `impl` that has the attribute, and all that is in one that has it. What is in the same deprecated item may use it, as in rustc.
+- **What a use is**: a path in code, a type, a bound or a `use`, a constant in a pattern, a field in a struct's value or pattern, `Trait<Of = u8>`, and all of those in the arguments of std's macros, with `{A}` in a format string.
+- **Only the crate's own items.** What std, a dependency or another package of the workspace deprecates is left to `cargo check`, and so is what needs a type: `a.method()` and `a.field`. `Lint::gap` has the rest.
+- A name that may be something else in some build gives no finding: another item under another `cfg`, an `impl` in a module that only some builds have, one that a macro may write, or an import that nagz can't follow.
+  A macro of the package's own with the name of one of std's isn't taken for std's.
+- Only a crate with a `#[deprecated]` is looked at, which the cached outline of a file says, and of its files only those that have one of the names are parsed. With `--base`, a change that deprecates an item has its uses in the files that didn't change.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-27, Linux, 4 vCPU, toolchain 1.100.1), against the rustc in clippy's driver, with every lint on in each:
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `deprecated` | 90 | 0 | 11 |
+
+The 11 are std's own `u32::max_value()`, `std::f64::MAX` and the like, in the fixtures of other lints. On the lint's own fixture the column and the message of each finding are rustc's too.
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints deprecated --work DIR --target DIR --out result.json -- <the 128 crates of a local cargo registry with a #[deprecated] in src/, but for web-sys>`
+(2026-12-27, Linux, 4 vCPU, clippy 1.100.1); 50 of them build offline. Both give 304 with the same line, column and message.
+
+- nagz alone gives 399: 295 in test code and 104 under a `cfg` that is off. None is unexplained.
+- clippy alone gives 268: 138 are of std's items, nearly all of the numeric constants that 1.100 deprecates (`std::f32::INFINITY`), 53 are methods and fields of a value, and 36 name a member by a type or a type parameter that has it from
+  a trait (`ErrMode::from_error_kind`). Of the other 41 those that were read are written by a macro, or of another crate.
+
+**Time**, against main at aec700b (2026-12-27, 4 vCPU Intel Xeon @ 2.10GHz, 16 GB, Linux 6.18): waaagh's 91 files with no cache take 1,968 M instructions on one thread with main's build and 1,969 M with this one (`valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4 --default` on this repository's 710 files, where every lint is on, and on those 91 finds no
+real difference in 9 of its 16 metrics and can't tell for 5. Two are slower, both peak memory on the 91 files: 14.6 to 15.2 MB cached, 21.2 to 21.8 MB with one file changed.
 
 ### Batch 1 of #61: 23 lints
 

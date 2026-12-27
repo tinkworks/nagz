@@ -32,6 +32,7 @@ python3 -I - "$work/out.json" "$work/src" <<'PY'
 import json, os, sys
 # rustc's own lints that nagz ports.
 RUSTC = {
+    "deprecated",
     "ellipsis_inclusive_range_patterns",
     "non_camel_case_types",
     "non_snake_case",
