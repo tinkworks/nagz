@@ -2204,16 +2204,17 @@ the scopes around it, the crate's modules, imports, globs and type aliases, into
 - **What is deprecated**: an item, a variant, a field or a member of a trait or an `impl` that has the attribute, and all that is in one that has it. What is in the same deprecated item may use it, as in rustc.
 - **What a use is**: a path in code, a type, a bound or a `use`, a constant in a pattern, a field in a struct's value or pattern, `Trait<Of = u8>`, and all of those in the arguments of std's macros, with `{A}` in a format string.
 - **Only the crate's own items.** What std, a dependency or another package of the workspace deprecates is left to `cargo check`, and so is what needs a type: `a.method()` and `a.field`. `Lint::gap` has the rest.
-- A name that may be something else in some build gives no finding: another item under another `cfg`, one that a macro may write, or an import that nagz can't follow.
+- A name that may be something else in some build gives no finding: another item under another `cfg`, an `impl` in a module that only some builds have, one that a macro may write, or an import that nagz can't follow.
+  A macro of the package's own with the name of one of std's isn't taken for std's.
 - Only a crate with a `#[deprecated]` is looked at, which the cached outline of a file says, and of its files only those that have one of the names are parsed. With `--base`, a change that deprecates an item has its uses in the files that didn't change.
 
 Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-27, Linux, 4 vCPU, toolchain 1.100.1), against the rustc in clippy's driver, with every lint on in each:
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) |
 |---|--:|--:|--:|
-| `deprecated` | 90 | 0 | 12 |
+| `deprecated` | 90 | 0 | 11 |
 
-The 12 are std's own `u32::max_value()`, `std::f64::MAX` and the like, in the fixtures of other lints. On the lint's own fixture the column and the message of each finding are rustc's too.
+The 11 are std's own `u32::max_value()`, `std::f64::MAX` and the like, in the fixtures of other lints. On the lint's own fixture the column and the message of each finding are rustc's too.
 
 **crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints deprecated --work DIR --target DIR --out result.json -- <the 128 crates of a local cargo registry with a #[deprecated] in src/, but for web-sys>`
 (2026-12-27, Linux, 4 vCPU, clippy 1.100.1); 50 of them build offline. Both give 304 with the same line, column and message.
@@ -2222,9 +2223,8 @@ The 12 are std's own `u32::max_value()`, `std::f64::MAX` and the like, in the fi
 - clippy alone gives 268: 138 are of std's items, nearly all of the numeric constants that 1.100 deprecates (`std::f32::INFINITY`), 53 are methods and fields of a value, and 36 name a member by a type or a type parameter that has it from
   a trait (`ErrMode::from_error_kind`). Of the other 41 those that were read are written by a macro, or of another crate.
 
-**Time**, against main at aec700b (2026-12-27, 4 vCPU Intel Xeon @ 2.10GHz, 16 GB, Linux 6.18): waaagh's 91 files with no cache take 1,968 M instructions on one thread with main's build and 1,970 M with this one, with the lint
-off or on, as waaagh has nothing deprecated (`valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4 --default` on this repository's 710 files, where every lint is on, and on those 91 finds no
-real difference in 11 of its 16 metrics and can't tell for 5.
+**Time**, against main at aec700b (2026-12-27, 4 vCPU Intel Xeon @ 2.10GHz, 16 GB, Linux 6.18): waaagh's 91 files with no cache take 1,968 M instructions on one thread with main's build and 1,969 M with this one (`valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4 --default` on this repository's 710 files, where every lint is on, and on those 91 finds no
+real difference in 9 of its 16 metrics and can't tell for 5. Two are slower, both peak memory on the 91 files: 14.6 to 15.2 MB cached, 21.2 to 21.8 MB with one file changed.
 
 ### Batch 1 of #61: 23 lints
 

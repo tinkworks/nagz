@@ -311,6 +311,26 @@ mod in_macros {
     }
 }
 
+mod off_in_another_build {
+    pub struct Handle;
+    #[cfg(windows)]
+    mod sys {
+        impl super::Handle {
+            #[deprecated]
+            pub fn open() {}
+        }
+    }
+    #[cfg(not(windows))]
+    mod sys {
+        impl super::Handle {
+            pub fn open() {}
+        }
+    }
+    fn g() {
+        Handle::open();
+    }
+}
+
 mod names {
     use super::old::f; //~ deprecated
 

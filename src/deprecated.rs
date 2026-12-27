@@ -13,7 +13,7 @@ use crate::krate::Crate;
 use crate::metavars::rules::{BEFORE, body, expressions};
 use crate::metavars::walk::{IN_PLACE, called};
 use crate::names::Names;
-use crate::outline::{At, Item, Meta, attrs_between, attrs_of, metas};
+use crate::outline::{At, Item, Meta, after_lines, attrs_between, attrs_of, metas};
 use crate::source::{LineIndex, head_start};
 use crate::syntax::scope::{declares_parameter, segments};
 use crate::texts::Texts;
@@ -28,10 +28,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub(crate) const GAP: &str = "an item of another crate, std's and those of the workspace too; a method that is called on a value (`a.b()`) and a field that is read of one (`a.b`), \
-     which need its type; a macro; an attribute that a `cfg_attr` gives; an item in a function's body, and a name that a glob there may give; a use that a macro writes or gets as \
+     which need its type; a macro; an attribute that a `cfg_attr` gives; an associated type that a trait has from another (`impl Below<Of = u8>`), and a member of an `impl dyn Trait`; an item in a function's body, and a name that a glob there may give; a use that a macro writes or gets as \
      its argument, but for std's that evaluate it in place, and the width of a format (`{:A$}`); a function whose name the body around the call gives to a variable too; a method \
      of a trait by the name of a type, `Self` in its `impl` or a parameter (`T::method`); a member of an `impl` for some arguments of a type alone, or under a `cfg`; a name that is another item under another `cfg`, \
-     or that a macro of its module may write in place of a glob's; a deprecated `#[default]` variant that a derive uses";
+     or that a macro of its module may write in place of a glob's; a deprecated `#[default]` variant that a derive uses; the arguments of another crate's macro with the name of one of std's, by `#[macro_use]` or a glob, are taken for std's; and a member of an `impl` with bounds that the type \
+     doesn't meet, where a trait has one of the same name, is taken for the deprecated one";
 
 /// How many imports, type aliases and macro calls in each other's arguments are followed.
 const DEEPEST: usize = 8;
@@ -46,6 +47,31 @@ pub(crate) fn deprecates(text: &str, file: &SyntaxNode) -> bool {
         let meta = ast::Attr::cast(attr).and_then(|a| a.meta());
         meta.is_some_and(|meta| meta.syntax().first_token().is_some_and(|t| t.text() == "deprecated"))
     })
+}
+
+/// The names of [`IN_PLACE`] that a `macro_rules!` in `text` has: a scan, as one in a comment only keeps something from being a finding.
+pub(crate) fn own_macros(text: &str) -> Vec<String> {
+    let names = text.match_indices("macro_rules").filter_map(|(at, word)| {
+        let name = after_lines(after_lines(&text[at + word.len()..]).strip_prefix('!')?);
+        let name = bare(name);
+        IN_PLACE
+            .iter()
+            .find(|own| name.strip_prefix(**own).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')))
+    });
+    let mut names: Vec<String> = names.map(ToString::to_string).collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+/// The names of [`IN_PLACE`] that a `use` in `file` gives to something else than std's macro.
+fn imported_macros(file: &SyntaxNode) -> impl Iterator<Item = String> {
+    let leaves = file.descendants().filter_map(ast::UseTree::cast).filter_map(|tree| Leaf::of(&tree));
+    let taken = leaves.filter(|leaf| {
+        let is_std_s = matches!(leaf.path.iter().find(|name| !name.is_empty()).map(String::as_str), Some("alloc" | "core" | "std"));
+        !(is_std_s && leaf.path.last() == leaf.name.as_ref())
+    });
+    taken.filter_map(|leaf| leaf.name).filter(|name| IN_PLACE.contains(&name.as_str()))
 }
 
 /// `r#type` is the name `type`.
@@ -206,8 +232,8 @@ struct Reader<'c, 'k> {
     members: HashMap<String, Vec<Member>>,
     /// What the names in the attribute's items are, and those that imports give them.
     wanted: HashSet<String>,
-    /// The macros that the crate defines, as far as the outline has them.
-    macros: HashSet<&'k str>,
+    /// The names of std's macros that the files read so far import something else by.
+    imported: RefCell<HashSet<String>>,
     out: Vec<(PathBuf, Finding)>,
 }
 
@@ -245,7 +271,6 @@ impl<'c, 'k> Reader<'c, 'k> {
                 }
             }
         }
-        let items = krate.modules.iter().flat_map(|m| m.items);
         Reader {
             krate,
             config,
@@ -260,7 +285,7 @@ impl<'c, 'k> Reader<'c, 'k> {
             variables: RefCell::default(),
             members: HashMap::new(),
             wanted: HashSet::new(),
-            macros: items.filter_map(|item| if let Item::MacroDef { name, .. } = item { Some(name.as_str()) } else { None }).collect(),
+            imported: RefCell::default(),
             out: Vec::new(),
         }
     }
@@ -361,6 +386,9 @@ impl<'c, 'k> Reader<'c, 'k> {
             Some(Rc::new(File { path, lines: LineIndex::new(&text), text, tree }))
         };
         let file = read();
+        if let Some(file) = &file {
+            self.imported.borrow_mut().extend(imported_macros(&file.tree));
+        }
         self.files.borrow_mut().insert(path, file.clone());
         file
     }
@@ -596,7 +624,12 @@ impl<'c, 'k> Reader<'c, 'k> {
 
     /// Whether `call` is of a macro of std's that evaluates its arguments in place.
     fn is_in_place(&self, call: &ast::MacroCall) -> bool {
-        called(call).is_some_and(|name| IN_PLACE.contains(&name.as_str()) && !self.macros.contains(name.as_str()))
+        let Some(path) = call.path().and_then(|path| segments(&path)) else { return false };
+        match path.iter().map(String::as_str).filter(|name| !name.is_empty()).collect::<Vec<_>>()[..] {
+            [name] => IN_PLACE.contains(&name) && !self.krate.own_macros.contains(name) && !self.imported.borrow().contains(name),
+            ["alloc" | "core" | "std", name] => IN_PLACE.contains(&name),
+            _ => false,
+        }
     }
 
     /// Whether one of the bodies around may have a variable `name`: `around` has the nodes up to the file.
@@ -690,7 +723,13 @@ impl<'c, 'k> Reader<'c, 'k> {
 
     /// Whether the `impl` `imp` is of the type `of` with any arguments.
     fn is_for_all(&self, imp: &SyntaxNode, module: usize, of: &Definition) -> bool {
-        Self::arguments(imp).is_some() && self.type_of_impl(imp, module).as_ref() == Some(of)
+        Self::arguments(imp).is_some() && self.type_of_impl(imp, module).as_ref() == Some(of) && self.is_wherever(module, of.module)
+    }
+
+    /// Whether every build that has the module `of` has the module `module` too, as far as each `cfg` of that is one of `of`'s.
+    fn is_wherever(&self, module: usize, of: usize) -> bool {
+        let [cfgs, known] = [module, of].map(|m| &self.krate.modules[m].attrs.cfg);
+        cfgs.iter().all(|cfg| known.contains(cfg))
     }
 
     fn type_of_impl(&self, imp: &SyntaxNode, module: usize) -> Option<Definition> {
@@ -802,8 +841,14 @@ impl<'c, 'k> Reader<'c, 'k> {
         }
         let Some((found, mut at)) = last.zip(parts.last().and_then(place)) else { return };
         // `Self::A { .. }` and `Alias::A { .. }` are found with the types, by the whole path.
-        let by_type = goes_by_type || names[0] == "Self";
-        if by_type && matches!(parent.kind(), SyntaxKind::RECORD_EXPR | SyntaxKind::RECORD_PAT) {
+        // So is `Self::A` where a type is.
+        let by_self = names[0] == "Self";
+        let whole = match parent.kind() {
+            SyntaxKind::RECORD_EXPR | SyntaxKind::RECORD_PAT => goes_by_type || by_self,
+            SyntaxKind::PATH_TYPE => by_self,
+            _ => false,
+        };
+        if whole {
             at = node.text_range().start();
         }
         // Only a function's name can be a variable's too.
@@ -1292,6 +1337,7 @@ mod tests {
                 &["3:16 method `b::<impl a::S>::n`"],
             ),
             ("trait T { #[deprecated] type A; }\nfn g(_: impl T<A = u8>) {}", &["2:16 associated type `T::A`"]),
+            ("trait T { #[deprecated] type A; fn g() -> Self::A; }", &["1:43 associated type `T::A`"]),
             ("#[deprecated] const A: u8 = 1;\nfn g() { println!(\"é {A} {A}\") }", &["2:23 constant `A`"]),
         ];
         for (text, expected) in cases {
@@ -1326,6 +1372,47 @@ mod tests {
         ] {
             assert_eq!(lines(f), [""; 0], "{f}");
         }
+    }
+
+    #[test]
+    fn an_impl_in_a_module_of_another_build_is_no_finding() {
+        let of = |lib: &str| {
+            let files = [
+                ("src/lib.rs", lib),
+                ("src/sys/windows.rs", "impl crate::Handle { #[deprecated] pub fn open() {} }\n"),
+                ("src/sys/unix.rs", "impl crate::Handle { pub fn open() {} }\n"),
+            ];
+            found(&files, Lint::Deprecated)
+        };
+        let by_path = "pub struct Handle;\n#[cfg(windows)]\n#[path = \"sys/windows.rs\"]\nmod sys;\n#[cfg(unix)]\n#[path = \"sys/unix.rs\"]\nmod sys;\nfn g() { Handle::open() }\n";
+        let inline = "pub struct Handle;\n#[cfg(feature = \"a\")]\nmod a { impl super::Handle { #[deprecated] pub fn open() {} } }\n#[cfg(not(feature = \"a\"))]\nimpl Handle { pub fn open() {} }\nfn g() { Handle::open() }\n";
+        for lib in [by_path, inline] {
+            assert_eq!(of(lib), [""; 0], "{lib}");
+        }
+        // Where the type is there, so is the `impl`.
+        let same = "#[cfg(unix)]\nmod a {\n    pub struct Handle;\n    impl Handle { #[deprecated] pub fn open() {} }\n    fn g() { Handle::open() }\n}\n";
+        assert_eq!(of(same), ["src/lib.rs:5"]);
+    }
+
+    #[test]
+    fn a_macro_of_the_crate_s_own_isn_t_std_s() {
+        let old = "#[deprecated] pub const A: usize = 1;\n";
+        for own in [
+            "macro_rules! println { ($($t:tt)*) => {}; }\npub fn g() { println!(\"{}\", A); println!(\"{A}\"); }\n",
+            "pub fn g() { macro_rules! println { ($($t:tt)*) => {}; } println!(\"{}\", A); }\n",
+            "mod k { macro_rules! matches { ($($t:tt)*) => {}; } pub(crate) use matches; }\npub fn g() { k::matches!(A, 1); }\n",
+            "use other::println;\npub fn g() { println!(\"{A}\"); }\n",
+            "pub fn g() { other::println!(\"{A}\"); }\n",
+        ] {
+            assert_eq!(said(&format!("{old}{own}")), [""; 0], "{own}");
+        }
+        assert_eq!(said(&format!("{old}pub fn g() {{ std::println!(\"{{A}}\"); }}\n")), ["2:30 constant `A`"]);
+        // One that the library hands to the package's other crates.
+        let files = [
+            ("src/lib.rs", "#[macro_export]\nmacro_rules! println { ($($t:tt)*) => {}; }\n"),
+            ("tests/it.rs", "#[macro_use]\nextern crate a;\n#[deprecated]\nconst A: u8 = 1;\nfn g() { println!(\"{A}\"); }\n"),
+        ];
+        assert_eq!(found(&files, Lint::Deprecated), [""; 0]);
     }
 
     #[test]

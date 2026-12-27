@@ -196,6 +196,9 @@ pub(crate) struct Outline {
     /// Whether something in it has a `#[deprecated]` ([`crate::deprecated`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deprecates: bool,
+    /// The names of std's macros that a macro defined in it has ([`crate::deprecated::own_macros`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_macros: Vec<String>,
     pub items: Vec<Item>,
 }
 
@@ -332,8 +335,9 @@ pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
         reader.item(&item, &mut items);
     }
     let long_docs = crate::work::metered("exported_docs", || exported_docs::too_long(file.syntax()));
-    let deprecates = crate::work::metered("deprecated", || crate::deprecated::deprecates(text, file.syntax()));
-    Outline { attrs, long_docs: long_docs.map(|at| reader.at(at)), deprecates, items }
+    let (deprecates, own_macros) =
+        crate::work::metered("deprecated", || (crate::deprecated::deprecates(text, file.syntax()), crate::deprecated::own_macros(text)));
+    Outline { attrs, long_docs: long_docs.map(|at| reader.at(at)), deprecates, own_macros, items }
 }
 
 /// An attribute that applies to `node`, with the predicate of the `cfg_attr` around it when a clippy run doesn't
