@@ -1146,3 +1146,125 @@ fn the_names_that_a_package_declares_are_those_of_rustc() {
     }
     assert!(seen.len() > 5 && seen.iter().all(|found| !found.is_empty()), "{seen:#?}");
 }
+
+/// Where an attribute may be, each with a line of its own for it, `@`.
+const PLACES: &[(&str, &str)] = &[
+    ("module", "@\nmod m {}"),
+    ("use", "@\nuse std::io;"),
+    ("static", "@\nstatic A: u8 = 1;"),
+    ("const", "@\nconst A: u8 = 1;"),
+    ("function", "@\nfn f() {}"),
+    ("foreign module", "@\nextern \"C\" {}"),
+    ("type", "@\ntype T = u8;"),
+    ("enum", "@\nenum E { A }"),
+    ("variant", "enum E {\n@\nA }"),
+    ("struct", "@\nstruct S;"),
+    ("field", "struct S {\n@\na: u8 }"),
+    ("union", "@\nunion U { a: u8 }"),
+    ("trait", "@\ntrait T {}"),
+    ("impl", "struct S;\n@\nimpl S {}"),
+    ("trait impl", "struct S;\ntrait T {}\n@\nimpl T for S {}"),
+    ("associated const", "struct S;\nimpl S {\n@\nconst A: u8 = 1; }"),
+    ("method", "struct S;\nimpl S {\n@\nfn f() {} }"),
+    ("required method", "trait T {\n@\nfn f(); }"),
+    ("provided method", "trait T {\n@\nfn f() {} }"),
+    ("method of a trait", "struct S;\ntrait T { fn f(); }\nimpl T for S {\n@\nfn f() {} }"),
+    ("associated type", "trait T {\n@\ntype A; }"),
+    ("foreign function", "extern \"C\" {\n@\nfn f(); }"),
+    ("foreign static", "extern \"C\" {\n@\nstatic A: u8; }"),
+    ("macro", "@\nmacro_rules! m { () => {} }"),
+    ("call", "macro_rules! m { () => {} }\n@\nm! {}"),
+    ("call in a body", "fn f() {\n@\nprintln!(); }"),
+    ("let", "fn f() {\n@\nlet a = 1; }"),
+    ("expression", "fn f() {\n@\ng(); }\nfn g() {}"),
+    ("closure", "fn f() {\n@\n|| 1; }"),
+    ("loop", "fn f() {\n@\nloop { break; } }"),
+    ("while", "fn f() {\n@\nwhile g() {} }\nfn g() -> bool { true }"),
+    ("for", "fn f() {\n@\nfor _ in 0..1 {} }"),
+    ("break", "fn f() { loop {\n@\nbreak; } }"),
+    ("arm", "fn f() { match 1 {\n@\n_ => {} } }"),
+    ("type parameter", "struct S<\n@\nT>(T);"),
+    ("lifetime parameter", "struct S<\n@\n'a>(&'a u8);"),
+    ("const parameter", "struct S<\n@\nconst N: usize>;"),
+    ("field of a value", "struct S { a: u8 }\nfn f() { let s = S {\n@\na: 1 }; }"),
+    ("field of a pattern", "struct S { a: u8 }\nfn f(S {\n@\na }: S) {}"),
+];
+
+/// What `unused_attributes` knows of where an attribute may be (`rule` in `src/syntax/unused_attributes.rs`) is what rustc knows: each of
+/// them in each place that compiles.
+#[test]
+fn an_attribute_is_unused_where_rustc_says_so() {
+    let everywhere = [
+        "automatically_derived",
+        "cold",
+        "crate_name = \"a\"",
+        "crate_type = \"lib\"",
+        "feature()",
+        "ignore",
+        "link(name = \"a\")",
+        "link_name = \"a\"",
+        "link_section = \"__DATA,a\"",
+        "macro_escape",
+        "macro_export",
+        "macro_use",
+        "must_use",
+        "no_builtins",
+        "no_implicit_prelude",
+        "no_main",
+        "no_mangle",
+        "no_std",
+        "path = \"a.rs\"",
+        "recursion_limit = \"128\"",
+        "should_panic",
+        "type_length_limit = \"128\"",
+        "windows_subsystem = \"console\"",
+        "allow()",
+        "allow(non_ascii_idents)",
+        "cfg_attr(all(),)",
+    ];
+    // Elsewhere these are an error, or of use.
+    let calls: &[&str] = &["call", "call in a body"];
+    let some: &[(&str, &[&str])] = &[
+        ("deprecated", &["arm", "associated const", "call", "call in a body", "closure", "expression", "field", "function", "let"]),
+        ("export_name = \"a\"", &["arm", "call", "call in a body", "field", "macro"]),
+        (
+            "inline",
+            &["arm", "associated const", "call", "call in a body", "closure", "field", "foreign function", "function", "required method"],
+        ),
+        ("link_ordinal(1)", calls),
+        ("no_link", &["arm", "field", "macro"]),
+        ("non_exhaustive", &["arm", "call", "call in a body", "enum", "field", "macro", "struct", "variant"]),
+        ("proc_macro", calls),
+        ("proc_macro_attribute", calls),
+        ("proc_macro_derive(A)", calls),
+        ("repr(C, align(8))", &["call", "call in a body", "enum", "union"]),
+        ("track_caller", &["arm", "call", "call in a body", "field", "function", "macro", "method", "required method"]),
+        ("unsafe(naked)", calls),
+        ("used", &["call", "call in a body", "static"]),
+    ];
+    let is_an_error = |attr: &str, place: &str| attr == "no_mangle" && matches!(place, "closure" | "const");
+    let all = everywhere.iter().flat_map(|attr| PLACES.iter().map(move |(place, _)| (*attr, *place)));
+    let cells = all.chain(some.iter().flat_map(|(attr, places)| places.iter().map(move |place| (*attr, *place))));
+    let mut lib = String::from("#![allow(dead_code, unused, clippy::all)]\n#![warn(unused_attributes)]\n");
+    let mut of_line = std::collections::BTreeMap::new();
+    for (n, (attr, place)) in cells.filter(|(attr, place)| !is_an_error(attr, place)).enumerate() {
+        let (_, text) = PLACES.iter().find(|(name, _)| *name == place).expect("a place");
+        lib += &format!("mod c{n} {{\n");
+        let before = text.split('@').next().unwrap_or("");
+        let line = u32::try_from(lib.lines().count() + before.lines().count() + 1).expect("a line");
+        of_line.insert(line, format!("#[{attr}] on a {place}"));
+        lib += &format!("{}\n}}\n", text.replace('@', &format!("#[{attr}]")));
+    }
+    let files = [("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", lib)];
+    let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    let of = |found: BTreeSet<Found>| {
+        let lines = found.into_iter().filter(|f| f.2 == "unused_attributes").map(|f| f.1);
+        lines.map(|line| of_line.get(&line).cloned().unwrap_or_else(|| format!("line {line}"))).collect::<BTreeSet<_>>()
+    };
+    let (theirs, ours) = (of(theirs), of(ours));
+    let missed: Vec<_> = theirs.difference(&ours).collect();
+    let extra: Vec<_> = ours.difference(&theirs).collect();
+    assert!(missed.is_empty() && extra.is_empty(), "rustc alone: {missed:#?}\nnagz alone: {extra:#?}");
+    assert!(theirs.len() > 800 && theirs.len() < of_line.len(), "{} of {}", theirs.len(), of_line.len());
+}

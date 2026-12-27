@@ -40,6 +40,7 @@ RUSTC = {
     "redundant_semicolons",
     "unexpected_cfgs",
     "unsafe_code",
+    "unused_attributes",
     "unused_braces",
     "unused_doc_comments",
     "unused_labels",

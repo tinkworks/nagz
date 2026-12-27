@@ -57,6 +57,7 @@ mod underscores;
 pub(crate) mod unexpected_cfgs;
 mod unicode;
 pub(crate) mod unused;
+pub(crate) mod unused_attributes;
 pub(crate) mod usages;
 pub(crate) mod uses;
 pub(crate) mod walk;
@@ -145,6 +146,13 @@ pub(crate) fn lint(
                 let of_what_loads = node.parent().as_ref() == Some(at) && at.kind() == SyntaxKind::SOURCE_FILE;
                 let scope = Scope { attrs: Rc::new(under), of_what_loads, ..Scope::default() };
                 report(Lint::UnexpectedCfgs, at, start, message.into_owned(), &scope);
+            });
+        });
+    }
+    if config.on.has(Lint::UnusedAttributes) && (unused_attributes::wants(node.kind()) || walk::every_kind()) {
+        metered("unused_attributes", || {
+            unused_attributes::check(node, config, &mut |at, start, message, cfg, of_crate| {
+                report(Lint::UnusedAttributes, at, start, message.into_owned(), &Scope { of_crate, ..under(cfg) });
             });
         });
     }
