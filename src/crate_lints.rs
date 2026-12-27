@@ -15,7 +15,9 @@ use crate::source::predicate;
 use crate::targets::{Target, built};
 use crate::texts::{Texts, Wanted};
 use crate::tree::on_threads;
-use crate::{Cache, Config, Finding, deprecated, duplicate_mod, gated, item_names, metavars, module_files, nesting, safety_doc};
+use crate::{
+    Cache, Config, Finding, deprecated, duplicate_mod, gated, item_names, metavars, module_files, nesting, safety_doc, unused_imports,
+};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -240,7 +242,7 @@ pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &C
 /// without them and without a place for safety docs, a crate of one file has no finding of its own.
 fn waits_for_the_crate(items: &[Item]) -> bool {
     items.iter().any(|item| match item {
-        Item::Gated(_) | Item::Mod(_) => true,
+        Item::Gated(_) | Item::Mod(_) | Item::Unused(_) => true,
         Item::Block { items, .. } => waits_for_the_crate(items),
         _ => false,
     })
@@ -264,6 +266,7 @@ fn lint_crate<'w>(
     crate::work::metered("module_files", || module_files::check(krate, config, texts, tree.root(), &mut duplicates));
     crate::work::metered("macro_metavars", || metavars::check(krate, config, texts, &mut duplicates));
     crate::work::metered("deprecated", || deprecated::check(krate, config, texts, &mut duplicates));
+    crate::work::metered("unused_imports", || unused_imports::check(krate, config, texts, tree, &mut duplicates));
     (sites, duplicates, by_macro)
 }
 

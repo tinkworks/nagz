@@ -200,6 +200,12 @@ const KNOWN: &[Known] = &[
         note: "Lint::gap: a glob of a module in another file, or what it gives, isn't known",
     },
     Known {
+        tag: "import:glob",
+        lints: &["unused_imports"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: a glob that nothing uses, as what it gives isn't looked at, wherever its module is",
+    },
+    Known {
         tag: "twice-cfg",
         lints: &["clippy::duplicate_mod"],
         way: Way::NagzSilent,
@@ -393,6 +399,14 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             vec![
                 ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nwildcard_imports = \"warn\"\n[workspace]\n")),
                 ("src/lib.rs", "mod a;\nuse self::a::*;\npub fn f() -> u8 {\n    g()\n}\n".into()),
+                ("src/a.rs", "pub fn g() -> u8 {\n    1\n}\n".into()),
+            ],
+        ),
+        (
+            "import:glob",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
+                ("src/lib.rs", "mod a;\nuse self::a::*;\n".into()),
                 ("src/a.rs", "pub fn g() -> u8 {\n    1\n}\n".into()),
             ],
         ),
@@ -891,6 +905,7 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
     ("cfg-target", &[("src/lib.rs", 2, "clippy::borrowed_box")], &[]),
     ("import", &[("src/lib.rs", 2, "clippy::wildcard_imports")], &[]),
+    ("import:glob", &[("src/lib.rs", 2, "unused_imports")], &[]),
     ("twice-cfg", &[("src/lib.rs", 1, "clippy::duplicate_mod")], &[]),
 ];
 
@@ -990,7 +1005,7 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
         let gap = KNOWN.iter().find(|k| k.tag == "cfg-target").expect("an entry");
         let new: Vec<String> = only(&less, &more).into_iter().filter(|lint| !gap.lints.contains(&lint.as_str())).collect();
         // These wait for the whole crate, so they take another tool's name for off all the same (README, `any(test, has_x)`; #197).
-        let silent: &[&str] = if cfg == "docsrs" { &["clippy::macro_metavars_in_unsafe", "deprecated"] } else { &[] };
+        let silent: &[&str] = if cfg == "docsrs" { &["clippy::macro_metavars_in_unsafe", "deprecated", "unused_imports"] } else { &[] };
         assert_eq!(new, silent, "{cfg} with a build script");
         assert!(of_lib(&found).len() * 2 > all.len(), "{cfg}: {}", of_lib(&found).len());
     }

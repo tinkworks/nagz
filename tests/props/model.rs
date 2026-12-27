@@ -317,6 +317,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "unused_attributes",
     "unused_braces",
     "unused_doc_comments",
+    "unused_imports",
     "unused_labels",
     "unused_parens",
     "while_true",
@@ -1361,6 +1362,10 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
                     continue;
                 }
                 imported.push(path.clone());
+                let mut tags = tags;
+                if path.ends_with('*') {
+                    tags.push("import:glob");
+                }
                 attr_lines(tree, file, &cfgs, false, &tags);
                 tree.push(file, format!("{vis}use {path};"), &tags);
             }

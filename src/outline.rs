@@ -9,10 +9,12 @@ use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start};
 use crate::syntax::exported_docs;
 use crate::syntax::flow::loops::{self, over_one};
+use crate::unused_imports::{self, Unused};
 use crate::work::counted;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// A line and a column, 1-based.
@@ -150,6 +152,8 @@ pub(crate) enum Item {
     Gated(Pending),
     /// An `impl` of a trait that a finding may wait to hear isn't there ([`Gate::Lacks`]).
     Implements(Implemented),
+    /// A `use` with names that nothing in the file asks for ([`crate::unused_imports`]).
+    Unused(Unused),
 }
 
 /// A module.
@@ -318,9 +322,12 @@ pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
     let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline::default() };
     // Only an `impl` or a trait in a function's body can be a finding, so other files' bodies aren't read.
     let calls_main = text.contains("main(") || text.contains("main (") || text.contains("main as ");
+    let lines = LineIndex::new(text);
+    let imports = crate::work::metered("unused_imports", || unused_imports::unused(text, file.syntax(), &lines));
     let reader = Reader {
         text,
-        lines: LineIndex::new(text),
+        lines,
+        imports: RefCell::new(imports),
         bodies: may_need_safety_docs(text),
         calls_main,
         has_async: text.contains("async"),
@@ -445,7 +452,7 @@ pub(crate) fn attrs_between(node: &SyntaxNode, said: &mut HashMap<SyntaxNode, Op
     })
 }
 
-fn vis(item: &impl HasVisibility) -> Vis {
+pub(crate) fn vis(item: &impl HasVisibility) -> Vis {
     match item.visibility().map(|v| v.kind()) {
         Some(VisibilityKind::Pub) => Vis::Public,
         None | Some(VisibilityKind::PubSelf) => Vis::Private,
@@ -473,7 +480,7 @@ fn bare(name: &str) -> String {
 }
 
 /// `a::b::<T>::c` as `a`, `b`, `c`; a leading `::` is an empty first name. `None` for `<T as Trait>::c`.
-fn segments(path: &ast::Path) -> Option<Vec<String>> {
+pub(crate) fn segments(path: &ast::Path) -> Option<Vec<String>> {
     let mut out = match path.qualifier() {
         Some(q) => segments(&q)?,
         None => Vec::new(),
@@ -546,6 +553,8 @@ struct Reader<'a> {
     keys: Vec<TextSize>,
     /// Where it may have a `for` over one element, which `single_element_loop` may leave to the crate.
     loops: Vec<TextSize>,
+    /// Its `use`s with names that nothing in it asks for, the last first, until the items that have them are read.
+    imports: RefCell<Vec<(ast::Use, Unused)>>,
 }
 
 /// Those of `places`, which are in order, that are in `node`.
@@ -655,6 +664,29 @@ impl Reader<'_> {
             self.path_in_a_body(node, &attrs, out);
         }
         crate::work::metered("exports", || self.gated(node, &attrs, before, out));
+        // Those of a module are its items', which took them.
+        if node.kind() != SyntaxKind::MODULE && !self.imports.borrow().is_empty() {
+            self.imports_in(node, &attrs, out);
+        }
+    }
+
+    /// The `use`s in `node`, an item with the attributes `attrs`, or itself, that no item in it took.
+    fn imports_in(&self, node: &SyntaxNode, attrs: &Attrs, out: &mut Vec<Item>) {
+        let range = node.text_range();
+        // The last in the file is the first here, and the items are read in order.
+        let mut imports = self.imports.borrow_mut();
+        let from_on = |at: TextSize| move |(u, _): &(ast::Use, Unused)| u.syntax().text_range().start() >= at;
+        let (from, to) = (imports.partition_point(from_on(range.end())), imports.partition_point(from_on(range.start())));
+        let mut said: HashMap<SyntaxNode, Option<Attrs>> = HashMap::new();
+        for (u, unused) in imports.drain(from..to).rev() {
+            let mut between: Vec<SyntaxNode> = u.syntax().ancestors().take_while(|a| a != node).collect();
+            between.reverse();
+            let own = between.into_iter().try_fold(attrs.clone(), |all, around| {
+                let more = said.entry(around).or_insert_with_key(|around| attrs_of(metas(around)));
+                Some(all.then(more.as_ref()?))
+            });
+            out.extend(own.map(|attrs| Item::Unused(Unused { attrs, ..unused })));
+        }
     }
 
     /// The candidates of `node` that wait for what the crate exports, after the items that it made.
@@ -977,7 +1009,7 @@ mod tests {
     #[test]
     fn a_predicate_has_one_spelling() {
         let cfg = |text: &str| match outline(&format!("#[cfg({text})]\nuse a;\n"), 2024).items.as_slice() {
-            [Item::Use(u)] => u.cfg.clone(),
+            [Item::Use(u), ..] => u.cfg.clone(),
             other => panic!("{other:?}"),
         };
         assert_eq!(cfg("all(// for a, b\nunix, /* ) */ feature = \"a\")"), ["all(unix,feature=\"a\")"]);
