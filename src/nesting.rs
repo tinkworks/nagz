@@ -94,7 +94,7 @@ pub(crate) fn tree_in(text: &str, year: u16) -> Option<SourceFile> {
 /// it was sent and then sleeps for 100 ms, and until then every tree that the workers made stays: on one GitHub runner the peak of 45 runs on simee
 /// with 4 threads was 215 to 325 MB with that and 194 to 205 MB without (2026-12-28, `ru_maxrss`, `--preview all`).
 fn tree_of(text: &str, edition: Edition) -> Option<SourceFile> {
-    let green = with_room(text, &|| fits(text, green(text, edition), |green| green))?;
+    let green = with_room(text, &|| fits(text, green(text, edition), |green| green, drop))?;
     SourceFile::cast(SyntaxNode::new_root(green))
 }
 
@@ -143,12 +143,13 @@ pub(crate) fn parses_as_2024(text: &str, year: u16) -> bool {
     })
 }
 
-/// The parse of `text`, for its errors; `None` when it nests too deep. A file's tree is [`tree_in`]'s.
+/// The parse of `text`, of a macro's arguments and such; `None` when it nests too deep. A file's tree is [`tree_in`]'s.
 pub(crate) fn parse(text: &str, edition: Edition) -> Option<Parse<SourceFile>> {
     with_room(text, &|| {
         let parse = SourceFile::parse(text, edition);
         let root = parse.syntax_node();
-        fits(text, (parse, root), |(_, root)| root.green()).map(|(parse, _)| parse)
+        // Dropped, a tree this deep would overflow the 2 MiB of the thread that a `Parse` sends it to: its memory is lost.
+        fits(text, (parse, root), |(_, root)| root.green(), std::mem::forget).map(|(parse, _)| parse)
     })
 }
 
@@ -209,8 +210,9 @@ fn with_stack<R: Send>(size: usize, work: &(dyn Fn() -> Option<R> + Sync)) -> Op
     })
 }
 
-/// `parsed`, the parse of `text`, unless the tree that `green` finds in it is too deep.
-fn fits<P>(text: &str, parsed: P, green: impl Fn(&P) -> &GreenNodeData) -> Option<P> {
+/// `parsed`, the parse of `text`, unless the tree that `green` finds in it is too deep: `refuse` gets it then, on the stack that had room for the parse,
+/// which takes more than a drop.
+fn fits<P>(text: &str, parsed: P, green: impl Fn(&P) -> &GreenNodeData, refuse: impl FnOnce(P)) -> Option<P> {
     // A node takes a byte.
     if text.len() <= MOST_NODES {
         return Some(parsed);
@@ -228,10 +230,8 @@ fn fits<P>(text: &str, parsed: P, green: impl Fn(&P) -> &GreenNodeData) -> Optio
         around.push((node.children(), within));
         (deepest, most_scopes) = (deepest.max(around.len()), most_scopes.max(within));
         if deepest > MOST_NODES {
-            // Dropping a tree recurses as deep as it nests, on whatever stack this thread has left. So a refused one isn't dropped: its
-            // memory is lost, some times that of the text.
             drop(around);
-            std::mem::forget(parsed);
+            refuse(parsed);
             return None;
         }
     }
@@ -242,6 +242,30 @@ fn fits<P>(text: &str, parsed: P, green: impl Fn(&P) -> &GreenNodeData) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`green`] is written after the parser's own `parse_text` and `build_tree`, which aren't public: a new version may change them.
+    #[test]
+    fn a_tree_built_here_is_the_parsers_own() {
+        let whole = "//! A.\nuse a::{b, c};\nasync fn f<'a>(x: &'a str) -> u8 { g!(x, 1.0.0); if x < 1 { 'b' } else { r#gen } }\n";
+        let mut texts: Vec<&str> = (0..=whole.len()).map(|end| &whole[..end]).collect();
+        texts.extend([
+            "\u{feff}fn f() {}",
+            "#!/bin/sh\nfn f() {}",
+            "---\na\n---\nfn f() {}",
+            "\"",
+            "/*",
+            "r#\"",
+            "}",
+            "\0",
+            "fn f() { a.0.1 }",
+            "gen!{ dyn try }",
+        ]);
+        for text in texts {
+            for edition in [2015, 2018, 2021, 2024].map(edition) {
+                assert!(*SourceFile::parse(text, edition).syntax_node().green() == *green(text, edition), "{edition:?}: {text}");
+            }
+        }
+    }
     use crate::crate_lints::lint_alone;
     use crate::modtree::View;
     use crate::source::{Crates, lint_syntax};
