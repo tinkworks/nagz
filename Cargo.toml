@@ -50,9 +50,13 @@ ra_ap_ide_db = { version = "=0.0.372", default-features = false, optional = true
 ra_ap_load-cargo = { version = "=0.0.372", default-features = false, optional = true }
 ra_ap_paths = { version = "=0.0.372", default-features = false, optional = true }
 ra_ap_project_model = { version = "=0.0.372", default-features = false, optional = true }
+# What `ra_ap_syntax` parses with, and builds its trees with, at its versions: nagz builds a file's tree itself (`src/nesting.rs`), so that it is freed at
+# once. Both are there already, so no crate is added.
+ra_ap_parser = { version = "=0.0.372", default-features = false }
 ra_ap_syntax = { version = "=0.0.372", default-features = false }
 ra_ap_vfs = { version = "=0.0.372", default-features = false, optional = true }
 ring = "0.17"
+rowan = { version = "=0.18.0-alpha.2", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
