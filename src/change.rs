@@ -46,7 +46,7 @@ use crate::builds::{Features, enabled};
 use crate::check_cfg::CheckCfg;
 use crate::conf::CARGO;
 use crate::dependents::dependents;
-use crate::files::{Files, lexical};
+use crate::files::{Files, named_in};
 use crate::manifest;
 use crate::modtree::{Loaders, Summary, may_load, summarize};
 use crate::needed::Whole;
@@ -155,7 +155,7 @@ fn sets_names(sides: [&Whole<'_>; 2], changed: &[PathBuf]) -> bool {
         side.paths().iter().filter(|p| p.file_name().is_some_and(|n| n == "Cargo.toml")).any(|path| {
             let Some(text) = side.text(path).filter(|text| names.iter().any(|name| text.contains(name))) else { return false };
             let dir = path.parent().unwrap_or(Path::new(""));
-            scripts(&manifest::table(&text)).into_iter().any(|script| changed.contains(&lexical(&dir.join(script))))
+            scripts(&manifest::table(&text)).into_iter().any(|script| changed.contains(&named_in(dir, script)))
         })
     })
 }
@@ -164,7 +164,7 @@ fn sets_names(sides: [&Whole<'_>; 2], changed: &[PathBuf]) -> bool {
 /// other. [`enabled`] has only those that it may set.
 fn declares_another(sides: [&Whole<'_>; 2], dir: &Path, changed: &[PathBuf]) -> bool {
     let docs = sides.map(|side| manifest::table(&side.text(&dir.join("Cargo.toml")).unwrap_or_default()));
-    let is_changed = docs.iter().flat_map(scripts).any(|script| changed.contains(&lexical(&dir.join(script))));
+    let is_changed = docs.iter().flat_map(scripts).any(|script| changed.contains(&named_in(dir, script)));
     is_changed && {
         let [was, now] = [0, 1].map(|side| CheckCfg::in_tree(dir, &docs[side], None, &Features::new(), sides[side]));
         was != now

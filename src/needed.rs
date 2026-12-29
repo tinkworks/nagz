@@ -17,7 +17,7 @@
 use crate::Config;
 use crate::builds::Features;
 use crate::conf::{self, Outside, Place};
-use crate::files::{Files, Listing, SKIPPED, lexical, named, skipped};
+use crate::files::{Files, Listing, SKIPPED, named, named_in, skipped};
 use crate::manifest::{self, path_dependencies};
 use crate::modtree::inside;
 use crate::units::Units;
@@ -43,7 +43,7 @@ pub(crate) struct Members {
 /// The texts in the list `key` of the `[workspace]` in `doc`, as paths from `root`.
 pub(crate) fn listed(doc: &Table, key: &str, root: &Path) -> Vec<PathBuf> {
     let list = doc.get("workspace").and_then(|w| w.get(key)).and_then(Value::as_array);
-    list.into_iter().flatten().filter_map(Value::as_str).map(|p| lexical(&root.join(p))).collect()
+    list.into_iter().flatten().filter_map(Value::as_str).map(|p| named_in(root, p)).collect()
 }
 
 fn is_pattern(part: Component<'_>) -> bool {
@@ -113,7 +113,7 @@ pub(crate) fn expand(pattern: &Path, root: &Path, files: &dyn Files) -> Vec<Path
 /// manifest in `root`.
 pub(crate) fn dependencies(doc: &Table, dir: &Path, of_root: &Table, root: &Path) -> Vec<(PathBuf, PathBuf)> {
     let from = |of_root: bool| if of_root { root } else { dir };
-    path_dependencies(doc, of_root).into_iter().map(|(p, of_root)| (lexical(&from(of_root).join(p)), dir.to_path_buf())).collect()
+    path_dependencies(doc, of_root).into_iter().map(|(p, of_root)| (named_in(from(of_root), p), dir.to_path_buf())).collect()
 }
 
 /// Whether the manifest `doc` in `root` is a workspace's that may have the package in `dir` for a member.

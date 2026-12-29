@@ -2,7 +2,7 @@
 //! `autobins = false` and the like turn those off.
 
 use crate::builds::{Features, is_proc_macro};
-use crate::files::{Files, lexical, normalize};
+use crate::files::{Files, named_in, normalize};
 use crate::manifest;
 use std::path::{Component, Path, PathBuf};
 use toml::{Table, Value};
@@ -267,7 +267,7 @@ pub(crate) fn places(package: &Path, doc: &Table) -> Vec<PathBuf> {
     let tables = ["bin", "test", "bench", "example"].into_iter().filter_map(|kind| doc.get(kind)?.as_array()).flatten();
     let paths = tables.chain(doc.get("lib")).filter_map(|t| t.get("path")?.as_str());
     let script = doc.get("package").and_then(|p| p.get("build")).and_then(Value::as_str);
-    usual.chain(paths).chain(script).map(|p| lexical(&package.join(p))).collect()
+    usual.chain(paths).chain(script).map(|p| named_in(package, p)).collect()
 }
 
 /// A target by its name, its root and its table.
