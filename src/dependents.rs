@@ -1,7 +1,7 @@
 //! Which packages a change reaches through macros alone: a macro of a package may use a name of a crate that calls it, so when what it
 //! writes changes, so may the findings of each package that depends on that one ([`crate::macros`] reads them for a full run).
 
-use crate::files::{Files, lexical};
+use crate::files::{Files, named_in};
 use crate::macros::{is_proc, library};
 use crate::manifest;
 use crate::needed::dependencies;
@@ -72,7 +72,7 @@ fn packages(side: &dyn Files, differ: &Differ<'_>, package_of: &dyn Fn(&Path) ->
         let (doc, dir) = (read(path), path.parent().unwrap_or(root));
         // A library may be elsewhere than in its package.
         let of_lib = doc.get("lib").and_then(|lib| lib.get("path")).and_then(Value::as_str);
-        let of_lib = of_lib.and_then(|p| Some(lexical(&dir.join(p)).parent()?.to_path_buf()));
+        let of_lib = of_lib.and_then(|p| Some(named_in(dir, p).parent()?.to_path_buf()));
         let has = |path: &&Path| package_of(path) == dir || of_lib.as_ref().is_some_and(|of_lib| path.starts_with(of_lib));
         let package = Package {
             named: dependencies(&doc, dir, &of_root, root).into_iter().map(|(to, _)| to).collect(),

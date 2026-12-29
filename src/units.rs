@@ -13,7 +13,7 @@
 
 use crate::builds::{Features, asked_by_patches, configured, is_proc_macro, workspace};
 use crate::cfg::{self, ANY_NAME, asked_for, of_cfg};
-use crate::files::{Files, lexical, normalize};
+use crate::files::{Files, named_in, normalize};
 use crate::manifest;
 use crate::needed::{Whole, expand, fits, listed};
 use crate::setters::{by_profiles, by_table, in_packages, in_profile, is_of_a_profile};
@@ -203,7 +203,7 @@ impl<'a> Package<'a> {
             dependencies.push(Dependency {
                 key,
                 package: text("package").unwrap_or(key),
-                to: text("path").and_then(|path| places.get(lexical(&from.join(path)).as_path()).copied()),
+                to: text("path").and_then(|path| places.get(named_in(from, path).as_path()).copied()),
                 features: features.filter_map(Value::as_str).collect(),
                 default: match of_workspace {
                     // A package can't turn off what the workspace has on.

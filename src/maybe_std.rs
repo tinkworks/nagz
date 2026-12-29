@@ -5,7 +5,7 @@
 //! This follows no module: each `pub use`, `pub extern crate` and `pub type` of a file counts, in a macro's tokens too, with
 //! whatever path leads to it. One of another library's asks that one, in the tree or outside of it ([`mod@crate::outside`]).
 
-use crate::files::{Files, lexical};
+use crate::files::{Files, named_in};
 use crate::macros::{library, rust_files_in};
 use crate::manifest::dependency_tables;
 use crate::modtree::inside;
@@ -155,7 +155,7 @@ impl<'a> Dependencies<'a> {
             let package = text("package").unwrap_or(key);
             let mut named = Named::default();
             if let (Library::Tree(dir), Some(path)) = (of, text("path")) {
-                let to = lexical(&if inherits { root } else { dir }.join(path));
+                let to = named_in(if inherits { root } else { dir }, path);
                 named.add_of_tree(self.tree, Some(to));
             } else {
                 self.locked(of, package, manifests, &mut named);
@@ -180,7 +180,7 @@ impl<'a> Dependencies<'a> {
         named.missing |= found.is_empty() && matches!(of, Library::Tree(_));
         for to in found {
             if self.lock().is_by_path(to) {
-                named.add_of_tree(self.tree, patched(manifests.of(root), package).map(|path| lexical(&root.join(path))));
+                named.add_of_tree(self.tree, patched(manifests.of(root), package).map(|path| named_in(root, path)));
             } else {
                 named.all.insert(Library::Outside(to));
             }
