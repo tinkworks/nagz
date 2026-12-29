@@ -328,6 +328,10 @@ mod tests {
         ("fn f() {", "return ", "x", "", "}"),
         ("fn f() {", "a = ", "x", "", "}"),
         ("fn f() {", "|a| ", "x", "", "}"),
+        // The walk of `shadow_*` leaves out a function that binds no name twice.
+        ("fn f(a: A) { let a = a; ", "[a; ", "a", "]", "}"),
+        ("fn f(a: A) { let a = a; ", "if ", "a", " {}", "}"),
+        ("fn f(a: A) { let a = a; ", "match a { a if |a| ", "a", " => a }", "}"),
         ("fn f() {", "match ", "x", "", "}"),
         ("fn f() {", "match {", "x", "} { _ => {} }", "}"),
         ("fn f() {", "if a { ", "x", "}", "}"),

@@ -267,8 +267,8 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// This recurses for each level that code nests, and a debug build keeps room in it for what every arm has: so an arm with more than a call has a
-    /// function of its own (`crate::nesting` says how much of the stack a level may take).
+    /// This recurses for each level that code nests, and a debug build keeps room in it for what every arm has: so an arm with much of its own has a
+    /// function (`crate::nesting` says how much of the stack a level may take).
     fn visit(&mut self, node: &SyntaxNode) {
         use SyntaxKind as K;
         let kind = node.kind();
