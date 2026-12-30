@@ -494,6 +494,16 @@ mod tests {
         places_with(Lint::MinIdentChars, text, config)
     }
 
+    /// The weekly run's, on the way to #275: only the file of the module turns the lint on, for the `mod` too.
+    #[test]
+    fn a_module_s_file_turns_the_lint_on_for_its_mod() {
+        let of = |lib: &str, b: &str| crate::crate_lints::tests::found(&[("src/lib.rs", lib), ("src/b.rs", b)], Lint::MinIdentChars);
+        let on = "#![warn(clippy::min_ident_chars)]\nmod c {}";
+        assert_eq!(of("mod a {}\nmod b;", on), ["src/b.rs:2", "src/lib.rs:2"]);
+        assert_eq!(of("#[path = \"b.rs\"]\nmod d;", "#![deny(clippy::restriction)]"), ["src/lib.rs:2"]);
+        assert_eq!(of("mod b;", ""), Vec::<String>::new());
+    }
+
     #[test]
     fn a_name_of_one_character_is_too_short() {
         let text = "struct A { a: u8, i: u8, ab: u8 }\nenum B { C, D(u8), j }\nunion U { b: u8 }\nconst E: u8 = 1; static F: u8 = 1; const _: u8 = 1;\ntype G<T> = T;\nmacro_rules! m { () => {} }\nmod h {} mod k;\nfn o<T, const N: u8, 'a>() {}\nuse a::b as c; use a::{d, e as f, g as _}; extern crate p as q;\n";

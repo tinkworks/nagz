@@ -155,8 +155,13 @@ pub(crate) fn lint(
     }
     if config.on.has(Lint::UnusedAttributes) && (unused_attributes::wants(node.kind()) || walk::every_kind()) {
         metered("unused_attributes", || {
-            unused_attributes::check(node, config, &mut |at, start, message, cfg, of_crate| {
-                report(Lint::UnusedAttributes, at, start, message.into_owned(), &Scope { of_crate, ..under(cfg) });
+            unused_attributes::check(node, config, &mut |at, start, message, cfg, of_call, of_crate| {
+                let mut scope = Scope { of_crate, ..under(cfg) };
+                if !of_call.is_empty() {
+                    // What gives the attribute comes last.
+                    scope.attrs = Rc::new(of_call.iter().chain(&*scope.attrs).cloned().collect());
+                }
+                report(Lint::UnusedAttributes, at, start, message.into_owned(), &scope);
             });
         });
     }
