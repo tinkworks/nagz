@@ -1,0 +1,136 @@
+//! What `reversed_empty_ranges` finds: a range of integers that starts after its end, by the values of its bounds: those of named
+//! constants too. One that is empty because both are the same is a finding only where a `for` loops over it.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::reversed_empty_ranges)]
+
+const ANSWER: i32 = 42;
+const THREE: usize = 3;
+const ZERO: usize = 0;
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! five {
+    () => {
+        5
+    };
+}
+
+macro_rules! each {
+    ($r:expr) => {
+        for _ in $r {}
+    };
+}
+
+macro_rules! down {
+    () => {
+        for _ in 5..0 {} //~ clippy::reversed_empty_ranges
+    };
+}
+
+macro_rules! uncalled {
+    () => {
+        for _ in 5..0 {}
+    };
+}
+
+fn looped(x: i32) {
+    for _ in 10..0 {} //~ clippy::reversed_empty_ranges
+    for _ in 10..=0 {} //~ clippy::reversed_empty_ranges
+    for _ in 5..5 {} //~ clippy::reversed_empty_ranges
+    for _ in (5..5) {} //~ clippy::reversed_empty_ranges
+    for _ in 5..=5 {}
+}
+
+fn looped_2(x: i32) {
+    for _ in 0..10 {}
+    for _ in -10..0 {}
+    for _ in 0..-10 {} //~ clippy::reversed_empty_ranges
+    for _ in -21..=-42 {} //~ clippy::reversed_empty_ranges
+    for _ in 42u32..21u32 {} //~ clippy::reversed_empty_ranges
+}
+
+fn looped_3(x: i32) {
+    for _ in THREE..0 {} //~ clippy::reversed_empty_ranges
+    for _ in ANSWER..ANSWER {} //~ clippy::reversed_empty_ranges
+    for _ in 0..THREE {}
+    for _ in THREE..ZERO {} //~ clippy::reversed_empty_ranges
+    for _ in 10..5 + 4 {} //~ clippy::reversed_empty_ranges
+}
+
+fn looped_4(x: i32) {
+    for _ in (5 + 2)..(3 - 1) {} //~ clippy::reversed_empty_ranges
+    for _ in (5 + 2)..(8 - 1) {} //~ clippy::reversed_empty_ranges
+    for _ in (2 * 2)..(2 * 3) {}
+    for _ in x..10 {}
+    for _ in 10..x {}
+}
+
+fn looped_5(x: i32) {
+    for _ in 10.. {}
+    for _ in u8::MAX..0 {} //~ clippy::reversed_empty_ranges
+    for _ in (10..0).map(|x| x * 2) {} //~ clippy::reversed_empty_ranges
+    for _ in (5..5).map(|x| x * 2) {}
+    for _ in { 5..5 } {}
+}
+
+fn looped_6(x: i32) {
+    for _ in { 5..0 } {} //~ clippy::reversed_empty_ranges
+    for _ in 0..1 {
+        for _ in 5..5 {} //~ clippy::reversed_empty_ranges
+        let _ = 5..5;
+    }
+}
+
+fn used(x: i32) {
+    (42..=21).for_each(|x| {}); //~ clippy::reversed_empty_ranges
+    (21..42).for_each(|x| {});
+    let _ = (ANSWER..21).filter(|x| x % 2 == 0); //~ clippy::reversed_empty_ranges
+    let _ = (42 + 10..42 + 10).map(|x| x / 2);
+    let _ = std::ops::Range { start: 5, end: 0 };
+}
+
+fn used_2(x: i32) {
+    let _ = std::ops::RangeInclusive::new(5, 0);
+    let _ = 2.0..1.0;
+    let _ = 'b'..'a';
+    let _ = b'b'..b'a'; //~ clippy::reversed_empty_ranges
+    let _ = (5..0, 3); //~ clippy::reversed_empty_ranges
+    match x {
+        0..3 => {}
+        _ => {}
+    }
+}
+
+fn indexed() {
+    let arr = [1, 2, 3, 4, 5];
+    let _ = &arr[THREE..1]; //~ clippy::reversed_empty_ranges
+    let _ = &arr[3usize..=1usize]; //~ clippy::reversed_empty_ranges
+    let _ = &arr[(3..1)]; //~ clippy::reversed_empty_ranges
+    let _ = &arr[0..0];
+    let _ = &arr[1..3];
+    let _ = &arr[..0];
+    let _ = arr.get(3..1); //~ clippy::reversed_empty_ranges
+}
+
+fn in_macros() {
+    same!(for _ in 5..5 {}); //~ clippy::reversed_empty_ranges
+    for _ in same!(5..5) {} //~ clippy::reversed_empty_ranges
+    for _ in five!()..0 {} //~ clippy::reversed_empty_ranges
+    for _ in 0..five!() {}
+    each!(5..0); //~ clippy::reversed_empty_ranges
+}
+
+fn in_macros_2() {
+    each!(5..5); //~ clippy::reversed_empty_ranges
+    each!(0..5);
+    down!();
+    down!();
+    assert!((5..0).is_empty()); //~ clippy::reversed_empty_ranges
+}
+
+#[allow(clippy::reversed_empty_ranges)]
+fn allowed() {
+    for _ in 5..0 {}
+}

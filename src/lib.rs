@@ -11,15 +11,19 @@ mod cache_file;
 mod cargo_lints;
 mod cfg;
 mod change;
+mod check_cfg;
 mod complexity;
 mod conf;
 mod config;
 mod crate_lints;
 mod dependents;
+mod deprecated;
 pub mod diagnostic;
 #[cfg(feature = "types")]
 pub mod doclinks;
 mod duplicate_mod;
+#[cfg(test)]
+mod engines;
 mod expansion;
 mod files;
 mod fix;
@@ -37,14 +41,18 @@ mod lints;
 mod macros;
 mod main_recursion;
 mod manifest;
+mod maybe_std;
 mod metavars;
 mod modtree;
+mod module_files;
+mod module_paths;
 mod names;
 mod needed;
 mod needless;
 mod nesting;
 mod old_names;
 mod outline;
+mod outside;
 mod preview;
 mod printing;
 mod proven;
@@ -66,6 +74,7 @@ pub mod toolchain;
 mod tree;
 #[cfg(feature = "types")]
 pub mod types;
+mod units;
 mod work;
 
 pub use cache::{Cache, Limits};
@@ -74,7 +83,7 @@ pub use change::{Added, Change, Located, items_at, lint_change, lint_located, su
 pub use conf::{CONF_DIR, Outside, conf_dir};
 pub use config::{Config, Level};
 pub use files::{Dir, Files, Listing, Memory};
-pub use fix::{Fixes, fix_tree};
+pub use fix::{Fixes, Found, fix, fix_tree};
 pub use lints::Lint;
 pub use modtree::{Inherited, ModDecl, Summary, summarize};
 pub use preview::{Checked, NotChecked, State};
@@ -82,4 +91,5 @@ pub use rustflags::{Rustflags, from_env as rustflags_from_env, read as read_rust
 pub use source::{Finding, lint_source, lint_source_in, lint_source_with};
 pub use suggest::{Applicability, Edit, Suggestion};
 pub use syntax::arguments::StdNames;
-pub use tree::{Report, Skip, lint_files, lint_tree};
+pub use tree::{Configuration, Report, Skip, configurations, lint_builds, lint_files, lint_tree};
+pub use units::Build;

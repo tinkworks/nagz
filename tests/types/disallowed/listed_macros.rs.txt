@@ -1,0 +1,441 @@
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::disallowed_macros)]
+extern crate self as names;
+
+macro_rules! local {
+    () => { 1 };
+}
+macro_rules! hidden {
+    () => { 1 };
+}
+macro_rules! calls_it {
+    () => {
+        println!("in a definition")
+    };
+}
+macro_rules! gives_it {
+    ($e:expr) => {
+        println!("{}", $e)
+    };
+}
+macro_rules! in_arguments {
+    ($($t:tt)+) => {
+        println!("{} {}", format!($($t)+), vec![1].len())
+    };
+}
+macro_rules! named {
+    ($m:ident) => {
+        $m!("named")
+    };
+}
+macro_rules! passes {
+    ($($t:tt)*) => {
+        $($t)*
+    };
+}
+macro_rules! defines {
+    ($n:ident) => {
+        macro_rules! $n {
+            () => {
+                println!("defined")
+            };
+        }
+    };
+}
+
+pub mod inner {
+    macro_rules! kept {
+        () => { 1 };
+    }
+    pub(crate) use kept;
+    pub fn a() -> u8 {
+        kept!()
+    }
+}
+
+mod std_ones {
+    use std::fmt::Write;
+    use std::{println as say, vec as list};
+    fn calls(x: u8, s: &mut String) {
+        println!();
+        std::println!("a");
+        ::std::println!("a");
+        say!("a");
+        dep::say!("a");
+        let v = vec![1, 2];
+        let v: Vec<u8> = list![];
+        let v = [vec![0u8; 3]];
+        let b = matches!(x, 1);
+        let b = concat!("a", "b");
+        let b = stringify!(a);
+        let b = line!();
+        let b = cfg!(test);
+        let b = env!("CARGO_PKG_NAME");
+        assert!(x == 1);
+        assert_eq!(x, 1, "{}", format!("a"));
+        debug_assert!(x == 1);
+        dbg!(x);
+        write!(s, "a");
+        let b = std::ptr::addr_of!(x);
+        println!("{}", concat!("a", "b"));
+        println!(concat!("a", "{}"), 1);
+        println!("{}", stringify!(x));
+        println!("{x} {}", vec![1].len());
+        println!("{}", {
+            println!("in");
+            1
+        });
+        dbg!(format!("a"), vec![1]);
+        if matches!(x, 1) && matches!(x, 2 if matches!(x, 3)) {}
+    }
+    fn panics(x: u8) {
+        match x {
+            1 => todo!(),
+            2 => panic!("a"),
+            3 => unreachable!(),
+            4 => std::panic!("a"),
+            5 => core::panic!("a"),
+            6 => assert!(false),
+            7 => unreachable!("{}", x),
+            _ => {}
+        }
+    }
+    thread_local! {
+        static X: u8 = const { 1 };
+    }
+    thread_local! {}
+    const C: &str = concat!("a", "b");
+    static S: &str = stringify!(b);
+    #[doc = concat!("a", "b")]
+    fn documented() {}
+    type T = [u8; { assert!(true); 1 }];
+    struct F {
+        a: [u8; matches!(1u8, 1) as usize],
+    }
+    enum E {
+        A = matches!(1u8, 1) as isize,
+    }
+    fn returns() -> [u8; matches!(1u8, 1) as usize] {
+        [1]
+    }
+    fn closures() {
+        let f = || println!("a");
+        let f = |x: u8| vec![x];
+        async { println!("a") };
+        println!("a")
+    }
+    mod other {
+        macro_rules! println {
+            () => {};
+        }
+        fn f() {
+            println!();
+            std::println!();
+        }
+    }
+    mod globbed {
+        use dep::prelude::*;
+        fn f() {
+            print_line!("a");
+            vec![1];
+        }
+    }
+    fn block() {
+        use std::println as inner_name;
+        inner_name!("a");
+        fn nested() {
+            inner_name!("b");
+        }
+        thread_local! {
+            static Y: u8 = const { 1 };
+        }
+    }
+}
+
+mod dep_ones {
+    use dep::deep::quiet as calm;
+    fn exprs(s: Named) {
+        let _ = dep::shout!();
+        let _ = dep::shout!(1);
+        let _ = calm!();
+        let _ = dep::quiet!();
+        let _ = dep::original!();
+        let _ = dep::renamed!();
+        let _ = dep::same!(1);
+        let _ = dep::same!(1 + 2);
+        dep::same!(1);
+        dep::same!(let y = 1;);
+        let dep::pat!() = 1;
+        let _: dep::ty!() = "";
+        dep::nothing!();
+        dep::semi!(1);
+        let _ = dep::twice!(1);
+        let _ = dep::block!(1);
+        let _ = dep::parens!(1);
+        let _ = dep::ends!(1, 2);
+        let _ = dep::field!(s, a);
+        dep::says!();
+        dep::says_too!(1);
+        dep::item!();
+        dep::same!(println!("a"));
+        dep::parens!(println!("a"));
+        dep::block!(dep::same!(vec![1]));
+    }
+    struct Named {
+        a: u8,
+    }
+    mod items {
+        dep::item!();
+    }
+    dep::with_attribute! {
+        struct S;
+    }
+    dep::struct_of! {
+        pub struct A;
+    }
+    dep::struct_of! {
+        #[derive(Clone)]
+        pub struct B;
+    }
+    dep::struct_of! {
+        struct C;
+    }
+    dep::visible!(fn f() {});
+    dep::same! {
+        fn g() {
+            println!("a");
+        }
+    }
+    dep::nothing!(println!("a"););
+    impl S {
+        dep::item!();
+    }
+    trait Y {
+        dep::item!();
+        dep::same!(fn y() {});
+    }
+    impl Y for S {
+        dep::item!();
+    }
+    struct Typed {
+        a: dep::ty!(),
+    }
+    fn typed(a: dep::ty!()) -> dep::ty!() {
+        a
+    }
+    fn pattern(dep::pat!(): u8) {}
+}
+
+mod nested_ones {
+    fn f() {
+        let _ = dep::through!(1);
+        let _ = dep::through_all!(1);
+        dep::deep_attribute!(struct A;);
+        dep::documented!(struct B;);
+        dep::for_none!(struct C;);
+        let _ = format!(concat!("a", "b"));
+        let _ = format!(stringify!(a));
+        let _ = format!(concat!("a", "{}"), stringify!(a));
+        let _ = format_args!(concat!("a", "b")).to_string();
+        println!(concat!("a", "b"));
+        let _ = env!(concat!("CARGO_PKG", "_NAME"));
+        let _ = concat!(stringify!(a), concat!("b", line!()));
+        let _ = file!();
+    }
+    fn panics(x: u8) {
+        match x {
+            1 => panic!(concat!("a", "b")),
+            2 => unimplemented!(),
+            3 => assert!(x == 1, concat!("a", "b")),
+            _ => {}
+        }
+    }
+    cfg_select! {
+        unix => {
+            fn chosen() {
+                println!("a");
+            }
+        }
+        _ => {}
+    }
+    #[allow(clippy::disallowed_macros)]
+    fn allowed() {
+        dep::deep_attribute!(struct A;);
+        dep::documented!(struct B;);
+        dep::for_none!(struct C;);
+        let _ = dep::through!(1);
+        in_arguments!("b");
+    }
+}
+
+/// What a macro makes of one `$name` alone.
+mod whole_ones {
+    macro_rules! item { ($i:item) => { $i }; }
+    macro_rules! items { ($($i:item)*) => { $($i)* }; }
+    macro_rules! two { ($i:item $j:item) => { $i $j }; }
+    macro_rules! stmt { ($i:stmt) => { $i }; }
+    macro_rules! expr { ($i:expr) => { $i }; }
+    macro_rules! expr_twice { ($i:expr) => { expr!($i) }; }
+    macro_rules! block { ($i:block) => { $i }; }
+    macro_rules! pat { ($i:pat) => { $i }; }
+    macro_rules! ty { ($i:ty) => { $i }; }
+    macro_rules! of_ty { ($i:ty) => { <$i>::new() }; }
+    macro_rules! literal { ($i:literal) => { $i }; }
+    macro_rules! path { ($i:path) => { $i }; }
+    macro_rules! ident { ($i:ident $($r:tt)*) => { $i $($r)* }; }
+    item!(struct M;);
+    items!(struct N; struct O;);
+    fn f(x: u8) {
+        item!(struct A;);
+        items!(struct B; struct C;);
+        two!(struct D; struct E;);
+        stmt!(let y = 1);
+        stmt!(x.max(1));
+        expr!(x.max(1));
+        let _ = expr!(x.max(1));
+        expr_twice!(x.max(1));
+        let _ = expr_twice!(x.max(1));
+        block!({ 1; });
+        let _ = block!({ 1 });
+        literal!(1);
+        let _ = literal!(1);
+        let pat!(z) = 1;
+        let _: ty!(u8) = 1;
+        let _ = path!(x);
+        path!(x);
+        ident!(x.max(1));
+        let _: String = of_ty!(String);
+    }
+}
+
+mod own_ones {
+    fn f() {
+        local!();
+        hidden!();
+        calls_it!();
+        gives_it!(1);
+        gives_it!(vec![1].len());
+        named!(println);
+        in_arguments!("a");
+        dep::in_arguments!("{}", stringify!(a));
+        passes!(println!("a"););
+        passes!(let v = vec![1];);
+        defines!(made);
+        made!();
+        crate::inner::kept!();
+    }
+    passes! {
+        fn g() {
+            println!("a");
+        }
+    }
+}
+
+mod proc_ones {
+    use m::{Loud, Marked, Quiet};
+    fn f() {
+        m::nap!();
+        m::given!(1);
+        m::given!(println!("a"));
+    }
+    #[derive(Quiet)]
+    struct A;
+    #[derive(Loud)]
+    struct B;
+    #[derive(Marked)]
+    struct C;
+    #[derive(Clone, Debug, PartialEq)]
+    struct D;
+    #[derive(std::clone::Clone, m::Loud)]
+    struct E;
+    #[m::same]
+    fn same() {}
+    #[m::mark]
+    fn marked() {}
+    #[m::wrap]
+    fn wrapped() {}
+    #[m::same]
+    fn has_one() {
+        println!("a");
+    }
+    #[cfg_attr(all(), m::mark)]
+    fn marked_too() {}
+    #[cfg_attr(all(), derive(Loud))]
+    struct G;
+}
+
+#[allow(clippy::disallowed_macros)]
+mod more;
+
+mod levels {
+    #[allow(clippy::disallowed_macros)]
+    fn allowed(x: u8) {
+        println!("a");
+        vec![1];
+        // The attribute that it writes is looked at with the crate.
+        matches!(x, 1);
+        dbg!(x);
+        assert_eq!(x, 1);
+        dep::with_attribute!(struct S;);
+    }
+    #[allow(clippy::disallowed_macros)]
+    thread_local! {
+        static X: u8 = const { 1 };
+    }
+    #[allow(clippy::disallowed_macros)]
+    mod items {
+        thread_local! {
+            static X: u8 = const { 1 };
+        }
+        dep::item!();
+        #[derive(Clone)]
+        struct A;
+        #[derive(m::Loud)]
+        struct B;
+        #[derive(m::Marked)]
+        struct C;
+        #[m::mark]
+        fn marked() {}
+        #[m::wrap]
+        fn wrapped() {}
+    }
+    #[derive(m::Loud)]
+    #[allow(clippy::disallowed_macros)]
+    struct D;
+    #[derive(Clone)]
+    #[allow(clippy::disallowed_macros)]
+    struct E;
+    fn statements() {
+        #[allow(clippy::disallowed_macros)]
+        let v = vec![1];
+        #[allow(clippy::disallowed_macros)]
+        println!("a");
+        #[allow(clippy::disallowed_macros)]
+        {
+            vec![1];
+        }
+        #[allow(clippy::disallowed_macros)]
+        {
+            #[warn(clippy::disallowed_macros)]
+            vec![1];
+        }
+    }
+    #[cfg(any())]
+    fn left_out() {
+        println!("a");
+    }
+    fn cut() {
+        #[cfg(any())]
+        println!("a");
+        #[cfg(all())]
+        println!("b");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn one() {
+        println!("a");
+    }
+}

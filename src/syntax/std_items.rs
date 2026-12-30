@@ -50,11 +50,14 @@ pub(crate) enum Std {
     Ord,
     Hash,
     Borrow,
+    From,
     Into,
     TryFrom,
     Future,
     Infallible,
     Display,
+    Drop,
+    Debug,
 }
 
 /// The paths of each, after the crate's name: the first is where it is defined or the one its prelude gives.
@@ -104,12 +107,15 @@ const TABLE: &[(Std, &[&str], bool)] = &[
     (Std::Ord, &["cmp::Ord"], true),
     (Std::Hash, &["hash::Hash"], false),
     (Std::Borrow, &["borrow::Borrow"], false),
+    (Std::From, &["convert::From"], true),
     (Std::Into, &["convert::Into"], true),
     // The two that a later edition's prelude has: code of an earlier one doesn't compile with the bare name.
     (Std::TryFrom, &["convert::TryFrom"], true),
     (Std::Future, &["future::Future"], true),
     (Std::Infallible, &["convert::Infallible"], false),
     (Std::Display, &["fmt::Display"], false),
+    (Std::Drop, &["ops::Drop"], true),
+    (Std::Debug, &["fmt::Debug"], false),
 ];
 
 /// std, and the two crates it is made of that have the same items.

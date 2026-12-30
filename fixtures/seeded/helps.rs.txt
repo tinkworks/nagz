@@ -1,0 +1,37 @@
+#![allow(dead_code, unused, reason = "the lints that these are for have marks")]
+// What clippy says in a help without an edit, where it isn't the same for every finding of a lint.
+use std::i32::MIN as _; //~ clippy::legacy_numeric_constants
+
+#[expect(clippy::expect_used, reason = "clippy then says to use it")]
+fn expect_is_allowed(a: Option<u8>, b: Result<u8, u8>) {
+    let _ = a.expect("a").min(a.unwrap()); //~ clippy::unwrap_used
+    let _ = vec![b.unwrap_err()]; //~ clippy::unwrap_used
+}
+
+fn expect_is_not(a: Option<u8>) {
+    let _ = a.unwrap(); //~ clippy::unwrap_used
+}
+
+fn slices(v: &[u8], n: usize) {
+    let _ = vec![&v[n..], &v[..n]]; //~ clippy::indexing_slicing
+    let _ = vec![&v[n..=3]]; //~ clippy::indexing_slicing
+}
+
+#[must_use]
+#[cfg(not(any()))]
+pub fn beside_a_cfg() {} //~ clippy::must_use_unit
+
+pub struct InParentheses(u8, pub (crate::helps::Named)); //~ clippy::partial_pub_fields
+pub struct Named {
+    pub one: u8,
+    pub two: u8,
+    pub r#type: u8,
+}
+
+fn every_field(named: &Named) {
+    let Named { one: _, two: _, r#type: _ } = named; //~ clippy::unneeded_field_pattern
+}
+
+fn the_last_field(named: &Named) {
+    let Named { one: _, two, r#type: _ } = named; //~ clippy::unneeded_field_pattern
+}

@@ -1,0 +1,218 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::doc_paragraphs_missing_punctuation)]
+
+/// Nothing at the end
+//~^ clippy::doc_paragraphs_missing_punctuation
+pub struct Nothing;
+
+/// Something. Something? Something! Something… Something:
+pub struct Something;
+
+/// a
+///
+/// b.
+///
+/// c,
+/// on two lines
+///
+/// d
+///
+/// - a list
+///
+/// e
+///
+/// ```text
+/// code
+/// ```
+///
+/// f
+///
+/// 1. a
+/// 2. b
+//~^^^^^^^^^^^^^^^^^^^^^ clippy::doc_paragraphs_missing_punctuation
+//~^^^^^^^^^^^^^^^^^ clippy::doc_paragraphs_missing_punctuation
+pub struct Paragraphs;
+
+/// # A heading
+///
+/// > A quote
+///
+/// | a | b |
+/// |---|---|
+/// | c | d |
+///
+/// A footnote[^1]
+///
+/// [^1]: Its text
+///
+/// ***
+//~^^^^^^^^^^^ clippy::doc_paragraphs_missing_punctuation
+//~^^^^^^ clippy::doc_paragraphs_missing_punctuation
+pub struct NotParagraphs;
+
+/// `code`
+//~^ clippy::doc_paragraphs_missing_punctuation
+pub struct Code;
+
+/// `code.`
+//~^ clippy::doc_paragraphs_missing_punctuation
+pub struct CodeWithADot;
+
+/// [a link](https://example.com)
+//~^ clippy::doc_paragraphs_missing_punctuation
+pub struct Link;
+
+/// [a link.](https://example.com)
+//~^ clippy::doc_paragraphs_missing_punctuation
+pub struct LinkWithADot;
+
+/// ![an image](a.png)
+pub struct Image;
+
+/// [![an image](a.png)](a)
+pub struct LinkedImage;
+
+/// <https://example.com>
+//~^ clippy::doc_paragraphs_missing_punctuation
+pub struct Address;
+
+/// Text (in brackets)
+//~^ clippy::doc_paragraphs_missing_punctuation
+pub struct Brackets;
+
+/// Text (in brackets.)
+pub struct BracketsWithADot;
+
+/// "Quoted"
+//~^ clippy::doc_paragraphs_missing_punctuation
+pub struct Quoted;
+
+/// "Quoted."
+pub struct QuotedWithADot;
+
+/// *Emphasis*
+//~^ clippy::doc_paragraphs_missing_punctuation
+pub struct Emphasis;
+
+/// **Emphasis.**
+pub struct EmphasisWithADot;
+
+/// An emoji 🎉
+//~^ clippy::doc_paragraphs_missing_punctuation
+pub struct Emoji;
+
+/// An emoji. 🎉 ✔️
+pub struct EmojiAfterADot;
+
+/// Inline <b>html</b>
+pub struct InlineHtml;
+
+/// <p>
+/// html
+/// </p>
+pub struct Html;
+
+/// Escaped \.
+pub struct Escaped;
+
+/// An [`intra`] link to [`Nothing`]
+//~^ clippy::doc_paragraphs_missing_punctuation
+pub struct Intra;
+
+/// Text \
+/// after a break
+//~^ clippy::doc_paragraphs_missing_punctuation
+pub struct Break;
+
+/** A block */
+//~^ clippy::doc_paragraphs_missing_punctuation
+pub struct Block;
+
+/**
+ * A block é
+
+ * of two paragraphs
+ */
+pub struct Starred;
+
+#[doc = "An attribute"]
+pub struct Attribute;
+
+/// A comment
+#[doc = "and an attribute"]
+pub struct Mixed;
+
+#[doc(hidden)]
+/// Hidden
+pub struct Hidden;
+
+///
+pub struct Empty;
+
+#[derive(Debug)]
+/// An enum
+//~^ clippy::doc_paragraphs_missing_punctuation
+pub enum Enum {
+    /// A variant
+    //~^ clippy::doc_paragraphs_missing_punctuation
+    Variant,
+    /// A variant
+    //~^ clippy::doc_paragraphs_missing_punctuation
+    Fields {
+        /// A field
+        //~^ clippy::doc_paragraphs_missing_punctuation
+        a: u8,
+    },
+    Tuple(
+        /// A field
+        //~^ clippy::doc_paragraphs_missing_punctuation
+        u8,
+    ),
+}
+
+/// A trait.
+pub trait Trait {
+    /// A method
+    //~^ clippy::doc_paragraphs_missing_punctuation
+    fn f(&self);
+}
+
+impl Trait for Enum {
+    /// A method of an `impl`
+    //~^ clippy::doc_paragraphs_missing_punctuation
+    fn f(&self) {
+        /// In a body
+        //~^ clippy::doc_paragraphs_missing_punctuation
+        const A: u8 = 1;
+        /// On a statement
+        //~^ clippy::doc_paragraphs_missing_punctuation
+        let a = match A {
+            /// On an arm
+            //~^ clippy::doc_paragraphs_missing_punctuation
+            _ => 1,
+        };
+    }
+}
+
+pub mod inner {
+    //! In a module
+    //~^ clippy::doc_paragraphs_missing_punctuation
+
+    /// A macro
+    //~^ clippy::doc_paragraphs_missing_punctuation
+    macro_rules! a {
+        () => {
+            pub struct S;
+        };
+    }
+    a!();
+
+    #[allow(clippy::doc_paragraphs_missing_punctuation)]
+    /// Allowed
+    pub struct Allowed;
+
+    #[cfg(any())]
+    /// Off
+    pub struct Off;
+}

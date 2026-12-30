@@ -70,7 +70,7 @@ pub(super) fn to_string(imp: &ast::Impl, out: &mut Vec<Candidate>) {
         }
         let Some(self_ty) = imp.self_ty().map(unparen) else { continue };
         let Some(adt) = own_adt(&self_ty) else { continue };
-        let written = squeeze(self_ty.syntax());
+        let written = super::type_name(&self_ty).unwrap_or_else(|| squeeze(self_ty.syntax()));
         let Some(name) = ast::AnyHasName::cast(adt.clone()).and_then(|n| n.name()) else { continue };
         let displays = scope::impls(imp.syntax(), "Display", bare(name.text()));
         let settled = displays.iter().all(|d| super::cfgs(d.syntax()).is_empty());

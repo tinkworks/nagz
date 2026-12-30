@@ -1,0 +1,24 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(ellipsis_inclusive_range_patterns)]
+
+fn patterns(a: u8, b: &u8, c: Option<char>) {
+    match a {
+        0...5 => {} //~ ellipsis_inclusive_range_patterns
+        6..=9 => {}
+        10...12 | 14...16 => {} //~ ellipsis_inclusive_range_patterns
+        _ => {}
+    }
+    match b {
+        &0...5 => {} //~ ellipsis_inclusive_range_patterns
+        &(6...9) => {} //~ ellipsis_inclusive_range_patterns
+        _ => {}
+    }
+    if let Some('a'...'z') = c {} //~ ellipsis_inclusive_range_patterns
+    #[allow(ellipsis_inclusive_range_patterns)]
+    match a {
+        0...5 => {}
+        _ => {}
+    }
+    let x = matches!(a, 1...3); //~ ellipsis_inclusive_range_patterns
+}

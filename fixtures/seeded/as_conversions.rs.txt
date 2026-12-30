@@ -1,0 +1,98 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::as_conversions)]
+
+const SIZE: usize = 4u8 as usize; //~ clippy::as_conversions
+
+enum Tag {
+    A = 1u8 as isize, //~ clippy::as_conversions
+}
+
+struct Buffer([u8; 4u8 as usize]); //~ clippy::as_conversions
+
+fn casts(x: u8, s: Option<u8>) -> u32 {
+    let a = x as u16; //~ clippy::as_conversions
+    let b: u32 = x as _; //~ clippy::as_conversions
+    let c = (x + 1) as u16; //~ clippy::as_conversions
+    let e = u32::from(x);
+    0
+}
+
+fn returned(x: u8) -> u32 {
+    let d = &x as *const u8; //~ clippy::as_conversions
+    if x as u32 > 3 { //~ clippy::as_conversions
+        return x as u32; //~ clippy::as_conversions
+    }
+    x //~ clippy::as_conversions
+        as u32
+}
+
+fn chained(x: u8) -> u32 {
+    x as u16 //~ clippy::as_conversions
+        as u32
+}
+
+fn in_macros(x: u8) {
+    println!("{}", x as u16); //~ clippy::as_conversions
+    let a = vec![1u8; 3u8 as usize]; //~ clippy::as_conversions
+}
+
+fn in_more_macros(x: u8) {
+    assert!(x as u16 == 1, "as {}", x); //~ clippy::as_conversions
+    let b = vec![
+        x as u16, //~ clippy::as_conversions
+        2,
+    ];
+}
+
+fn taken_for_made(r#type: u8, x: bool) {
+    let a = line!() as u8;
+    let b = (std::column!() + 1) as u8;
+    let c = r#type as u16;
+    let e = (/* a */ x as u8);
+    let d = -(line!() as i32);
+}
+
+fn in_parentheses(x: u8) -> u16 {
+    let a = (x as u16).count_ones(); //~ clippy::as_conversions
+    (
+        x as u16 //~^ clippy::as_conversions
+    )
+}
+
+fn not_made(x: S) {
+    let a = !line!() as u8; //~ clippy::as_conversions
+    let b = cfg!(test) as u8; //~ clippy::as_conversions
+    let c = x.r#type as u16; //~ clippy::as_conversions
+}
+
+struct S {
+    r#type: u8,
+}
+
+use std::fmt as f;
+
+#[allow(clippy::as_conversions)]
+fn allowed(x: u8) -> u16 {
+    x as u16
+}
+
+fn some(x: u8) -> u16 {
+    #[allow(clippy::as_conversions)]
+    let a = x as u16;
+    #[cfg(any())]
+    let a = x as u16;
+    a
+}
+
+#[cfg(any())]
+fn gone(x: u8) -> u16 {
+    x as u16
+}
+
+#[cfg(test)]
+mod tests {
+    fn helper(x: u8) -> u16 {
+        x as u16 //~ clippy::as_conversions
+    }
+}

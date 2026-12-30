@@ -2,6 +2,7 @@
 
 use crate::builds::Features;
 use crate::builds::NEVER;
+use crate::check_cfg::CheckCfg;
 pub use crate::levels::Level;
 pub(crate) use crate::levels::Set;
 use crate::levels::{after_attribute, after_flag, reported, warnings_level};
@@ -11,6 +12,7 @@ use crate::{Lint, Rustflags, cfg, manifest};
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 impl Level {
     pub(crate) fn parse(word: &str) -> Option<Level> {
@@ -120,7 +122,7 @@ pub struct Config {
     pub allow_panic_in_tests: bool,
     /// `allow-indexing-slicing-in-tests` in clippy.toml: `indexing_slicing` is silent in test code.
     pub allow_indexing_slicing_in_tests: bool,
-    /// `suppress-restriction-lint-in-const` in clippy.toml: `indexing_slicing` is silent in constants and `const fn`s.
+    /// `suppress-restriction-lint-in-const` in clippy.toml: `indexing_slicing` and `out_of_bounds_indexing` are silent in constants and `const fn`s.
     pub suppress_restriction_lint_in_const: bool,
     /// `allow-dbg-in-tests` in clippy.toml: `dbg_macro` is silent in test code.
     pub allow_dbg_in_tests: bool,
@@ -129,6 +131,8 @@ pub struct Config {
     pub allow_print_in_tests: bool,
     /// The crate root has `#![no_std]`.
     pub no_std: bool,
+    /// Or one of the package's roots names it, maybe under a `cfg_attr`.
+    pub(crate) names_no_std: bool,
     /// The package's edition: 2015 when its `Cargo.toml` has none, and 2024 for a file without one.
     pub edition: u16,
     /// The edition of a root manifest's `[workspace.package]`, which a member takes with `.workspace = true`.
@@ -136,6 +140,12 @@ pub struct Config {
     /// `unreadable-literal-lint-fractions` in clippy.toml: a long fraction without groups is `unreadable_literal`'s, and
     /// not compared with the groups before the point.
     pub lint_fractions: bool,
+    /// `literal-representation-threshold` in clippy.toml: the least number that is `decimal_literal_representation`'s.
+    pub literal_representation_threshold: u64,
+    /// `semicolon-inside-block-ignore-singleline` in clippy.toml: `semicolon_inside_block` leaves a block alone whose value ends on its last line.
+    pub semicolon_inside_block_ignore_singleline: bool,
+    /// `semicolon-outside-block-ignore-multiline` in clippy.toml: `semicolon_outside_block` leaves a block alone whose last `;` isn't on its last line.
+    pub semicolon_outside_block_ignore_multiline: bool,
     /// `check-private-items` in clippy.toml: `missing_safety_doc` looks at what the crate doesn't export too.
     pub check_private_items: bool,
     /// `standard-macro-braces` in clippy.toml: macros and their opening delimiter, for `nonstandard_macro_braces`.
@@ -206,6 +216,8 @@ pub struct Config {
     pub check_cfg_off: bool,
     /// Whether that is left to clippy: neither the caller nor the codebase asked for it.
     pub(crate) only_built: bool,
+    /// Which names a `cfg` may have in the package, for `unexpected_cfgs`. Without it, as for a text by itself, that says nothing.
+    pub(crate) check_cfg: Option<Arc<CheckCfg>>,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`. A later `warnings`
     /// of [`Config::set_on_command_line`] sets it anew.
     pub deny_warnings: bool,
@@ -214,6 +226,8 @@ pub struct Config {
     pub conf_dir: Option<PathBuf>,
     /// The names in a `cfg` that the environment may set, for a run on a tree: see [`Config::read_environment`].
     pub(crate) environment: Features,
+    /// Cargo's own directory, where it keeps the sources of what the tree depends on: see [`Config::read_environment`].
+    pub(crate) cargo_home: Option<PathBuf>,
     /// The files and directories, by their paths from the root, whose files aren't linted unless a crate of the workspace is
     /// seen to load them: see [`crate::Skip`]. Only a run's own configuration has any, and no file's: they change no answer.
     /// `skip` in nagz's table of the root's manifest names more.
@@ -290,9 +304,13 @@ impl Default for Config {
             allow_dbg_in_tests: false,
             allow_print_in_tests: false,
             no_std: false,
+            names_no_std: false,
             edition: 2024,
             workspace_package: None,
             lint_fractions: true,
+            literal_representation_threshold: 16384,
+            semicolon_inside_block_ignore_singleline: false,
+            semicolon_outside_block_ignore_multiline: false,
             check_private_items: false,
             macro_braces: Vec::new(),
             elides_no_static: false,
@@ -327,8 +345,10 @@ impl Default for Config {
             host: None,
             check_cfg_off: false,
             only_built: false,
+            check_cfg: None,
             deny_warnings: false,
             conf_dir: None,
+            cargo_home: None,
             environment: Features::new(),
             skip: Vec::new(),
             items: crate::item_options::ItemOptions::default(),
@@ -454,8 +474,11 @@ impl Config {
     /// Take what the variables `vars` of the environment say of the names in a `cfg`, by `RUSTFLAGS` and the like, and what the
     /// configuration in cargo's own directory `home` does: code under such a name isn't known to be off. Without this call nagz takes
     /// neither to set any, and leaves out findings in code that clippy builds only with them.
+    ///
+    /// `home` also has the sources of the packages outside of the tree, which `disallowed_methods` reads for what they hand on of std's.
     pub fn read_environment(&mut self, vars: impl Iterator<Item = (String, String)>, home: Option<&std::path::Path>) {
         self.environment = crate::setters::by_environment(vars, home);
+        self.cargo_home = home.map(PathBuf::from);
     }
 
     /// What `-W` and the like name on the command line.
@@ -610,6 +633,7 @@ impl Config {
         let (levels, no_std) = crate::source::crate_attrs(root_source);
         self.crate_levels.extend(levels);
         self.no_std |= no_std;
+        self.names_no_std |= root_source.contains("no_std");
     }
 
     /// This without the levels [`Config::allow_from_crate_root`] added: what a walk from a crate's root, which reads
@@ -783,6 +807,8 @@ impl Config {
             ("allow-one-hash-in-raw-strings", &mut self.allow_one_hash_in_raw_strings),
             ("allow-print-in-tests", &mut self.allow_print_in_tests),
             ("unreadable-literal-lint-fractions", &mut self.lint_fractions),
+            ("semicolon-inside-block-ignore-singleline", &mut self.semicolon_inside_block_ignore_singleline),
+            ("semicolon-outside-block-ignore-multiline", &mut self.semicolon_outside_block_ignore_multiline),
             ("check-private-items", &mut self.check_private_items),
         ] {
             *flag = doc.get(key).and_then(toml::Value::as_bool).unwrap_or(*flag);
@@ -791,6 +817,7 @@ impl Config {
             ("cognitive-complexity-threshold", &mut self.cognitive_complexity_threshold),
             ("too-many-lines-threshold", &mut self.too_many_lines_threshold),
             ("max-struct-bools", &mut self.max_struct_bools),
+            ("literal-representation-threshold", &mut self.literal_representation_threshold),
             ("max-fn-params-bools", &mut self.max_fn_params_bools),
             ("struct-field-name-threshold", &mut self.struct_field_name_threshold),
         ] {
@@ -868,6 +895,10 @@ impl Config {
             self.take_workspace_package(&doc);
         }
         self.take_lints(&lints);
+        if doc.contains_key("package") {
+            let of_lints = if workspace || lints.inherits { doc.get("workspace").and_then(|w| w.get("lints")) } else { doc.get("lints") };
+            self.check_cfg = Some(Arc::new(CheckCfg::of(&doc, of_lints.and_then(toml::Value::as_table), &[], &self.features)));
+        }
         Ok(())
     }
 

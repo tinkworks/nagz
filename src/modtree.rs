@@ -12,9 +12,9 @@ use crate::config::sets_a_level;
 use crate::files::{Files, normalize};
 use crate::needed::any_in;
 use crate::nesting;
-use crate::source::{cfg_attr, is_test_attr, needs_test, predicate};
+use crate::source::{cfg_attr, is_cfg_test, is_test_attr, needs_test, predicate};
 use crate::syntax::arguments::{self, StdNames};
-use crate::targets::{Builds, targets};
+use crate::targets::{self, Builds};
 use crate::work::step;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, AstToken, Edition, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
@@ -36,6 +36,8 @@ pub struct Inherited {
     /// The file is what clippy calls test code, which `allow-unwrap-in-tests` and the like are about: a module above it
     /// has a `#[cfg(test)]` and nothing more in that `cfg`, or its crate is in the workspace's own `tests` directory.
     pub test_code: bool,
+    /// A module above the file has a `#[cfg(test)]` and nothing more in that `cfg`, wherever its crate is.
+    pub cfg_test: bool,
 }
 
 impl Inherited {
@@ -127,6 +129,7 @@ fn kept_texts(texts: &[String], out: &mut Inherited) {
         let text = text.clone();
         out.test |= needs_test(&text);
         out.test_code |= is_test_attr(&text);
+        out.cfg_test |= is_cfg_test(&text);
         if text == "cfg(test)" {
             // Said by `test`.
         } else if let Some(predicate) = text.strip_prefix("cfg(").and_then(|t| t.strip_suffix(')')) {
@@ -846,6 +849,8 @@ pub(crate) struct View {
     pub(crate) builds: Builds,
     /// Where the attributes of the `mod` that loads it start in `above`; `None` for a crate's root.
     pub(crate) of_mod: Option<usize>,
+    /// How many of the first in `above` are the crate's own, when `of_mod` has a place: of a root, all are, and the file's own.
+    pub(crate) of_crate: usize,
     /// No module above it is `pub` and its crate is of edition 2018 or later: where clippy looks for
     /// `single_component_path_imports`.
     pub(crate) private: bool,
@@ -948,12 +953,14 @@ impl View {
             above.attrs.extend(more.attrs.iter().cloned());
             above.test |= more.test;
             above.test_code |= more.test_code;
+            above.cfg_test |= more.cfg_test;
         }
         let of_mod = Some(above.attrs.len() - decl.own);
         View {
             above,
             builds: self.builds,
             of_mod,
+            of_crate: self.of_mod.map_or(self.above.attrs.len() + summary.inner.attrs.len(), |_| self.of_crate),
             private: true,
             open: false,
             hidden: false,
@@ -964,6 +971,18 @@ impl View {
             below: BTreeMap::new(),
         }
     }
+
+    /// How a file is had that an `include!` loads, in a file that is had as `self`: `of_file` are that one's `#![..]`s, and `around` the
+    /// attributes around the `include!`, as [`attr_text`] writes them.
+    #[cfg(feature = "types")]
+    pub(crate) fn included(&self, of_file: &[String], around: &[String]) -> View {
+        let mut above = self.above.clone();
+        kept_texts(of_file, &mut above);
+        let of_crate = if self.of_mod.is_none() { above.attrs.len() } else { self.of_crate };
+        kept_texts(around, &mut above);
+        let of_mod = Some(above.attrs.len());
+        View { above, of_mod, of_crate, private: true, open: false, hidden: false, mod_rs: true, below: BTreeMap::new(), ..*self }
+    }
 }
 
 /// More ways for a package to have a file than this are too many to lint it for. No package written by hand comes near it,
@@ -972,6 +991,14 @@ pub(crate) const MOST_VIEWS: usize = 256;
 
 /// How many files a file may be in: real module trees are far shallower.
 const DEEPEST: usize = 64;
+
+/// What decides the `cfg`s of a crate in a run with flags of cargo's.
+#[derive(Debug)]
+struct Exact {
+    on: Features,
+    triple: Option<String>,
+    builds: Builds,
+}
 
 /// For each file that a target's crate has, what it inherits, once for each way that differs.
 #[derive(Debug, Default)]
@@ -994,6 +1021,8 @@ pub(crate) struct ModTree {
     built: HashSet<(PathBuf, usize)>,
     /// See [`ModTree::by_macros`].
     by_macros: HashMap<PathBuf, BTreeSet<Vec<String>>>,
+    /// The crate that is walked, in a run with flags of cargo's.
+    exact: Option<Exact>,
     /// The files whose views are [`View::elsewhere`].
     pub(crate) elsewhere: HashSet<PathBuf>,
     /// See [`ModTree::under`].
@@ -1013,15 +1042,22 @@ impl ModTree {
     ) -> ModTree {
         let mut tree = ModTree::default();
         for (at, (package, on)) in packages.into_iter().enumerate() {
-            for target in targets(package, files) {
+            for target in targets::built(package, files) {
+                let of_host = files.units().filter(|_| target.host).map(|units| units.features_on_host(package));
+                let on = of_host.as_ref().unwrap_or(on);
+                tree.exact = files.units().map(|units| {
+                    let triple = units.target().filter(|_| !target.host).cloned();
+                    Exact { on: on.clone(), triple, builds: target.builds }
+                });
                 let attrs = if target.is_built(on) { Vec::new() } else { vec![format!("cfg({NEVER})")] };
                 // Clippy looks at the path that cargo gives rustc, which starts at the workspace's root.
                 let test_code = target.root.strip_prefix(files.root()).is_ok_and(|p| p.starts_with("tests"));
-                let start = Inherited { attrs, test: target.test, test_code };
+                let start = Inherited { attrs, test: target.test, test_code, cfg_test: false };
                 let view = View {
                     above: start,
                     builds: target.builds,
                     of_mod: None,
+                    of_crate: 0,
                     private: !target.edition_2015,
                     open: true,
                     hidden: false,
@@ -1058,6 +1094,11 @@ impl ModTree {
             return;
         }
         all.follow_links(files);
+        // A run with flags of cargo's knows which crate has a file: that one may load any says nothing then.
+        if files.units().is_some() {
+            all.any = false;
+            made.clear();
+        }
         let may_be = |file: &Path, views: &[(usize, View)]| all.any || all.name(file) || views.iter().any(|(p, _)| made.contains(p));
         let mut todo: Vec<PathBuf> = self.files.iter().filter(|(file, views)| may_be(file, views)).map(|(file, _)| file.clone()).collect();
         self.elsewhere.extend(todo.iter().cloned());
@@ -1234,10 +1275,12 @@ impl ModTree {
             let tests: &[bool] = if test { &[true] } else { &[false, true] };
             tests.iter().any(|&test| summary.cfgs.iter().chain(cfgs).all(|cfg| may_have(cfg, test, on)))
         };
-        let View { above: mut here, builds, private, open, mod_rs, host, unsure, .. } = view;
+        let View { above: mut here, builds, of_mod, of_crate, private, open, mod_rs, host, unsure, .. } = view;
         here.attrs.extend(summary.inner.attrs.iter().cloned());
+        let of_crate = of_mod.map_or(here.attrs.len(), |_| of_crate);
         here.test |= summary.inner.test;
         here.test_code |= summary.inner.test_code;
+        here.cfg_test |= summary.inner.cfg_test;
         around.push(file.to_path_buf());
         for decl in &summary.mods {
             let built = built && may_build(&decl.cfgs, here.test || decl.above.test);
@@ -1252,12 +1295,14 @@ impl ModTree {
                 inherited.attrs.extend(decl.above.attrs.iter().cloned());
                 inherited.test |= decl.above.test;
                 inherited.test_code |= decl.above.test_code;
+                inherited.cfg_test |= decl.above.cfg_test;
                 inherited
             };
             let below = |above: Inherited, mod_rs: bool, unsaid: bool| View {
                 above,
                 builds,
                 of_mod: Some(here.attrs.len() + decl.above.attrs.len() - decl.own),
+                of_crate,
                 private: private && !decl.public,
                 open: open && decl.open,
                 hidden: decl.hidden,
@@ -1315,6 +1360,14 @@ impl ModTree {
         }
         let names: Vec<String> = places.iter().map(|p| format!("`{}`", p.strip_prefix(files.root()).unwrap_or(p).display())).collect();
         let names = names.join(" or ");
+        let refused = || format!("rustc refuses its crate: there is no file for `mod {}`, {names}", decl.name);
+        if let Some(Exact { on, triple, builds }) = &self.exact {
+            let has = |test: bool| cfgs.iter().all(|cfg| crate::cfg::holds_here(cfg, test, on, triple.as_deref()) == Some(true));
+            if builds.all().iter().any(|&test| has(test)) {
+                self.missing.insert((file.to_path_buf(), refused()));
+            }
+            return;
+        }
         match crate::cfg::targets_with(cfgs.iter().map(String::as_str)) {
             Targets::None => {}
             Targets::Some(count, first) => {
@@ -1326,8 +1379,7 @@ impl ModTree {
                 self.lacking.insert((file.to_path_buf(), why));
             }
             Targets::All => {
-                let why = format!("rustc refuses its crate: there is no file for `mod {}`, {names}", decl.name);
-                self.missing.insert((file.to_path_buf(), why));
+                self.missing.insert((file.to_path_buf(), refused()));
             }
         }
     }
@@ -1387,8 +1439,9 @@ mod tests {
 
     #[test]
     fn only_what_nagz_reads_makes_a_way_of_its_own() {
-        let got =
-            attrs_of("#![allow(dead_code)]\n#![cfg_attr(docsrs, feature(a))]\n#![cfg_attr(test, warn(unused))]\n#![cfg(not(miri))]\n");
+        let got = attrs_of(
+            "#![allow(dead_code)]\n#![cfg_attr(docsrs, feature(a))]\n#![cfg_attr(test, warn(let_underscore))]\n#![cfg(not(miri))]\n",
+        );
         assert!(got.is_empty(), "{got:?}");
         // A `cfg` that some build lacks does: a level under a `cfg_attr` may not be there with it.
         let got = attrs_of("#![cfg(unix)]\n#![cfg(feature = \"a\")]\n#![cfg(miri)]\n#![cfg(all(test, unix))]\n#![deny(warnings)]\n");
@@ -1495,6 +1548,7 @@ mod tests {
                 above: Inherited::default(),
                 builds: Builds::Both,
                 of_mod: None,
+                of_crate: 0,
                 private: true,
                 open: false,
                 hidden: false,

@@ -53,7 +53,12 @@ const RENAMED: &[(&str, &str)] = &[
 pub(crate) fn current(name: &str) -> &str {
     match name.strip_prefix("clippy::") {
         Some(old) => RENAMED.binary_search_by_key(&old, |&(o, _)| o).map_or(name, |i| RENAMED[i].1),
-        None => name,
+        // rustc renamed two of its own that nagz ports.
+        None => match name {
+            "redundant_semicolon" => "redundant_semicolons",
+            "unused_doc_comment" => "unused_doc_comments",
+            _ => name,
+        },
     }
 }
 

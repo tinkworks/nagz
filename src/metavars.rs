@@ -6,7 +6,7 @@
 //! calls of those macros against their rules ([`rules`]) and walks what each writes as clippy does ([`walk`]). What it can't tell
 //! gives no finding, which [`GAP`] lists. Only the files that have such a macro's name are parsed.
 
-mod walk;
+pub(crate) mod walk;
 
 use crate::expansion::rules::{self, Definition};
 use crate::gated::{Candidate, Gate, Via, When, builds_of, in_modules, levels_of};
@@ -305,8 +305,9 @@ fn found(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>) -> Found {
 pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, out: &mut Vec<(PathBuf, Finding)>) {
     for ((path, At { line, column }), levels) in found(krate, config, texts) {
         crate::work::found(Lint::MacroMetavarsInUnsafe);
-        let finding =
-            |level| Finding { lint: Lint::MacroMetavarsInUnsafe, level, line, column, message: MESSAGE.to_string(), suggestion: None };
+        let lint = Lint::MacroMetavarsInUnsafe;
+        let suggestion = crate::suggest::always_of(lint);
+        let finding = |level| Finding { lint, level, line, column, message: MESSAGE.to_string(), suggestion: suggestion.clone() };
         out.extend(levels.into_iter().map(|level| (path.clone(), finding(level))));
     }
 }

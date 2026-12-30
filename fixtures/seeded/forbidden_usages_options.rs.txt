@@ -1,0 +1,49 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::decimal_literal_representation, clippy::impl_trait_in_params, clippy::semicolon_inside_block, clippy::semicolon_outside_block)]
+
+const A: u8 = 16; //~ clippy::decimal_literal_representation
+const B: u8 = 15; //~ clippy::decimal_literal_representation
+const C: u8 = 8;
+const D: u32 = 255; //~ clippy::decimal_literal_representation
+const E: u32 = 256; //~ clippy::decimal_literal_representation
+const F: u32 = 4095; //~ clippy::decimal_literal_representation
+const G: u32 = 100;
+
+fn g() {}
+
+pub trait Exported {
+    fn required(a: impl Clone); //~ clippy::impl_trait_in_params
+    fn provided(a: &impl Clone) {} //~ clippy::impl_trait_in_params
+    fn none(a: u8);
+}
+
+pub(crate) trait Restricted {
+    fn required(a: impl Clone); //~ clippy::impl_trait_in_params
+}
+
+trait Private {
+    fn required(a: impl Clone);
+}
+
+fn blocks() {
+    { g(); } //~ clippy::semicolon_outside_block
+    { g() };
+    {
+        g();
+    }
+    g()
+}
+
+fn more_blocks() {
+    { //~ clippy::semicolon_inside_block
+        g()
+    };
+    { //~ clippy::semicolon_outside_block
+        g(); }
+    {
+        g() };
+    { g();
+    }
+    g()
+}

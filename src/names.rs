@@ -1051,6 +1051,23 @@ impl<'c, 'a> Names<'c, 'a> {
         self.resolve(m, path, Space::Value, false).places.into_iter().map(|way| way.place).collect()
     }
 
+    /// The one item of the crate that `path` names from `m`, in the space of values or of types: none also when that
+    /// can't be told, as a `cfg`, a name of another crate or a macro may give another. `import` says it is a `use`'s.
+    pub(crate) fn only(&self, m: usize, path: &[String], value: bool, import: bool) -> Option<Place> {
+        let found = self.resolve(m, path, if value { Space::Value } else { Space::Type }, import);
+        if found.more || !found.elsewhere.is_empty() {
+            return None;
+        }
+        let places: BTreeSet<Place> = found.places.iter().map(|way| way.place).collect();
+        // What a macro writes in the module hides what a glob gives.
+        let by_glob = |name: &String| !self.index[m].contains_key(name.as_str());
+        let has_a_macro = || self.krate.modules[m].items.iter().any(|item| matches!(item, Item::Macro { .. }));
+        if !places.is_empty() && matches!(path, [name] if by_glob(name)) && has_a_macro() {
+            return None;
+        }
+        places.first().copied().filter(|_| places.len() == 1)
+    }
+
     /// The types and traits `path` names from `m`, through type aliases.
     pub(crate) fn types(&self, m: usize, path: &[String]) -> Vec<Place> {
         let mut out = Vec::new();

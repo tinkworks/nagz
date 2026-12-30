@@ -1,0 +1,98 @@
+//! What `absurd_extreme_comparisons` finds: a comparison with the least or the greatest value of a type, that is always so or never.
+#![allow(dead_code, unused, unused_comparisons, unused_parens, clippy::all)]
+#![warn(clippy::absurd_extreme_comparisons)]
+
+const ZERO: u8 = 0;
+const TOP: u8 = u8::MAX;
+const ON: bool = true;
+static LOW: u8 = 0;
+
+struct Limits {
+    low: i32,
+}
+
+const LIMITS: Limits = Limits { low: i32::MIN };
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! below_zero {
+    ($x:expr) => { $x < 0 };
+}
+
+fn least(x: u8, y: i8) {
+    let _ = x < 0; //~ clippy::absurd_extreme_comparisons
+    let _ = x <= ZERO; //~ clippy::absurd_extreme_comparisons
+    let _ = 0 > x; //~ clippy::absurd_extreme_comparisons
+}
+
+fn least_2(x: u8, y: i8) {
+    let _ = 0 <= x; //~ clippy::absurd_extreme_comparisons
+    let _ = x >= 1 - 1; //~ clippy::absurd_extreme_comparisons
+    let _ = y < i8::MIN; //~ clippy::absurd_extreme_comparisons
+}
+
+fn least_3(x: u8, y: i8) {
+    let _ = y <= -127 - 1; //~ clippy::absurd_extreme_comparisons
+    // Clippy has no value for a number that is negated out of its type.
+    let _ = y < -128;
+}
+
+fn greatest(x: u8, y: i8, z: u128) {
+    let _ = x > 255; //~ clippy::absurd_extreme_comparisons
+    let _ = x >= TOP; //~ clippy::absurd_extreme_comparisons
+    let _ = u8::MAX < x; //~ clippy::absurd_extreme_comparisons
+}
+
+fn greatest_2(x: u8, y: i8, z: u128) {
+    let _ = x <= !0; //~ clippy::absurd_extreme_comparisons
+    let _ = y > 0x7f; //~ clippy::absurd_extreme_comparisons
+    let _ = z > u128::MAX; //~ clippy::absurd_extreme_comparisons
+}
+
+fn sizes(x: u8, z: usize, w: isize) {
+    let _ = z < 0; //~ clippy::absurd_extreme_comparisons
+    let _ = z <= usize::MAX; //~ clippy::absurd_extreme_comparisons
+    let _ = w >= isize::MIN; //~ clippy::absurd_extreme_comparisons
+}
+
+fn sizes_2(x: u8, z: usize, w: isize) {
+    let _ = x as u64 >= 0; //~ clippy::absurd_extreme_comparisons
+    let _ = z as u64 >= 0;
+    let _ = z <= u64::MAX as usize;
+}
+
+fn flags(b: bool, i: i32) {
+    let _ = b >= true; //~ clippy::absurd_extreme_comparisons
+    let _ = b < false; //~ clippy::absurd_extreme_comparisons
+    let _ = b > ON; //~ clippy::absurd_extreme_comparisons
+}
+
+fn flags_2(b: bool, i: i32) {
+    let _ = i < LIMITS.low; //~ clippy::absurd_extreme_comparisons
+}
+
+fn fine(x: u8, y: i8, b: bool) {
+    let _ = x > 0;
+    let _ = 0 < x;
+    let _ = x < 255;
+}
+
+fn fine_2(x: u8, y: i8, b: bool) {
+    let _ = x == 0;
+    let _ = y >= 0;
+    let _ = x < LOW;
+}
+
+fn fine_3(x: u8, y: i8, b: bool) {
+    let _ = b > false;
+    let _ = below_zero!(x);
+}
+
+fn other_places(x: u8) {
+    let _ = same!(x < 0); //~ clippy::absurd_extreme_comparisons
+    if x < 0 || x == 3 {} //~ clippy::absurd_extreme_comparisons
+    #[allow(clippy::absurd_extreme_comparisons)]
+    let _ = x < 0;
+}

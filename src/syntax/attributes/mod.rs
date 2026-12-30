@@ -207,7 +207,7 @@ mod tests {
         // The one build has the first two, the other the last two.
         let both = "#[cfg_attr(test, allow(dead_code))]\n#[allow(dead_code)]\n#[cfg_attr(not(test), allow(dead_code))]\n";
         assert_eq!(duplicated(both), [(2, 9), (3, 29)]);
-        assert_eq!(places(Lint::BlanketClippyRestrictionLints, "#[cfg_attr(test, warn(clippy::restriction))]\nmod a {}\n"), [(1, 23)]);
+        assert_eq!(places(Lint::BlanketClippyRestrictionLints, "#[cfg_attr(test, warn(clippy::restriction))]\nstruct Named;\n"), [(1, 23)]);
         let useless = |attrs: &str| places(Lint::UselessAttribute, &format!("{attrs}\nuse std::io;\n"));
         assert_eq!(useless("#[cfg_attr(test, allow(foo))]"), [(1, 1)]);
         // An `allow` that a `use` may have ends the check, in the builds that have it.
@@ -216,10 +216,10 @@ mod tests {
     }
 
     #[test]
-    fn a_meta_item_deeper_than_rustc_reads_is_left_alone() {
+    fn a_meta_item_is_read_however_deep_it_is() {
         let deep = |n: usize| format!("#[cfg({}unix{})]\nfn f() {{}}\n", "all(".repeat(n), ")".repeat(n));
         assert_eq!(places(Lint::NonMinimalCfg, &deep(10)).len(), 10);
-        assert_eq!(places(Lint::NonMinimalCfg, &deep(100)), []);
+        assert_eq!(places(Lint::NonMinimalCfg, &deep(300)).len(), 300);
     }
 
     #[test]

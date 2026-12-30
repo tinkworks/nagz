@@ -1,0 +1,39 @@
+//! Writes what `the_files_of_a_build_script_are_clippys` has a crate load.
+
+use std::path::PathBuf;
+
+const FUNCTION: &str = "pub fn NAME(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n";
+
+fn main() {
+    let Some(out) = std::env::var_os("OUT_DIR").map(PathBuf::from) else { return };
+    let write = |name: &str, text: &str| {
+        let path = out.join(name);
+        let done = path.parent().map(std::fs::create_dir_all);
+        assert!(done.is_some_and(|d| d.is_ok()) && std::fs::write(path, text).is_ok(), "{name}");
+    };
+    let function = |name: &str| FUNCTION.replace("NAME", name);
+    let all = [
+        function("plain"),
+        format!("#[allow(clippy::unwrap_used)]\n{}", function("allowed")),
+        format!("pub mod inner {{\n{}}}\n", function("inside")),
+        format!("#[cfg(windows)]\n{}", function("elsewhere")),
+        format!("#[cfg(not(test))]\n{}", function("untested")),
+        "pub use std::collections::HashMap;\n".to_owned(),
+        "pub const PI: f64 = 3.14159;\npub fn rest(x: u8) -> u8 {\n    x % 1\n}\n".to_owned(),
+        "macro_rules! one {\n    ($x:expr) => {\n        $x % 1\n    };\n}\npub fn made(x: u8) -> u8 {\n    one!(x)\n}\n".to_owned(),
+        "#[cfg(test)]\nmod tests {\n    #[test]\n    fn unwraps() {\n        assert_eq!(super::plain(Some(1)), Some(1).unwrap());\n    }\n}\n".to_owned(),
+    ];
+    write("items.rs", &all.concat());
+    write("quiet.rs", &format!("{}#[warn(clippy::unwrap_used)]\n{}", function("quiet"), function("loud")));
+    write("by_macro.rs", &function("by_macro"));
+    write("nested.rs", &format!("{}include!(concat!(env!(\"OUT_DIR\"), \"/deep.rs\"));\n", function("nested")));
+    write("deep.rs", &function("deep"));
+    write("value.rs", "{ 1 + Some(2).unwrap() }\n");
+    write("value_quiet.rs", "{ 1 + Some(2).unwrap() }\n");
+    write("value_by_macro.rs", "{ 1 + Some(3).unwrap() }\n");
+    write("in_tests.rs", &function("in_tests"));
+    write("mods.rs", "pub mod below;\n#[allow(clippy::unwrap_used)]\npub mod hushed;\n");
+    write("below.rs", &format!("pub mod further;\n{}", function("below")));
+    write("below/further.rs", &function("further"));
+    write("hushed.rs", &function("hushed"));
+}

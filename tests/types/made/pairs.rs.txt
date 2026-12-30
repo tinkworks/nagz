@@ -1,0 +1,102 @@
+//! Two comparisons that a macro writes, or a part of.
+#![allow(unused_comparisons, unused_parens)]
+macro_rules! pair { ($x:expr) => { $x < 1 && $x < 9 }; }
+macro_rules! pair_id { ($x:ident) => { $x < 1 && $x < 9 }; }
+macro_rules! pair_tt { ($x:tt) => { $x < 1 && $x < 9 }; }
+macro_rules! pair_to { ($x:ident, $a:expr, $b:expr) => { $x < $a && $x > $b }; }
+macro_rules! own { () => {{ let x = 3; x < 1 && x < 9 }}; }
+macro_rules! own_plus { () => {{ let x = 3u8; x + 1 < 1 && x + 1u8 < 9 }}; }
+macro_rules! own_plus_one { () => {{ let x = 3u8; x + one!() < 1 && x + one!() < 9 }}; }
+macro_rules! own_plus_two { () => {{ let x = 3u8; x + one!() < 1 && x + two!() < 9 }}; }
+macro_rules! own_or_not { ($x:ident) => {{ let x = 3u8; x < 1 && $x < 9 }}; }
+macro_rules! both { ($a:expr, $b:expr) => { $a && $b }; }
+macro_rules! lt { ($a:expr, $b:expr) => { $a < $b }; }
+macro_rules! lo { ($x:expr) => { $x < 1 }; }
+macro_rules! hi { ($x:expr) => { $x < 9 }; }
+macro_rules! one { () => { 1 }; }
+macro_rules! two { () => { 2 }; }
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+macro_rules! also { ($($t:tt)*) => { $($t)* }; }
+macro_rules! paren { ($e:expr) => { ($e) }; }
+macro_rules! plus { ($e:expr) => { $e + 1 }; }
+macro_rules! first { ($e:expr) => { $e[0] }; }
+macro_rules! nested { ($e:expr) => { plus!($e) }; }
+macro_rules! nested_pair { ($x:ident) => {{ let _ = pair!($x); both!(lo!($x), hi!($x)) }}; }
+macro_rules! op { ($a:expr, $o:tt, $b:expr) => { $a $o $b }; }
+macro_rules! func { ($n:ident) => { pub fn $n(x: u32) -> bool { x < 1 && x < 9 } }; }
+func!(made);
+pub static LOW: u8 = 0;
+pub fn f(x: u8, y: u8, b: bool, l: &[u8]) {
+    let _ = pair!(x);
+    let _ = pair!((x));
+    let _ = pair!(x + 1);
+    let _ = pair!(l[0]);
+    let _ = pair!(l.len());
+    let _ = pair_id!(x);
+    let _ = pair_tt!(x);
+    let _ = pair_to!(x, 1, 9);
+    let _ = pair_to!(x, one!(), 9);
+    let _ = own!();
+    let _ = own_plus!();
+    let _ = own_plus_one!();
+    let _ = own_plus_two!();
+    let _ = own_or_not!(x);
+    let _ = both!(x < 1, x < 9);
+    let _ = both!((x < 1), (x < 9));
+    let _ = both!(lo!(x), hi!(x));
+    let _ = lo!(x) && hi!(x);
+    let _ = lo!(x) && lo!(x);
+    let _ = lo!(x) && x < 9;
+    let _ = lt!(x, 1) && lt!(x, 9);
+    let _ = lt!(x, 1) && x < 9;
+    let _ = x < one!() && x < two!();
+    let _ = x < one!() && x < 9;
+    let _ = same!(x < 1 && x < 9);
+    let _ = same!(x) < 1 && x < 9;
+    let _ = same!(x) < 1 && same!(x) < 9;
+    let _ = same!(x) < 1 && same![x] < 9;
+    let _ = same!(x) < 1 && same!( x /* a */ ) < 9;
+    let _ = same!(x) < 1 && also!(x) < 9;
+    let _ = same!(x) < 1 && same!(y) < 9;
+    let _ = same!(x) < 1 && same!(same!(x)) < 9;
+    let _ = same!(same!(x)) < 1 && same!(same!(x)) < 9;
+    let _ = same!(x < 1) && same!(x < 9);
+    let _ = same!(x < 1) && x < 9;
+    let _ = paren!(x) < 1 && paren!(x) < 9;
+    let _ = paren!(x < 1) && paren!(x < 9);
+    let _ = plus!(x) < 1 && plus!(x) < 9;
+    let _ = plus!(x) < 1 && plus!(y) < 9;
+    let _ = plus!(x) < 1 && x + 1 < 9;
+    let _ = plus!(x + 1) < 1 && plus!(x + 0x1) < 9;
+    let _ = nested!(x) < 1 && nested!(x) < 9;
+    let _ = plus!(LOW) <= 1 && 2 >= plus!(LOW);
+    let _ = 1 >= plus!(LOW) && 2 >= plus!(LOW);
+    let _ = nested!(x) < 1 && plus!(x) < 9;
+    let _ = first!(l) < 1 && first!(l) < 9;
+    let _ = first!(l) < 1 && l[0] < 9;
+    let _ = x + one!() < 1 && x + one!() < 9;
+    let _ = x + one!() < 1 && x + 1 < 9;
+    let _ = x + one!() + 1 < 1 && x + one!() + 1 < 9;
+    let _ = x + one!() + 1 < 1 && x + two!() + 1 < 9;
+    let _ = one!() + x < 1 && x + one!() < 9;
+    let _ = l[one!()] < 1 && l[one!()] < 9;
+    let _ = l[one!()] < 1 && l[two!()] < 9;
+    let _ = l[1] < 1 && l[one!()] < 9;
+    let _ = nested_pair!(x);
+    let _ = op!(x, <, 1) && op!(x, <, 9);
+    let _ = op!(x < 1, &&, x < 9);
+    let _ = pm::give!(x < 1 && x < 9);
+    let _ = pm::give!(x) < 1 && pm::give!(x) < 9;
+    let _ = pm::give!(x < 1) && x < 9;
+    let _ = pm::nine!() > x && x < 1;
+    let _ = far::far_pair!(x);
+    let _ = far::far_same!(x < 1 && x < 9);
+    println!("{}", x < 1 && x < 9);
+    let _ = vec![x < 1 && x < 9];
+    assert!(x < 1 && x < 9);
+    debug_assert!(x < 1 && x < 9);
+    let _ = matches!(x, z if z < 1 && z < 9);
+    let _ = std::hint::black_box(x) < 1 && std::hint::black_box(x) < 9;
+    #[allow(clippy::redundant_comparisons)]
+    { let _ = pair!(x); }
+}

@@ -110,6 +110,37 @@ fn base_prints_only_what_the_change_adds() {
     assert!(stderr.contains("changed=3 ") && stderr.contains("added=2 "), "{stderr}");
 }
 
+/// A tree at a base has `""` for its root, so a path that a manifest begins with `.` must name what one without it does.
+#[test]
+fn base_takes_a_leading_dot_in_a_manifests_paths_for_the_root() {
+    let d = Dir::new();
+    let manifest = |name: &str, rest: &str| format!("[package]\nname = \"{name}\"\nedition = \"2021\"\n{rest}");
+    let workspace = "[lib]\npath = \"./src/lib.rs\"\n[dependencies]\nc = { path = \"./c\" }\n\
+        [lints]\nworkspace = true\n[workspace]\nmembers = [\".\", \"./b\"]\n[workspace.lints.clippy]\ndbg_macro = \"deny\"\n";
+    d.write("Cargo.toml", &manifest("a", workspace));
+    for name in ["b", "c"] {
+        d.write(&format!("{name}/Cargo.toml"), &manifest(name, "[lints]\nworkspace = true\n"));
+    }
+    for dir in ["", "b/", "c/"] {
+        d.write(&format!("{dir}src/lib.rs"), "");
+    }
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["add", "-A"]);
+    d.git(&["commit", "-q", "-m", "base"]);
+    // A manifest that the change touches is one that the run says it couldn't check.
+    d.write("Cargo.toml", &manifest("a", &format!("{workspace}# changed\n")));
+    for dir in ["", "b/", "c/"] {
+        d.write(&format!("{dir}src/lib.rs"), "pub fn f(x: u8) -> u8 {\n    dbg!(x)\n}\n");
+    }
+    let out = d.nagz(&["--base", "main"]);
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
+    for at in ["--> src/lib.rs:2:5", "--> b/src/lib.rs:2:5", "--> c/src/lib.rs:2:5"] {
+        assert!(stdout.contains(at), "{at}: {stdout}{stderr}");
+    }
+    assert!(!stderr.contains("wasn't checked: it"), "{stderr}");
+}
+
 #[test]
 fn base_fails_on_an_added_finding_at_deny() {
     let d = repo();
@@ -876,14 +907,15 @@ fn deny_warnings_fails_on_a_finding_at_warn() {
     assert_eq!(d.nagz(&["-D", "warnings", "--base", "main"]).status.code(), Some(0));
     // A lint or a group by name, as rustc takes it, and no name at all.
     // A name that is no ported lint and no group is refused, as `--force-warn` does: a typo, a lint nagz doesn't port.
-    for name in ["clippy::unread_literal", "clippy::get_unwrap", "clippy::nursery", "clippy::cargo"] {
+    for name in ["clippy::unread_literal", "clippy::get_unwrap", "clippy::cargo"] {
         for args in [&["-D", name][..], &["-W", name], &["-A", name], &["-F", name]] {
             assert_eq!(d.nagz(args).status.code(), Some(2), "{args:?}");
         }
         assert_eq!(d.nagz(&[&format!("-D{name}")]).status.code(), Some(2), "-D{name}");
     }
     assert_eq!(d.nagz(&["-D", "clippy::pedantic"]).status.code(), Some(0));
-    // `box_collection` is in `perf`.
+    // `unused_rounding` is in `nursery`, and `box_collection` in `perf`.
+    assert_eq!(d.nagz(&["-D", "clippy::nursery"]).status.code(), Some(0));
     assert_eq!(d.nagz(&["-D", "clippy::perf"]).status.code(), Some(0));
     assert_eq!(d.nagz(&["-Wclippy::restriction"]).status.code(), Some(0));
     assert_eq!(d.nagz(&["-Aclippy::all"]).status.code(), Some(0));
@@ -1074,7 +1106,7 @@ fn code_that_is_off_is_checked_where_it_is_asked_for() {
     let refuses = "[package.metadata.nagz]\ncheck-cfg-off = false\n";
     let script = "fn main() {}\n";
     let unwrap = "error unwrap_used src/lib.rs:2";
-    let base = format!("{DENY_UNWRAP}[features]\non = []\ndefault = [\"on\"]\noff = []\n");
+    let base = format!("{DENY_UNWRAP}[lints.rust]\nunexpected_cfgs = \"allow\"\n[features]\non = []\ndefault = [\"on\"]\noff = []\n");
     let all = |cfg: &str| format!("#[cfg({cfg})]\n{UNWRAP}");
     // Known to be off, by a target, a feature, a name that nothing sets, or no name.
     for cfg in [off, "feature = \"off\"", "not(feature = \"on\")", "miri", "any()", "has_x", "all(debug_assertions, any())"] {
@@ -1452,15 +1484,16 @@ fn a_level_of_a_build_that_lacks_the_code_here_gives_no_finding() {
 #[test]
 fn a_derive_that_is_off_here_does_not_hide_an_item_after_the_tests() {
     let off = if cfg!(windows) { "unix" } else { "windows" };
+    let package = format!("{PACKAGE}[lints.rust]\nunexpected_cfgs = \"allow\"\n");
     let lib = |cfg: &str| format!("#[cfg(test)]\nmod t {{}}\n#[cfg_attr({cfg}, derive(Clone))]\npub struct S;\n");
     let want = &["warning items_after_test_module src/lib.rs:2"][..];
     for cfg in ["feature = \"extra\"", off] {
         for args in [&[][..], &["--check-cfg-off"]] {
-            same_as_clippy(&[("Cargo.toml", PACKAGE), ("src/lib.rs", &lib(cfg))], args, want, false);
+            same_as_clippy(&[("Cargo.toml", &package), ("src/lib.rs", &lib(cfg))], args, want, false);
         }
     }
     for cfg in ["test", "debug_assertions"] {
-        same_as_clippy(&[("Cargo.toml", PACKAGE), ("src/lib.rs", &lib(cfg))], &[], &[], false);
+        same_as_clippy(&[("Cargo.toml", &package), ("src/lib.rs", &lib(cfg))], &[], &[], false);
     }
 }
 
@@ -1608,14 +1641,15 @@ fn a_target_that_needs_a_dependency_s_feature_is_built_when_the_dependency_has_i
 /// #53 (1): what sets the name is a build script, whose output nagz doesn't see, cargo's configuration, or rustc.
 #[test]
 fn code_for_tests_or_a_name_that_something_sets_has_the_other_build_s_level() {
+    let deny = format!("{DENY_UNWRAP}[lints.rust]\nunexpected_cfgs = \"allow\"\n");
     let lib = |cfg: &str| format!("#![cfg_attr(test, allow(clippy::unwrap_used))]\n#[cfg(any(test, {cfg}))]\nmod m;\n");
     let unwrap = &["error unwrap_used src/m.rs:1"][..];
     let script = "fn main() { println!(\"cargo::rustc-check-cfg=cfg(has_x)\"); println!(\"cargo::rustc-cfg=has_x\"); }\n";
-    let files = [("Cargo.toml", DENY_UNWRAP), ("build.rs", script), ("src/lib.rs", &lib("has_x")), ("src/m.rs", UNWRAP)];
+    let files = [("Cargo.toml", deny.as_str()), ("build.rs", script), ("src/lib.rs", &lib("has_x")), ("src/m.rs", UNWRAP)];
     same_as_clippy(&files, &[], unwrap, true);
     let config = "[build]\nrustflags = [\"--cfg\", \"tokio_unstable\"]\n";
     let lib_of = lib("tokio_unstable");
-    let files = [("Cargo.toml", DENY_UNWRAP), (".cargo/config.toml", config), ("src/lib.rs", &lib_of), ("src/m.rs", UNWRAP)];
+    let files = [("Cargo.toml", deny.as_str()), (".cargo/config.toml", config), ("src/lib.rs", &lib_of), ("src/m.rs", UNWRAP)];
     same_as_clippy(&files, &[], unwrap, true);
     let manifest = format!("{DENY_UNWRAP}[lib]\nproc-macro = true\n");
     let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", &lib("proc_macro")), ("src/m.rs", UNWRAP)];
@@ -1874,6 +1908,32 @@ fn a_module_named_tests_is_test_code_only_under_cfg_test() {
     same_as_clippy(&files, &[], &[], false);
 }
 
+/// As clippy 1.100.1 finds them (2026-12-26): a `#[cfg(test)]` on the `mod` that loads a file is around the tests in it, and one with more in
+/// the `cfg` isn't, nor is the `tests` directory. An assertion needs no message in the first and the last.
+#[test]
+fn a_test_is_in_a_test_module_by_the_mod_that_loads_its_file() {
+    let manifest = format!("{PACKAGE}[lints.clippy]\ntests_outside_test_module = \"deny\"\nmissing_assert_message = \"deny\"\n");
+    let test = "#[test]\nfn a() {\n    b(1);\n}\nfn b(c: u8) {\n    assert!(c == 1);\n}\n";
+    let lib =
+        "#[cfg(test)]\nmod inside;\n#[cfg(all(test, not(any())))]\nmod outside;\nmod own;\n#[cfg(test)]\nmod above {\n    mod below;\n}\n";
+    let own = format!("#![cfg(test)]\n{test}");
+    let files = [
+        ("Cargo.toml", manifest.as_str()),
+        ("src/lib.rs", lib),
+        ("src/inside.rs", test),
+        ("src/outside.rs", test),
+        ("src/own.rs", &own),
+        ("src/above/below.rs", test),
+        ("tests/of_the_package.rs", test),
+    ];
+    let want = [
+        "error missing_assert_message src/outside.rs:6",
+        "error tests_outside_test_module src/outside.rs:2",
+        "error tests_outside_test_module tests/of_the_package.rs:2",
+    ];
+    same_as_clippy(&files, &[], &want, true);
+}
+
 const LINTS: &str = "[lints.clippy]\nunwrap_used = \"deny\"\ndbg_macro = \"deny\"\nprint_stdout = \"deny\"\n";
 const ALLOW_IN_TESTS: &str = "allow-unwrap-in-tests = true\nallow-dbg-in-tests = true\nallow-print-in-tests = true\n";
 const HELPER: &str = "fn helper(o: Option<u8>) -> u8 {\n    println!(\"x\");\n    dbg!(1);\n    o.unwrap()\n}\n";
@@ -2084,7 +2144,9 @@ fn a_wrong_argument_is_not_a_pass() {
         &["-Wclippy::no_such_lint"],
         &["--deny=clippy::todo"],
         &["--document-private-items"],
-        &["--package", "a"],
+        &["--package"],
+        &["--package", "no-such-package"],
+        &["--package", "a", "--base", "main"],
         &["no-such-directory", "--doc-links"],
         &["--doc-links", "no-such-directory"],
         &["--doc-links", "--package"],
@@ -2368,7 +2430,7 @@ fn a_renamed_std_macro_is_left_alone_where_another_file_may_have_the_name() {
 fn restriction_on_the_command_line_is_a_finding_that_a_later_allow_keeps() {
     // clippy 1.100.1 (2026-12-21): `-W clippy::restriction` warns of itself, and a later `-A clippy::restriction` doesn't
     // take that back.
-    let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", "pub fn f() {}\n")];
+    let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", "pub fn named() {}\n")];
     let want = ["warning blanket_clippy_restriction_lints src/lib.rs:1"];
     same_as_clippy(&files, &["-W", "clippy::restriction"], &want, false);
     same_as_clippy(&files, &["-Wclippy::restriction", "-A", "clippy::restriction"], &want, false);
@@ -2906,6 +2968,135 @@ fn a_build_script_and_a_proc_macro_see_what_a_library_hands_on_under_a_named_tar
     }
 }
 
+/// A package that calls `clock_shim`, one of a registry, and `Cargo.lock` and cargo's directory with it, unpacked with `lib` for a source.
+fn with_a_registry(lib: &str, calls: &str) -> Dir {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"gallery\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nclock-shim = \"0.1\"\n");
+    d.write("clippy.toml", "disallowed-methods = [\"std::time::Instant::now\", \"std::time::SystemTime::now\", \"std::thread::sleep\"]\n");
+    d.write("src/lib.rs", calls);
+    d.write("Cargo.lock", &locked("0.1.0"));
+    unpack(&d, "0.1.0", lib);
+    d
+}
+
+const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
+fn locked(version: &str) -> String {
+    let gallery = "[[package]]\nname = \"gallery\"\nversion = \"0.1.0\"\ndependencies = [\n \"clock-shim\",\n]\n";
+    format!("version = 4\n\n[[package]]\nname = \"clock-shim\"\nversion = \"{version}\"\nsource = \"{REGISTRY}\"\n\n{gallery}")
+}
+
+fn unpack(d: &Dir, version: &str, lib: &str) {
+    let at = format!("home/registry/src/index.crates.io-0/clock-shim-{version}");
+    d.write(
+        &format!("{at}/Cargo.toml"),
+        &format!("[package]\nname = \"clock-shim\"\nversion = \"{version}\"\nedition = \"2024\"\nbuild = false\n"),
+    );
+    d.write(&format!("{at}/src/lib.rs"), lib);
+}
+
+/// The exit code, the lines of `src/lib.rs` with a disallowed method, and what wasn't checked.
+fn disallowed(d: &Dir, args: &[&str]) -> (Option<i32>, Vec<String>, String) {
+    let home = d.0.join("home");
+    let args = [&["--preview", "clippy::disallowed_methods", "-A", "clippy::all", "-D", "clippy::disallowed_methods"], args].concat();
+    let out = d.nagz_with("", &[&args[..], &["--message-format", "short"]].concat(), [("CARGO_HOME", home.to_str().unwrap())]);
+    let lines = String::from_utf8(out.stdout).unwrap();
+    let lines = lines.lines().filter_map(|l| l.strip_prefix("src/lib.rs:")?.split(':').next().map(String::from)).collect();
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.code(), lines, err.lines().filter(|l| l.contains("wasn't checked: whether")).collect::<Vec<_>>().join("\n"))
+}
+
+const STAMP: &str =
+    "use clock_shim::{Instant, SystemTime};\n\npub fn stamp() -> (Instant, SystemTime) {\n    (Instant::now(), SystemTime::now())\n}\n";
+
+/// #138: what a crate of a registry hands on is read where cargo unpacked it.
+#[test]
+fn a_method_that_a_crate_of_a_registry_hands_on_is_found() {
+    for lib in [
+        "pub use std::time::{Instant, SystemTime};\n",
+        "#[cfg(not(target_family = \"wasm\"))]\npub use std::time::*;\n#[cfg(target_family = \"wasm\")]\nmod web;\n#[cfg(target_family = \"wasm\")]\npub use web::*;\n",
+    ] {
+        let d = with_a_registry(lib, STAMP);
+        assert_eq!(disallowed(&d, &[]), (Some(1), vec!["4".into(), "4".into()], String::new()), "{lib}");
+    }
+    // Of its own in the builds that have it: a glob that isn't `pub` gives others nothing.
+    let own = "use std::fmt::*;\n#[cfg(feature = \"x\")]\npub struct Instant;\npub struct SystemTime;\npub mod real { pub type Instant = std::time::Instant; }\n";
+    assert_eq!(disallowed(&with_a_registry(own, STAMP), &[]), (Some(0), vec![], String::new()));
+    // Of its own, though a module beside it hands on std's.
+    let own = "mod imp { pub use std::time::Instant; }\npub struct Instant(imp::Instant);\nimpl Instant { pub fn now() {} }\npub struct SystemTime;\nimpl SystemTime { pub fn now() {} }\n";
+    assert_eq!(disallowed(&with_a_registry(own, STAMP), &[]), (Some(0), vec![], String::new()));
+}
+
+/// #138: where nagz can't tell, the run isn't clean, and names the path.
+#[test]
+fn a_method_that_a_crate_may_hand_on_is_named_as_unchecked() {
+    let told = |lib: Option<&str>, calls: &str| {
+        let d = with_a_registry(lib.unwrap_or_default(), calls);
+        if lib.is_none() {
+            std::fs::remove_dir_all(d.0.join("home")).unwrap();
+        }
+        let (code, found, err) = disallowed(&d, &[]);
+        assert_eq!(found, [""; 0], "{lib:?}");
+        (code, err)
+    };
+    let now = "pub fn f() {\n    clock_shim::Instant::now();\n    clock_shim::Instant::now();\n}\n";
+    for lib in [
+        Some("pub type Instant = std::time::Instant;\n"),
+        Some("#[cfg(feature = \"std\")]\npub use std::time::Instant;\n"),
+        Some("cfg! { pub use std::time::Instant; }\n"),
+        // Its own in one build, and std's by a glob or a macro in another.
+        Some("#[cfg(feature = \"mock\")]\npub struct Instant;\n#[cfg(not(feature = \"mock\"))]\npub use std::time::*;\n"),
+        Some("#[cfg(windows)]\npub struct Instant;\n#[cfg(not(windows))]\npub use std::time::*;\n"),
+        Some("#[cfg(feature = \"mock\")]\npub struct Instant;\nreal! { pub use std::time::Instant; }\n"),
+        None,
+    ] {
+        let (code, err) = told(lib, now);
+        assert_eq!(code, Some(4), "{lib:?}: {err}");
+        assert!(err.contains("on line 2, 3, `clock_shim::Instant::now` is the disallowed method `std::time::Instant::now`"), "{err}");
+        assert_eq!(err.contains("source isn't where"), lib.is_none(), "{err}");
+        // Where it is allowed, nothing is asked.
+        let allowed = format!("#![allow(clippy::disallowed_methods)]\n{now}");
+        assert_eq!(told(lib, &allowed), (Some(0), String::new()), "{lib:?}");
+    }
+    assert_eq!(told(None, "pub fn f() {\n    clock_shim::Utc::now();\n    clock_shim::Clock::new();\n}\n"), (Some(0), String::new()));
+    assert_eq!(told(None, "pub fn f() {\n    clock_shim::time::sleep();\n}\n").0, Some(4));
+}
+
+/// #138: a new version of a crate may hand on what the one before had of its own, and only `Cargo.lock` says so.
+#[test]
+fn base_follows_a_new_version_of_a_crate_that_hands_a_method_on() {
+    let own = "pub struct Instant;\nimpl Instant { pub fn now() {} }\npub struct SystemTime;\nimpl SystemTime { pub fn now() {} }\n";
+    let d = with_a_registry(own, STAMP);
+    unpack(&d, "0.1.1", "pub use std::time::{Instant, SystemTime};\n");
+    d.write(".gitignore", "home/\n");
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["add", "-A"]);
+    d.git(&["commit", "-q", "-m", "base"]);
+    assert_eq!(disallowed(&d, &["--base", "main"]), (Some(0), vec![], String::new()));
+    d.write("Cargo.lock", &locked("0.1.1"));
+    assert_eq!(disallowed(&d, &["--base", "main"]), (Some(1), vec!["4".into(), "4".into()], String::new()));
+}
+
+/// #138: a package of a git repository is in cargo's checkout of the commit, and one that `[patch]` names is in the tree.
+#[test]
+fn a_method_that_a_checkout_or_a_patch_hands_on_is_found() {
+    let d = with_a_registry("", STAMP);
+    let source = "git+https://example.org/shim?branch=main#0123456789abcdef0123456789abcdef01234567";
+    d.write("Cargo.lock", &locked("0.1.0").replace(REGISTRY, source));
+    let shim = |at: &str| {
+        d.write(&format!("{at}/Cargo.toml"), "[package]\nname = \"clock-shim\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+        d.write(&format!("{at}/src/lib.rs"), "pub use std::time::{Instant, SystemTime};\n");
+    };
+    shim("home/git/checkouts/shim-0/0123456/crates/shim");
+    assert_eq!(disallowed(&d, &[]), (Some(1), vec!["4".into(), "4".into()], String::new()));
+    let source = format!("source = \"{REGISTRY}\"\n");
+    d.write("Cargo.lock", &locked("0.1.0").replace(&source, ""));
+    shim("patched");
+    let manifest = std::fs::read_to_string(d.0.join("Cargo.toml")).unwrap();
+    d.write("Cargo.toml", &format!("{manifest}[patch.crates-io]\nclock-shim = {{ path = \"patched\" }}\n"));
+    assert_eq!(disallowed(&d, &[]), (Some(1), vec!["4".into(), "4".into()], String::new()));
+}
+
 #[test]
 fn message_format_json_is_rustcs_diagnostic_and_the_default_text_is_unchanged() {
     let d = Dir::new();
@@ -3087,13 +3278,130 @@ fn fix_leaves_out_an_edit_that_would_not_parse_and_says_so() {
 }
 
 #[test]
-fn fix_takes_no_option_that_reads_another_tree() {
+fn fix_goes_with_the_lints_alone() {
     let d = to_fix();
-    for args in
-        [&["--fix", "--base", "HEAD"][..], &["--fix", "--types"], &["--fix", "--doc-links"], &["--allow-dirty"], &["--allow-no-vcs"]]
-    {
+    for args in [&["--fix", "--doc-links"][..], &["--allow-dirty"], &["--allow-no-vcs"]] {
         assert_eq!(d.nagz(args).status.code(), Some(2), "{args:?}");
     }
+}
+
+/// What was there before the change stays, in the changed file and in others.
+#[test]
+fn fix_with_a_base_fixes_what_the_change_adds() {
+    let d = to_fix();
+    let read = |path: &str| std::fs::read_to_string(d.0.join(path)).unwrap();
+    let (lib, a) = (read("src/lib.rs"), read("src/a.rs"));
+    d.write("src/lib.rs", &format!("{lib}pub fn g(a: bool) -> u8 {{\n    if a {{ return 3; }} else {{}}\n    return 4;\n}}\n"));
+    let changed = read("src/lib.rs");
+    let args = [&FIX[..], &["--base", "HEAD"]].concat();
+    let out = d.nagz(&args);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!((out.status.code(), read("src/lib.rs")), (Some(2), changed), "{err}");
+    assert!(err.contains("--allow-dirty"), "{err}");
+    let out = d.nagz(&[&args[..], &["--allow-dirty"]].concat());
+    let (found, err) = (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap());
+    assert_eq!((out.status.code(), found.as_str()), (Some(0), ""), "{err}");
+    assert!(err.contains("fixed src/lib.rs (2 fixes)\n") && err.contains(" added=0 "), "{err}");
+    assert_eq!(read("src/lib.rs"), format!("{lib}pub fn g(a: bool) -> u8 {{\n    if a {{ return 3; }} \n    4\n}}\n"));
+    assert_eq!(read("src/a.rs"), a);
+}
+
+/// A level that the change sets reaches files that it leaves as they are.
+#[test]
+fn fix_with_a_base_fixes_a_file_that_the_change_reaches() {
+    let d = to_fix();
+    let manifest = std::fs::read_to_string(d.0.join("Cargo.toml")).unwrap();
+    d.write("Cargo.toml", &manifest.replace("needless_else = \"warn\"", "needless_else = \"allow\""));
+    d.git(&["commit", "-qam", "b"]);
+    d.write("Cargo.toml", &manifest);
+    let out = d.nagz(&[&FIX[..], &["--base", "HEAD", "--allow-dirty"]].concat());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let fixed: Vec<&str> = err.lines().filter(|l| l.starts_with("fixed")).collect();
+    assert_eq!(fixed, ["fixed src/a.rs (1 fix)"], "{err}");
+}
+
+#[test]
+fn fix_with_a_base_says_what_would_not_parse() {
+    let d = to_fix();
+    d.write("Cargo.toml", "[package]\nname = \"p\"\n[lints.clippy]\nneedless_raw_string_hashes = \"warn\"\n");
+    d.git(&["commit", "-qam", "b"]);
+    d.write("src/a.rs", "pub const A: &str = r####\"a\"\"# \"####;\n");
+    let out = d.nagz(&[&FIX[..], &["--base", "HEAD", "--allow-dirty"]].concat());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(4), "{err}");
+    assert!(err.contains("error: src/a.rs wasn't fixed: it wouldn't parse"), "{err}");
+}
+
+/// All that a file has counts as added when the base's wasn't checked, so none of it is fixed. The same goes for the files of a manifest.
+#[test]
+fn fix_with_a_base_leaves_what_the_base_does_not_tell() {
+    for (path, broken) in [("src/a.rs", &b"// \xff\n"[..]), ("Cargo.toml", b"[package\n")] {
+        let d = to_fix();
+        let good = std::fs::read(d.0.join(path)).unwrap();
+        std::fs::write(d.0.join(path), broken).unwrap();
+        d.git(&["commit", "-qam", "b"]);
+        std::fs::write(d.0.join(path), good).unwrap();
+        let before = std::fs::read_to_string(d.0.join("src/a.rs")).unwrap();
+        let out = d.nagz(&[&FIX[..], &["--base", "HEAD", "--allow-dirty"]].concat());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(4), "{path}: {err}");
+        assert!(err.contains(&format!("error: {path} wasn't checked at the base")) && !err.contains("fixed "), "{path}: {err}");
+        assert_eq!(std::fs::read_to_string(d.0.join("src/a.rs")).unwrap(), before, "{path}");
+    }
+}
+
+/// Code that the flags leave out isn't linted, so it isn't fixed either.
+#[test]
+fn fix_with_cargo_s_flags_fixes_what_they_compile() {
+    let [on, off] = ["", "not"].map(|not| {
+        let is = if not.is_empty() { "feature = \"x\"" } else { "not(feature = \"x\")" };
+        format!("#[cfg({is})]\npub fn a() -> u8 {{ return 1; }}\n")
+    });
+    let fixed = |text: &str| text.replace("return 1; ", "1");
+    let crate_of = || {
+        let d = to_fix();
+        d.write(
+            "Cargo.toml",
+            "[package]\nname = \"p\"\nedition = \"2024\"\n[features]\nx = []\n[lints.clippy]\nneedless_return = \"warn\"\n",
+        );
+        d.write("src/lib.rs", &format!("{on}{off}"));
+        d.write("src/a.rs", "");
+        d.write("set.toml", "with = \"--features x\"\nwithout = \"--lib\"\n");
+        d.git(&["add", "."]);
+        d.git(&["commit", "-qm", "b"]);
+        d
+    };
+    let set = |d: &Dir| d.0.join("set.toml").to_str().unwrap().to_string();
+    for (args, expected) in [
+        (vec!["--features".to_string(), "x".into()], format!("{}{off}", fixed(&on))),
+        (vec!["--lib".into()], format!("{on}{}", fixed(&off))),
+        (vec!["--config-set".into()], format!("{}{}", fixed(&on), fixed(&off))),
+    ] {
+        let d = crate_of();
+        let mut all: Vec<String> = FIX.iter().map(ToString::to_string).chain(args).collect();
+        if all.last().is_some_and(|a| a == "--config-set") {
+            all.push(set(&d));
+        }
+        let out = d.nagz(&all.iter().map(String::as_str).collect::<Vec<_>>());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!((out.status.code(), std::fs::read_to_string(d.0.join("src/lib.rs")).unwrap()), (Some(0), expected), "{all:?}: {err}");
+    }
+}
+
+/// What was written before a run fails is said, as it stays.
+#[test]
+fn fixes_come_with_the_error_of_a_later_run() {
+    let d = to_fix();
+    let mut runs = 0;
+    let (left, fixes) = nagz::fix(&d.0, || {
+        runs += 1;
+        let mut config = nagz::Config::default();
+        config.preview("all").unwrap();
+        if runs == 1 { Ok(nagz::lint_tree(&d.0, &config, &mut nagz::Cache::default(), 1)) } else { Err("no") }
+    });
+    assert_eq!(left.err(), Some("no"));
+    assert_eq!(fixes.fixed.into_iter().collect::<Vec<_>>(), [("src/a.rs".to_string(), 1), ("src/lib.rs".to_string(), 2)]);
 }
 
 #[test]
@@ -3110,4 +3418,62 @@ fn a_suggestion_is_a_help_line_and_a_child_in_json() {
     let place = ["line_start", "column_start", "line_end", "column_end"].map(|k| span[k].as_u64().unwrap());
     assert_eq!(place, [4, 9, 4, 17]);
     assert_eq!(span["text"][0], serde_json::json!({ "text": "        return 1;", "highlight_start": 9, "highlight_end": 17 }));
+}
+
+/// What a change deprecates is a finding in the files that use it, changed or not.
+#[test]
+fn a_change_that_deprecates_an_item_has_its_uses() {
+    let d = Dir::new();
+    d.write("Cargo.toml", &format!("{PACKAGE}[lints.rust]\ndeprecated = \"deny\"\n"));
+    d.write("src/lib.rs", "pub mod a;\npub mod b;\n");
+    d.write("src/a.rs", "pub fn f() {}\n");
+    d.write("src/b.rs", "pub fn g() {\n    crate::a::f();\n}\n");
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["add", "-A"]);
+    d.git(&["commit", "-q", "-m", "base"]);
+    assert_eq!(read(&d.nagz(&[])).0, Vec::<String>::new());
+    d.write("src/a.rs", "#[deprecated]\npub fn f() {}\n");
+    for args in [&[][..], &["--base", "main"]] {
+        assert_eq!(read(&d.nagz(args)).0, ["error deprecated src/b.rs:2"], "{args:?}");
+    }
+}
+
+/// What a build script or a manifest no longer declares is new in every file of the package, changed or not.
+#[test]
+fn a_change_to_what_a_package_declares_has_the_names_that_it_drops() {
+    let script = |name: &str| format!("fn main() {{\n    println!(\"cargo::rustc-check-cfg=cfg({name})\");\n}}\n");
+    let listed = |name: &str| format!("{PACKAGE}[lints.rust]\nunexpected_cfgs = {{ level = \"deny\", check-cfg = [\"cfg({name})\"] }}\n");
+    let deny = format!("{PACKAGE}[lints.rust]\nunexpected_cfgs = \"deny\"\n");
+    for (manifest, path, before, after) in [
+        (deny.as_str(), "build.rs", script("has_x"), script("has_y")),
+        ("", "Cargo.toml", listed("has_x"), listed("has_y")),
+        ("", "Cargo.toml", format!("{deny}[features]\nx = []\n"), deny.clone()),
+    ] {
+        let d = Dir::new();
+        d.write("Cargo.toml", manifest);
+        d.write("src/lib.rs", if after == deny { "#[cfg(feature = \"x\")]\npub fn f() {}\n" } else { "#[cfg(has_x)]\npub fn f() {}\n" });
+        d.write(path, &before);
+        d.git(&["init", "-q", "-b", "main"]);
+        d.git(&["add", "-A"]);
+        d.git(&["commit", "-q", "-m", "base"]);
+        assert_eq!(read(&d.nagz(&[])).0, Vec::<String>::new(), "{before}");
+        d.write(path, &after);
+        for args in [&[][..], &["--base", "main"]] {
+            assert_eq!(read(&d.nagz(args)).0, ["error unexpected_cfgs src/lib.rs:1"], "{after} {args:?}");
+        }
+    }
+}
+
+/// A `#![cfg]` at the top of a module's file has the level of the `mod` that loads it, and not one that the file sets beside it. The crate's
+/// root has no such place around it.
+#[test]
+fn an_attribute_of_a_file_has_the_level_of_what_loads_it() {
+    let manifest = format!("{PACKAGE}[lints.rust]\nunexpected_cfgs = \"deny\"\n");
+    let file = "#![allow(unexpected_cfgs)]\n#![cfg(not(has_x))]\n#[cfg(has_y)]\nfn f() {}\n";
+    let of = |lib: &str, want: &[&str]| {
+        same_as_clippy(&[("Cargo.toml", &manifest), ("src/lib.rs", lib), ("src/m.rs", file)], &[], want, !want.is_empty());
+    };
+    of("mod m;\n", &["error unexpected_cfgs src/m.rs:2"]);
+    of("#![allow(unexpected_cfgs)]\nmod m;\n", &[]);
+    same_as_clippy(&[("Cargo.toml", &manifest), ("src/lib.rs", file)], &[], &[], false);
 }
