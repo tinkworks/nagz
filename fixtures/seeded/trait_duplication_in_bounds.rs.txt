@@ -10,7 +10,7 @@ fn inline<T: Clone + Clone>(a: T) {} //~ clippy::trait_duplication_in_bounds
 fn inline_three<T: Clone + Default + Clone, Z: Copy>(a: T, b: Z) {} //~ clippy::trait_duplication_in_bounds
 fn by_path<T: Clone + std::clone::Clone>(a: T) {} //~ clippy::trait_duplication_in_bounds
 fn by_two_paths<T: Debug + std::fmt::Debug + core::fmt::Debug>(a: T) {} //~ clippy::trait_duplication_in_bounds
-fn wheres<T>(a: T)
+fn in_where<T>(a: T)
 where
     T: Clone + Clone, //~ clippy::trait_duplication_in_bounds
 {

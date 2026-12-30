@@ -55,19 +55,20 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
             _ => None,
         })
         .collect();
-    let wheres: Vec<ast::WherePred> = item.where_clause().into_iter().flat_map(|w| w.predicates()).filter(|p| p.ty().is_some()).collect();
-    if wanted(Lint::TypeRepetitionInBounds) && !wheres.is_empty() {
-        repeated_types(node, &inline, &wheres, config, outside, sink);
+    let predicates: Vec<ast::WherePred> =
+        item.where_clause().into_iter().flat_map(|w| w.predicates()).filter(|p| p.ty().is_some()).collect();
+    if wanted(Lint::TypeRepetitionInBounds) && !predicates.is_empty() {
+        repeated_types(node, &inline, &predicates, config, outside, sink);
     }
     if wanted(Lint::TraitDuplicationInBounds) {
-        if !(inline.is_empty() && wheres.is_empty()) {
-            repeated_traits(node, &inline, &wheres, sink);
+        if !(inline.is_empty() && predicates.is_empty()) {
+            repeated_traits(node, &inline, &predicates, sink);
         }
         if let Some(list) = ast::Trait::cast(node.clone()).and_then(|t| t.type_bound_list()) {
             once_each(node, &list, "these bounds contain repeated elements", sink);
         }
-        if !wheres.is_empty() {
-            of_the_trait_around(node, &wheres, sink);
+        if !predicates.is_empty() {
+            of_the_trait_around(node, &predicates, sink);
         }
     }
 }
@@ -259,9 +260,9 @@ fn is_resolved(ty: &ast::Type) -> bool {
 }
 
 /// `T: Clone + Clone`, and `T: Clone` beside `where T: Clone`.
-fn repeated_traits(node: &SyntaxNode, inline: &[ast::TypeParam], wheres: &[ast::WherePred], sink: &mut Sink<'_>) {
+fn repeated_traits(node: &SyntaxNode, inline: &[ast::TypeParam], predicates: &[ast::WherePred], sink: &mut Sink<'_>) {
     let mut in_where = Vec::new();
-    for predicate in wheres {
+    for predicate in predicates {
         let (Some(ty), Some(list)) = (type_of(predicate), predicate.type_bound_list()) else { continue };
         if is_resolved(&ty) {
             let traits = once_each(node, &list, "these where clauses contain repeated elements", sink);
@@ -286,12 +287,12 @@ fn repeated_traits(node: &SyntaxNode, inline: &[ast::TypeParam], wheres: &[ast::
 }
 
 /// `where Self: Clone` on what is in a trait that has `Clone` for a supertrait.
-fn of_the_trait_around(node: &SyntaxNode, wheres: &[ast::WherePred], sink: &mut Sink<'_>) {
+fn of_the_trait_around(node: &SyntaxNode, predicates: &[ast::WherePred], sink: &mut Sink<'_>) {
     let around = node.parent().and_then(|list| list.parent()).and_then(ast::Trait::cast);
     let Some(supertraits) = around.and_then(|t| t.type_bound_list()) else { return };
     let of_self = |p: &&ast::WherePred| type_of(p).is_some_and(|t| single(&t).is_some_and(|n| n == "Self"));
     let mut above = None;
-    for list in wheres.iter().filter(of_self).filter_map(HasTypeBounds::type_bound_list) {
+    for list in predicates.iter().filter(of_self).filter_map(HasTypeBounds::type_bound_list) {
         let above = above.get_or_insert_with(|| Bound::all(&supertraits));
         for bound in Bound::all(&list) {
             crate::work::step(above.len());
@@ -327,7 +328,7 @@ fn object(node: &SyntaxNode, sink: &mut Sink<'_>) {
 fn repeated_types(
     node: &SyntaxNode,
     inline: &[ast::TypeParam],
-    wheres: &[ast::WherePred],
+    predicates: &[ast::WherePred],
     config: &Config,
     outside: Option<&Place<'_>>,
     sink: &mut Sink<'_>,
@@ -347,7 +348,7 @@ fn repeated_types(
         inline.iter().filter(|p| counts(p.type_bound_list())).filter_map(|p| Some(bare(p.name()?.text()).to_string())).collect();
     // Those that aren't one name.
     let mut others: Vec<(ast::Type, Option<ast::ForBinder>)> = Vec::new();
-    for predicate in wheres {
+    for predicate in predicates {
         let Some(ty) = type_of(predicate).filter(|_| counts(predicate.type_bound_list())) else { continue };
         let is_new = if let Some(name) = single(&ty).filter(|_| !has_arguments(&ty)) {
             names.insert(name)
