@@ -277,6 +277,7 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
     ("unused_attributes", "#[cold]\npub struct S_N;"),
     ("unused_braces", "pub fn f_N() -> u8 {\n    { 1 }\n}"),
     ("unused_doc_comments", "pub fn f_N() -> u8 {\n    /// Docs.\n    let x = 1;\n    x\n}"),
+    ("unused_imports", "pub fn f_N() {\n    use std::rc::Weak;\n}"),
     ("unused_labels", "pub fn f_N(b: bool) {\n    'a: while b {}\n}"),
     ("unused_parens", "pub fn f_N() -> u8 {\n    (1)\n}"),
     ("while_true", "pub fn f_N() {\n    while true {}\n}"),
