@@ -21,7 +21,7 @@ pub(crate) fn of_exported(lint: Lint) -> &'static str {
     match lint {
         Lint::ExhaustiveEnums | Lint::ExhaustiveStructs => {
             concat!(
-                "an item that a macro writes, or that an attribute may rewrite; a private field under a `cfg` that is off, which counts here; a `pub` item in a file that no `mod` \
+                "an item that a macro writes, or that an attribute may rewrite; a private field under a `cfg` that is off, which counts here; a `non_exhaustive` that a `cfg_attr` gives under a predicate that isn't known here (`debug_assertions`, a name that a build script may set) counts; a `pub` item in a file that no `mod` \
              reaches has no finding",
                 exports!()
             )
@@ -36,7 +36,7 @@ pub(crate) fn of_exported(lint: Lint) -> &'static str {
         }
         Lint::MissingInlineInPublicItems => {
             concat!(
-                "a function that a macro writes, or that an attribute may rewrite, and one in an `impl` in a function's body; an `impl` of a trait for a type that a macro \
+                "a function that a macro writes, or that an attribute may rewrite, and one in an `impl` in a function's body; an `inline` that a `cfg_attr` gives under a predicate that isn't known here (`debug_assertions`, a name that a build script may set) counts; an `impl` of a trait for a type that a macro \
              writes; a `pub` item in a file that no `mod` reaches has no finding",
                 exports!()
             )

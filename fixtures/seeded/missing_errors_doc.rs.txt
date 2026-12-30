@@ -230,3 +230,8 @@ pub struct TestResult;
 pub fn none_of_std_s() -> TestResult {
     TestResult
 }
+
+/// Docs.
+pub fn of_a_parameter<Result>(a: Result) -> Result {
+    a
+}
