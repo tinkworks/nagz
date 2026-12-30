@@ -519,6 +519,20 @@ pub enum Scoped {
         name: String,
         at: std::ops::Range<u32>,
         sure: bool,
+        /// It has a `#[macro_export]`, in a `cfg_attr` too: the crate's root has it by its path.
+        exported: bool,
+    },
+    /// What a `use` that others may name it by gives a name to: its path as it is written, and the name. `None` for a `*`. Not one with
+    /// a capital, as few macros have one and most types do.
+    Use {
+        path: Vec<String>,
+        name: Option<String>,
+        sure: bool,
+    },
+    /// What a `use` without a visibility gives a name to, in a module where a `*` with one is: the name comes before what the `*` has, here
+    /// and in the modules below.
+    Hidden {
+        name: String,
     },
     /// The `mod name;` at this place in [`Summary::mods`].
     File {
@@ -529,6 +543,7 @@ pub enum Scoped {
     },
     /// `mod name {`, whose items follow up to its [`Scoped::Close`].
     Open {
+        name: String,
         macro_use: bool,
         sure: bool,
     },
@@ -629,6 +644,44 @@ fn reexported(items: &[ast::Item]) -> Vec<String> {
     names
 }
 
+/// Whether `name` starts with a capital, as a type's does.
+pub(crate) fn is_capital(name: &str) -> bool {
+    name.starts_with(char::is_uppercase)
+}
+
+/// What a `use` gives a name to: the path as it is written, without `r#`, with an empty name before a leading `::`. A `{self}` stays as its
+/// last, which is no macro.
+pub(crate) struct Import {
+    pub(crate) path: Vec<String>,
+    /// `None` for a `*`.
+    pub(crate) name: Option<String>,
+}
+
+/// All that `tree` gives a name to.
+pub(crate) fn imports(tree: &ast::UseTree) -> Vec<Import> {
+    fn add(tree: &ast::UseTree, above: &[String], out: &mut Vec<Import>) {
+        let mut path = above.to_vec();
+        if let Some(of) = tree.path() {
+            let Some(of) = crate::outline::segments(&of) else { return };
+            path.extend(of);
+        }
+        if let Some(list) = tree.use_tree_list() {
+            list.use_trees().for_each(|t| add(&t, &path, out));
+        } else if tree.star_token().is_some() {
+            out.push(Import { path, name: None });
+        } else if let Some(new) = tree.rename() {
+            // `as _` gives it none.
+            let name = new.name().map(|n| n.text().trim_start_matches("r#").to_string());
+            out.extend(name.map(|name| Import { path, name: Some(name) }));
+        } else if let Some(name) = path.iter().rfind(|n| *n != "self").cloned() {
+            out.push(Import { path, name: Some(name) });
+        }
+    }
+    let mut out = Vec::new();
+    add(tree, &[], &mut out);
+    out
+}
+
 fn collect(
     items: impl Iterator<Item = ast::Item>,
     inline: &mut Vec<(String, Option<String>)>,
@@ -638,6 +691,8 @@ fn collect(
 ) {
     let items: Vec<ast::Item> = items.collect();
     let handed_on = reexported(&items);
+    // The `use`s without a visibility, and whether one that has it ends in a `*`.
+    let (mut private, mut has_star) = (Vec::new(), false);
     for item in items {
         let module = match item {
             ast::Item::Module(module) => module,
@@ -652,8 +707,18 @@ fn collect(
                     let at = u32::from(head_start(rules.syntax()))..u32::from(rules.syntax().text_range().end());
                     let sure = !rules.attrs().any(|a| attr_text(&a).starts_with("cfg"));
                     let name = name.text().trim_start_matches("r#").to_string();
-                    out.scopes.items.push(Scoped::Rules { name, at, sure });
+                    let exported = rules.attrs().any(|a| attr_text(&a).contains("macro_export"));
+                    out.scopes.items.push(Scoped::Rules { name, at, sure, exported });
                 }
+                continue;
+            }
+            // Only the modules below have it, which isn't followed.
+            ast::Item::Use(of) if of.visibility().is_none() => {
+                private.push(of);
+                continue;
+            }
+            ast::Item::Use(of) => {
+                has_star |= hand_on(&of, &mut out.scopes.items);
                 continue;
             }
             _ => continue,
@@ -678,6 +743,7 @@ fn collect(
             kept_texts(&inner, &mut here);
             on.extend(cfgs_of(&inner));
             let of_scope = Scoped::Open {
+                name: name.trim_start_matches("r#").to_string(),
                 macro_use: its_own || inner.iter().any(|t| t.contains("macro_use")),
                 sure: sure && !inner.iter().any(|t| t.starts_with("cfg")),
             };
@@ -718,6 +784,26 @@ fn collect(
             });
         }
     }
+    if has_star {
+        hide(&private, &mut out.scopes.items);
+    }
+}
+
+/// Adds what `of`, which has a visibility, gives a name to. Whether a `*` is among it.
+fn hand_on(of: &ast::Use, out: &mut Vec<Scoped>) -> bool {
+    let sure = !of.attrs().any(|a| attr_text(&a).starts_with("cfg"));
+    let mut given = of.use_tree().map_or_default(|tree| imports(&tree));
+    given.retain(|given| !given.name.as_deref().is_some_and(is_capital));
+    let has_star = given.iter().any(|given| given.name.is_none());
+    out.extend(given.into_iter().map(|Import { path, name }| Scoped::Use { path, name, sure }));
+    has_star
+}
+
+/// Adds the names that the `use`s `private`, without a visibility, give. A `{self}` is a module.
+fn hide(private: &[ast::Use], out: &mut Vec<Scoped>) {
+    let given = private.iter().filter_map(ast::Use::use_tree).flat_map(|tree| imports(&tree));
+    let names = given.filter(|given| given.path.last().is_some_and(|last| last != "self")).filter_map(|given| given.name);
+    out.extend(names.filter(|name| !is_capital(name)).map(|name| Scoped::Hidden { name }));
 }
 
 /// The [`Summary::made`] of `call`, in the modules `inline` that hand down `above` and are under `cfgs`.
@@ -842,20 +928,24 @@ pub(crate) fn may_load(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Fi
 /// The file that `decl` loads, a `mod name;` in `file`: the first of its [`places`] that there is.
 pub(crate) fn loads(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files) -> Option<PathBuf> {
     step(1);
-    places(file, mod_rs, decl, files).into_iter().find(|c| files.has(c))
+    places(file, mod_rs, decl, files).find(|c| files.has(c))
 }
 
 /// Where the file that `decl` loads may be. `mod_rs` says whether the modules of `file` live beside it, as those of a crate
 /// root do, or in the directory of its name.
-fn places(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files) -> Vec<PathBuf> {
+fn places(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files) -> impl Iterator<Item = PathBuf> {
     let (nested, name_of_file) = around(file, mod_rs, decl);
-    let candidates = if let Some(path) = &decl.path {
-        vec![nested.join(path)]
-    } else {
-        let dir = nested.join(name_of_file);
-        vec![dir.join(format!("{}.rs", decl.name)), dir.join(&decl.name).join("mod.rs")]
-    };
-    candidates.into_iter().map(|c| normalize(&c, files)).collect()
+    let by_name = decl.path.is_none();
+    let dir = if by_name { nested.join(name_of_file) } else { nested };
+    // Most have the first, and the second isn't made for them.
+    (0..=usize::from(by_name)).map(move |at| {
+        let place = match &decl.path {
+            Some(path) => dir.join(path),
+            None if at == 0 => dir.join(format!("{}.rs", decl.name)),
+            None => dir.join(&decl.name).join("mod.rs"),
+        };
+        normalize(&place, files)
+    })
 }
 
 /// The directory of the modules of the module that `decl` is in, in `file`.
@@ -1386,7 +1476,7 @@ impl ModTree {
             };
             for (path, cfg) in &decl.cfg_paths {
                 let one = ModDecl { path: Some(path.clone()), ..decl.clone() };
-                let (place, found) = (places(file, mod_rs, &one, files), loads(file, mod_rs, &one, files));
+                let (place, found) = (places(file, mod_rs, &one, files).collect::<Vec<_>>(), loads(file, mod_rs, &one, files));
                 let with: Vec<String> = has.iter().chain([cfg]).cloned().collect();
                 if found.is_none() && built {
                     self.lost(file, &one, &place, &with, files);
@@ -1406,7 +1496,7 @@ impl ModTree {
                 self.outside.extend(place.into_iter().filter(|p| !inside(files.root(), p)).map(|p| (p, file.to_path_buf())));
             }
             let Some(child) = loads(file, mod_rs, decl, files) else {
-                let places = places(file, mod_rs, decl, files);
+                let places: Vec<PathBuf> = places(file, mod_rs, decl, files).collect();
                 if built {
                     // Only the builds where no `cfg_attr` gives it a path look for the file of its name.
                     let off = decl.cfg_paths.iter().map(|(_, cfg)| format!("not({cfg})"));

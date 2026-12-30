@@ -1,0 +1,31 @@
+use super::mp_defs;
+use super::mp_defs::prelude::*;
+use super::mp_defs::{mp_keep, mp_quiet, mp_renamed};
+
+super::mp_defs::mp_const!(CONST);
+crate::mp_exported!(EXPORTED);
+super::mp_root!(ROOT);
+mp_defs::mp_twice!(TWICE);
+mp_renamed!(RENAMED);
+mp_of_glob!(OF_GLOB);
+#[allow(clippy::zero_prefixed_literal)]
+mod quiet {
+    super::mp_quiet!(QUIET);
+}
+
+mp_keep! {
+    pub fn mp_given(a: Option<u32>) -> u32 {
+        let _ = 1234567; //~ clippy::unreadable_literal
+        return a.unwrap(); //~ clippy::needless_return
+        //~^ clippy::unwrap_used
+    }
+}
+
+pub fn mp_in_a_body(a: Option<u32>) -> u32 {
+    use super::mp_defs::mp_handed;
+    mp_handed!(HANDED);
+    if a.is_some() {
+        return super::mp_defs::mp_keep!(a.unwrap()); //~ clippy::unwrap_used
+    }
+    2
+}

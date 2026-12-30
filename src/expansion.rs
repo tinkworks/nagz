@@ -2,11 +2,12 @@
 //! comes from. clippy looks at the code after expansion: what a macro of the crate writes is linted where its definition has it, and
 //! what it is given where the call has it.
 //!
-//! Only a call that this can be sure of is expanded: one by its name alone, of a `macro_rules!` that is before it in a scope around
+//! Only a call that this can be sure of is expanded: one by a path that [`paths`] knows, or by its name alone, of a `macro_rules!` that is before it in a scope around
 //! it, where the file gives that name to nothing else ([`OwnMacros::are_all`]), and that [`rules`] can match and write out as code
 //! without an error. What the crate's other files define comes as [`Given`] ([`of_given`]); what another crate does isn't known here. What
 //! has a finding there is said by [`Lint::within`](crate::Lint::within).
 
+pub(crate) mod paths;
 pub(crate) mod rules;
 
 use crate::Lint;
@@ -15,6 +16,7 @@ use crate::nesting;
 use crate::source::{attrs_within, head_start, own_attrs};
 use crate::syntax::arguments::OwnMacros;
 use crate::syntax::walk;
+use paths::ByPath;
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use rules::Definition;
@@ -48,12 +50,14 @@ const ON_VISIBILITIES: [Lint; 5] = [
 /// Which text something is in: 0 for the file, or the place of a [`Given`] among those of the file, from 1.
 pub(crate) type Source = usize;
 
-/// A `macro_rules!` of another file of the crate that this one may call by the name alone.
+/// A `macro_rules!` of another file of the crate that this one may call by the name alone, or one of the crate that a path names.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Given<'a> {
     pub(crate) name: &'a str,
     /// Where the name has it here, in bytes.
     pub(crate) scope: Range<u32>,
+    /// The module that has it by the name, for one that a path names.
+    pub(crate) by: Option<ByPath>,
     /// The definition, without its attributes. `None` when it isn't known which macro the name has there.
     pub(crate) text: Option<&'a str>,
 }
@@ -224,6 +228,8 @@ impl Expanded {
 struct Known<'a> {
     name: String,
     scope: Range<TextSize>,
+    /// Only a path names it, or a `use`.
+    by: Option<ByPath>,
     /// Its rules, with the text that they are in. `None` for one that isn't expanded.
     group: Option<(Source, &'a str, SyntaxNode)>,
     definition: OnceCell<Option<Definition<'a>>>,
@@ -231,7 +237,7 @@ struct Known<'a> {
 
 impl<'a> Known<'a> {
     fn new(name: String, scope: Range<TextSize>, group: Option<(Source, &'a str, SyntaxNode)>) -> Known<'a> {
-        Known { name, scope, group, definition: OnceCell::new() }
+        Known { name, scope, by: None, group, definition: OnceCell::new() }
     }
 
     /// Of another file.
@@ -241,7 +247,7 @@ impl<'a> Known<'a> {
             Some((at + 1, text, file.syntax().children().find_map(ast::MacroRules::cast)?.token_tree()?.syntax().clone()))
         };
         let scope = TextSize::from(given.scope.start)..TextSize::from(given.scope.end);
-        Known::new(given.name.to_string(), scope, given.text.and_then(group))
+        Known { by: given.by.clone(), ..Known::new(given.name.to_string(), scope, given.text.and_then(group)) }
     }
 
     fn definition(&self) -> Option<&Definition<'a>> {
@@ -337,6 +343,9 @@ type ButForTypes = (Source, TextSize, Option<SyntaxNode>, Vec<String>, String);
 
 struct Expander<'a> {
     known: Rc<Vec<Known<'a>>>,
+    scopes: paths::Scopes,
+    /// The macros that the file may have in a way that `known` doesn't show, such as by what another macro writes.
+    unseen: HashSet<String>,
     open: Vec<Open>,
     /// Whether only what a macro of another file has a part in is asked for: the calls of one, and those in what it writes.
     of_others: bool,
@@ -372,13 +381,15 @@ struct Call<'c> {
 
 impl<'a> Expander<'a> {
     /// The definition that `call` is of, by where the call in the file is: a `macro_rules!` has the names of its scope.
-    fn definition<'k>(&self, known: &'k [Known<'a>], call: &ast::MacroCall, root: &SyntaxNode) -> Option<&'k Known<'a>> {
-        let path = call.path().filter(|p| p.qualifier().is_none())?;
-        let name = path.segment()?.name_ref()?;
-        let name = name.text().trim_start_matches("r#");
-        let at = root.text_range().start();
+    fn definition<'k>(&self, known: &'k [Known<'a>], made: &ast::MacroCall, call: &Call<'_>) -> Option<&'k Known<'a>> {
+        let path = crate::outline::segments(&made.path()?)?;
+        let [name] = path.as_slice() else { return paths::named(known, &self.scopes, call, &path) };
+        let at = call.root.text_range().start();
         // The last one before it is the one that the name has there.
-        let known = known.iter().rfind(|k| k.name == name && k.scope.contains(&at))?;
+        let Some(known) = known.iter().rfind(|k| k.by.is_none() && k.name == *name && k.scope.contains(&at)) else {
+            let may_be_another = self.unseen.contains(name) || self.open.iter().any(|o| o.scope.contains(&at) && o.may_define(name));
+            return if may_be_another { None } else { paths::named(known, &self.scopes, call, &path) };
+        };
         // But for one of a `#[macro_use] mod` after it.
         let is_after = |o: &&Open| o.scope.start > known.scope.start && o.scope.contains(&at);
         if self.open.iter().filter(is_after).any(|o| o.may_define(name)) {
@@ -391,7 +402,7 @@ impl<'a> Expander<'a> {
     fn expand(&mut self, call: &Call<'_>) -> Option<()> {
         let made = ast::MacroCall::cast(call.node.clone())?;
         let known = Rc::clone(&self.known);
-        let known_as = self.definition(&known, &made, call.root)?;
+        let known_as = self.definition(&known, &made, call)?;
         let (definition, source) = (known_as.definition()?, known_as.source());
         let of_others = call.of_others || source != 0;
         self.count += 1;
@@ -498,6 +509,13 @@ pub(crate) fn of_given(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given
     if given.iter().any(|g| g.text.is_some()) { written(text, file, own, given) } else { Vec::new() }
 }
 
+/// How many `macro_rules! name` are in `text`, those in what a macro writes or takes among them.
+fn defined(text: &str, name: &str) -> usize {
+    let after = text.split("macro_rules").skip(1).filter_map(|after| after.trim_start().strip_prefix('!'));
+    let names = after.map(|after| after.trim_start().trim_start_matches("r#"));
+    names.filter(|after| after.strip_prefix(name).is_some_and(|rest| !rest.starts_with(|c: char| c == '_' || c.is_alphanumeric()))).count()
+}
+
 fn written(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_>]) -> Vec<Expanded> {
     // What a `clippy::msrv` in the file is on isn't followed into what a macro writes.
     if text.contains("msrv") {
@@ -528,12 +546,17 @@ fn written(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_
     if known.iter().all(|k| k.group.is_none()) && given.is_empty() {
         return Vec::new();
     }
+    let is_seen = |name: &str| times.get(name).copied().unwrap_or_default() == defined(text, name);
+    let by_path: HashSet<&str> = given.iter().filter(|g| g.by.is_some()).map(|g| g.name).collect();
+    let unseen = by_path.into_iter().filter(|name| !is_seen(name)).map(str::to_string).collect();
     known.extend(given.iter().enumerate().map(|(at, given)| Known::given(at, given, own.year)));
     // The last one that is before a call is its macro. What another file hands on is there from the end of the `mod`.
     known.sort_by_key(|k| k.scope.start);
     let most = MOST_WRITTEN.min(FOR_A_FILE + FOR_EACH_BYTE * text.len());
     let mut expander = Expander {
         known: Rc::new(known),
+        scopes: paths::Scopes::default(),
+        unseen,
         open: walk::nodes(file, |kind| kind == SyntaxKind::MODULE)
             .filter(|m| given.is_empty() || !is_in_a_file(m))
             .filter_map(Open::of)

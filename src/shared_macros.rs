@@ -4,10 +4,15 @@
 //! A file's [`Scopes`] say where its macros and modules are. Each `mod` is followed from the crates' roots with the names that it has
 //! there. A file that is had in several ways has a name only where all of them give it the same macro. A name that this isn't sure of, as a
 //! `cfg` or a file that isn't there decides it, is kept as one that nothing is known of: it hides what is before it.
+//!
+//! [`paths`] has those that a path names.
+
+pub(crate) mod paths;
 
 use crate::files::Files;
 use crate::modtree::{Scoped, Scopes, Summary, may_load};
 use crate::work::step;
+use paths::Paths;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -38,16 +43,17 @@ pub(crate) struct Shared<'a> {
 /// A file, and whether its modules live beside it.
 type Node<'a> = (&'a Path, bool);
 
-/// For each of `files` that some crate has, by the crates' `roots`, the macros of other files that it may call by their names.
+/// For each of `files` that some crate has, by the crates' `roots`, the macros of other files that it may call by their names; and those that
+/// paths name.
 pub(crate) fn shared<'a>(
     files: &'a [(PathBuf, usize)],
     roots: &[PathBuf],
     summaries: &'a HashMap<PathBuf, Summary>,
     source: &dyn Files,
-) -> HashMap<&'a Path, Vec<Shared<'a>>> {
+) -> (HashMap<&'a Path, Vec<Shared<'a>>>, Paths<'a>) {
     let has_rules = |s: &Summary| s.scopes.items.iter().any(|item| matches!(item, Scoped::Rules { .. }));
     if !summaries.values().any(has_rules) {
-        return HashMap::new();
+        return <_>::default();
     }
     let read = files.iter().map(|(path, _)| path.as_path()).collect();
     let mut walk = Walk {
@@ -58,11 +64,11 @@ pub(crate) fn shared<'a>(
         handed: HashMap::new(),
         entry: HashMap::new(),
         todo: VecDeque::new(),
+        named: HashMap::new(),
     };
-    for root in roots {
-        if let Some(&root) = walk.files.get(root.as_path()) {
-            walk.enter((root, true), &Rc::default());
-        }
+    let roots: Vec<&Path> = roots.iter().filter_map(|root| walk.files.get(root.as_path()).copied()).collect();
+    for root in &roots {
+        walk.enter((root, true), &Rc::default());
     }
     while let Some(node) = walk.todo.pop_front() {
         let names = Rc::clone(&walk.entry[&node]);
@@ -91,7 +97,8 @@ pub(crate) fn shared<'a>(
             out.insert(node.0, found);
         }
     }
-    out
+    let paths = Paths::of(&roots, &paths::Read { files: &walk.files, summaries, below: &walk.below, named: &walk.named });
+    (out, paths)
 }
 
 struct Walk<'a, 'f> {
@@ -106,6 +113,16 @@ struct Walk<'a, 'f> {
     /// The names at the start of each file.
     entry: HashMap<Node<'a>, Rc<Names<'a>>>,
     todo: VecDeque<Node<'a>>,
+    /// See [`paths::Read`].
+    named: HashMap<(Node<'a>, usize), Option<Defined<'a>>>,
+}
+
+/// What [`Walk::over`] comes by.
+enum Passed<'a> {
+    /// A `mod name;`, by its place in [`Summary::mods`].
+    File(usize),
+    /// A `use name;`, by its place among the file's [`Scoped`]s, with that name.
+    Use(usize, &'a str),
 }
 
 /// An inline module that is open.
@@ -187,41 +204,49 @@ impl<'a> Walk<'a, '_> {
     /// loads are entered. `None`: any name.
     fn follow(&mut self, node: Node<'a>, names: Rc<Names<'a>>, enter: bool) -> Option<Vec<Shared<'a>>> {
         let mut loaded = Vec::new();
+        let mut named = Vec::new();
         let below = self.below(node);
-        let mut each = |module: usize, names: &Rc<Names<'a>>| {
-            if enter {
-                loaded.extend(below[module].iter().map(|child| (*child, Rc::clone(names))));
-            }
+        let mut each = |passed: Passed<'a>, names: &Rc<Names<'a>>| match passed {
+            Passed::File(module) if enter => loaded.extend(below[module].iter().map(|child| (*child, Rc::clone(names)))),
+            Passed::Use(at, name) if !enter => named.extend(names.get(name).map(|of| ((node, at), *of))),
+            _ => {}
         };
         let found = self.over(node, names, &mut vec![node], &mut each).map(|(_, found)| found);
         for (child, names) in loaded {
             self.enter(child, &names);
         }
+        self.named.extend(named);
         found
     }
 
     /// The names at the end of the file `node`, which starts with `names`, and what its `mod`s hand on in it. `each` gets the names that each
-    /// of these has. `None` when anything may have been handed on at the file's top.
+    /// of these and each `use name;` has. `None` when anything may have been handed on at the file's top.
     fn over(
         &mut self,
         node: Node<'a>,
         mut names: Rc<Names<'a>>,
         within: &mut Vec<Node<'a>>,
-        each: &mut dyn FnMut(usize, &Rc<Names<'a>>),
+        each: &mut dyn FnMut(Passed<'a>, &Rc<Names<'a>>),
     ) -> Option<(Rc<Names<'a>>, Vec<Shared<'a>>)> {
         let scopes = self.scopes(node.0);
         let below = self.below(node);
         let mut found: Vec<Shared<'_>> = Vec::new();
         let mut around: Vec<Around<'_>> = Vec::new();
-        for item in &scopes.items {
+        for (place, item) in scopes.items.iter().enumerate() {
             step(1);
             match item {
-                Scoped::Rules { name, at, sure } => {
+                Scoped::Rules { name, at, sure, .. } => {
                     let of = sure.then_some(Defined { file: node.0, from: at.start, to: at.end });
                     Rc::make_mut(&mut names).insert(name, of);
                 }
+                Scoped::Use { path, name, .. } => {
+                    if let ([own], Some(_)) = (path.as_slice(), name) {
+                        each(Passed::Use(place, own), &names);
+                    }
+                }
+                Scoped::Hidden { .. } => {}
                 Scoped::File { module, end, macro_use, sure } => {
-                    each(*module, &names);
+                    each(Passed::File(*module), &names);
                     let files = &below[*module];
                     if !macro_use && !files.iter().any(|(file, _)| self.scopes(file).macro_use) {
                         continue;
@@ -239,7 +264,7 @@ impl<'a> Walk<'a, '_> {
                         Rc::make_mut(&mut names).insert(name, of);
                     }
                 }
-                Scoped::Open { macro_use, sure } => {
+                Scoped::Open { macro_use, sure, .. } => {
                     around.push(Around { before: Rc::clone(&names), macro_use: *macro_use, sure: *sure, first: found.len() });
                 }
                 Scoped::Close { end } => {
@@ -271,6 +296,16 @@ pub(crate) fn called(text: &str) -> impl Iterator<Item = &str> {
             .map_or(0, |at| at + before[at..].chars().next().map_or(1, char::len_utf8));
         Some(&before[start..]).filter(|name| !name.is_empty())
     })
+}
+
+/// Whether `text` may name `name` by a path, or by a `use`: a scan that may say yes for nothing.
+pub(crate) fn may_name_by_path(text: &str, name: &str) -> bool {
+    let in_list = |before: &str, after: &str| before.ends_with(['{', ',']) && after.starts_with(['}', ',']);
+    let is_named = |at: usize| {
+        let (before, after) = (text[..at].trim_end(), text[at + name.len()..].trim_start());
+        before.trim_end_matches("r#").trim_end().ends_with("::") || in_list(before, after)
+    };
+    text.contains("::*") || text.contains("::{") && text.contains('*') || text.match_indices(name).any(|(at, _)| is_named(at))
 }
 
 #[cfg(test)]
