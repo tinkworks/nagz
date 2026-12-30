@@ -1,0 +1,130 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::infinite_loop)]
+
+fn work() -> bool { true }
+fn never() -> ! { loop {} }
+
+fn found() {
+    loop { work(); } //~ clippy::infinite_loop
+}
+
+fn labeled() {
+    'a: loop { //~ clippy::infinite_loop
+        loop { break; }
+        while work() { break; }
+        for b in 0..3 { continue; }
+        continue 'a;
+    }
+}
+
+fn in_a_block() -> u8 {
+    if work() {
+        loop { //~ clippy::infinite_loop
+            work();
+        }
+    }
+    1
+}
+
+fn nested() {
+    loop { //~ clippy::infinite_loop
+        loop { work(); } //~ clippy::infinite_loop
+    }
+}
+
+fn outer_break() {
+    'a: loop {
+        loop {
+            if work() { break 'a; }
+        }
+    }
+}
+
+fn outer_continue() {
+    'a: loop { //~ clippy::infinite_loop
+        loop {
+            if work() { continue 'a; }
+        }
+    }
+}
+
+fn of_a_block() {
+    loop {
+        'b: {
+            if work() { break 'b; }
+            work();
+        }
+    }
+}
+
+fn closures() {
+    let a = || loop { work(); }; //~ clippy::infinite_loop
+    let b = || -> ! { loop { work(); } };
+    loop { //~ clippy::infinite_loop
+        let c = || { return 1; };
+        let d = async { return 1; };
+        fn e() -> u8 { return 1; }
+        c();
+    }
+}
+
+fn of_threads() {
+    std::thread::spawn(|| { loop { work(); } }); //~ clippy::infinite_loop
+    std::thread::spawn(move || loop { std::thread::sleep(std::time::Duration::from_secs(1)); }); //~ clippy::infinite_loop
+}
+
+async fn waits() -> u8 { 1 }
+
+async fn is_async() {
+    loop { waits().await; } //~ clippy::infinite_loop
+}
+
+async fn is_async_and_never() -> ! {
+    loop { waits().await; }
+}
+
+async fn blocks() {
+    let a = async { loop { waits().await; } };
+    async { loop { waits().await; } }.await; //~ clippy::infinite_loop
+    let b = async move { let c = || loop { work(); }; };
+}
+
+fn with_macros(a: &mut String) {
+    loop { println!("{}", work()); } //~ clippy::infinite_loop
+    loop { let b = vec![1, 2]; let c = format!("{b:?}"); } //~ clippy::infinite_loop
+    loop { let d = matches!(work(), true); } //~ clippy::infinite_loop
+}
+
+struct S;
+
+impl S {
+    fn method(&self) { loop { work(); } } //~ clippy::infinite_loop
+    fn never(&self) -> ! { loop { work(); } }
+    fn ends(&self) -> ! { std::process::exit(1) }
+}
+
+trait T {
+    fn method(&self) { loop { work(); } } //~ clippy::infinite_loop
+    fn never(&self) -> ! { loop { work(); } }
+}
+
+fn returns() -> u8 { loop { if work() { return 1; } } }
+fn breaks() { loop { if work() { break; } } }
+fn of_a_question(a: Option<u8>) -> Option<u8> { loop { a?; } }
+fn panics() { loop { if work() { panic!("a"); } } }
+fn asserts() { loop { assert!(work()); } }
+fn asserts_equal() { loop { assert_eq!(1, 2); } }
+fn asserts_in_debug() { loop { debug_assert!(work()); } }
+fn unreachables() { loop { unreachable!(); } }
+fn todos() { loop { todo!(); } }
+fn unimplementeds() { loop { unimplemented!(); } }
+fn exits() { loop { if work() { std::process::exit(1); } } }
+fn aborts() { loop { if work() { std::process::abort(); } } }
+fn never_calls() { loop { if work() { never(); } } }
+fn never_methods(a: &S) { loop { if work() { a.ends(); } } }
+fn breaks_in_a_macro() { loop { println!("{}", if work() { break } else { 1 }); } }
+fn to_a_label() { 'a: { loop { if work() { break 'a; } } } }
+fn to_an_outer() { 'a: for b in 0..3 { loop { if work() { continue 'a; } } } }
+fn whiles() { while true { work(); } }
+const C: fn() = || { loop { work(); } }; //~ clippy::infinite_loop

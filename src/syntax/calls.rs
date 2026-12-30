@@ -89,7 +89,7 @@ pub(super) fn is_on() -> bool {
 
 /// Does `ask` say yes to the text of the last token in `node` that is no space or comment, or in its first child of the kind `within`? It reads the
 /// green tree: most nodes are looked at for nothing, and this makes none.
-fn ends_in(node: &SyntaxNode, within: Option<SyntaxKind>, ask: impl FnOnce(&str) -> bool) -> bool {
+pub(super) fn ends_in(node: &SyntaxNode, within: Option<SyntaxKind>, ask: impl FnOnce(&str) -> bool) -> bool {
     let mut at = node.green();
     if let Some(kind) = within {
         let Some(inner) = at.children().find(|c| SyntaxKind::from(c.kind().0) == kind).and_then(NodeOrToken::into_node) else {
@@ -107,7 +107,7 @@ fn ends_in(node: &SyntaxNode, within: Option<SyntaxKind>, ask: impl FnOnce(&str)
 }
 
 /// Has `node` a child of the kind `kind`?
-fn has_a(node: &SyntaxNode, kind: SyntaxKind) -> bool {
+pub(super) fn has_a(node: &SyntaxNode, kind: SyntaxKind) -> bool {
     node.green().children().any(|c| SyntaxKind::from(c.kind().0) == kind)
 }
 

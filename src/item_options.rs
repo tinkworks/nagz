@@ -1,12 +1,15 @@
 //! The `clippy.toml` options of the lints that read the names of things: `absolute-paths-max-segments`, `absolute-paths-allowed-crates`, `disallowed-names`,
 //! `allowed-idents-below-min-chars` and the two beside it, `enum-variant-name-threshold`, `upper-case-acronyms-aggressive`, `avoid-breaking-exported-api`,
-//! `allow-private-module-inception`, `warn-unsafe-macro-metavars-in-private-macros` and `msrv`, read as clippy 1.100.1's `conf.rs` does.
+//! `allow-private-module-inception`, `allow-renamed-params-for`, `warn-unsafe-macro-metavars-in-private-macros` and `msrv`, read as clippy 1.100.1's `conf.rs` does.
 
 /// The names clippy disallows when `disallowed-names` says nothing.
 const DEFAULT_DISALLOWED_NAMES: &[&str] = &["foo", "baz", "quux"];
 
 /// The names of one character that clippy allows when `allowed-idents-below-min-chars` says nothing.
 const DEFAULT_ALLOWED_IDENTS: &[&str] = &["i", "j", "x", "y", "z", "w", "n"];
+
+/// The traits whose parameters an `impl` may name otherwise when `allow-renamed-params-for` says nothing.
+const DEFAULT_RENAMED_PARAMS: &[&str] = &["core::convert::From", "core::convert::TryFrom", "core::str::FromStr"];
 
 /// The options of this family.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +37,8 @@ pub(crate) struct ItemOptions {
     pub(crate) absolute_paths_max_segments: u64,
     /// `absolute-paths-allowed-crates`: the crates that one may start at all the same.
     pub(crate) absolute_paths_allowed_crates: Vec<String>,
+    /// `allow-renamed-params-for`: the traits that `renamed_function_params` leaves alone, by their paths.
+    pub(crate) allow_renamed_params_for: Vec<String>,
     /// `msrv` is before Rust 1.40, which has `#[non_exhaustive]`.
     pub(crate) no_non_exhaustive: bool,
 }
@@ -52,6 +57,7 @@ impl Default for ItemOptions {
             min_ident_chars_lint_trait_impl: false,
             absolute_paths_max_segments: 2,
             absolute_paths_allowed_crates: Vec::new(),
+            allow_renamed_params_for: DEFAULT_RENAMED_PARAMS.iter().map(ToString::to_string).collect(),
             no_non_exhaustive: false,
         }
     }
@@ -96,6 +102,9 @@ impl ItemOptions {
         }
         if let Some(words) = doc.get("absolute-paths-allowed-crates").and_then(toml::Value::as_array) {
             self.absolute_paths_allowed_crates = with_defaults(words, &[]);
+        }
+        if let Some(words) = doc.get("allow-renamed-params-for").and_then(toml::Value::as_array) {
+            self.allow_renamed_params_for = with_defaults(words, DEFAULT_RENAMED_PARAMS);
         }
         if let Some(version) = doc.get("msrv").and_then(toml::Value::as_str) {
             self.no_non_exhaustive = crate::config::is_before(version, 40);

@@ -1,0 +1,107 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::error_impl_error)]
+
+pub mod a {
+    #[derive(Debug)]
+    pub struct Error; //~ clippy::error_impl_error
+    impl std::fmt::Display for Error {
+        fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) }
+    }
+    impl std::error::Error for Error {}
+}
+
+mod b {
+    use std::error::Error as StdError;
+    use std::fmt;
+    /// Docs.
+    #[derive(Debug)]
+    pub(super) enum Error { A } //~ clippy::error_impl_error
+    impl fmt::Display for Error {
+        fn fmt(&self, _: &mut fmt::Formatter) -> fmt::Result { Ok(()) }
+    }
+    impl StdError for Error {}
+}
+
+mod c {
+    use core::fmt;
+    #[derive(Debug)]
+    pub(crate) struct Error<T>(T); //~ clippy::error_impl_error
+    impl<T> fmt::Display for Error<T> {
+        fn fmt(&self, _: &mut fmt::Formatter) -> fmt::Result { Ok(()) }
+    }
+    impl<T: fmt::Debug> core::error::Error for Error<T> {}
+}
+
+mod d {
+    pub type Error = std::fmt::Error; //~ clippy::error_impl_error
+}
+
+mod e {
+    pub type Error = std::io::Error; //~ clippy::error_impl_error
+}
+
+mod f {
+    pub type Error = Mine; //~ clippy::error_impl_error
+    #[derive(Debug)]
+    pub struct Mine;
+    impl std::fmt::Display for Mine {
+        fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) }
+    }
+    impl std::error::Error for Mine {}
+}
+
+mod g {
+    #[derive(Debug)]
+    pub(in crate::error_impl_error) struct Error; //~ clippy::error_impl_error
+    impl std::fmt::Display for self::Error {
+        fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) }
+    }
+    impl std::error::Error for self::Error {}
+}
+
+mod others {
+    mod private {
+        #[derive(Debug)]
+        struct Error;
+        impl std::fmt::Display for Error {
+            fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) }
+        }
+        impl std::error::Error for Error {}
+    }
+    mod to_itself {
+        #[derive(Debug)]
+        pub(self) struct Error;
+        impl std::fmt::Display for Error {
+            fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) }
+        }
+        impl std::error::Error for Error {}
+    }
+    mod no_error {
+        pub struct Error;
+    }
+    mod of_another_trait {
+        pub trait Error {}
+        pub mod a {
+            pub struct Error;
+            impl super::Error for Error {}
+        }
+    }
+    mod of_another_name {
+        #[derive(Debug)]
+        pub struct MyError;
+        impl std::fmt::Display for MyError {
+            fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) }
+        }
+        impl std::error::Error for MyError {}
+    }
+    mod boxed {
+        pub type Error = Box<dyn std::error::Error>;
+    }
+    mod a_text {
+        pub type Error = String;
+    }
+    mod a_private_alias {
+        type Error = std::fmt::Error;
+    }
+}

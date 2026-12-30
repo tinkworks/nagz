@@ -431,6 +431,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::else_if_without_else` | preview | a difference on a corpus; gap; known: cfg-target |
 | `clippy::empty_docs` | preview | gap |
 | `clippy::empty_drop` | preview | a corpus compared without it; gap; known: cfg-target; known: glob-in-module |
+| `clippy::empty_enum_variants_with_brackets` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::empty_enums` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::empty_line_after_doc_comments` | preview | gap |
 | `clippy::empty_line_after_outer_attr` | preview | gap |
@@ -439,6 +440,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::enum_glob_use` | preview | a difference in the fixtures; a difference on a corpus; gap; known: import |
 | `clippy::enum_variant_names` | preview | gap |
 | `clippy::erasing_op` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::error_impl_error` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::excessive_nesting` | preview | gap; nothing generated |
 | `clippy::exhaustive_enums` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::exhaustive_structs` | preview | a corpus compared without it; a difference in the fixtures; gap |
@@ -455,6 +457,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::identity_op` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::if_not_else` | preview | gap |
 | `clippy::if_same_then_else` | preview | gap |
+| `clippy::if_then_some_else_none` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::ignore_without_reason` | preview | gap |
 | `clippy::impl_hash_borrow_with_str_and_bytes` | preview | gap; nothing generated |
 | `clippy::impl_trait_in_params` | preview | a corpus compared without it; gap; known: cfg-target |
@@ -465,6 +468,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::ineffective_open_options` | preview | gap |
 | `clippy::infallible_destructuring_match` | preview | gap |
 | `clippy::infallible_try_from` | preview | gap; known: cfg-target |
+| `clippy::infinite_loop` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::inherent_to_string` | preview | gap; known: cfg-target; known: glob-in-module |
 | `clippy::inherent_to_string_shadow_display` | preview | gap; nothing generated |
 | `clippy::init_numbered_fields` | preview | gap; known: cfg-target; known: glob-in-module |
@@ -480,6 +484,8 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::items_after_statements` | preview | a difference on a corpus; gap |
 | `clippy::items_after_test_module` | preview | gap |
 | `clippy::iter_nth_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::iter_on_empty_collections` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::iter_on_single_items` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::iter_skip_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::iterator_step_by_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::just_underscores_and_digits` | preview | gap |
@@ -584,6 +590,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::redundant_test_prefix` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::ref_option_ref` | preview | gap; known: glob-in-module; nothing generated |
 | `clippy::ref_patterns` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::renamed_function_params` | preview | a corpus compared without it; a difference in the fixtures; gap; known: cfg-target |
 | `clippy::repeat_once` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::repr_packed_without_abi` | preview | gap |
 | `clippy::reserve_after_initialization` | preview | gap |
@@ -656,6 +663,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `unused_imports` | preview | a corpus compared without it; gap; known: import:glob |
 | `unused_labels` | preview | a corpus compared without it; gap |
 | `unused_parens` | preview | a corpus compared without it; gap |
+| `clippy::unused_result_ok` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::unused_rounding` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::unused_self` | preview | a difference on a corpus; gap; nothing generated |
 | `clippy::unused_unit` | preview | gap |
@@ -1513,7 +1521,8 @@ the root, or from the directory `CLIPPY_CONF_DIR` when the environment sets it (
 `cognitive-complexity-threshold`, `too-many-lines-threshold`, `max-struct-bools`, `max-fn-params-bools`, `struct-field-name-threshold`,
 `avoid-breaking-exported-api`, `accept-comment-above-statement`, `accept-comment-above-attributes`,
 `literal-representation-threshold`, `semicolon-inside-block-ignore-singleline`, `semicolon-outside-block-ignore-multiline`,
-`min-ident-chars-threshold`, `allowed-idents-below-min-chars`, `min-ident-chars-lint-trait-impl`, `absolute-paths-max-segments`, `absolute-paths-allowed-crates` (#112) and
+`min-ident-chars-threshold`, `allowed-idents-below-min-chars`, `min-ident-chars-lint-trait-impl`, `absolute-paths-max-segments`, `absolute-paths-allowed-crates`,
+`allow-renamed-params-for` (#112) and
 `disallowed-methods` (paths, tables with `reason` and `replacement`, and `allow-invalid`, which is ignored: nagz can't tell that a path names nothing;
 a path through the `pub use` of a library that the package depends on by a `path` in the tree counts as std's own),
 for batch 22 (#61) `disallowed-types`, `disallowed-macros` and `disallowed-fields` (as `disallowed-methods`), `await-holding-invalid-types`
@@ -2160,6 +2169,45 @@ column with the same message.
 **Time**, against main at 8980991 with the lints off (2026-12-26, 4 vCPU Intel Xeon @ 2.60GHz, 16 GB, Linux 6.18): with no cache on one thread, waaagh's 89 files take 2,607 to 2,620 M instructions
 (+0.50%) and this repository's 702 files 13,539 to 13,614 M (+0.55%, `valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 9 --threads 4` on the same files finds no metric of time slower, but can't tell
 for most of them on this noisy machine; the most memory held rises by 0.5 to 1.1 MB in three of its eight runs (2% to 6%, from 14.5 to 15.4 MB at the most). The findings are the same.
+
+### Eighth batch of #112: 8 lints on values that say little and the names of traits
+
+`empty_enum_variants_with_brackets`, `error_impl_error`, `if_then_some_else_none`, `infinite_loop`, `renamed_function_params` and `unused_result_ok` of clippy's `restriction` group, and
+`iter_on_empty_collections` and `iter_on_single_items` of its `nursery`, ported from clippy's source at its `rust-1.100.0` tag. They are off, as clippy's are, until something turns one on, and in preview.
+
+- `infinite_loop` (`src/syntax/values.rs`) is clippy's walk over a loop's body: a `break` of an outer loop from a loop in this one doesn't end it, and a `continue` of an outer loop does. A function that returns `!`
+  is known when it is in the file or has the name of one of std's. A loop, or the block of an `if_then_some_else_none`, that calls a macro which is neither std's nor one that logs is left alone.
+- `if_then_some_else_none` says `then` or `then_some` as clippy does by what is written. Where only a type decides that, the message may have the other word.
+- `iter_on_*` leave an iterator alone whose type is set by what is around it: an argument of a function, a branch, what is returned.
+- `renamed_function_params` (`src/syntax/trait_names.rs`) knows the traits of the file and std's stable ones (`src/syntax/params-of-std.txt`, read off the source of std 1.100.1). `allow-renamed-params-for` is read.
+- `error_impl_error` looks for the `impl` beside the type and for a `derive` of `Error` or `Snafu`, and knows the errors of std's that an alias may be for.
+- `empty_enum_variants_with_brackets` is in `src/syntax/constructs.rs`, beside the one for structs. A variant with `()` is reported only where no other file can take it as a function.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-30, Linux, 4 vCPU, toolchain 1.100.1; 313 fixtures, with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::empty_enum_variants_with_brackets` | 12 | 0 | 0 |
+| `clippy::error_impl_error` | 7 | 0 | 0 |
+| `clippy::if_then_some_else_none` | 36 | 0 | 0 |
+| `clippy::infinite_loop` | 47 | 0 | 0 |
+| `clippy::iter_on_empty_collections` | 11 | 0 | 0 |
+| `clippy::iter_on_single_items` | 36 | 0 | 0 |
+| `clippy::renamed_function_params` | 71 | 0 | 10 |
+| `clippy::unused_result_ok` | 13 | 0 | 0 |
+
+Of the 10 that only clippy gives, 9 are `expecting` of serde's `Visitor`, a trait of another crate, and one is a `Hash` that the file doesn't show to be std's.
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/release/nagz --lints <the 8> --work DIR --target DIR --out result.json <105 crates of a local cargo registry, picked at random>`
+(2026-12-30, Linux, 4 vCPU, clippy 1.100.1); 55 of them build offline. Both give 81 findings on the same line and column with the same message.
+
+- nagz alone gives 19: 11 in files that the build didn't read, and 8 in test code or under a `cfg` that this build had off (`windows`, and the features `parallel` and `zeroize`, whose crates weren't there).
+- clippy alone gives 6: 5 in `impl`s of a trait of another file (`der`), and one where the crate's own macro is called in the block (`bytemuck`).
+- `empty_enum_variants_with_brackets`, `infinite_loop` and `unused_result_ok` have no finding of both there: only the fixtures and the property tests speak for them.
+
+**Time**, against main at 038b00a with the lints off (2026-12-30, 4 vCPU Intel Xeon @ 2.30GHz, 16 GB, Linux 6.18): with no cache on one thread, waaagh takes 4,450 to 4,454 M instructions (+0.07%) and this
+repository 15,020 to 15,028 M (+0.06%, `valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4` on this repository and on the crate `cc` 1.2.30 finds no metric slower, no real difference
+for 6, and can't tell for 10 on this noisy machine. The findings are the same.
 
 ### First batch of #113: 8 of rustc's own lints
 
