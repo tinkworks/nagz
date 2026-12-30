@@ -4,11 +4,13 @@
 //! Nearly every `pub` item is a candidate, so the outlines that every run makes and the cache keeps don't have them: a crate in which something
 //! turns one of the lints on has its files outlined again, with them ([`crate::outline::demanded`]).
 
+use crate::expansion::{self, Expanded};
 use crate::gated::{Candidate, Via, When, exportable_method, levels_of};
 use crate::krate::Crate;
 use crate::nesting;
 use crate::outline::{Attrs, Outline, demanded, type_path};
 use crate::source::{cfg_attr, head_start, own_attrs};
+use crate::syntax::arguments::{OwnMacros, StdNames};
 use crate::syntax::is_rewritten;
 use crate::syntax::walk::nodes;
 use crate::texts::Texts;
@@ -59,6 +61,19 @@ fn names_one(text: &str, config: &Config) -> bool {
         return false;
     };
     nodes(file.syntax(), |kind| kind == SyntaxKind::ATTR).any(|attr| may_name_one(&attr.text().to_string()))
+}
+
+/// What the calls of the macros that `file` defines write, where this can tell: the items there are the crate's like any others.
+pub(crate) fn written(text: &str, file: &SyntaxNode, config: &Config) -> Vec<Expanded> {
+    // Only a call in the place of an item writes one that the crate may export.
+    let is_item = |call: &SyntaxNode| {
+        call.parent().is_some_and(|p| matches!(p.kind(), SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST | SyntaxKind::ASSOC_ITEM_LIST))
+    };
+    if !text.contains("macro_rules") || !nodes(file, |kind| kind == SyntaxKind::MACRO_CALL).any(|call| is_item(&call)) {
+        return Vec::new();
+    }
+    let names = StdNames::default();
+    crate::work::metered("exported_items", || expansion::of_file(text, file, &OwnMacros::new(text, file, &names, config.edition)))
 }
 
 /// What `item` may have, and the functions in it.
@@ -329,6 +344,33 @@ mod tests {
         let of = |manifest: &str| found(&[("Cargo.toml", manifest), ("src/lib.rs", text)], Lint::MissingInlineInPublicItems);
         assert_eq!(of(manifest), at(&[2]));
         assert_eq!(of(&manifest.replace("proc-macro = true", "")), at(&[2, 4]));
+    }
+
+    #[test]
+    fn what_a_macro_of_the_file_writes_is_exported_like_the_rest() {
+        let lint = Lint::MissingInlineInPublicItems;
+        let of = |text: &str| lines(text, lint);
+        // Two calls, one place; and what each of them says of the name.
+        let twice = "macro_rules! m { ($n:ident) => {\n pub fn $n() {}\n}; }\nmod a { m!(x); m!(y); }\n";
+        assert_eq!(of(twice), at(&[]));
+        assert_eq!(of(&format!("{twice}pub use a::x;\n")), at(&[2]));
+        assert_eq!(of("macro_rules! m { ($($t:tt)*) => { $($t)* }; }\nm! {\n pub fn a() {}\n #[inline] pub fn b() {}\n}\n"), at(&[3]));
+        // The attributes of the call, and of what the macro writes around it.
+        let one = "macro_rules! m { () => {\n pub fn a() {}\n}; }\n";
+        assert_eq!(of(&format!("{one}#[cfg(any())]\nm!();\n")), at(&[]));
+        assert_eq!(of(&format!("{one}#[allow(clippy::missing_inline_in_public_items)]\nmod x {{ m!(); }}\npub use x::*;\n")), at(&[]));
+        assert_eq!(of("macro_rules! m { () => { pub mod x {\n pub fn a() {}\n} }; }\nm!();\n"), at(&[2]));
+        assert_eq!(of("macro_rules! m { () => { mod x {\n pub fn a() {}\n} }; }\nm!();\n"), at(&[]));
+        // In an `impl` and a trait, and by a call that another writes.
+        assert_eq!(of(&format!("{one}pub struct A;\nimpl A {{ m!(); }}\n")), at(&[2]));
+        assert_eq!(of(&format!("{one}struct A;\nimpl A {{ m!(); }}\n")), at(&[]));
+        let nested = "macro_rules! n { () => { pub mod x { m!(); } }; }\nn!();\n";
+        assert_eq!(of(&format!("{one}{nested}")), at(&[2]));
+        assert_eq!(of(&format!("{one}{}", nested.replace("pub mod", "mod"))), at(&[]));
+        assert_eq!(of("macro_rules! m { () => {\n fn a() {}\n}; }\npub trait T { m!(); }\ntrait P { m!(); }\n"), at(&[2]));
+        // A type that a macro writes is one that an `impl` can be for.
+        assert_eq!(of("macro_rules! m { ($n:ident) => { pub struct $n; }; }\nm!(A);\nimpl A {\n pub fn a() {}\n}\n"), at(&[4]));
+        assert_eq!(lines("macro_rules! m { ($n:ident) => {\n pub enum $n { X }\n}; }\nm!(A);\n", Lint::ExhaustiveEnums), at(&[2]));
     }
 
     #[test]
