@@ -317,6 +317,22 @@ fn what_a_name_or_a_visibility_begins_is_not_placed_in_the_call() {
     counts(Lint::TooManyArguments, &[(&named, 0), (&given, 1)]);
 }
 
+/// clippy looks at the type of a field only when the call gives the whole field (1.100.1, 2026-12-30).
+#[test]
+fn a_type_that_a_definition_makes_a_field_of_is_not_looked_at() {
+    let part = "Vec<Vec<Box<(u32, u32, u32, Vec<Vec<u8>>)>>>";
+    let ty = format!("Vec<({part}, {part}, {part}, {part})>");
+    let cases = [
+        (format!("macro_rules! a {{ ($t:ty) => {{ struct S {{ a: $t }} }}; }}\na!({ty});\n"), 0),
+        (format!("macro_rules! a {{ ($t:ty) => {{ struct S($t); }}; }}\na!({ty});\n"), 0),
+        (format!("macro_rules! a {{ ($t:ty) => {{ struct S(u8, pub $t); }}; }}\na!({ty});\n"), 0),
+        (format!("macro_rules! a {{ ($($t:tt)*) => {{ struct S {{ $($t)* }} }}; }}\na!(a: {ty});\n"), 1),
+        (format!("macro_rules! a {{ ($($t:tt)*) => {{ $($t)* }}; }}\na!(struct S({ty}););\n"), 1),
+        (format!("macro_rules! a {{ ($t:ty) => {{ fn f(_: $t) {{}} }}; }}\na!({ty});\n"), 1),
+    ];
+    counts(Lint::TypeComplexity, &cases.each_ref().map(|(text, count)| (text.as_str(), *count)));
+}
+
 /// Where a rule asks for a type by its name, two calls or rounds that differ in it aren't the same.
 #[test]
 fn types_of_numbers_are_told_apart_where_a_rule_does() {

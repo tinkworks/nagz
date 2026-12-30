@@ -1,0 +1,50 @@
+// What macros of other files of the crate write (src/shared_macros.rs): a definition has its findings in its own file, at the levels
+// of the call. A name has the last definition before the call, in the modules below too.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::restriction)]
+#![warn(clippy::needless_return, clippy::unreadable_literal, clippy::unwrap_used, clippy::zero_prefixed_literal)]
+
+macro_rules! sm_before {
+    ($name:ident) => {
+        pub const $name: u32 = 0777; //~ clippy::zero_prefixed_literal
+    };
+}
+
+macro_rules! sm_again {
+    () => {
+        pub const HIDDEN: u32 = 0777;
+    };
+}
+
+#[macro_use]
+mod sm_defs;
+mod sm_calls;
+
+// The one that `sm_calls` doesn't have yet.
+macro_rules! sm_after {
+    () => {
+        pub const AFTER: u32 = 0777;
+    };
+}
+
+// Handed on by the module above.
+sm_const!(HERE);
+sm_keep! {
+    pub fn sm_here(a: Option<u32>) -> u32 {
+        let _ = 7654321; //~ clippy::unreadable_literal
+        return a.unwrap(); //~ clippy::needless_return
+        //~^ clippy::unwrap_used
+    }
+}
+
+pub mod sm_inline {
+    sm_const!(INLINE);
+    #[allow(clippy::zero_prefixed_literal)]
+    mod quiet {
+        sm_quiet!();
+    }
+}
+
+// Not in a macro, for a suggestion.
+pub fn sm_plain() -> u8 {
+    return 1; //~ clippy::needless_return
+}
