@@ -91,7 +91,7 @@ fn in_const() -> u8 {
     const { 1 } //~ clippy::implicit_return
 }
 
-fn labelled() -> u8 {
+fn labeled() -> u8 {
     'a: {
         if true {
             break 'a 1;

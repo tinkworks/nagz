@@ -378,7 +378,7 @@ fn has_the_name_of_one_that_gives_a_value(call: &ast::Expr, cx: &Cx<'_>) -> bool
     (is_std_s || ["as_", "into_", "is_", "to_"].iter().any(|start| name.starts_with(start))) && !cx.facts.defs.contains_key(&name)
 }
 
-/// Does `block` give the value of what is around it as it is run: is it plain, `unsafe` or labelled?
+/// Does `block` give the value of what is around it as it is run: is it plain, `unsafe` or labeled?
 fn is_run_here(block: &ast::BlockExpr) -> bool {
     let has_none = |token: Option<SyntaxToken>| token.is_none();
     has_none(block.async_token()) && has_none(block.gen_token()) && has_none(block.const_token()) && block.try_block_modifier().is_none()
