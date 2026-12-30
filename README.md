@@ -647,7 +647,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::unreadable_literal` | preview | a difference on a corpus; gap |
 | `unsafe_code` | preview | a difference on a corpus; gap; known: safety:macro-writes-fn |
 | `clippy::unsafe_removed_from_name` | preview | gap; nothing generated |
-| `clippy::unseparated_literal_suffix` | preview | a difference in the fixtures; a difference on a corpus; gap; known: cfg-target |
+| `clippy::unseparated_literal_suffix` | preview | a difference on a corpus; gap; known: cfg-target |
 | `clippy::unused_async` | preview | a difference on a corpus; gap; nothing generated |
 | `clippy::unused_async_trait_impl` | preview | gap; nothing generated |
 | `unused_attributes` | preview | a corpus compared without it; gap |
