@@ -531,7 +531,7 @@ impl Found {
     }
 
     /// The names that `tree` brings in from other crates than std, or under a new name. `root` is where its path starts,
-    /// when that is in a tree around it.
+    /// when that is in a tree around it. The `use m;` that gives a path to a `macro_rules! m` of the file is none.
     fn imports(&mut self, tree: &ast::UseTree, root: Option<&str>) {
         let first = tree.path().and_then(|p| std::iter::successors(Some(p), ast::Path::qualifier).last());
         let first = first.map(|p| p.syntax().text().to_string().trim_start_matches("::").to_string());
@@ -549,7 +549,8 @@ impl Found {
             self.bind(alias);
         } else if root.is_none_or(|r| !LIKE_STD.contains(&r)) {
             let name = tree.path().and_then(|p| p.segment()).and_then(|s| s.name_ref());
-            if let Some(n) = name {
+            let is_own = |n: &str| root == Some(n) && tree.path().is_some_and(|p| p.qualifier().is_none()) && self.rules.contains(n);
+            if let Some(n) = name.filter(|n| !is_own(bare(n.text()))) {
                 self.bind(bare(n.text()));
             }
         }

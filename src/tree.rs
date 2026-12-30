@@ -4,6 +4,7 @@ use crate::builds::{Features, enabled, names_a_target};
 use crate::check_cfg::CheckCfg;
 use crate::conf::Place;
 use crate::expansion::Given;
+use crate::expansion::paths::ByPath;
 use crate::files::{Dir, Files};
 use crate::generated::{Guessed, guess};
 use crate::idle::{Text, idle};
@@ -1942,8 +1943,8 @@ impl<'a> Shared<'a> {
         source: &dyn Files,
     ) -> Shared<'a> {
         let mut out = Shared { given: HashMap::new(), places: HashMap::new(), called: HashSet::new() };
-        let mut all = shared_macros::shared(files, roots, summaries, source);
-        if all.is_empty() {
+        let (mut all, paths) = shared_macros::shared(files, roots, summaries, source);
+        if all.is_empty() && paths.is_empty() {
             return out;
         }
         let text = |r: &'a Option<Read>| std::str::from_utf8(&r.as_ref()?.bytes).ok();
@@ -1954,27 +1955,52 @@ impl<'a> Shared<'a> {
             Some(text).filter(|text| !text.contains("msrv"))
         };
         for (path, _) in files {
-            let (Some(names), Some(text)) = (all.remove(path.as_path()), texts.get(path.as_path())) else { continue };
+            let (names, here) = (all.remove(path.as_path()).unwrap_or_default(), paths.module_of(path));
+            let Some(&file) = texts.get(path.as_path()).filter(|_| !names.is_empty() || here.is_some()) else { continue };
             // Those that it calls, and those that what these write may call.
             let known: HashSet<&str> = names.iter().map(|one| one.name).collect();
             let mut called: HashSet<&str> = HashSet::new();
-            let mut todo = vec![*text];
+            let mut by_path: BTreeMap<&str, _> = BTreeMap::new();
+            // Each name is looked for once in a text, however often it is called.
+            let mut asked: HashSet<(&str, *const str)> = HashSet::new();
+            let mut todo = vec![file];
             while let Some(text) = todo.pop() {
-                for name in shared_macros::called(text).filter(|name| known.contains(name)) {
-                    if called.insert(name) {
+                for name in shared_macros::called(text) {
+                    if known.contains(name) && called.insert(name) {
                         todo.extend(names.iter().filter(|one| one.name == name).filter_map(|one| text_of(one.of.as_ref()?)));
+                    }
+                    let Some(here) = here.filter(|_| !by_path.contains_key(name)) else { continue };
+                    let having = paths.having(path, name);
+                    // An exported one of another file has its name alone in the root.
+                    let in_root = |(module, of): &(String, Defined<'_>)| module == here && of.file != path;
+                    let mut is_named = || {
+                        let mut texts = [text, file].into_iter().filter(|text| asked.insert((name, std::ptr::from_ref(*text))));
+                        texts.any(|text| shared_macros::may_name_by_path(text, name))
+                    };
+                    if having.iter().any(in_root) || !having.is_empty() && is_named() {
+                        todo.extend(having.iter().filter_map(|(_, of)| text_of(of)));
+                        by_path.insert(name, having);
                     }
                 }
             }
             let names: Vec<_> = names.into_iter().filter(|one| called.contains(one.name)).collect();
-            if names.iter().all(|one| one.of.is_none()) {
+            if by_path.is_empty() && names.iter().all(|one| one.of.is_none()) {
                 continue;
             }
-            out.called.extend(names.iter().filter_map(|one| Some(one.of?.file)));
-            out.places.insert(path, names.iter().map(|one| one.of).collect());
-            let given =
-                |one: shared_macros::Shared<'a>| Given { text: one.of.as_ref().and_then(text_of), name: one.name, scope: one.scope };
-            out.given.insert(path, names.into_iter().map(given).collect());
+            let by_name = |one: shared_macros::Shared<'a>| {
+                (one.of, Given { text: one.of.as_ref().and_then(text_of), name: one.name, scope: one.scope, by: None })
+            };
+            let mut given: Vec<(Option<Defined<'a>>, Given<'a>)> = names.into_iter().map(by_name).collect();
+            for (name, having) in &by_path {
+                given.extend(having.iter().map(|(module, of)| {
+                    let by = Some(ByPath { here: here.unwrap_or_default().to_string(), module: module.clone() });
+                    (Some(*of), Given { text: text_of(of), name, scope: 0..u32::MAX, by })
+                }));
+            }
+            out.called.extend(given.iter().filter_map(|(of, _)| Some(of.as_ref()?.file)));
+            let (places, given) = given.into_iter().unzip();
+            out.places.insert(path, places);
+            out.given.insert(path, given);
         }
         out
     }
