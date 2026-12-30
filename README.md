@@ -2234,7 +2234,9 @@ Ported from rustc 1.100.1, in `src/unused_imports.rs`. It is at warn as in rustc
 unused when nothing in reach of it has its name.
 
 - **In its file**: a word counts as a use unless it is a field, a method, what an item is called, in a comment, or after a path that leads elsewhere (`std::path::Path` is no use of `use std::path::Path;`). A module in the import's own
-  counts only where it can see the import: by `super::`, `crate::` or a glob. Names in a macro's arguments, in a format string and in an attribute's strings count.
+  counts only where it can see the import: by `super::`, `crate::` or a glob. Names in a macro's arguments, in a format string and in an attribute's strings count,
+  and so does a glob in a macro's arguments. An item of the module hides what a glob gives only in its own namespace: `fn fmt` leaves `fmt::Formatter` to the glob.
+- **By a path**: `crate::path::Path` names the `use std::path::Path;` of a module `path`, and in edition 2015 every `use` and each `::name` starts at the crate's root, so both name an import there.
 - **In the crate**: the outline of a file keeps the names that nothing in it asks for. Of those the crate's pass asks the modules below, all of the crate for a `pub(crate) use`, the macros whose bodies have the name and that the module may
   call, and the files that a macro may load.
 - **Never what may be a trait**, as its methods are used without its name. An import counts when it is seen to be something else: a module, a function, a constant or a variant by how it is written, a type of std's
@@ -2242,11 +2244,11 @@ unused when nothing in reach of it has its name.
 - **What only tests use** is unused in the build without them, as rustc says, with a message for each build where the first name differs.
 - The message has the names that nagz is sure of. rustc's has those that may be traits too.
 
-Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-27, Linux, 4 vCPU, toolchain 1.100.1), against the rustc in clippy's driver, with every lint on in each:
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-30, Linux, 4 vCPU, toolchain 1.100.1), against the rustc in clippy's driver, with every lint on in each:
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) |
 |---|--:|--:|--:|
-| `unused_imports` | 32 | 0 | 0 |
+| `unused_imports` | 35 | 0 | 0 |
 
 **crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints unused_imports --work DIR --target DIR --out result.json` on the 446 crates of a local cargo registry
 (2026-12-27, Linux, 4 vCPU, clippy 1.100.1); 221 of them build offline. Both give 33 with the same line, column and message. nagz alone gives 173: 167 under a `cfg` that is off, 1 in test code, 4 in files that the build didn't read, and 1

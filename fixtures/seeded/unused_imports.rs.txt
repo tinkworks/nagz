@@ -212,3 +212,42 @@ mod by_macros {
         }
     }
 }
+
+/// A glob in a macro's arguments gives what one outside of them does.
+mod by_a_glob_in_a_macro {
+    macro_rules! same {
+        ($($all:tt)*) => { $($all)* };
+    }
+    use std::ffi::OsStr; //~ unused_imports
+    use std::path::Path;
+    mod calls {
+        same! {
+            use super::*;
+            pub fn f(_: &Path) {}
+        }
+    }
+}
+
+/// A function has no name that a type or a module has.
+mod by_namespace {
+    use std::fmt;
+    use std::mem; //~ unused_imports
+    mod calls {
+        use super::*;
+        pub fn fmt(_: &fmt::Formatter<'_>) {}
+        mod mem {
+            pub struct Own;
+        }
+        pub fn f(_: &mem::Own) {}
+    }
+}
+
+/// A module may be called as the one that it imports from.
+mod path {
+    use std::path::Path;
+    use std::path::PathBuf; //~ unused_imports
+    mod inner {
+        use super::super::path::Path;
+        pub fn f(_: &Path, _: &std::path::PathBuf) {}
+    }
+}
