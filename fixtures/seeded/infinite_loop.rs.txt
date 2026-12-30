@@ -9,7 +9,7 @@ fn found() {
     loop { work(); } //~ clippy::infinite_loop
 }
 
-fn labelled() {
+fn labeled() {
     'a: loop { //~ clippy::infinite_loop
         loop { break; }
         while work() { break; }
