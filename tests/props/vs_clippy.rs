@@ -971,6 +971,28 @@ fn unused_self_is_silent_on_what_the_crate_exports_alone() {
     }
 }
 
+/// #286: what a macro writes a `pub use` of is unknown to the crate's pass, but no `pub use` hands on a type that isn't `pub`.
+#[test]
+fn unused_self_is_found_on_a_private_type_of_another_module_where_a_macro_writes_a_pub_use() {
+    let method =
+        |module: &str, import: &str| format!("mod {module} {{\n    {import}\n    impl Q {{\n        pub fn f(&self) {{}}\n    }}\n}}\n");
+    let hand_on = "macro_rules! hand_on {\n    ($($m:ident)*) => { $(pub use $m::*;)* };\n}\nhand_on!(a b c d);\n";
+    let files = [
+        ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nunused_self = \"warn\"\n[workspace]\n")),
+        ("src/lib.rs", format!("mod a;\nmod b;\nmod c;\nmod d;\n{hand_on}")),
+        ("src/a.rs", format!("struct Q;\npub struct P;\n{}", method("z", "use super::Q;"))),
+        ("src/b.rs", format!("pub(crate) struct R;\npub struct T;\n{}", method("z", "use super::R as Q;"))),
+        // The type is exported, and a private one of its name isn't what the `use` names.
+        ("src/c.rs", format!("pub struct Q;\nmod other {{\n    struct Q;\n}}\n{}", method("z", "use super::Q;"))),
+        ("src/d.rs", format!("struct Q;\npub struct S;\n{}", method("z", "use super::S as Q;"))),
+    ];
+    let files = files.into_iter().map(|(name, text)| (name.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let at: Vec<_> = theirs.iter().filter(|f| f.2 == "clippy::unused_self").map(|f| f.0.as_str()).collect();
+    assert_eq!(at, ["src/a.rs", "src/b.rs"], "{theirs:?}");
+}
+
 /// #42: seed 3 at 300 cases. No build of an example has `cfg(test)`, so rustc never loads the file; a library's has.
 #[test]
 fn a_file_that_only_a_test_build_would_load_is_left_alone_in_a_target_that_has_none() {
