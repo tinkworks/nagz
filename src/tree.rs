@@ -3,6 +3,7 @@
 use crate::builds::{Features, enabled, names_a_target};
 use crate::check_cfg::CheckCfg;
 use crate::conf::Place;
+use crate::expansion::Given;
 use crate::files::{Dir, Files};
 use crate::generated::{Guessed, guess};
 use crate::idle::{Text, idle};
@@ -14,13 +15,14 @@ use crate::needed::{Whole, any_in};
 use crate::outline::{Outline, outline, outline_of};
 use crate::preview::{Asked, Checked, LintSet, Switches};
 use crate::reexports::{Exports, MayHandOn, Suspects, Unsure};
-use crate::source::{Crates, lint_syntax};
+use crate::shared_macros::Defined;
+use crate::source::{ByShared, Crates, LineIndex, lint_shared, lint_syntax};
 use crate::std_names::std_names;
 use crate::syntax::arguments::{StdNames, may_rename_a_lint_s_macro};
 use crate::targets::{Builds, Found, built, look, places};
 use crate::units::{Build, Units};
 use crate::work::metered;
-use crate::{Cache, Config, Finding, Lint, crate_lints, nesting, reexports};
+use crate::{Cache, Config, Finding, Lint, crate_lints, nesting, reexports, shared_macros};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -467,6 +469,16 @@ struct Answer {
     hit: bool,
     /// Its outline, which the lints of its crate may ask for: made here, where the file is parsed.
     outline: Option<Outline>,
+    /// What it has by the macros of other files, if it calls any.
+    shared: Option<BySharedAnswer>,
+}
+
+/// What a file has by the macros of others: its cache key, the findings and whether they came from the cache.
+#[derive(Default)]
+struct BySharedAnswer {
+    key: String,
+    found: Vec<ByShared>,
+    hit: bool,
 }
 
 /// A file, by its path from the root, under a `tests` directory or named `tests.rs`: taken for one that is compiled only
@@ -1241,7 +1253,12 @@ fn keep_summaries(read: &[Option<Read>], cache: &mut Cache) {
     for r in read.iter().flatten() {
         // A file that the scan answers without a parse keeps no summary.
         let Summary { mods, in_macros, made, macros, loaders, .. } = &r.summary;
-        let says = !(mods.is_empty() && in_macros.is_empty() && made.is_empty() && macros.is_empty() && loaders.is_empty());
+        let says = !(r.summary.scopes.items.is_empty()
+            && mods.is_empty()
+            && in_macros.is_empty()
+            && made.is_empty()
+            && macros.is_empty()
+            && loaders.is_empty());
         if r.new && (says || std::str::from_utf8(&r.bytes).is_ok_and(may_say_of_its_mod)) {
             cache.insert_summary(r.key.clone(), r.summary.clone());
         }
@@ -1349,11 +1366,13 @@ pub(crate) fn lint_scoped(
     let set_aside = set_aside(&packages.skip, &files, &packages, &summaries);
     let counts = |p: &PathBuf| asked(p) && !forgotten(p) && !idle.contains(p);
     let NotBuilt { left: not_built, unloaded } = not_built(&packages, &files, (&tree, &summaries), &guessed);
+    let counts_anywhere = |p: &PathBuf| !forgotten(p) && !idle.contains(p) && !set_aside.contains(p) && !not_built.contains(p);
     let linted = |p: &PathBuf| counts(p) && !set_aside.contains(p) && !not_built.contains(p);
     let configs = &packages.configs;
     // A file that the module tree knows has its own root's attributes, and not those of the package's other crates.
     let in_tree: Vec<Config> = configs.iter().map(Config::without_crate_root).collect();
     let names = std_names(&files, &summaries, (&packages.dirs, source), &tree);
+    let mut shared = metered("expansions", || Shared::of(&files, &read, &packages.dirs, &summaries, source));
     let mut elsewhere = Elsewhere::default();
     if scope.is_some_and(|s| !s.all) {
         elsewhere = Elsewhere::new(&files, &read, &names, configs, &guessed, (&idle, &set_aside));
@@ -1364,19 +1383,20 @@ pub(crate) fn lint_scoped(
         .zip(&read)
         .zip(names)
         .map(|(((path, at), read), macros)| {
-            let mut crates = crates_of(tree.views(path), &packages, &in_tree);
-            let in_crates = !crates.is_empty();
-            if !in_crates {
-                crates.extend(alone_as(path, root, (&tree, &guessed), (&configs[*at], &in_tree[*at])));
-            }
-            Work { read: read.as_ref(), crates, in_crates, macros, lint: linted(path) }
+            let (crates, in_crates) = having(path, *at, (&packages, &in_tree), (&tree, &guessed));
+            let lint = linted(path);
+            // A change to one file can be a finding in another, by a macro: each that has a part in one is linted for that.
+            let given = if counts_anywhere(path) { shared.given.remove(path.as_path()).unwrap_or_default() } else { Vec::new() };
+            let by_macro = !lint && (!given.is_empty() || shared.called.contains(path.as_path()));
+            Work { read: read.as_ref(), crates, in_crates, macros, lint, by_macro, given }
         })
         .collect();
     let leveled = leveled(&summaries);
-    for (w, (path, _)) in work.iter_mut().zip(&files).filter(|(w, _)| w.lint) {
+    for (w, (path, _)) in work.iter_mut().zip(&files).filter(|(w, _)| w.lint || w.by_macro) {
         look_below(&mut w.crates, path, (&summaries, &leveled), source);
     }
     let in_crates: Vec<bool> = work.iter().map(|w| w.in_crates).collect();
+    let is_linted: Vec<bool> = work.iter().map(|w| w.lint).collect();
     let mut done = lint_all(&work, cache, threads);
     let outlines = take_outlines(&mut done, &read);
     let package_levels: Vec<crate_lints::Package<'_>> =
@@ -1396,16 +1416,14 @@ pub(crate) fn lint_scoped(
     let singles: Vec<&Path> = singles.map(|(((path, _), _), _)| path.as_path()).collect();
     let (private, deep) = crate_lints::not_in_pub_modules(&singles, &package_levels, &sources, &outlines, source, cache, threads);
     let shown = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned();
-    // Every one in the packages read, not only in the files linted: a change to one file can be a finding in another.
-    let mut crate_wide: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
     // Those of the first pass, of a file that isn't linted, and of one that is only read for the lints of its crate.
     let mut too_deep: BTreeSet<PathBuf> = deep.into_iter().collect();
     too_deep.extend(files.iter().zip(&read).filter(|(_, r)| r.as_ref().is_some_and(|r| r.too_deep)).map(|((path, _), _)| path.clone()));
     let (found, cut, by_macro) =
         metered("crate_lints", || crate_lints::lint_packages(&package_levels, &sources, outlines, source, cache, threads, &mut too_deep));
-    for (path, f) in found.into_iter().filter(|(path, _)| !set_aside.contains(path)) {
-        crate_wide.entry(shown(&path)).or_default().push(f);
-    }
+    let by_shared = shared.found(&files, &read, (&mut done, &is_linted), cache);
+    // Every one in the packages read, not only in the files linted: a change to one file can be a finding in another.
+    let crate_wide = by_file(found.into_iter().chain(by_shared).filter(|(path, _)| !set_aside.contains(path)), &shown);
     let mut report = without_findings(source, &packages, &tree, &cut, &set_aside);
     keep_summaries(&read, cache);
     // Without any crate, every file is linted by itself.
@@ -1445,6 +1463,31 @@ pub(crate) fn lint_scoped(
     report.unloaded = unloaded.iter().filter(|p| counts(p) && !set_aside.contains(*p)).map(|p| shown(p)).collect();
     report.skips = skips(&packages.skip, base.skip.len(), source, &counted, &set_aside);
     (report, Elsewhere { guessed, by_macro, ..elsewhere })
+}
+
+/// The crates that have the file `path`, whose package's configuration is at `at`, and whether any is seen to: when not, it is had as
+/// [`alone_as`] says. `packages` has the configurations without the attributes of the crates' roots too.
+fn having<'a>(
+    path: &Path,
+    at: usize,
+    (packages, in_tree): (&'a Packages<'_>, &'a [Config]),
+    (tree, guessed): (&ModTree, &Guessed),
+) -> (Vec<Crates<'a>>, bool) {
+    let mut crates = crates_of(tree.views(path), packages, in_tree);
+    let in_crates = !crates.is_empty();
+    if !in_crates {
+        crates.extend(alone_as(path, &packages.root, (tree, guessed), (&packages.configs[at], &in_tree[at])));
+    }
+    (crates, in_crates)
+}
+
+/// `found`, by the files as `shown` writes them.
+fn by_file(found: impl Iterator<Item = (PathBuf, Finding)>, shown: &dyn Fn(&Path) -> String) -> BTreeMap<String, Vec<Finding>> {
+    let mut out: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
+    for (path, finding) in found {
+        out.entry(shown(&path)).or_default().push(finding);
+    }
+    out
 }
 
 /// The files that a run with flags of cargo's isn't seen to compile.
@@ -1829,7 +1872,7 @@ fn crates_of<'a>(views: &[(usize, View)], packages: &Packages<'_>, configs: &'a 
 }
 
 /// The outlines made with the answers, by the key of their file.
-fn take_outlines<'a>(done: &mut [Option<Result<Answer, Unchecked>>], read: &'a [Option<Read>]) -> HashMap<&'a str, Outline> {
+fn take_outlines<'a>(done: &mut [Linted], read: &'a [Option<Read>]) -> HashMap<&'a str, Outline> {
     let mut outlines = HashMap::new();
     for (answer, r) in done.iter_mut().zip(read) {
         let outline = answer.as_mut().and_then(|a| a.as_mut().ok()).and_then(|a| a.outline.take());
@@ -1870,6 +1913,112 @@ struct Work<'a> {
     macros: StdNames,
     /// Whether it is linted; one that isn't only gives the module tree its summary.
     lint: bool,
+    /// One that isn't, and that has a part in what a macro of one file writes in another.
+    by_macro: bool,
+    /// The macros of other files that it calls.
+    given: Vec<Given<'a>>,
+}
+
+/// The macros that files call and that other files of their crates define ([`shared_macros`]).
+struct Shared<'a> {
+    given: HashMap<&'a Path, Vec<Given<'a>>>,
+    /// Where each of those is defined.
+    places: HashMap<&'a Path, Vec<Option<Defined<'a>>>>,
+    /// The files that have one.
+    called: HashSet<&'a Path>,
+}
+
+impl<'a> Shared<'a> {
+    fn of(
+        files: &'a [(PathBuf, usize)],
+        read: &'a [Option<Read>],
+        dirs: &[PathBuf],
+        summaries: &'a HashMap<PathBuf, Summary>,
+        source: &dyn Files,
+    ) -> Shared<'a> {
+        let mut out = Shared { given: HashMap::new(), places: HashMap::new(), called: HashSet::new() };
+        let mut all = shared_macros::shared(files, dirs, summaries, source);
+        if all.is_empty() {
+            return out;
+        }
+        let text = |r: &'a Option<Read>| std::str::from_utf8(&r.as_ref()?.bytes).ok();
+        let texts: HashMap<&Path, &str> = files.iter().zip(read).filter_map(|((path, _), r)| Some((path.as_path(), text(r)?))).collect();
+        // What a `clippy::msrv` is on isn't followed into what a macro writes: one that has it isn't expanded.
+        let text_of = |of: &Defined<'a>| {
+            let text: &'a str = texts.get(of.file)?.get(of.from as usize..of.to as usize)?;
+            Some(text).filter(|text| !text.contains("msrv"))
+        };
+        for (path, _) in files {
+            let (Some(names), Some(text)) = (all.remove(path.as_path()), texts.get(path.as_path())) else { continue };
+            // Those that it calls, and those that what these write may call.
+            let known: HashSet<&str> = names.iter().map(|one| one.name).collect();
+            let mut called: HashSet<&str> = HashSet::new();
+            let mut todo = vec![*text];
+            while let Some(text) = todo.pop() {
+                for name in shared_macros::called(text).filter(|name| known.contains(name)) {
+                    if called.insert(name) {
+                        todo.extend(names.iter().filter(|one| one.name == name).filter_map(|one| text_of(one.of.as_ref()?)));
+                    }
+                }
+            }
+            let names: Vec<_> = names.into_iter().filter(|one| called.contains(one.name)).collect();
+            if names.iter().all(|one| one.of.is_none()) {
+                continue;
+            }
+            out.called.extend(names.iter().filter_map(|one| Some(one.of?.file)));
+            out.places.insert(path, names.iter().map(|one| one.of).collect());
+            let given =
+                |one: shared_macros::Shared<'a>| Given { text: one.of.as_ref().and_then(text_of), name: one.name, scope: one.scope };
+            out.given.insert(path, names.into_iter().map(given).collect());
+        }
+        out
+    }
+
+    /// Take what the answers `done` have by these macros, each once, with the file that has it, and the answers of the files that aren't
+    /// `linted`: nobody asks for what those have by themselves. What is new goes to `cache`.
+    fn found(
+        &self,
+        files: &'a [(PathBuf, usize)],
+        read: &[Option<Read>],
+        (done, linted): (&mut [Linted], &[bool]),
+        cache: &mut Cache,
+    ) -> Vec<(PathBuf, Finding)> {
+        let mut out: Vec<(PathBuf, Finding)> = Vec::new();
+        let mut in_macros: BTreeMap<&Path, Vec<(u32, Finding)>> = BTreeMap::new();
+        for ((path, _), answer) in files.iter().zip(&mut *done) {
+            let Some(Ok(Answer { shared: Some(shared), .. })) = answer else { continue };
+            let BySharedAnswer { key, found, hit } = std::mem::take(shared);
+            for one in &found {
+                match one.of.checked_sub(1).map(|at| self.places[path.as_path()][at]) {
+                    None => out.push((path.clone(), one.finding.clone())),
+                    Some(Some(of)) => in_macros.entry(of.file).or_default().push((of.from + one.at, one.finding.clone())),
+                    Some(None) => {}
+                }
+            }
+            if !hit {
+                cache.insert_shared(key, found);
+            }
+        }
+        for (((path, _), read), answer) in files.iter().zip(read).zip(&*done) {
+            let (Some(found), Some(read)) = (in_macros.remove(path.as_path()), read) else { continue };
+            let text = std::str::from_utf8(&read.bytes).unwrap_or_default();
+            let own = answer.as_ref().and_then(|a| a.as_ref().ok()).map_or(&[][..], |a| &a.found);
+            let mut known: BTreeSet<_> = own.iter().map(|f| (f.lint, f.level, f.line, f.column)).collect();
+            let lines = LineIndex::new(text);
+            for (at, finding) in found {
+                let (line, column) = lines.position(text, at.into());
+                if known.insert((finding.lint, finding.level, line, column)) {
+                    out.push((path.clone(), Finding { line, column, ..finding }));
+                }
+            }
+        }
+        for (answer, _) in done.iter_mut().zip(linted).filter(|(_, linted)| !**linted) {
+            if let Some(Ok(Answer { key, found, hit: false, .. })) = answer.take() {
+                cache.insert(key, found);
+            }
+        }
+        out
+    }
 }
 
 /// Why a file has no answer.
@@ -1880,13 +2029,16 @@ enum Unchecked {
     TooDeep,
 }
 
+/// The answer of a file, if it is linted.
+type Linted = Option<Result<Answer, Unchecked>>;
+
 /// The answer of each file that is linted. The files of a package share a configuration, whose part of their keys is made once.
-fn lint_all(work: &[Work<'_>], known: &Cache, threads: usize) -> Vec<Option<Result<Answer, Unchecked>>> {
+fn lint_all(work: &[Work<'_>], known: &Cache, threads: usize) -> Vec<Linted> {
     let mut keys = HashMap::new();
-    for Crates { config, .. } in work.iter().filter(|w| w.lint).flat_map(|w| &w.crates) {
+    for Crates { config, .. } in work.iter().filter(|w| w.lint || w.by_macro).flat_map(|w| &w.crates) {
         keys.entry(std::ptr::from_ref(*config).addr()).or_insert_with(|| Cache::config_key(config));
     }
-    on_threads(work, threads, |w| w.lint.then(|| lint_one(w, &keys, known)))
+    on_threads(work, threads, |w| (w.lint || w.by_macro).then(|| lint_one(w, &keys, known)))
 }
 
 /// One file's findings, from the cache when it knows them. `keys` has the [`Cache::config_key`] of each
@@ -1902,8 +2054,14 @@ fn lint_one(work: &Work<'_>, keys: &HashMap<usize, String>, known: &Cache) -> Re
     if !work.macros.is_empty() {
         let _ = write!(key, "{:?}", work.macros);
     }
-    if let Some(found) = known.get(&key) {
-        return Ok(Answer { key, found: found.to_vec(), hit: true, outline: None });
+    let by_shared = (!work.given.is_empty()).then(|| Cache::key_with(&key, &work.given));
+    let had = known.get(&key);
+    let had_shared = by_shared.as_ref().map(|key| known.shared(key));
+    if let Some(found) = had
+        && had_shared != Some(None)
+    {
+        let shared = by_shared.zip(had_shared.flatten()).map(|(key, found)| BySharedAnswer { key, found: found.to_vec(), hit: true });
+        return Ok(Answer { key, found: found.to_vec(), hit: true, outline: None, shared });
     }
     // Also one that no `mod` nagz sees reaches: an `include!`, a macro's `mod` or a build script may, and a run that stays
     // silent would say that the file was checked.
@@ -1917,10 +2075,15 @@ fn lint_one(work: &Work<'_>, keys: &HashMap<usize, String>, known: &Cache) -> Re
         // when the two trees are the same.
         let fresh = known.outline(bytes_key).is_none() && nesting::parses_as_2024(text, year);
         let outline = fresh.then(|| metered("crate_lints", || outline_of(text, &file)));
-        Some((lint_syntax(text, &file, &work.crates, &work.macros), outline))
+        let found = had.map_or_else(|| lint_syntax(text, &file, &work.crates, &work.macros), <[Finding]>::to_vec);
+        let shared = by_shared.map(|key| {
+            let found = lint_shared(text, &file, &work.crates, &work.macros, &work.given, &found);
+            BySharedAnswer { key, found, hit: false }
+        });
+        Some((found, outline, shared))
     });
-    let (found, outline) = found.filter(|_| !too_deep).ok_or(Unchecked::TooDeep)?;
-    Ok(Answer { key, found, hit: false, outline })
+    let (found, outline, shared) = found.filter(|_| !too_deep).ok_or(Unchecked::TooDeep)?;
+    Ok(Answer { key, found, hit: false, outline, shared })
 }
 
 #[cfg(test)]

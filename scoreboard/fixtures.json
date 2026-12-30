@@ -900,7 +900,7 @@
     "clippy_only": 0
   },
   "clippy::needless_return": {
-    "both": 21,
+    "both": 23,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1415,7 +1415,7 @@
     "clippy_only": 0
   },
   "clippy::unreadable_literal": {
-    "both": 44,
+    "both": 46,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1465,7 +1465,7 @@
     "clippy_only": 0
   },
   "clippy::unwrap_used": {
-    "both": 101,
+    "both": 104,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1520,7 +1520,7 @@
     "clippy_only": 12
   },
   "clippy::zero_prefixed_literal": {
-    "both": 22,
+    "both": 26,
     "nagz_only": 0,
     "clippy_only": 0
   },

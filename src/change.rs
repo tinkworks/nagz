@@ -331,7 +331,7 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf], thr
             under.push(package_of(path, &sides));
         }
         let (was, now) = (before.of(base, path), after.of(head, path));
-        if was != now {
+        if !was.hands_down_the_same(now) {
             let moved = [was, now].iter().any(|s| s.mods.iter().chain(&s.in_macros).any(|m| m.path.is_some()));
             under.push(if moved { package_of(path, &sides) } else { children(path) });
             from.insert(path.clone());

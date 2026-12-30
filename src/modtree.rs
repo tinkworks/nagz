@@ -12,7 +12,7 @@ use crate::config::sets_a_level;
 use crate::files::{Files, normalize};
 use crate::needed::any_in;
 use crate::nesting;
-use crate::source::{cfg_attr, is_cfg_test, is_test_attr, needs_test, predicate};
+use crate::source::{cfg_attr, head_start, is_cfg_test, is_test_attr, needs_test, predicate};
 use crate::syntax::arguments::{self, StdNames};
 use crate::targets::{self, Builds};
 use crate::work::step;
@@ -489,6 +489,52 @@ pub struct Summary {
     pub loaders: Loaders,
     /// The text has a `macro_rules!`, which a file that renames a macro of std's may not know the names of.
     pub has_rules: bool,
+    /// Where its `macro_rules!` and its `mod`s are among its items ([`crate::shared_macros`]). A change of these alone reaches no other
+    /// file by itself. It has no `serde(default)` for the reason above.
+    pub scopes: Scopes,
+}
+
+impl Summary {
+    /// Whether this hands the same to the files below as `other`, so that a change from one to the other reaches none of them: where a
+    /// macro is, is for the crate's pass to ask.
+    pub(crate) fn hands_down_the_same(&self, other: &Summary) -> bool {
+        let without = |summary: &Summary| Summary { scopes: Scopes::default(), ..summary.clone() };
+        self == other || (self.scopes != other.scopes && without(self) == without(other))
+    }
+}
+
+/// The macros and the modules that a file has among its items, in their order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scopes {
+    /// The file has a `#![macro_use]`, in a `cfg_attr` too: its `mod` hands its macros on.
+    pub macro_use: bool,
+    pub items: Vec<Scoped>,
+}
+
+/// One of [`Scopes`]. Places are in bytes. `sure` is whether every build that has the file has it, as far as the `cfg`s on it say.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Scoped {
+    /// A `macro_rules!`, without its attributes.
+    Rules {
+        name: String,
+        at: std::ops::Range<u32>,
+        sure: bool,
+    },
+    /// The `mod name;` at this place in [`Summary::mods`].
+    File {
+        module: usize,
+        end: u32,
+        macro_use: bool,
+        sure: bool,
+    },
+    /// `mod name {`, whose items follow up to its [`Scoped::Close`].
+    Open {
+        macro_use: bool,
+        sure: bool,
+    },
+    Close {
+        end: u32,
+    },
 }
 
 /// Whether `text` may have a `#![..]` that sets a level or leaves the file out of a build. A scan that may say yes for nothing. It
@@ -530,20 +576,25 @@ pub fn summarize(text: &str) -> Summary {
     // `use std::include as inc;` has any `inc!` load a file.
     let any = (has_rules && names_a_module(text)) || (include && renames_include(text));
     let mut summary = Summary { has_rules, loaders: Loaders { any, ..Loaders::default() }, ..Summary::default() };
-    if !modules && !macros && !made && !includes && !inner {
+    if !modules && !macros && !made && !includes && !inner && !has_rules {
         return summary;
     }
     let Some(source) = nesting::tree(text) else { return summary };
-    if modules || made || inner {
+    if modules || made || inner || has_rules {
         let texts: Vec<String> = source.attrs().map(|a| attr_text(&a)).collect();
         kept_texts(&texts, &mut summary.inner);
         summary.cfgs = cfgs_of(&texts);
+        summary.scopes.macro_use = texts.iter().any(|t| t.contains("macro_use"));
         collect(source.items(), &mut Vec::new(), (&Inherited::default(), &[]), [false, false, true], &mut summary);
     }
     // Most files have every `mod name;` among their items.
     let plain = || summary.mods.iter().all(|m| m.inline_paths.is_empty()) && file_modules(text).count() == summary.mods.len();
     if includes || (modules && !plain()) {
         summary.loaders.read(text, source.syntax());
+    }
+    // Inline modules with neither say nothing.
+    if !summary.scopes.items.iter().any(|s| matches!(s, Scoped::Rules { .. } | Scoped::File { .. })) {
+        summary.scopes.items.clear();
     }
     if macros {
         summary.macros = arguments::std_names(text, source.syntax());
@@ -597,6 +648,12 @@ fn collect(
             }
             ast::Item::MacroRules(rules) => {
                 in_tokens(rules.token_tree(), inline, &mut out.in_macros);
+                if let Some(name) = rules.name() {
+                    let at = u32::from(head_start(rules.syntax()))..u32::from(rules.syntax().text_range().end());
+                    let sure = !rules.attrs().any(|a| attr_text(&a).starts_with("cfg"));
+                    let name = name.text().trim_start_matches("r#").to_string();
+                    out.scopes.items.push(Scoped::Rules { name, at, sure });
+                }
                 continue;
             }
             _ => continue,
@@ -606,7 +663,10 @@ fn collect(
         let texts: Vec<String> = module.attrs().map(|a| attr_text(&a)).collect();
         let open = around[2] && (matches!(module.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub)) || handed_on.contains(&name));
         let hidden = texts.iter().any(|t| t == "doc(hidden)" || (t.starts_with("cfg_attr(") && t.contains("doc(hidden)")));
-        let macro_use = around[1] || texts.iter().any(|t| t.contains("macro_use"));
+        let its_own = texts.iter().any(|t| t.contains("macro_use"));
+        let macro_use = around[1] || its_own;
+        let sure = !texts.iter().any(|t| t.starts_with("cfg"));
+        let end = u32::from(module.syntax().text_range().end());
         let mut here = above.clone();
         kept_texts(&texts, &mut here);
         let own = here.attrs.len() - above.attrs.len();
@@ -617,6 +677,10 @@ fn collect(
             let inner: Vec<String> = list.attrs().map(|a| attr_text(&a)).collect();
             kept_texts(&inner, &mut here);
             on.extend(cfgs_of(&inner));
+            let of_scope = Scoped::Open {
+                macro_use: its_own || inner.iter().any(|t| t.contains("macro_use")),
+                sure: sure && !inner.iter().any(|t| t.starts_with("cfg")),
+            };
             // Its modules live in the directory of its name, or in the one its `#[path]` names.
             // A `cfg_attr(.., path = ..)` names another directory in the builds where it holds.
             let given = if path_attr(&texts).is_some() { Vec::new() } else { cfg_paths(&texts) };
@@ -624,15 +688,20 @@ fn collect(
                 let mut with = on.clone();
                 with.push(cfg.clone());
                 inline.push((name.clone(), Some(path.clone())));
+                out.scopes.items.push(of_scope.clone());
                 collect(list.items(), inline, (&here, &with), [public, macro_use, open], out);
+                out.scopes.items.push(Scoped::Close { end });
                 inline.pop();
             }
             on.extend(given.iter().map(|(_, cfg)| format!("not({cfg})")));
             inline.push((name, path_attr(&texts)));
+            out.scopes.items.push(of_scope);
             collect(list.items(), inline, (&here, &on), [public, macro_use, open], out);
+            out.scopes.items.push(Scoped::Close { end });
             inline.pop();
         } else {
             let (inline, inline_paths) = around_it(inline);
+            out.scopes.items.push(Scoped::File { module: out.mods.len(), end, macro_use: its_own, sure });
             out.mods.push(ModDecl {
                 inline,
                 inline_paths,
