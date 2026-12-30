@@ -45,6 +45,7 @@ pub(in crate::syntax) enum Ty {
     Adt(String),
     OpenOptions,
     File,
+    FileType,
     Metadata,
     Permissions,
     Path,
@@ -407,6 +408,11 @@ impl<'a> Cx<'a> {
                 _ => Ty::Unknown,
             },
             Ty::Metadata if name == "permissions" => Ty::Permissions,
+            Ty::Metadata if name == "file_type" => Ty::FileType,
+            // That of a `DirEntry`. A guess, which `std_values::gap` names: another type's may give something else.
+            Ty::Unknown | Ty::Named if name == "file_type" && !self.facts.defs.contains_key("file_type") => {
+                Ty::Result(Box::new(Ty::FileType))
+            }
             on @ (Ty::Path | Ty::PathBuf) => path_method(&name, &on),
             // A guess, which `pushes::gap` names: camino's `Utf8Path` has one too, which gives a `Utf8PathBuf`.
             Ty::Unknown if name == "to_path_buf" && !self.facts.defs.contains_key("to_path_buf") => Ty::PathBuf,
@@ -557,7 +563,7 @@ impl<'a> Cx<'a> {
             match name {
                 "Self" => return self.self_type(at),
                 "Option" | "Result" => return self.wrapper(name, has_arguments, &argument),
-                "File" | "OpenOptions" | "Metadata" | "Path" | "PathBuf" | "Permissions" => {
+                "File" | "FileType" | "OpenOptions" | "Metadata" | "Path" | "PathBuf" | "Permissions" => {
                     let wanted = |p: &[String]| std_type(p).is_some();
                     return std_path(path, Ns::Type, at, self.outside, &wanted).and_then(|p| std_type(&p));
                 }
@@ -595,7 +601,7 @@ impl<'a> Cx<'a> {
                 }
                 Some(wrapped(&last, &argument))
             }
-            "File" | "OpenOptions" | "Metadata" | "Path" | "PathBuf" | "Permissions" => {
+            "File" | "FileType" | "OpenOptions" | "Metadata" | "Path" | "PathBuf" | "Permissions" => {
                 let wanted = |p: &[String]| std_type(p).is_some();
                 std_path(path, Ns::Type, at, self.outside, &wanted).and_then(|p| std_type(&p))
             }
@@ -853,6 +859,7 @@ fn std_type(path: &[String]) -> Option<Ty> {
         },
         [a, b, c] if a == "std" && b == "fs" => match c.as_str() {
             "File" => Some(Ty::File),
+            "FileType" => Some(Ty::FileType),
             "OpenOptions" => Some(Ty::OpenOptions),
             "Metadata" => Some(Ty::Metadata),
             "Permissions" => Some(Ty::Permissions),

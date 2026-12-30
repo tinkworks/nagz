@@ -1,0 +1,164 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::default_union_representation)]
+
+use std::marker::{PhantomData, PhantomPinned};
+use std::mem::ManuallyDrop;
+
+const ZERO: usize = 0;
+
+struct Unit;
+
+#[derive(Clone, Copy)]
+struct Braces {}
+
+#[derive(Clone, Copy)]
+struct OfNothing((), PhantomData<u8>);
+
+#[derive(Clone, Copy)]
+struct OfSomething(u8);
+
+#[derive(Clone, Copy)]
+enum One {
+    A,
+}
+
+#[derive(Clone, Copy)]
+enum Two {
+    A,
+    B,
+}
+
+union NoAttribute { //~ clippy::default_union_representation
+    a: i32,
+    b: u32,
+}
+
+/// With docs.
+#[derive(Clone, Copy)]
+pub union Public { //~ clippy::default_union_representation
+    a: i32,
+    b: u32,
+}
+
+#[repr(packed)]
+union ReprPacked { //~ clippy::default_union_representation
+    a: i32,
+    b: u32,
+}
+
+#[repr(align(32))]
+union ReprAlign { //~ clippy::default_union_representation
+    a: i32,
+    b: u32,
+}
+
+#[repr(C)]
+union ReprC {
+    a: i32,
+    b: u32,
+}
+
+#[repr(C, packed)]
+union ReprCPacked {
+    a: i32,
+    b: u32,
+}
+
+#[repr(C)]
+#[repr(align(32))]
+union ReprCAlign {
+    a: i32,
+    b: u32,
+}
+
+union OnlyOne {
+    a: i32,
+}
+
+union SingleZst {
+    f0: (),
+}
+
+union ZstsAndField {
+    f0: (),
+    f1: u32,
+    f2: ((), ()),
+    f3: [u8; 0],
+    f4: [u8; ZERO],
+    f5: [(); 5],
+}
+
+union ZstAndTwoFields { //~ clippy::default_union_representation
+    f0: u32,
+    f1: u64,
+    f2: (),
+}
+
+union Marked<T: Copy> {
+    a: u8,
+    b: PhantomData<T>,
+    c: PhantomPinned,
+    d: std::marker::PhantomData<u8>,
+}
+
+union Kept {
+    a: u8,
+    b: ManuallyDrop<Unit>,
+    c: ManuallyDrop<()>,
+}
+
+union KeptString { //~ clippy::default_union_representation
+    a: u8,
+    b: ManuallyDrop<String>,
+}
+
+union Structs {
+    a: u8,
+    b: Braces,
+    c: OfNothing,
+    d: One,
+}
+
+union StructOfSomething { //~ clippy::default_union_representation
+    a: u8,
+    b: OfSomething,
+}
+
+union EnumOfTwo { //~ clippy::default_union_representation
+    a: u8,
+    b: Two,
+}
+
+union Generic<T: Copy> { //~ clippy::default_union_representation
+    a: u8,
+    b: T,
+}
+
+union GenericKept<T> { //~ clippy::default_union_representation
+    a: u8,
+    b: ManuallyDrop<T>,
+}
+
+union EmptyArrayOfGeneric<T: Copy> { //~ clippy::default_union_representation
+    a: u8,
+    b: [T; 0],
+}
+
+union Reference<'a> { //~ clippy::default_union_representation
+    a: &'a u8,
+    b: *const u8,
+}
+
+fn in_a_function() {
+    union Inside { //~ clippy::default_union_representation
+        a: u8,
+        b: i8,
+    }
+}
+
+#[allow(clippy::default_union_representation)]
+union Allowed {
+    a: u8,
+    b: i8,
+}

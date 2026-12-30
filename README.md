@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 309 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
+lints that need a parse and nothing else (or no more than what the syntax settles), 317 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
 only once it is proven to be as correct as clippy's, as few are yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
@@ -397,9 +397,11 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::create_dir` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::dbg_macro` | preview | gap |
 | `dead_code` | preview | a corpus compared without it; gap |
+| `clippy::debug_assert_with_mut_call` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::decimal_bitwise_operands` | preview | a difference on a corpus; gap |
 | `clippy::decimal_literal_representation` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::default_instead_of_iter_empty` | preview | gap; nothing generated |
+| `clippy::default_union_representation` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::definition_in_module_root` | preview | a corpus compared without it; gap |
 | `deprecated` | preview | a corpus compared without it; a difference in the fixtures; gap; known: legacy:constant |
 | `clippy::deprecated_cfg_attr` | preview | gap; nothing generated |
@@ -452,6 +454,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::extra_unused_type_parameters` | preview | gap |
 | `clippy::fallible_impl_from` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::field_scoped_visibility_modifiers` | preview | a difference on a corpus; gap; known: cfg-target |
+| `clippy::filetype_is_file` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::fn_params_excessive_bools` | preview | gap |
 | `clippy::format_push_string` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::four_forward_slashes` | preview | gap |
@@ -464,6 +467,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::ignore_without_reason` | preview | gap |
 | `clippy::impl_hash_borrow_with_str_and_bytes` | preview | gap; nothing generated |
 | `clippy::impl_trait_in_params` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::implicit_return` | preview | a corpus compared without it; a difference in the fixtures; gap; known: cfg-target |
 | `clippy::impossible_comparisons` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::inconsistent_digit_grouping` | preview | gap |
 | `clippy::indexing_slicing` | preview | a difference in the fixtures; a difference on a corpus; gap; known: index:inferred |
@@ -534,6 +538,8 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::multiple_bound_locations` | preview | gap |
 | `clippy::must_use_unit` | preview | gap; known: cfg-target |
 | `clippy::mut_from_ref` | preview | gap |
+| `clippy::mutex_atomic` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::mutex_integer` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::needless_arbitrary_self_type` | preview | gap |
 | `clippy::needless_bool` | preview | gap |
 | `clippy::needless_bool_assign` | preview | gap |
@@ -642,6 +648,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::too_many_arguments` | preview | gap |
 | `clippy::too_many_lines` | preview | a difference on a corpus; gap; nothing generated |
 | `clippy::toplevel_ref_arg` | preview | gap |
+| `clippy::trailing_empty_array` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::trait_duplication_in_bounds` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::try_err` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::type_complexity` | preview | a difference on a corpus; gap |
@@ -684,6 +691,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::useless_concat` | preview | gap |
 | `clippy::useless_let_if_seq` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::verbose_bit_mask` | preview | gap; nothing generated |
+| `clippy::verbose_file_reads` | preview | a corpus compared without it; gap; known: cfg-target |
 | `while_true` | preview | a corpus compared without it; gap |
 | `clippy::wildcard_imports` | preview | a difference in the fixtures; a difference on a corpus; gap; known: import; nothing generated |
 | `clippy::write_literal` | preview | gap |
@@ -812,7 +820,7 @@ kind of machine):
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 309 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 317 lints,
 nearly all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -1289,9 +1297,9 @@ clippy looks at the code after expansion. Of a macro of the same crate it report
 for all calls; others only in what the call gives, and nothing in what a definition writes. nagz does the same for the calls of a
 file's own `macro_rules!` (`src/expansion.rs`) and of those of the crate's other files (below), for the lints that `Lint::within` in `src/lints.rs` names:
 
-- **`Written`** and `OneOf` (47 lints, `allow_attributes`, `zero_prefixed_literal` and `unsafe_code` among them): in the definition and in what the call gives.
+- **`Written`** and `OneOf` (49 lints, `allow_attributes`, `zero_prefixed_literal` and `unsafe_code` among them): in the definition and in what the call gives.
 - **`InBlock`** (`items_after_statements`): the same, where the item and the block around it are both the definition's or both the call's. clippy stops at the first item of a block that isn't.
-- **`Given`** (27 lints, `unreadable_literal` and `unwrap_used` among them): only in what the call gives and the macro keeps in one piece. Of the type of a field, where the call gives the whole field.
+- **`Given`** (28 lints, `unreadable_literal` and `unwrap_used` among them): only in what the call gives and the macro keeps in one piece. Of the type of a field, where the call gives the whole field.
 - **`InFunction`** (`needless_return`) and `GivenWhole` (`too_many_arguments`): the same, where the call gives the function (or the closure or `async` block) too. What comes after a call isn't in what it writes,
   so a `return` at the end of that may be needed.
 - **`Kept`** (10 lints on the calls of std's macros, `print_stdout` and `panic` among them): the same, where the definition doesn't put it right in an
@@ -1302,7 +1310,7 @@ file's own `macro_rules!` (`src/expansion.rs`) and of those of the crate's other
 `missing_inline_in_public_items`, `exhaustive_enums` and `exhaustive_structs` ask what the crate exports, so they aren't in `Lint::within`: the outline that is made for
 them (`src/outline.rs`, `Reader::written`) has what a call of one of the file's own macros writes in the place of the call, in an `impl` or a trait too, and they report it as `Written` does.
 
-The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-30, 4 vCPU on Linux, clippy 1.100.1): 231 of the fixtures, each with all its
+The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-30, 4 vCPU on Linux, clippy 1.100.1): 239 of the fixtures, each with all its
 code in a macro's definition, in the arguments of one that takes `$($t:tt)*` and in those of one that takes `$($i:item)*`, with the macro in the file of its call and in another one. nagz gives no finding there that clippy doesn't, by
 line and column; the script says so of a lint before it is named in `Lint::within`.
 `fixtures/seeded/expansions.rs.txt` has the cases where a definition and a call write something together, `shared_macros.rs.txt` those of several files, `macros_by_path.rs.txt` those by a path.
@@ -1387,7 +1395,7 @@ targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
 nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 196
-(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 260 of the 309 have a finding in 1,000 generated crates,
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 268 of the 317 have a finding in 1,000 generated crates,
 at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
@@ -2285,6 +2293,53 @@ Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-30, Linux
 **Time**, against main at 6412a44 with the lints off (2026-12-30, 4 vCPU Intel Xeon @ 2.10GHz, 16 GB, Linux 6.18): with no cache on one thread, waaagh takes 2,921 to 2,923 M instructions (+0.06%) and this
 repository at 0f82860 15,524 to 15,539 M (+0.09%, `valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 9 --threads 4` on this repository and on the crate `cc` 1.15.0 finds no metric slower, no real
 difference for 5, and can't tell for 11 on this noisy machine. The findings are the same.
+
+### Tenth batch of #112: 8 lints on what ends a body, on layouts and on values of std's
+
+`default_union_representation`, `filetype_is_file`, `implicit_return`, `mutex_atomic`, `mutex_integer` and `verbose_file_reads` of clippy's `restriction` group, and `debug_assert_with_mut_call` and
+`trailing_empty_array` of its `nursery`, ported from clippy's source at 1.100.1. They are off, as clippy's are, until something turns one on, and in preview.
+
+- `implicit_return` (`src/syntax/tails.rs`) looks at functions, closures and `async` blocks. Clippy leaves a body of type `()` or `!` alone. A function says that where it is written, but for an `async` one, which gives a
+  future to clippy: `async fn f() { g() }` is reported. A closure doesn't say it, so nagz reports one only where the value is written as something else than `()`, or where a method such as `map` or `filter` is given the closure.
+- A closure whose whole body is a call of a macro or a range has no finding (`|x| format!("{x}")`, `|i| i..i + 1`), as with clippy, and one in braces has.
+- `debug_assert_with_mut_call` (`src/syntax/assertions.rs`) reports the expression that clippy's walk went into last before the `&mut`, which for `a(1, &mut b)` is the `1`.
+- `default_union_representation` (`src/syntax/layouts.rs`) doesn't count the fields that take no space, among them the file's own structs without any. `[T; 0]` counts: rustc gives no layout for it.
+- `mutex_atomic` and `mutex_integer` (`src/syntax/std_values.rs`) take a number that doesn't say its type for an `i32`.
+- `filetype_is_file` reports `assert!(a.is_file())` as a denial, at the `assert!`, since that writes a `!` before it. For `debug_assert!(a.is_file())` clippy names a line of std's own file, and nagz says nothing.
+- `implicit_return` and `trailing_empty_array` have findings in what a file's own macros write, and `default_union_representation` in what those are given (`Lint::within`). `scripts/in_macros.py` finds nothing there that nagz alone reports.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-30, Linux, 4 vCPU, toolchain 1.100.1; 334 fixture files, with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::debug_assert_with_mut_call` | 31 | 0 | 0 |
+| `clippy::default_union_representation` | 14 | 0 | 0 |
+| `clippy::filetype_is_file` | 22 | 0 | 0 |
+| `clippy::implicit_return` | 1,496 | 0 | 10 |
+| `clippy::mutex_atomic` | 19 | 0 | 0 |
+| `clippy::mutex_integer` | 15 | 0 | 0 |
+| `clippy::trailing_empty_array` | 12 | 0 | 0 |
+| `clippy::verbose_file_reads` | 11 | 0 | 0 |
+
+The 10 of `implicit_return` are bodies that a macro writes, or that end in one that isn't known to give a value (6), functions under an attribute that is a macro, where clippy reports the attribute (3), and a closure that ends in a method whose name the file has too (1).
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/release/nagz --lints <the 8> --work DIR --target DIR --out result.json`, then `table`, on the 183 crates of a local cargo registry
+(2026-12-30, Linux, 4 vCPU, clippy 1.100.1); 101 of them build offline.
+
+| lint | both | nagz only: `cfg` off | nagz only: test code | nagz only: file not read | nagz only: unexplained | clippy only |
+|---|--:|--:|--:|--:|--:|--:|
+| `default_union_representation` | 1 | 1 | 0 | 0 | 0 | 1 |
+| `filetype_is_file` | 15 | 0 | 0 | 0 | 0 | 0 |
+| `implicit_return` | 15,021 | 1,969 | 1,121 | 1,854 | 123 | 1,356 |
+| `mutex_integer` | 1 | 0 | 0 | 0 | 0 | 0 |
+
+- Of the 123 that `table` doesn't explain, 2 are false positives: winnow's `complete`, whose return type is an associated type that is `()`. The others are code that the build left out in a way that `table` doesn't see: mio's modules
+  in a macro that has the `cfg`, the macros of `bitflags` and `intrusive-collections` that only such code or tests call, and one function of `fst` for another pointer width.
+- What clippy alone gives was read in a sample of 60: closures that end in a call that says nothing of its type, what macros write or are given, and code under a `cfg` of the target.
+- The other four lints have no finding there: for those only the fixtures and the property tests speak.
+
+**Time**, against main at 34af84d with the lints off (2026-12-30, 4 vCPU Intel Xeon @ 2.30GHz, 16 GB, Linux 6.18): with no cache on one thread, waaagh at a127110 takes 4,422 to 4,426 M instructions (+0.08%,
+`valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4` on this repository and on the crate `cc` 1.15.0 finds no metric slower, no real difference for 13, and can't tell for 3. The findings are the same.
 
 ### First batch of #113: 8 of rustc's own lints
 

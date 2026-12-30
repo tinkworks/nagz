@@ -1255,6 +1255,10 @@ const BEFORE_CFG: &[Lint] = &[
     Lint::UnnecessaryClippyCfg,
 ];
 
+/// The lints that find nothing in test code, whatever the options say: clippy asks `is_in_test` for them.
+const NEVER_IN_TESTS: &[Lint] =
+    &[Lint::DisallowedNames, Lint::ExplicitWrite, Lint::ImplTraitInParams, Lint::MissingAssertMessage, Lint::TrailingEmptyArray];
+
 /// The levels that a `lint` at `node` is reported at, over the builds of the crates at `at` in `crates` that count
 /// ([`crate::builds`]). `inner` is what is around it within a macro's arguments.
 fn levels(
@@ -1277,8 +1281,7 @@ fn levels(
         Lint::ExpectUsed => config.allow_expect_in_tests,
         Lint::IndexingSlicing => config.allow_indexing_slicing_in_tests,
         Lint::Panic => config.allow_panic_in_tests,
-        // Never in tests, whatever the options say: clippy's `is_in_test`.
-        Lint::DisallowedNames | Lint::ExplicitWrite | Lint::ImplTraitInParams | Lint::MissingAssertMessage => true,
+        lint if NEVER_IN_TESTS.contains(&lint) => true,
         Lint::PrintLiteral | Lint::PrintStderr | Lint::PrintStdout | Lint::PrintWithNewline | Lint::PrintlnEmptyString => {
             config.allow_print_in_tests
         }

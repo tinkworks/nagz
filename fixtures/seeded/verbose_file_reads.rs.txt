@@ -1,0 +1,72 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::verbose_file_reads)]
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufReader, Read};
+use std::path::Path;
+
+struct S {
+    file: File,
+}
+
+impl S {
+    fn read(&mut self, bytes: &mut Vec<u8>) -> io::Result<usize> {
+        self.file.read_to_end(bytes)
+    }
+}
+
+struct Own;
+
+impl Own {
+    fn read_to_end(&self, _: &mut Vec<u8>) {}
+}
+
+fn found(path: &Path, mut given: File, lent: &mut File) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    let mut text = String::new();
+    let mut a = File::open(path)?;
+    a.read_to_end(&mut bytes)?; //~ clippy::verbose_file_reads
+    a.read_to_string(&mut text)?; //~ clippy::verbose_file_reads
+    let mut b = File::open(path).unwrap();
+    b.read_to_string(&mut text).unwrap(); //~ clippy::verbose_file_reads
+    let mut c = OpenOptions::new().read(true).open(path)?;
+    let _ = c.read_to_end(&mut bytes); //~ clippy::verbose_file_reads
+    given.read_to_end(&mut bytes)?; //~ clippy::verbose_file_reads
+    (given).read_to_end(&mut bytes)?; //~ clippy::verbose_file_reads
+    lent.read_to_string(&mut text)?; //~ clippy::verbose_file_reads
+    Ok(())
+}
+
+fn found_in_more(path: &Path, mut given: File) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    let mut d = &given;
+    d.read_to_end(&mut bytes)?; //~ clippy::verbose_file_reads
+    let e: File = File::create(path)?;
+    let mut e = e.try_clone()?;
+    e.read_to_end(&mut bytes)?; //~ clippy::verbose_file_reads
+    if given.read_to_end(&mut bytes).is_ok() {} //~ clippy::verbose_file_reads
+    assert!(given.read_to_end(&mut bytes).is_ok()); //~ clippy::verbose_file_reads
+    #[allow(clippy::verbose_file_reads)]
+    given.read_to_end(&mut bytes)?;
+    Ok(())
+}
+
+fn not_found(path: &Path, mut given: File, o: Own, mut s: S, any: &mut dyn Read) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    let mut text = String::new();
+    File::open(path)?.read_to_end(&mut bytes)?;
+    (&given).read_to_end(&mut bytes)?;
+    given.by_ref().read_to_end(&mut bytes)?;
+    s.file.read_to_end(&mut bytes)?;
+    any.read_to_end(&mut bytes)?;
+    o.read_to_end(&mut bytes);
+    Read::read_to_end(&mut given, &mut bytes)?;
+    given.read(&mut bytes)?;
+    given.read_exact(&mut bytes)?;
+    io::stdin().read_to_string(&mut text)?;
+    let mut reader = BufReader::new(given);
+    reader.read_to_end(&mut bytes)?;
+    std::fs::read(path)?;
+    Ok(())
+}

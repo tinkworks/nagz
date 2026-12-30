@@ -39,9 +39,11 @@ pub enum Lint {
     CreateDir,
     DbgMacro,
     DeadCode,
+    DebugAssertWithMutCall,
     DecimalBitwiseOperands,
     DecimalLiteralRepresentation,
     DefaultInsteadOfIterEmpty,
+    DefaultUnionRepresentation,
     DefinitionInModuleRoot,
     Deprecated,
     DeprecatedCfgAttr,
@@ -95,6 +97,7 @@ pub enum Lint {
     ExtraUnusedTypeParameters,
     FallibleImplFrom,
     FieldScopedVisibilityModifiers,
+    FiletypeIsFile,
     FnParamsExcessiveBools,
     FormatPushString,
     FourForwardSlashes,
@@ -107,6 +110,7 @@ pub enum Lint {
     IgnoreWithoutReason,
     ImplHashBorrowWithStrAndBytes,
     ImplTraitInParams,
+    ImplicitReturn,
     ImpossibleComparisons,
     InconsistentDigitGrouping,
     IndexingSlicing,
@@ -177,6 +181,8 @@ pub enum Lint {
     MultipleBoundLocations,
     MustUseUnit,
     MutFromRef,
+    MutexAtomic,
+    MutexInteger,
     NeedlessArbitrarySelfType,
     NeedlessBool,
     NeedlessBoolAssign,
@@ -286,6 +292,7 @@ pub enum Lint {
     TooManyArguments,
     TooManyLines,
     ToplevelRefArg,
+    TrailingEmptyArray,
     TraitDuplicationInBounds,
     TryErr,
     TypeComplexity,
@@ -329,6 +336,7 @@ pub enum Lint {
     UselessConcat,
     UselessLetIfSeq,
     VerboseBitMask,
+    VerboseFileReads,
     WhileTrue,
     WildcardImports,
     WriteLiteral,
@@ -405,9 +413,11 @@ impl Lint {
         Lint::CreateDir,
         Lint::DbgMacro,
         Lint::DeadCode,
+        Lint::DebugAssertWithMutCall,
         Lint::DecimalBitwiseOperands,
         Lint::DecimalLiteralRepresentation,
         Lint::DefaultInsteadOfIterEmpty,
+        Lint::DefaultUnionRepresentation,
         Lint::DefinitionInModuleRoot,
         Lint::Deprecated,
         Lint::DeprecatedCfgAttr,
@@ -461,6 +471,7 @@ impl Lint {
         Lint::ExtraUnusedTypeParameters,
         Lint::FallibleImplFrom,
         Lint::FieldScopedVisibilityModifiers,
+        Lint::FiletypeIsFile,
         Lint::FnParamsExcessiveBools,
         Lint::FormatPushString,
         Lint::FourForwardSlashes,
@@ -473,6 +484,7 @@ impl Lint {
         Lint::IgnoreWithoutReason,
         Lint::ImplHashBorrowWithStrAndBytes,
         Lint::ImplTraitInParams,
+        Lint::ImplicitReturn,
         Lint::ImpossibleComparisons,
         Lint::InconsistentDigitGrouping,
         Lint::IndexingSlicing,
@@ -543,6 +555,8 @@ impl Lint {
         Lint::MultipleBoundLocations,
         Lint::MustUseUnit,
         Lint::MutFromRef,
+        Lint::MutexAtomic,
+        Lint::MutexInteger,
         Lint::NeedlessArbitrarySelfType,
         Lint::NeedlessBool,
         Lint::NeedlessBoolAssign,
@@ -652,6 +666,7 @@ impl Lint {
         Lint::TooManyArguments,
         Lint::TooManyLines,
         Lint::ToplevelRefArg,
+        Lint::TrailingEmptyArray,
         Lint::TraitDuplicationInBounds,
         Lint::TryErr,
         Lint::TypeComplexity,
@@ -695,6 +710,7 @@ impl Lint {
         Lint::UselessConcat,
         Lint::UselessLetIfSeq,
         Lint::VerboseBitMask,
+        Lint::VerboseFileReads,
         Lint::WhileTrue,
         Lint::WildcardImports,
         Lint::WriteLiteral,
@@ -743,9 +759,11 @@ impl Lint {
             Lint::CreateDir => "clippy::create_dir",
             Lint::DbgMacro => "clippy::dbg_macro",
             Lint::DeadCode => "dead_code",
+            Lint::DebugAssertWithMutCall => "clippy::debug_assert_with_mut_call",
             Lint::DecimalBitwiseOperands => "clippy::decimal_bitwise_operands",
             Lint::DecimalLiteralRepresentation => "clippy::decimal_literal_representation",
             Lint::DefaultInsteadOfIterEmpty => "clippy::default_instead_of_iter_empty",
+            Lint::DefaultUnionRepresentation => "clippy::default_union_representation",
             Lint::DefinitionInModuleRoot => "clippy::definition_in_module_root",
             Lint::Deprecated => "deprecated",
             Lint::DeprecatedCfgAttr => "clippy::deprecated_cfg_attr",
@@ -799,6 +817,7 @@ impl Lint {
             Lint::ExtraUnusedTypeParameters => "clippy::extra_unused_type_parameters",
             Lint::FallibleImplFrom => "clippy::fallible_impl_from",
             Lint::FieldScopedVisibilityModifiers => "clippy::field_scoped_visibility_modifiers",
+            Lint::FiletypeIsFile => "clippy::filetype_is_file",
             Lint::FnParamsExcessiveBools => "clippy::fn_params_excessive_bools",
             Lint::FormatPushString => "clippy::format_push_string",
             Lint::FourForwardSlashes => "clippy::four_forward_slashes",
@@ -811,6 +830,7 @@ impl Lint {
             Lint::IgnoreWithoutReason => "clippy::ignore_without_reason",
             Lint::ImplHashBorrowWithStrAndBytes => "clippy::impl_hash_borrow_with_str_and_bytes",
             Lint::ImplTraitInParams => "clippy::impl_trait_in_params",
+            Lint::ImplicitReturn => "clippy::implicit_return",
             Lint::ImpossibleComparisons => "clippy::impossible_comparisons",
             Lint::InconsistentDigitGrouping => "clippy::inconsistent_digit_grouping",
             Lint::IndexingSlicing => "clippy::indexing_slicing",
@@ -881,6 +901,8 @@ impl Lint {
             Lint::MultipleBoundLocations => "clippy::multiple_bound_locations",
             Lint::MustUseUnit => "clippy::must_use_unit",
             Lint::MutFromRef => "clippy::mut_from_ref",
+            Lint::MutexAtomic => "clippy::mutex_atomic",
+            Lint::MutexInteger => "clippy::mutex_integer",
             Lint::NeedlessArbitrarySelfType => "clippy::needless_arbitrary_self_type",
             Lint::NeedlessBool => "clippy::needless_bool",
             Lint::NeedlessBoolAssign => "clippy::needless_bool_assign",
@@ -990,6 +1012,7 @@ impl Lint {
             Lint::TooManyArguments => "clippy::too_many_arguments",
             Lint::TooManyLines => "clippy::too_many_lines",
             Lint::ToplevelRefArg => "clippy::toplevel_ref_arg",
+            Lint::TrailingEmptyArray => "clippy::trailing_empty_array",
             Lint::TraitDuplicationInBounds => "clippy::trait_duplication_in_bounds",
             Lint::TryErr => "clippy::try_err",
             Lint::TypeComplexity => "clippy::type_complexity",
@@ -1034,6 +1057,7 @@ impl Lint {
             Lint::UselessConcat => "clippy::useless_concat",
             Lint::UselessLetIfSeq => "clippy::useless_let_if_seq",
             Lint::VerboseBitMask => "clippy::verbose_bit_mask",
+            Lint::VerboseFileReads => "clippy::verbose_file_reads",
             Lint::WhileTrue => "while_true",
             Lint::WildcardImports => "clippy::wildcard_imports",
             Lint::WriteLiteral => "clippy::write_literal",
@@ -1101,8 +1125,10 @@ impl Lint {
             | Lint::CollapsibleElseIf
             | Lint::CreateDir
             | Lint::DbgMacro
+            | Lint::DebugAssertWithMutCall
             | Lint::DecimalBitwiseOperands
             | Lint::DecimalLiteralRepresentation
+            | Lint::DefaultUnionRepresentation
             | Lint::DefinitionInModuleRoot
             | Lint::DocBrokenLink
             | Lint::DocCommentDoubleSpaceLinebreaks
@@ -1125,6 +1151,7 @@ impl Lint {
             | Lint::ExpectUsed
             | Lint::FallibleImplFrom
             | Lint::FieldScopedVisibilityModifiers
+            | Lint::FiletypeIsFile
             | Lint::FnParamsExcessiveBools
             | Lint::FormatPushString
             | Lint::HostEndianBytes
@@ -1132,6 +1159,7 @@ impl Lint {
             | Lint::IfThenSomeElseNone
             | Lint::IgnoreWithoutReason
             | Lint::ImplTraitInParams
+            | Lint::ImplicitReturn
             | Lint::IndexingSlicing
             | Lint::InfiniteLoop
             | Lint::InlineAlways
@@ -1157,6 +1185,8 @@ impl Lint {
             | Lint::MissingErrorsDoc
             | Lint::MissingInlineInPublicItems
             | Lint::ModModuleFiles
+            | Lint::MutexAtomic
+            | Lint::MutexInteger
             | Lint::NeedlessRawStringHashes
             | Lint::NeedlessRawStrings
             | Lint::NoMangleWithRustAbi
@@ -1204,6 +1234,7 @@ impl Lint {
             | Lint::Todo
             | Lint::TooLongFirstDocParagraph
             | Lint::TooManyLines
+            | Lint::TrailingEmptyArray
             | Lint::TraitDuplicationInBounds
             | Lint::TryErr
             | Lint::TypeRepetitionInBounds
@@ -1229,6 +1260,7 @@ impl Lint {
             | Lint::UseDebug
             | Lint::UselessLetIfSeq
             | Lint::VerboseBitMask
+            | Lint::VerboseFileReads
             | Lint::WildcardImports => Level::Allow,
             Lint::AbsurdExtremeComparisons
             | Lint::ApproxConstant
@@ -1610,6 +1642,7 @@ impl Lint {
             | Lint::CreateDir
             | Lint::DbgMacro
             | Lint::DecimalLiteralRepresentation
+            | Lint::DefaultUnionRepresentation
             | Lint::DefinitionInModuleRoot
             | Lint::DocIncludeWithoutCfg
             | Lint::DocParagraphsMissingPunctuation
@@ -1623,9 +1656,11 @@ impl Lint {
             | Lint::Exit
             | Lint::ExpectUsed
             | Lint::FieldScopedVisibilityModifiers
+            | Lint::FiletypeIsFile
             | Lint::HostEndianBytes
             | Lint::IfThenSomeElseNone
             | Lint::ImplTraitInParams
+            | Lint::ImplicitReturn
             | Lint::IndexingSlicing
             | Lint::InfiniteLoop
             | Lint::InlineAsmX86AttSyntax
@@ -1640,6 +1675,8 @@ impl Lint {
             | Lint::MissingAssertMessage
             | Lint::MissingInlineInPublicItems
             | Lint::ModModuleFiles
+            | Lint::MutexAtomic
+            | Lint::MutexInteger
             | Lint::NeedlessRawStrings
             | Lint::NonAsciiLiteral
             | Lint::Panic
@@ -1682,8 +1719,10 @@ impl Lint {
             | Lint::UnusedResultOk
             | Lint::UnwrapInResult
             | Lint::UnwrapUsed
-            | Lint::UseDebug => &["clippy::restriction"],
-            Lint::DocLinkCode
+            | Lint::UseDebug
+            | Lint::VerboseFileReads => &["clippy::restriction"],
+            Lint::DebugAssertWithMutCall
+            | Lint::DocLinkCode
             | Lint::EmptyEnums
             | Lint::FallibleImplFrom
             | Lint::IterOnEmptyCollections
@@ -1692,6 +1731,7 @@ impl Lint {
             | Lint::StringLitAsBytes
             | Lint::SuspiciousOperationGroupings
             | Lint::TooLongFirstDocParagraph
+            | Lint::TrailingEmptyArray
             | Lint::TraitDuplicationInBounds
             | Lint::TypeRepetitionInBounds
             | Lint::UnusedRounding
@@ -1772,6 +1812,7 @@ impl Lint {
             | Lint::ElseIfWithoutElse
             | Lint::FieldScopedVisibilityModifiers
             | Lint::IgnoreWithoutReason
+            | Lint::ImplicitReturn
             | Lint::InlineFnWithoutBody
             | Lint::IntPlusOne
             | Lint::ManualRangePatterns
@@ -1797,6 +1838,7 @@ impl Lint {
             | Lint::ShouldPanicWithoutExpect
             | Lint::SingleCharLifetimeNames
             | Lint::ToplevelRefArg
+            | Lint::TrailingEmptyArray
             | Lint::UnnecessarySelfImports
             | Lint::UnneededFieldPattern
             | Lint::UnneededWildcardPattern
@@ -1809,6 +1851,7 @@ impl Lint {
             | Lint::ZeroPrefixedLiteral => Within::Written,
             Lint::BlocksInConditions
             | Lint::DecimalBitwiseOperands
+            | Lint::DefaultUnionRepresentation
             | Lint::DisallowedNames
             | Lint::EmptyLoop
             | Lint::ExpectUsed
@@ -2273,6 +2316,10 @@ impl Lint {
             Lint::FormatPushString | Lint::PathBufPushOverwrite | Lint::PathbufInitThenPush | Lint::UselessLetIfSeq => {
                 crate::syntax::pushes::gap(self)
             }
+            Lint::DefaultUnionRepresentation | Lint::TrailingEmptyArray => crate::syntax::layouts::gap(self),
+            Lint::ImplicitReturn => crate::syntax::tails::GAP,
+            Lint::DebugAssertWithMutCall => crate::syntax::assertions::GAP,
+            Lint::FiletypeIsFile | Lint::MutexAtomic | Lint::MutexInteger | Lint::VerboseFileReads => crate::syntax::std_values::gap(self),
             Lint::ShadowReuse | Lint::ShadowSame | Lint::ShadowUnrelated => crate::syntax::shadowing::GAP,
             Lint::AbsolutePaths => crate::syntax::absolute_paths::GAP,
             Lint::InlineAsmX86AttSyntax | Lint::InlineAsmX86IntelSyntax => crate::syntax::asm::GAP,
