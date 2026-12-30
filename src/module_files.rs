@@ -65,7 +65,8 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, root:
             crate::work::found(lint);
         }
         let At { line, column } = at;
-        let finding = |level| Finding { lint, level, line, column, message: message.to_string(), suggestion: None };
+        let suggestion = crate::suggest::always_of(lint);
+        let finding = |level| Finding { lint, level, line, column, message: message.to_string(), suggestion: suggestion.clone() };
         out.extend(levels.into_iter().map(|level| (file.to_path_buf(), finding(level))));
     };
     let loads: HashMap<usize, &Load> = krate.loads.iter().map(|load| (load.module, load)).collect();
@@ -213,7 +214,8 @@ fn long_docs(krate: &Crate<'_>, config: &Config, add: &mut Add<'_>) {
 }
 
 /// `duplicated_attributes` between a `mod` and the `#![..]`s of its file, which rustc reads as one list. What the file repeats by itself is
-/// found with the file, so only the first of each level is one here. A file is parsed only when its outline says that it repeats one.
+/// found with the file, so only the first of each level is one here; where that is a repeat of the file's own in the other build, the report has it once
+/// (`add_crate_wide` in `tree.rs`). A file is parsed only when its outline says that it repeats one.
 fn duplicated(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, add: &mut Add<'_>) {
     let lint = Lint::DuplicatedAttributes;
     for load in krate.loads.iter().filter(|load| load.own_levels > 0) {
@@ -462,6 +464,12 @@ mod tests {
         ] {
             assert_eq!(of(outer, inner), NONE, "{outer} {inner}");
         }
+        // Once, also where the file repeats it by itself in one build alone.
+        let of_test = "#![cfg_attr(test, allow(dead_code))]\n#![allow(dead_code)]";
+        assert_eq!(of(outer, of_test), ["src/a.rs:1", "src/a.rs:2"]);
+        assert_eq!(of("", of_test), ["src/a.rs:2"]);
+        let by_build = format!("#[cfg(not(test))]\n{outer}\nmod a;\n#[cfg(test)]\n#[path = \"a.rs\"]\nmod b;");
+        assert_eq!(found_in_here(&[("src/lib.rs", &by_build), ("src/a.rs", of_test)], Lint::DuplicatedAttributes), ["src/a.rs:2"]);
         // Only the attributes of the `mod` itself count.
         let files = [("src/lib.rs", "#[allow(dead_code)]\nmod o {\n#[path = \"a.rs\"]\nmod a;\n}"), ("src/o/a.rs", inner)];
         assert_eq!(found_in_here(&files, Lint::DuplicatedAttributes), NONE);
