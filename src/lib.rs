@@ -24,6 +24,7 @@ pub mod doclinks;
 mod duplicate_mod;
 #[cfg(test)]
 mod engines;
+mod expansion;
 mod exported_items;
 mod files;
 mod fix;
