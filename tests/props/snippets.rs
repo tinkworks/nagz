@@ -267,6 +267,19 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
     ("clippy::writeln_empty_string", "pub fn f_N(s: &mut String) {\n    use std::fmt::Write;\n    let _ = writeln!(s, \"\");\n}"),
     ("clippy::zero_prefixed_literal", "pub fn f_N() -> u8 {\n    012\n}"),
     ("clippy::zero_ptr", "pub fn f_N() -> *const u8 {\n    0 as *const u8\n}"),
+    ("deprecated", "#[deprecated]\npub fn old_N() {}\n---\npub fn f_N() {\n    old_N();\n}"),
+    ("non_camel_case_types", "pub struct s_N;"),
+    ("non_snake_case", "pub fn oneName_N() {}"),
+    ("non_upper_case_globals", "pub const c_N: u8 = 1;"),
+    ("path_statements", "pub fn f_N(x: u8) {\n    x;\n}"),
+    ("redundant_semicolons", "pub fn f_N() -> u8 {\n    let x = 1;;\n    x\n}"),
+    ("unexpected_cfgs", "#[cfg(not(has_N))]\npub fn f_N() {}"),
+    ("unused_attributes", "#[cold]\npub struct S_N;"),
+    ("unused_braces", "pub fn f_N() -> u8 {\n    { 1 }\n}"),
+    ("unused_doc_comments", "pub fn f_N() -> u8 {\n    /// Docs.\n    let x = 1;\n    x\n}"),
+    ("unused_labels", "pub fn f_N(b: bool) {\n    'a: while b {}\n}"),
+    ("unused_parens", "pub fn f_N() -> u8 {\n    (1)\n}"),
+    ("while_true", "pub fn f_N() {\n    while true {}\n}"),
 ];
 
 /// The items of the snippet `ix`, as piece `n`: the last one is the one that its attributes go on.

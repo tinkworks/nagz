@@ -640,6 +640,9 @@ impl Tier {
     fn answer(&self, files: &[InCrates<'_>], lints: &Wanted, threads: usize, report: &mut Report) {
         let mut findings = std::mem::take(&mut report.findings);
         findings.retain(|(_, f)| !(lints.contains(&f.lint) && TYPED.contains(&f.lint)));
+        if lints.contains(&Lint::DisallowedMethods) {
+            report.maybe_disallowed.clear();
+        }
         let written = self.written_by_scripts(files);
         let files: Vec<&InCrates<'_>> = files.iter().chain(written.values().map(|(_, file)| file)).collect();
         let shown: Vec<String> = files.iter().map(|f| f.path.to_string_lossy().into_owned()).collect();

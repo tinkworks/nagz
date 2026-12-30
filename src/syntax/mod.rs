@@ -15,6 +15,7 @@ pub(crate) mod blocks;
 mod borrows;
 pub(crate) mod branches;
 pub(crate) mod calls;
+pub(crate) mod cases;
 pub(crate) mod cognitive;
 pub(crate) mod constructs;
 pub(crate) mod declarations;
@@ -32,6 +33,7 @@ pub(crate) mod imports;
 mod invisible;
 pub(crate) mod item_lints;
 mod items;
+pub(crate) mod leftovers;
 pub(crate) mod lifetimes;
 mod literals;
 mod macro_calls;
@@ -45,7 +47,7 @@ mod pedantic_attrs;
 pub(crate) mod raw_strings;
 pub(crate) mod restrictions;
 pub(crate) mod scan;
-mod scope;
+pub(crate) mod scope;
 pub(crate) use scope::{Name, resolve, segments};
 pub(crate) use std_items::{Std, which};
 pub(crate) mod shadowing;
@@ -55,7 +57,10 @@ mod std_items;
 mod test_module;
 mod trait_impls;
 mod underscores;
+pub(crate) mod unexpected_cfgs;
 mod unicode;
+pub(crate) mod unused;
+pub(crate) mod unused_attributes;
 pub(crate) mod usages;
 pub(crate) mod uses;
 pub(crate) mod walk;
@@ -136,6 +141,22 @@ pub(crate) fn lint(
         metered("attributes", || {
             attributes::check(node, config, &mut |owner, (lint, start, message), cfg| {
                 report(lint, owner, start, message.into_owned(), &under(cfg));
+            });
+        });
+    }
+    if matches!(node.kind(), SyntaxKind::ATTR | SyntaxKind::MACRO_CALL) && config.on.has(Lint::UnexpectedCfgs) {
+        metered("unexpected_cfgs", || {
+            unexpected_cfgs::check(node, config, own, &mut |at, start, message, under| {
+                let of_what_loads = node.parent().as_ref() == Some(at) && at.kind() == SyntaxKind::SOURCE_FILE;
+                let scope = Scope { attrs: Rc::new(under), of_what_loads, ..Scope::default() };
+                report(Lint::UnexpectedCfgs, at, start, message.into_owned(), &scope);
+            });
+        });
+    }
+    if config.on.has(Lint::UnusedAttributes) && (unused_attributes::wants(node.kind()) || walk::every_kind()) {
+        metered("unused_attributes", || {
+            unused_attributes::check(node, config, &mut |at, start, message, cfg, of_crate| {
+                report(Lint::UnusedAttributes, at, start, message.into_owned(), &Scope { of_crate, ..under(cfg) });
             });
         });
     }
@@ -377,6 +398,9 @@ static FAMILIES: &[Family] = {
         declared("absolute_paths", absolute_paths::wants, |node, at, sink| absolute_paths::check(node, at.config, at.outside, sink))
             .of(absolute_paths::LINTS),
         declared("groupings", groupings::wants, |node, at, sink| groupings::check(node, at.config, at.outside, sink)).of(groupings::LINTS),
+        declared("cases", cases::wants, |node, at, sink| cases::check(node, at.config, at.own, at.outside, sink)).of(cases::LINTS),
+        declared("leftovers", leftovers::wants, |node, at, sink| leftovers::check(node, at.config, sink)).of(leftovers::LINTS),
+        declared("unused", unused::wants, |node, at, sink| unused::check(node, at.config, at.own, at.outside, sink)).of(unused::LINTS),
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
                 crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));
@@ -522,7 +546,7 @@ pub(crate) fn listed_meters() -> Vec<&'static str> {
 
 /// Is a lint of this module for a node of `kind` in a macro's arguments?
 pub(crate) fn wants_in_arguments(kind: SyntaxKind) -> bool {
-    kind == SyntaxKind::MACRO_CALL || !BY_KIND[kind as usize].is_empty() || walk::every_kind()
+    matches!(kind, SyntaxKind::ATTR | SyntaxKind::MACRO_CALL) || !BY_KIND[kind as usize].is_empty() || walk::every_kind()
 }
 
 /// Is a lint of this module for a node of `kind` in a file?

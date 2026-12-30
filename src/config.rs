@@ -2,6 +2,7 @@
 
 use crate::builds::Features;
 use crate::builds::NEVER;
+use crate::check_cfg::CheckCfg;
 pub use crate::levels::Level;
 pub(crate) use crate::levels::Set;
 use crate::levels::{after_attribute, after_flag, reported, warnings_level};
@@ -11,6 +12,7 @@ use crate::{Lint, Rustflags, cfg, manifest};
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 impl Level {
     pub(crate) fn parse(word: &str) -> Option<Level> {
@@ -214,6 +216,8 @@ pub struct Config {
     pub check_cfg_off: bool,
     /// Whether that is left to clippy: neither the caller nor the codebase asked for it.
     pub(crate) only_built: bool,
+    /// Which names a `cfg` may have in the package, for `unexpected_cfgs`. Without it, as for a text by itself, that says nothing.
+    pub(crate) check_cfg: Option<Arc<CheckCfg>>,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`. A later `warnings`
     /// of [`Config::set_on_command_line`] sets it anew.
     pub deny_warnings: bool,
@@ -222,6 +226,8 @@ pub struct Config {
     pub conf_dir: Option<PathBuf>,
     /// The names in a `cfg` that the environment may set, for a run on a tree: see [`Config::read_environment`].
     pub(crate) environment: Features,
+    /// Cargo's own directory, where it keeps the sources of what the tree depends on: see [`Config::read_environment`].
+    pub(crate) cargo_home: Option<PathBuf>,
     /// The files and directories, by their paths from the root, whose files aren't linted unless a crate of the workspace is
     /// seen to load them: see [`crate::Skip`]. Only a run's own configuration has any, and no file's: they change no answer.
     /// `skip` in nagz's table of the root's manifest names more.
@@ -339,8 +345,10 @@ impl Default for Config {
             host: None,
             check_cfg_off: false,
             only_built: false,
+            check_cfg: None,
             deny_warnings: false,
             conf_dir: None,
+            cargo_home: None,
             environment: Features::new(),
             skip: Vec::new(),
             items: crate::item_options::ItemOptions::default(),
@@ -459,8 +467,11 @@ impl Config {
     /// Take what the variables `vars` of the environment say of the names in a `cfg`, by `RUSTFLAGS` and the like, and what the
     /// configuration in cargo's own directory `home` does: code under such a name isn't known to be off. Without this call nagz takes
     /// neither to set any, and leaves out findings in code that clippy builds only with them.
+    ///
+    /// `home` also has the sources of the packages outside of the tree, which `disallowed_methods` reads for what they hand on of std's.
     pub fn read_environment(&mut self, vars: impl Iterator<Item = (String, String)>, home: Option<&std::path::Path>) {
         self.environment = crate::setters::by_environment(vars, home);
+        self.cargo_home = home.map(PathBuf::from);
     }
 
     /// What `-W` and the like name on the command line.
@@ -877,6 +888,10 @@ impl Config {
             self.take_workspace_package(&doc);
         }
         self.take_lints(&lints);
+        if doc.contains_key("package") {
+            let of_lints = if workspace || lints.inherits { doc.get("workspace").and_then(|w| w.get("lints")) } else { doc.get("lints") };
+            self.check_cfg = Some(Arc::new(CheckCfg::of(&doc, of_lints.and_then(toml::Value::as_table), &[], &self.features)));
+        }
         Ok(())
     }
 

@@ -11,7 +11,7 @@ use crate::names::Names;
 use crate::outline::Item;
 use crate::syntax::segments;
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
-use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -152,9 +152,12 @@ fn root_says_no_main(file: &Path, read: &dyn Fn(&Path) -> Option<String>) -> boo
     if !text.contains("no_std") && !text.contains("no_main") {
         return false;
     }
-    SourceFile::parse(&text, Edition::Edition2024).tree().attrs().any(|a| {
-        let text = crate::modtree::attr_text(&a);
-        text.contains("no_std") || text.contains("no_main")
+    // One that nests too deep may say it.
+    crate::nesting::tree(&text).is_none_or(|file| {
+        file.attrs().any(|a| {
+            let text = crate::modtree::attr_text(&a);
+            text.contains("no_std") || text.contains("no_main")
+        })
     })
 }
 

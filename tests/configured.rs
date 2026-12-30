@@ -192,7 +192,8 @@ fn the_head_of_a_crate_that_a_cfg_leaves_out_is_linted() {
 #[test]
 fn a_cfg_that_is_not_known_is_an_error_and_no_finding() {
     let lib = under(&["has_x", "not(has_x)", "unix", "feature = \"f\""]);
-    let files = [("Cargo.toml", package("[features]\nf = []\n")), ("src/lib.rs", lib), ("build.rs", "fn main() {}\n".to_string())];
+    let manifest = package("[features]\nf = []\n[lints.rust]\nunexpected_cfgs = \"allow\"\n");
+    let files = [("Cargo.toml", manifest), ("src/lib.rs", lib), ("build.rs", "fn main() {}\n".to_string())];
     let dir = Dir::new(&files.each_ref().map(|(path, text)| (*path, text.as_str())));
     let (found, code, stderr) = dir.run("--target x86_64-unknown-linux-gnu --lib");
     assert_eq!((found, code), (vec!["src/lib.rs:3".to_string()], Some(4)), "{stderr}");

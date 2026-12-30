@@ -1,0 +1,104 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(path_statements)]
+
+pub struct Droppable(pub String);
+pub struct Unit;
+
+pub const EMPTY: Vec<u8> = Vec::new();
+
+pub fn paths(x: u8, given: Droppable, b: bool) {
+    x; //~ path_statements
+    (x); //~ path_statements
+    ((x)); //~ path_statements
+    Unit; //~ path_statements
+}
+
+pub fn paths_2(x: u8, given: Droppable, b: bool) {
+    std::f32::consts::PI; //~ path_statements
+    Vec::<u8>::new; //~ path_statements
+    <u8>::max; //~ path_statements
+    EMPTY; //~ path_statements
+}
+
+pub fn paths_3(x: u8, given: Droppable, b: bool) {
+    /* a comment */ x; //~ path_statements
+    given; //~ path_statements
+    let closure = || {
+        x; //~ path_statements
+    };
+    match x {
+        1 => {
+            x; //~ path_statements
+        }
+        _ => {}
+    }
+}
+
+pub fn paths_4(x: u8, given: Droppable, b: bool) {
+    if b {
+        return;
+        x; //~ path_statements
+    }
+    x //~ path_statements
+    ;
+}
+
+impl Droppable {
+    pub fn by_value(self) {
+        self; //~ path_statements
+    }
+    pub fn by_reference(&self) {
+        self; //~ path_statements
+    }
+}
+
+pub fn later(x: u8) {
+    let block = async move {
+        x; //~ path_statements
+    };
+}
+
+pub fn in_macros(x: u8, b: bool) {
+    assert!({
+        x; //~ path_statements
+        b
+    });
+    println!("{}", {
+        x; //~ path_statements
+        1
+    });
+}
+
+pub fn levels(x: u8) {
+    #[allow(path_statements)]
+    x;
+    #[warn(path_statements)]
+    x; //~ path_statements
+}
+
+macro_rules! statement {
+    ($e:expr) => {
+        $e.0
+    };
+}
+
+pub fn others(x: u8, pair: (u8, u8)) -> u8 {
+    &x;
+    { x };
+    unsafe { x };
+    pair.0;
+    x
+}
+
+pub fn others_2(x: u8, pair: (u8, u8)) -> u8 {
+    x + 1;
+    drop(x);
+    statement!(pair);
+    let y = x;
+    x
+}
+
+pub fn others_3(x: u8, pair: (u8, u8)) -> u8 {
+    x
+}

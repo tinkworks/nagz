@@ -120,6 +120,14 @@ pub trait Trait {
 
     /// Docs.
     fn future() -> impl Future<Output = Result<(), ()>>;
+
+    /// Docs.
+    async fn required_async() -> Result<(), ()>;
+
+    /// Docs.
+    async fn provided_async() -> Result<(), ()> {
+        Ok(())
+    }
 }
 
 trait Hidden {
@@ -140,6 +148,10 @@ impl Trait for Public {
     }
 
     async fn future() -> Result<(), ()> {
+        Ok(())
+    }
+
+    async fn required_async() -> Result<(), ()> {
         Ok(())
     }
 }

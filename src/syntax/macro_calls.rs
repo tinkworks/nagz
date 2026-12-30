@@ -129,6 +129,12 @@ mod tests {
         assert_eq!(got, [(1, 33, "use of irregular braces for `vec!` macro".to_string())]);
     }
 
+    /// The levels of the lint's findings: `unused_attributes` has one of its own on a call.
+    fn levels(text: &str) -> Vec<Level> {
+        let found = lint_source(text, &Config::default());
+        found.iter().filter(|f| f.lint == Lint::NonstandardMacroBraces).map(|f| f.level).collect()
+    }
+
     #[test]
     fn an_attribute_on_the_call_sets_the_level() {
         for text in
@@ -138,18 +144,17 @@ mod tests {
         }
         assert_eq!(places(Lint::NonstandardMacroBraces, "#[allow(clippy::style)]\nformat!{a}\n"), []);
         let text = "#[allow(clippy::all)] fn f() { #[deny(clippy::style)] vec!(1); }";
-        assert_eq!(lint_source(text, &Config::default()).iter().map(|f| f.level).collect::<Vec<_>>(), [Level::Deny]);
+        assert_eq!(levels(text), [Level::Deny]);
     }
 
     #[test]
     fn a_cfg_attr_sets_the_level_only_at_the_crate_s_root() {
-        let at = |text: &str| lint_source(text, &Config::default()).iter().map(|f| f.level).collect::<Vec<_>>();
-        assert_eq!(at("#![cfg_attr(not(docsrs), deny(clippy::style))]\nfn f() { vec!(1); }\n"), [Level::Deny]);
+        assert_eq!(levels("#![cfg_attr(not(docsrs), deny(clippy::style))]\nfn f() { vec!(1); }\n"), [Level::Deny]);
         for item in [
             "#[cfg_attr(not(docsrs), deny(clippy::style))]\nfn f() { vec!(1); }",
             "fn f() { #[cfg_attr(not(docsrs), allow(clippy::style))] vec!(1); }",
         ] {
-            assert_eq!(at(item), [Level::Warn], "{item}");
+            assert_eq!(levels(item), [Level::Warn], "{item}");
         }
     }
 

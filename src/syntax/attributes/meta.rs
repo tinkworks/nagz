@@ -4,8 +4,8 @@
 
 use crate::modtree::attr_walk;
 use crate::work::step;
-use ra_ap_syntax::TextRange;
 use ra_ap_syntax::ast;
+use ra_ap_syntax::{SyntaxToken, TextRange};
 
 /// One token of an attribute.
 #[derive(Clone, Debug)]
@@ -165,6 +165,15 @@ impl Attr {
         let body = pieces.get(from..pieces.len().saturating_sub(1)).unwrap_or_default();
         Attr { inner, range, meta: parse(body) }
     }
+}
+
+/// The meta items that `tokens` have, those of a macro's arguments: one, and perhaps a comma after it.
+pub(in crate::syntax) fn of_tokens(tokens: impl Iterator<Item = SyntaxToken>) -> Option<Meta> {
+    let kept = tokens.filter(|t| !t.kind().is_trivia());
+    let mut pieces: Vec<Piece> = kept.map(|t| Piece { text: t.text().to_string(), range: t.text_range() }).collect();
+    step(pieces.len());
+    pieces.pop_if(|last| last.text == ",");
+    whole(&pieces)
 }
 
 fn attr_range(pieces: &[Piece]) -> TextRange {

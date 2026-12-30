@@ -146,13 +146,14 @@ fn errors(item: &SyntaxNode, private: bool, out: &mut Vec<Candidate>) {
         }
         SyntaxKind::TRAIT if private || may_export_member(item) => {
             let Some(of) = ast::Trait::cast(item.clone()) else { return };
-            functions(of.assoc_item_list()).for_each(|f| function(&f, Via::Item));
+            // To clippy an `async fn` of a trait returns an `impl Future`, with a body or without.
+            functions(of.assoc_item_list()).filter(|f| f.async_token().is_none()).for_each(|f| function(&f, Via::Item));
         }
         _ => {}
     }
 }
 
-/// The path of the type that `f` returns, or that the future of an `async` one with a body gives, when its name is or ends with `Result`: an alias may have one such as `ParseResult`.
+/// The path of the type that `f` returns, or that the future of an `async` one gives, when its name is or ends with `Result`: an alias may have one such as `ParseResult`.
 fn result_of(f: &ast::Fn) -> Option<Vec<String>> {
     // Most return something else: the green tree says so without a node made.
     let green = f.syntax().green();
@@ -166,7 +167,7 @@ fn result_of(f: &ast::Fn) -> Option<Vec<String>> {
             None => _ = stack.pop(),
         }
     }
-    if !named || (f.async_token().is_some() && f.body().is_none()) {
+    if !named {
         return None;
     }
     let path = crate::outline::type_path(f.ret_type()?.ty());

@@ -143,6 +143,12 @@ pub(super) fn is_std(call: &ast::MacroCall, own: &OwnMacros<'_>) -> bool {
     !own.defines(call) || (own.year < 2018 && is_try())
 }
 
+/// Is `call` of a macro of std's that nagz knows by name and that writes no item? `thread_local!` writes constants.
+pub(super) fn is_known_std(call: &ast::MacroCall, own: &OwnMacros<'_>) -> bool {
+    let name = call.path().and_then(|p| p.segment()?.name_ref());
+    name.is_some_and(|n| bare(n.text()) != "thread_local" && is_std_name(bare(n.text()))) && is_std(call, own)
+}
+
 /// Crates with macros that have the names of some of std's and take the same arguments, beside std's own.
 const LIKE_STD: &[&str] = &["alloc", "assert_matches", "core", "pretty_assertions", "std"];
 
@@ -666,12 +672,22 @@ pub(super) fn check(
     if !walk {
         return;
     }
+    let unexpected = config.on.has(Lint::UnexpectedCfgs);
     for node in super::walk::nodes(&root, super::wants_in_arguments) {
         super::check(&node, config, own, Some(&place), &mut |lint, at, start, message| {
             if let Some(start) = in_file(start) {
                 sink(lint, start, message, attrs(at));
             }
         });
+        if unexpected && matches!(node.kind(), SyntaxKind::ATTR | SyntaxKind::MACRO_CALL) {
+            metered("unexpected_cfgs", || {
+                super::unexpected_cfgs::check(&node, config, own, &mut |at, start, message, under| {
+                    if let Some(start) = in_file(start) {
+                        sink(Lint::UnexpectedCfgs, start, message, attrs(at).into_iter().chain(under).collect());
+                    }
+                });
+            });
+        }
         if node.kind() == SyntaxKind::MACRO_CALL
             && let Some((name, tree)) = name_and_tree(&node)
         {
@@ -824,10 +840,7 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
     let mut new_line = false;
     // A `dbg!` makes a literal of the text of its arguments, comments and names too.
     let mut dbg = false;
-    let restricted = super::restrictions::is_on();
-    let forbids = super::usages::is_on();
-    let constructs = super::constructs::is_on();
-    let calls = super::calls::is_on();
+    let families = families_on(config);
     let names = super::naming::is_on();
     let sequences = super::groupings::is_on();
     let paths = super::absolute_paths::is_on();
@@ -898,10 +911,7 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
         }
         let found = found
             || (dbg && !text.is_ascii())
-            || (restricted && super::restrictions::may_matter(kind, text, last, solid))
-            || (forbids && super::usages::may_matter(kind, text, solid, config))
-            || (constructs && super::constructs::may_matter(kind, text, solid))
-            || (calls && super::calls::may_matter(kind, text))
+            || of_a_family(families, &token, last, solid, config)
             || (names && super::naming::may_matter(kind, solid))
             || (sequences && operations >= super::groupings::FEWEST)
             || (paths && super::absolute_paths::may_matter(colons, config));
@@ -925,6 +935,35 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
         }
     }
     false
+}
+
+/// Which of the families that [`of_a_family`] asks are on, in its order.
+fn families_on(config: &Config) -> [bool; 8] {
+    let any_on = |lints: &[Lint]| lints.iter().any(|lint| config.on.has(*lint));
+    [
+        super::restrictions::is_on(),
+        super::usages::is_on(),
+        super::constructs::is_on(),
+        super::calls::is_on(),
+        any_on(super::cases::LINTS),
+        any_on(super::leftovers::LINTS),
+        any_on(super::unused::LINTS),
+        config.check_cfg.is_some() && config.on.has(Lint::UnexpectedCfgs),
+    ]
+}
+
+/// May `token` matter to a family that is `on`? `last` is the token before it, and `solid` the one before that is no space.
+fn of_a_family(on: [bool; 8], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
+    let (kind, text) = (token.kind(), token.text());
+    let [restricted, forbids, constructs, calls, cases, leftovers, unused, unexpected] = on;
+    (restricted && super::restrictions::may_matter(kind, text, last, solid))
+        || (forbids && super::usages::may_matter(kind, text, solid, config))
+        || (constructs && super::constructs::may_matter(kind, text, solid))
+        || (calls && super::calls::may_matter(kind, text))
+        || (cases && super::cases::may_matter(kind, text, solid))
+        || (leftovers && super::leftovers::may_matter(kind, text, last, solid))
+        || (unused && super::unused::may_matter(token, solid))
+        || (unexpected && super::unexpected_cfgs::may_matter(text))
 }
 
 /// The first token after `token` that is no space.

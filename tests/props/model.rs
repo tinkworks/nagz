@@ -314,7 +314,20 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::writeln_empty_string",
     "clippy::zero_prefixed_literal",
     "clippy::zero_ptr",
+    "deprecated",
+    "non_camel_case_types",
+    "non_snake_case",
+    "non_upper_case_globals",
+    "path_statements",
+    "redundant_semicolons",
+    "unexpected_cfgs",
     "unsafe_code",
+    "unused_attributes",
+    "unused_braces",
+    "unused_doc_comments",
+    "unused_labels",
+    "unused_parens",
+    "while_true",
 ];
 
 /// The tags that a module's file has from the `mod`s that reach it.

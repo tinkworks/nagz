@@ -14,7 +14,7 @@ use crate::syntax::uses::mentions::includes;
 use crate::texts::Texts;
 use crate::{Config, Finding, Lint};
 use ra_ap_syntax::ast::{self, HasName, HasVisibility, VisibilityKind};
-use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -401,7 +401,7 @@ pub(crate) fn built_in<'p>(files: impl IntoIterator<Item = &'p Path>, variant: &
         if !text.contains(variant) && !includes(&text) {
             continue;
         }
-        let file = SourceFile::parse(&text, Edition::Edition2024).tree();
+        let Some(file) = crate::nesting::tree(&text) else { return Built { any: true, ..built } };
         for token in file.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| t.kind() == SyntaxKind::IDENT) {
             match (bare(token.text()) == variant).then(|| builds(&token)).flatten() {
                 Some(Builds::Of(enumeration)) => drop(built.enums.insert(enumeration)),

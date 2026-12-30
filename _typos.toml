@@ -16,5 +16,5 @@ treshold = "treshold"
 nto = "nto"
 
 [files]
-# Other projects' code, as published (spike/hir/patched/README.md): not ours to spell.
-extend-exclude = ["spike/hir/patched/"]
+# Other projects' code, as published (spike/hir/patched/README.md), and the names that rustc prints (scripts/check-cfg.sh): not ours to spell.
+extend-exclude = ["spike/hir/patched/", "src/check-cfg-of-rustc.txt"]
