@@ -67,10 +67,10 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
         return;
     }
     match item.kind() {
-        SyntaxKind::ENUM if !says(item, &["non_exhaustive"]) => {
+        SyntaxKind::ENUM if !says(item, NON_EXHAUSTIVE) => {
             out.push(candidate(Lint::ExhaustiveEnums, item, "exported enums should not be exhaustive", Via::Item));
         }
-        SyntaxKind::STRUCT if !says(item, &["non_exhaustive"]) && has_open_fields(item) => {
+        SyntaxKind::STRUCT if !says(item, NON_EXHAUSTIVE) && has_open_fields(item) => {
             out.push(candidate(Lint::ExhaustiveStructs, item, "exported structs should not be exhaustive", Via::Item));
         }
         SyntaxKind::FN => inline(item, Via::Item, Vec::new(), out),
@@ -103,8 +103,7 @@ fn methods(list: Option<ast::AssocItemList>) -> impl Iterator<Item = ast::Fn> {
 
 /// `missing_inline_in_public_items` on the function `node`. The crate exports it where all of `traits` are exported, if it has some.
 fn inline(node: &SyntaxNode, via: Via, traits: Vec<Vec<String>>, out: &mut Vec<Candidate>) {
-    // What is linked by its name is never inlined.
-    if says(node, &["export_name", "inline", "linkage", "no_mangle"]) || is_rewritten(node) {
+    if says(node, INLINE) || is_rewritten(node) {
         return;
     }
     let mut found = candidate(Lint::MissingInlineInPublicItems, node, "missing `#[inline]` on a publicly callable function", via);
@@ -153,16 +152,42 @@ fn has_open_fields(node: &SyntaxNode) -> bool {
     })
 }
 
-/// Has `node` an attribute named as one of `names`, whether a `cfg_attr` or an `unsafe(..)` gives it or not?
+/// The attribute that an enum or a struct needs.
+const NON_EXHAUSTIVE: &[&str] = &["non_exhaustive"];
+
+/// Those of which a function needs one: what is linked by its name is never inlined.
+const INLINE: &[&str] = &["export_name", "inline", "linkage", "no_mangle"];
+
+/// Has `node` an attribute named as one of `names`, in an `unsafe(..)` or not, whatever the build?
 fn says(node: &SyntaxNode, names: &[&str]) -> bool {
-    fn is_one(attr: &str, names: &[&str]) -> bool {
-        if let Some((_, given)) = cfg_attr(attr) {
-            return given.into_iter().any(|a| is_one(a, names));
-        }
-        let attr = attr.strip_prefix("unsafe(").unwrap_or(attr);
-        names.contains(&attr.split(['(', '=', ')']).next().unwrap_or(attr))
-    }
     own_attrs(node).any(|a| is_one(&a, names))
+}
+
+fn is_one(attr: &str, names: &[&str]) -> bool {
+    let attr = attr.strip_prefix("unsafe(").unwrap_or(attr);
+    names.contains(&attr.split(['(', '=', ')']).next().unwrap_or(attr))
+}
+
+/// The predicates under which a `cfg_attr` gives `node` what a finding of `lint` there says is missing ([`crate::gated::Pending`]).
+pub(crate) fn spared_under(lint: Lint, node: &SyntaxNode) -> Vec<String> {
+    fn add(attr: &str, names: &[&str], above: Option<&str>, out: &mut Vec<String>) {
+        let Some((when, given)) = cfg_attr(attr) else {
+            out.extend(above.filter(|_| is_one(attr, names)).map(String::from));
+            return;
+        };
+        let when = above.map_or_else(|| when.to_string(), |above| format!("all({above},{when})"));
+        for a in given {
+            add(a, names, Some(&when), out);
+        }
+    }
+    let names = match lint {
+        Lint::ExhaustiveEnums | Lint::ExhaustiveStructs => NON_EXHAUSTIVE,
+        Lint::MissingInlineInPublicItems => INLINE,
+        _ => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    own_attrs(node).for_each(|a| add(&a, names, None, &mut out));
+    out
 }
 
 fn candidate(lint: Lint, node: &SyntaxNode, message: &str, via: Via) -> Candidate {
@@ -185,7 +210,7 @@ fn candidate(lint: Lint, node: &SyntaxNode, message: &str, via: Via) -> Candidat
 #[cfg(test)]
 mod tests {
     use crate::Lint;
-    use crate::crate_lints::tests::found;
+    use crate::crate_lints::tests::{found, found_here};
 
     fn lines(text: &str, lint: Lint) -> Vec<String> {
         found(&[("src/lib.rs", &format!("#![warn({})] {text}", lint.name()))], lint)
@@ -200,7 +225,7 @@ mod tests {
         let text = "pub enum A { B }\nenum C { D }\n#[non_exhaustive]\npub enum E { F }\nmod m { pub enum G { H } pub enum I { J } }\npub use m::G;\n";
         assert_eq!(lines(text, Lint::ExhaustiveEnums), at(&[1, 5]));
         let text = "pub struct A;\npub struct B(pub u8);\npub struct C { pub a: u8, b: u8 }\npub struct D { pub(crate) a: u8 }\nstruct E;\n#[cfg_attr(a, non_exhaustive)]\npub struct F;\n";
-        assert_eq!(lines(text, Lint::ExhaustiveStructs), at(&[1, 2]));
+        assert_eq!(lines(text, Lint::ExhaustiveStructs), at(&[1, 2, 7]));
     }
 
     #[test]
@@ -215,6 +240,50 @@ mod tests {
             lines("pub struct A;\nimpl A {\n pub fn a() {}\n fn b() {}\n}\nstruct B;\nimpl B {\n pub fn a() {}\n}\n", lint),
             at(&[3])
         );
+    }
+
+    #[test]
+    fn an_attribute_of_a_cfg_attr_counts_where_its_predicate_holds() {
+        // As real clippy 1.100.1 has it with the default features, and with `--all-targets`.
+        let manifest = "[package]\nname = \"a\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\nff = []\n";
+        let of = |more: &[(&str, &str)], when: &str, lint: Lint| {
+            let (given, item) = match lint {
+                Lint::ExhaustiveEnums => ("non_exhaustive", "enum E { A }"),
+                Lint::ExhaustiveStructs => ("non_exhaustive", "struct S;"),
+                _ => ("inline", "fn f() {}"),
+            };
+            let lib = format!("#![warn({})]\n#[cfg_attr({when}, {given})]\npub {item}\n", lint.name());
+            let files = [("Cargo.toml", manifest), ("src/lib.rs", lib.as_str())];
+            found_here(&[&files, more].concat(), lint).len()
+        };
+        for lint in [Lint::ExhaustiveEnums, Lint::ExhaustiveStructs, Lint::MissingInlineInPublicItems] {
+            for (when, count) in [
+                ("feature = \"ff\"", 1),
+                ("not(feature = \"ff\")", 0),
+                ("feature = \"on\"", 0),
+                ("all()", 0),
+                // One build of the two has it.
+                ("test", 1),
+                ("not(test)", 1),
+                // Clippy's profile decides, which nagz doesn't read.
+                ("debug_assertions", 0),
+                ("not(debug_assertions)", 0),
+            ] {
+                assert_eq!(of(&[], when, lint), count, "{} {when}", lint.name());
+            }
+            // A build script may set it.
+            let script = [("build.rs", "fn main() {}")];
+            assert_eq!((of(&[], "has_x", lint), of(&script, "has_x", lint)), (1, 0), "{}", lint.name());
+        }
+        let inline = |attrs: &str| {
+            let lib = format!("#![warn(clippy::missing_inline_in_public_items)]\n{attrs}\npub fn f() {{}}\n");
+            found_here(&[("Cargo.toml", manifest), ("src/lib.rs", &lib)], Lint::MissingInlineInPublicItems).len()
+        };
+        assert_eq!(inline("#[cfg_attr(all(), cfg_attr(feature = \"ff\", inline))]"), 1);
+        assert_eq!(inline("#[cfg_attr(feature = \"ff\", cfg_attr(all(), inline))]"), 1);
+        assert_eq!(inline("#[cfg_attr(all(), cfg_attr(feature = \"on\", inline))]"), 0);
+        assert_eq!(inline("#[cfg_attr(feature = \"ff\", unsafe(no_mangle))]"), 1);
+        assert_eq!(inline("#[cfg_attr(feature = \"ff\", inline)]\n#[cfg_attr(not(feature = \"ff\"), inline)]"), 0);
     }
 
     #[test]

@@ -171,9 +171,12 @@ fn result_of(f: &ast::Fn) -> Option<Vec<String>> {
         return None;
     }
     let path = crate::outline::type_path(f.ret_type()?.ty());
-    // `Self::Result` and `T::Result` are types that a trait names.
-    let of_a_trait = path.len() > 1 && (path[0] == "Self" || matches!(scope::own(&path[0], f.syntax()), scope::Own::Parameter));
-    (path.last().is_some_and(|name| name.ends_with("Result")) && !of_a_trait).then_some(path)
+    if path.last().is_none_or(|name| !name.ends_with("Result")) {
+        return None;
+    }
+    // `Self::Result` and `T::Result` are types that a trait names, and a parameter may have the name itself.
+    let is_a_parameter = || f.syntax().ancestors().any(|around| scope::declares_parameter(&around, &path[0]));
+    (path[0] != "Self" && !is_a_parameter()).then_some(path)
 }
 
 /// Do the docs of `node` have an `# Errors`, as far as they can be read? Those that can't be are taken to.
@@ -350,6 +353,33 @@ mod tests {
         assert_eq!(lines(&format!("#[doc(hidden)]\npub mod m {{\n{section}pub fn f() {{}}\n}}")), [0; 0]);
         assert_eq!(lines(&format!("{section}#[target_feature(enable = \"neon\")]\npub fn f() {{}}")), [0; 0]);
         assert_eq!(lines("/// Safety\npub fn f() {}"), [0; 0]);
+    }
+
+    #[test]
+    fn a_parameter_named_result_is_no_result() {
+        let lines = |text: &str| places(Lint::MissingErrorsDoc, text).into_iter().map(|(line, _)| line).collect::<Vec<_>>();
+        assert_eq!(lines("pub fn f<Result>(r: Result) -> Result { r }\npub fn g() -> Result<(), ()> { Ok(()) }"), [2]);
+        assert_eq!(lines("pub struct S<Result>(Result);\nimpl<Result> S<Result> {\npub fn f(self) -> Result { self.0 }\n}"), [0; 0]);
+        assert_eq!(lines("pub trait T<MyResult> {\nfn f() -> MyResult;\nfn g() -> Result<MyResult, ()>;\n}"), [3]);
+        assert_eq!(lines("pub fn f<T: Tr>() -> T::Result { todo!() }\npub trait Tr { type Result; }"), [0; 0]);
+    }
+
+    #[test]
+    fn the_main_of_a_program_is_a_function_like_any_other_in_its_test_build() {
+        // As real clippy 1.100.1 has it with `--all-targets`.
+        let main = "#![warn(clippy::missing_errors_doc)]\npub fn main() -> Result<(), ()> { Ok(()) }\n";
+        let of = |path: &str, more: &str| {
+            let manifest = format!("[package]\nname = \"a\"\nedition = \"2024\"\n{more}");
+            found(&[("Cargo.toml", &manifest), (path, main)], Lint::MissingErrorsDoc)
+        };
+        assert_eq!(of("src/main.rs", ""), ["src/main.rs:2"]);
+        assert_eq!(of("tests/t.rs", ""), ["tests/t.rs:2"]);
+        let bin = "[[bin]]\nname = \"a\"\npath = \"src/main.rs\"\n";
+        for no_harness in ["test = false\nbench = false\n", "harness = false\n"] {
+            assert_eq!(of("src/main.rs", &format!("{bin}{no_harness}")), [""; 0], "{no_harness}");
+        }
+        assert_eq!(of("examples/e.rs", ""), [""; 0]);
+        assert_eq!(of("examples/e.rs", "[[example]]\nname = \"e\"\ntest = true\n"), ["examples/e.rs:2"]);
     }
 
     #[test]

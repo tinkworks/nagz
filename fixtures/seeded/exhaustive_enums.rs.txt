@@ -82,3 +82,8 @@ pub fn body() {
 pub enum InTests { //~ clippy::exhaustive_enums
     A,
 }
+
+#[cfg_attr(any(), non_exhaustive)]
+pub enum NotGivenByACfg { //~ clippy::exhaustive_enums
+    A,
+}

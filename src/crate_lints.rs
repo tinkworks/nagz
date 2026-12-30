@@ -56,6 +56,7 @@ impl Root {
         krate.edition_2015 = self.target.edition_2015;
         krate.builds = self.target.builds;
         krate.entry = self.target.entry;
+        krate.harness = self.target.harness;
         krate.proc_macro = self.target.host && self.target.kind == Kind::Lib;
         krate
     }
@@ -285,6 +286,7 @@ fn lint_crate<'w>(
         again.edition_2015 = krate.edition_2015;
         again.builds = krate.builds;
         again.entry = krate.entry;
+        again.harness = krate.harness;
         again.proc_macro = krate.proc_macro;
         again.elsewhere = again.modules.iter().map(|m| m.file).filter(|file| krate.elsewhere.contains(file)).collect();
         gated::check(&again, config, texts, tree, wanted, Some(exported_items::LINTS), &mut duplicates, &mut by_macro);

@@ -138,10 +138,21 @@ impl Asks {
     }
 }
 
-/// Is `p`, the item `i` of the module `m`, about the function that the program starts at? Nothing calls it, so its docs need no `# Errors`.
+/// Is `p`, the item `i` of the module `m`, about the function that the program starts at? Nothing calls it, so its docs need no `# Errors`:
+/// but in the test build, which starts at the harness's own, it is a function like any other.
 fn is_the_start(krate: &Crate<'_>, p: &Pending, (m, i): (usize, usize)) -> bool {
     let is_main = |back: usize| matches!(&krate.modules[m].items[i - back], Item::Fn { name, .. } if name == "main");
     p.lint == Lint::MissingErrorsDoc && krate.entry && m == 0 && matches!(p.gate, Gate::Item { back } if is_main(back))
+}
+
+/// May `p`, the item `i` of the module `m`, be a finding in the build with `cfg(test)`, or in the one without, as `test` says?
+fn is_for_build(krate: &Crate<'_>, p: &Pending, place: (usize, usize), config: &Config, test: bool) -> bool {
+    // To clippy a proc macro exports its functions in its test build alone.
+    let of_tests = krate.proc_macro && p.lint == Lint::MissingInlineInPublicItems;
+    let holds = |when: &String| crate::cfg::holds_here(when, test, &config.features, config.build_target.as_deref());
+    (test || !of_tests)
+        && ((test && krate.harness) || !is_the_start(krate, p, place))
+        && p.unless.iter().all(|when| holds(when) == Some(false))
 }
 
 /// A finding that waits for the exports.
@@ -169,6 +180,9 @@ pub(crate) struct Pending {
     pub unbuilt: Option<(String, String)>,
     /// Reported when the item isn't exported (or `avoid-breaking-exported-api` is off); else when it is.
     pub spare: bool,
+    /// The predicates of the `cfg_attr`s that give what the finding says is missing: there is one only in a build where none of them holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unless: Vec<String>,
 }
 
 /// Is `lint` for what a crate exports, and for the rest too with `check-private-items`?
@@ -400,9 +414,8 @@ pub(crate) fn check<'w>(
             if !p.when.holds(config) || matches!(p.gate, Gate::Expands { .. }) || only.is_some_and(|lints| !lints.contains(&p.lint)) {
                 continue;
             }
-            // To clippy a proc macro exports its functions in its test build alone.
-            let of_tests = krate.proc_macro && p.lint == Lint::MissingInlineInPublicItems;
-            let mut levels = levels_in(krate, config, p.lint, module, &p.attrs, &|test| test || !of_tests);
+            let counts = |test: bool| is_for_build(krate, p, (m, i), config, test);
+            let mut levels = levels_in(krate, config, p.lint, module, &p.attrs, &counts);
             if levels.is_empty() {
                 continue;
             }
@@ -447,14 +460,14 @@ pub(crate) fn check<'w>(
             {
                 continue;
             }
-            if is_the_start(krate, p, (m, i)) || !p.asks.as_ref().is_none_or(|asks| asks.hold(names(), m)) {
+            if !p.asks.as_ref().is_none_or(|asks| asks.hold(names(), m)) {
                 continue;
             }
             match spared(p, (m, i), &names, config, None) {
                 Spared::No => {}
                 // A run that checks what no build here has, too, is for no build.
                 Spared::Open if config.only_built => {
-                    let is_one = |test| spared(p, (m, i), &names, config, Some(test)) == Spared::No;
+                    let is_one = |test| counts(test) && spared(p, (m, i), &names, config, Some(test)) == Spared::No;
                     levels = levels_in(krate, config, p.lint, module, &p.attrs, &is_one);
                     if levels.is_empty() {
                         continue;

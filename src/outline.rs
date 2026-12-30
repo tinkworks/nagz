@@ -781,6 +781,7 @@ impl Reader<'_> {
                 asks: c.asks,
                 unbuilt: c.unbuilt,
                 spare: c.spare,
+                unless: self.demanded.map_or_else(Vec::new, |_| crate::exported_items::spared_under(c.lint, &c.node)),
             }));
         }
     }

@@ -65,6 +65,8 @@ pub(crate) struct Target {
     pub(crate) lib: bool,
     /// A program: its `main` in the root is where it starts.
     pub(crate) entry: bool,
+    /// Its build with `cfg(test)` starts at the harness's `main`, not at its own: it has no `harness = false`.
+    pub(crate) harness: bool,
     /// A build script or a proc macro, which cargo builds for this machine whatever the target.
     pub(crate) host: bool,
     /// Its `required-features`.
@@ -108,6 +110,7 @@ impl Target {
             edition_2015: if edition.is_some() { is_2015(edition) } else { package_2015 },
             lib: false,
             entry: is_bin && matches!(kind, Kind::Bin | Kind::Example | Kind::Script),
+            harness: says("harness").unwrap_or(true),
             host: builds == Builds::Script,
             needs: needs.filter_map(Value::as_str).map(String::from).collect(),
         }
