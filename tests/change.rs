@@ -62,6 +62,13 @@ const BODIES: &[&str] = &[
     "macro_rules! lead { ($($t:tt)*) => { pub const Z: u8 = 01; $($t)* } }\n",
     "macro_rules! lead { ($($t:tt)*) => { pub const Z: u8 = 1; $($t)* } }\n",
     "lead! { pub fn l(o: Option<u8>) -> u8 { return o.unwrap(); } }\n",
+    // And by a path.
+    "macro_rules! lead { ($($t:tt)*) => { pub const Z: u8 = 03; $($t)* } }\npub(crate) use lead;\n",
+    "macro_rules! lead { ($($t:tt)*) => { pub const Z: u8 = 3; $($t)* } }\npub(crate) use lead;\n",
+    "crate::x::lead! { pub fn l(o: Option<u8>) -> u8 { return o.unwrap(); } }\n",
+    "use crate::x::*;\nlead! { pub fn l(o: Option<u8>) -> u8 { return o.unwrap(); } }\n",
+    "#[macro_export]\nmacro_rules! tail { () => { pub const Y: u8 = 04; } }\n",
+    "crate::tail!();\n",
     // What a build script may turn on, for a lint that says nothing where it doesn't.
     OLD,
 ];

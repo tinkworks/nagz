@@ -519,6 +519,14 @@ pub enum Scoped {
         name: String,
         at: std::ops::Range<u32>,
         sure: bool,
+        /// It has a `#[macro_export]`, in a `cfg_attr` too: the crate's root has it by its path.
+        exported: bool,
+    },
+    /// What a `use` that others may name it by gives a name to: its path as it is written, and the name. `None` for a `*`.
+    Use {
+        path: Vec<String>,
+        name: Option<String>,
+        sure: bool,
     },
     /// The `mod name;` at this place in [`Summary::mods`].
     File {
@@ -529,6 +537,7 @@ pub enum Scoped {
     },
     /// `mod name {`, whose items follow up to its [`Scoped::Close`].
     Open {
+        name: String,
         macro_use: bool,
         sure: bool,
     },
@@ -629,6 +638,39 @@ fn reexported(items: &[ast::Item]) -> Vec<String> {
     names
 }
 
+/// What a `use` gives a name to: the path as it is written, without `r#`, with an empty name before a leading `::`. A `{self}` stays as its
+/// last, which is no macro.
+pub(crate) struct Import {
+    pub(crate) path: Vec<String>,
+    /// `None` for a `*`.
+    pub(crate) name: Option<String>,
+}
+
+/// All that `tree` gives a name to.
+pub(crate) fn imports(tree: &ast::UseTree) -> Vec<Import> {
+    fn add(tree: &ast::UseTree, above: &[String], out: &mut Vec<Import>) {
+        let mut path = above.to_vec();
+        if let Some(of) = tree.path() {
+            let Some(of) = crate::outline::segments(&of) else { return };
+            path.extend(of);
+        }
+        if let Some(list) = tree.use_tree_list() {
+            list.use_trees().for_each(|t| add(&t, &path, out));
+        } else if tree.star_token().is_some() {
+            out.push(Import { path, name: None });
+        } else if let Some(new) = tree.rename() {
+            // `as _` gives it none.
+            let name = new.name().map(|n| n.text().trim_start_matches("r#").to_string());
+            out.extend(name.map(|name| Import { path, name: Some(name) }));
+        } else if let Some(name) = path.iter().rfind(|n| *n != "self").cloned() {
+            out.push(Import { path, name: Some(name) });
+        }
+    }
+    let mut out = Vec::new();
+    add(tree, &[], &mut out);
+    out
+}
+
 fn collect(
     items: impl Iterator<Item = ast::Item>,
     inline: &mut Vec<(String, Option<String>)>,
@@ -652,8 +694,16 @@ fn collect(
                     let at = u32::from(head_start(rules.syntax()))..u32::from(rules.syntax().text_range().end());
                     let sure = !rules.attrs().any(|a| attr_text(&a).starts_with("cfg"));
                     let name = name.text().trim_start_matches("r#").to_string();
-                    out.scopes.items.push(Scoped::Rules { name, at, sure });
+                    let exported = rules.attrs().any(|a| attr_text(&a).contains("macro_export"));
+                    out.scopes.items.push(Scoped::Rules { name, at, sure, exported });
                 }
+                continue;
+            }
+            // Without a visibility only the modules below have it, which isn't followed.
+            ast::Item::Use(of) if of.visibility().is_some() => {
+                let sure = !of.attrs().any(|a| attr_text(&a).starts_with("cfg"));
+                let given = of.use_tree().map_or_default(|tree| imports(&tree)).into_iter();
+                out.scopes.items.extend(given.map(|Import { path, name }| Scoped::Use { path, name, sure }));
                 continue;
             }
             _ => continue,
@@ -678,6 +728,7 @@ fn collect(
             kept_texts(&inner, &mut here);
             on.extend(cfgs_of(&inner));
             let of_scope = Scoped::Open {
+                name: name.trim_start_matches("r#").to_string(),
                 macro_use: its_own || inner.iter().any(|t| t.contains("macro_use")),
                 sure: sure && !inner.iter().any(|t| t.starts_with("cfg")),
             };
