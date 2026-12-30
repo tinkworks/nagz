@@ -150,3 +150,9 @@ pub mod shown {
         pub fn also_allowed() {}
     }
 }
+
+#[cfg_attr(any(), inline)]
+pub fn not_given_by_a_cfg() {} //~ clippy::missing_inline_in_public_items
+
+#[cfg_attr(all(), cfg_attr(any(), inline))]
+pub fn not_given_by_an_inner_cfg() {} //~ clippy::missing_inline_in_public_items

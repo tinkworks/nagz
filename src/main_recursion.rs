@@ -180,6 +180,10 @@ mod tests {
         assert_eq!(of(&[("examples/x.rs", main)]), ["examples/x.rs:2"]);
         assert_eq!(of(&[("build.rs", main)]), ["build.rs:2"]);
         assert_eq!(of(&[("tests/x.rs", main)]), [""; 0]);
+        // Without the harness, a test and a benchmark start at their own.
+        let no_harness = "[package]\nname = \"a\"\nedition = \"2024\"\n[[test]]\nname = \"x\"\nharness = false\n[[bench]]\nname = \"y\"\nharness = false\n";
+        let files = [("Cargo.toml", no_harness), ("tests/x.rs", main), ("benches/y.rs", main)];
+        assert_eq!(of(&files), ["benches/y.rs:2", "tests/x.rs:2"]);
     }
 
     #[test]

@@ -68,6 +68,8 @@ pub(crate) struct Crate<'a> {
     pub(crate) elsewhere: HashSet<&'a Path>,
     /// A program, which starts at the `main` of its root.
     pub(crate) entry: bool,
+    /// Its test build starts at the harness's `main` and not at that one ([`crate::targets::Target`]).
+    pub(crate) harness: bool,
     /// A proc macro, whose functions no crate calls. To clippy that isn't so in its test build, which is a program.
     pub(crate) proc_macro: bool,
 }
