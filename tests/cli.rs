@@ -3438,6 +3438,23 @@ fn a_change_that_deprecates_an_item_has_its_uses() {
     }
 }
 
+/// What a change takes the last use of is a finding in the file that imports it, changed or not.
+#[test]
+fn a_change_that_drops_the_last_use_of_an_import_has_it() {
+    let d = Dir::new();
+    d.write("Cargo.toml", &format!("{PACKAGE}[lints.rust]\nunused_imports = \"deny\"\n"));
+    d.write("src/lib.rs", "mod a;\nuse std::path::Path;\n");
+    d.write("src/a.rs", "pub fn f(_: &super::Path) {}\n");
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["add", "-A"]);
+    d.git(&["commit", "-q", "-m", "base"]);
+    assert_eq!(read(&d.nagz(&[])).0, Vec::<String>::new());
+    d.write("src/a.rs", "pub fn f() {}\n");
+    for args in [&[][..], &["--base", "main"]] {
+        assert_eq!(read(&d.nagz(args)).0, ["error unused_imports src/lib.rs:2"], "{args:?}");
+    }
+}
+
 /// What a build script or a manifest no longer declares is new in every file of the package, changed or not.
 #[test]
 fn a_change_to_what_a_package_declares_has_the_names_that_it_drops() {

@@ -206,6 +206,7 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::UnusedAttributes, include_str!("../fixtures/seeded/unused_attributes.rs.txt")),
     (Lint::UnusedBraces, include_str!("../fixtures/seeded/unused_braces.rs.txt")),
     (Lint::UnusedDocComments, include_str!("../fixtures/seeded/unused_doc_comments.rs.txt")),
+    (Lint::UnusedImports, include_str!("../fixtures/seeded/unused_imports.rs.txt")),
     (Lint::UnusedLabels, include_str!("../fixtures/seeded/unused_labels.rs.txt")),
     (Lint::UnexpectedCfgs, include_str!("../fixtures/seeded/unexpected_cfgs.rs.txt")),
     (Lint::UnusedParens, include_str!("../fixtures/seeded/unused_parens.rs.txt")),
