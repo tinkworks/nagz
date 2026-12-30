@@ -870,7 +870,7 @@
     "clippy_only": 0
   },
   "clippy::needless_return": {
-    "both": 10,
+    "both": 20,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1410,9 +1410,9 @@
     "clippy_only": 0
   },
   "clippy::unused_self": {
-    "both": 95,
+    "both": 102,
     "nagz_only": 0,
-    "clippy_only": 1
+    "clippy_only": 0
   },
   "clippy::unused_unit": {
     "both": 52,
@@ -1530,7 +1530,7 @@
     "clippy_only": 0
   },
   "unsafe_code": {
-    "both": 65,
+    "both": 66,
     "nagz_only": 0,
     "clippy_only": 0
   },
