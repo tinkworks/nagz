@@ -206,7 +206,7 @@ pub(super) fn needless_return(at: &At<'_>) -> Option<Suggestion> {
     };
     let mut edits = vec![edit(range, new)];
     // The semicolon after it, and after each statement that it is the end of.
-    let body = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::FN | SyntaxKind::CLOSURE_EXPR);
+    let body = |n: &SyntaxNode| n.kind() == SyntaxKind::FN || crate::returns::is_a_body(n);
     for stmt in this.syntax().ancestors().take_while(|n| !body(n)).filter_map(ast::ExprStmt::cast) {
         if stmt.semicolon_token().is_some() {
             let end = stmt.expr()?.syntax().text_range().end();

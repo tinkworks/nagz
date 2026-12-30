@@ -1643,7 +1643,7 @@ impl Lint {
             Lint::NeedlessReturn => {
                 "a `return` that ends a closure or an `async` block in a macro's arguments; a value that uses a guard it makes, on which \
                  clippy is silent, is known by the names of std's methods (`m.lock().unwrap().len()`, `borrow`, `read`, `drain` and the \
-                 like): one of another name or in a macro's arguments has a finding, and another type's method of such a name has none"
+                 like): one of another name or in a macro's arguments has a finding, and another type's method of such a name has none, `Peekable::peek_mut` too"
             }
             Lint::RedundantFieldNames => "a struct in a macro's arguments",
             Lint::TooManyArguments => "an `extern` function and a trait impl's method are skipped by name, not by resolved ABI",

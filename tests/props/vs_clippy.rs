@@ -828,12 +828,16 @@ fn a_return_that_ends_a_closure_or_uses_a_guard() {
         ("bool", "matches!(p.lock, Some(ref l) if l.lock().is_ok())"),
         ("usize", "loop { if m.lock().unwrap().is_empty() { break 1; } }"),
         ("usize", "v.iter().count()"),
+        ("Option<u8>", "b.peek_mut().map(std::collections::binary_heap::PeekMut::pop)"),
+        ("Option<u8>", "b.peek_mut().map(|x| *x)"),
+        ("bool", "b.peek_mut().is_some()"),
+        ("u8", "*b.peek_mut().unwrap()"),
     ]
     .iter()
     .enumerate()
     {
         lib += &format!(
-            "pub fn g{n}(m: &Mutex<Vec<u8>>, r: &RefCell<Vec<u8>>, v: &mut Vec<u8>, o: &mut Vec<Option<u8>>, c: &RefCell<Option<u8>>, p: &Perm) -> {of} {{ return {value}; }}\n"
+            "pub fn g{n}(m: &Mutex<Vec<u8>>, r: &RefCell<Vec<u8>>, v: &mut Vec<u8>, o: &mut Vec<Option<u8>>, c: &RefCell<Option<u8>>, p: &Perm, b: &mut std::collections::BinaryHeap<u8>) -> {of} {{ return {value}; }}\n"
         );
     }
     lib += "fn h(v: &Vec<u8>) -> usize { v.len() }\npub struct Perm { read: bool, write: Option<u8>, lock: Option<Mutex<u8>> }\n";
@@ -842,7 +846,7 @@ fn a_return_that_ends_a_closure_or_uses_a_guard() {
     assert_eq!(ours, theirs);
     let of = |lines: std::ops::Range<u32>| theirs.iter().filter(|f| lines.contains(&f.1)).count();
     // By line: the closures, then the values.
-    assert_eq!((of(5..16), of(16..41)), (8, 13), "{theirs:?}");
+    assert_eq!((of(5..16), of(16..45)), (8, 15), "{theirs:?}");
 }
 
 /// #42: whether a `pub` method of a `pub` type is exported is for the crate to say, from all of its files.

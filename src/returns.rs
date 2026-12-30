@@ -24,8 +24,14 @@ pub(crate) fn is_a_body(node: &SyntaxNode) -> bool {
     }
 }
 
-/// A `return` in the last place of `node`, a body that is an expression ([`is_a_body`]).
+/// A `return` in the last place of `node`, when that is a body and an expression ([`is_a_body`]).
 pub(crate) fn in_expression(node: &SyntaxNode, at: &mut Sink<'_>) {
+    if is_a_body(node) {
+        crate::work::metered("needless_return", || in_body(node, at));
+    }
+}
+
+fn in_body(node: &SyntaxNode, at: &mut Sink<'_>) {
     if let Some(body) = ast::ClosureExpr::cast(node.clone()).and_then(|c| c.body()) {
         last_expr(&body, at);
     } else if let Some(block) = ast::BlockExpr::cast(node.clone()) {
@@ -163,8 +169,8 @@ enum Guard {
 /// The guard that a method of this name and number of arguments gives, when it is one of std's: `x.lock()`, `x.drain(..)`.
 fn guard_named(name: &str, args: usize) -> Option<Guard> {
     match name {
-        "borrow" | "borrow_mut" | "peek_mut" if args == 0 => Some(Guard::Held),
-        "lock" | "read" | "write" | "try_lock" | "try_read" | "try_write" | "try_borrow" | "try_borrow_mut" if args == 0 => {
+        "borrow" | "borrow_mut" if args == 0 => Some(Guard::Held),
+        "lock" | "peek_mut" | "read" | "write" | "try_lock" | "try_read" | "try_write" | "try_borrow" | "try_borrow_mut" if args == 0 => {
             Some(Guard::Wrapped)
         }
         "drain" if args <= 1 => Some(Guard::Drain),
@@ -313,6 +319,8 @@ mod tests {
             "m.lock().unwrap().map(g)",
             "m.lock().ok()?.take()",
             "match m.lock() { Ok(g) => g.len(), _ => 0 }",
+            "h.peek_mut().is_some()",
+            "*h.peek_mut().unwrap()",
             "matches!(*m.lock().unwrap(), Some(1))",
             "{ m.borrow().len() }",
         ] {
@@ -335,6 +343,8 @@ mod tests {
             "matches!(x, Some(y) if y.lock().is_ok())",
             "loop { if m.lock().unwrap().is_empty() { break 1; } }",
             "m.lock().map(|g| g.len()).unwrap_or(0)",
+            "h.peek_mut().map(PeekMut::pop)",
+            "h.peek_mut().map(|x| *x)",
             "matches!(x, Some(1))",
             "match c { 1 => m.lock().unwrap().len(), _ => 0 }",
         ] {

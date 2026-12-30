@@ -799,9 +799,7 @@ fn lint_for(
     let names = tokens::Names::new(own.year);
     for node in walk::nodes(file.syntax(), |kind| wants(kind) || crate::syntax::wants(kind)) {
         let mut at = |lint: Lint, node: &SyntaxNode, message: String| report(lint, node, head_start(node), message, &outside);
-        if crate::returns::is_a_body(&node) {
-            metered("needless_return", || crate::returns::in_expression(&node, &mut at));
-        }
+        crate::returns::in_expression(&node, &mut at);
         match node.kind() {
             SyntaxKind::MACRO_CALL => {
                 if let Some(call) = ast::MacroCall::cast(node.clone()) {
