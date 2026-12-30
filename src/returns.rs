@@ -5,6 +5,8 @@ use crate::modtree::attr_text;
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, UnaryOp};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, WalkEvent};
 
+pub(crate) const MESSAGE: &str = "unneeded `return` statement";
+
 type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, String) + 'a;
 
 /// A `return` in the last place of a function's `body`.
@@ -28,6 +30,14 @@ pub(crate) fn is_a_body(node: &SyntaxNode) -> bool {
 pub(crate) fn in_expression(node: &SyntaxNode, at: &mut Sink<'_>) {
     if is_a_body(node) {
         crate::work::metered("needless_return", || in_body(node, at));
+    }
+}
+
+/// The same in the last place of `node`, a function or what [`is_a_body`] says.
+pub(crate) fn in_any_body(node: &SyntaxNode, at: &mut Sink<'_>) {
+    match ast::Fn::cast(node.clone()) {
+        Some(function) => _ = function.body().map(|body| in_function(&body, at)),
+        None => in_body(node, at),
     }
 }
 
@@ -71,7 +81,7 @@ fn last_expr(e: &ast::Expr, at: &mut Sink<'_>) {
         ast::Expr::ReturnExpr(r) if has_attrs(r) => {}
         ast::Expr::ReturnExpr(r) => {
             if !r.expr().is_some_and(|value| borrows_from_a_guard(&value)) {
-                at(Lint::NeedlessReturn, r.syntax(), "unneeded `return` statement".into());
+                at(Lint::NeedlessReturn, r.syntax(), MESSAGE.into());
             }
         }
         // rustc's span for what is in parentheses has them.
@@ -194,10 +204,12 @@ fn matches_a_guard(call: &ast::MacroCall) -> bool {
         })
         .filter(|t| !t.kind().is_trivia())
         .collect();
-    tokens.windows(4).any(|w| {
-        let kinds = [w[0].kind(), w[1].kind(), w[2].kind(), w[3].kind()];
-        kinds == [SyntaxKind::DOT, SyntaxKind::IDENT, SyntaxKind::L_PAREN, SyntaxKind::R_PAREN] && guard_named(w[1].text(), 0).is_some()
-    })
+    // In another macro's arguments, those of this call are read apart from it, and what they say isn't known here.
+    tokens.get(1) == tree.syntax().last_token().as_ref()
+        || tokens.windows(4).any(|w| {
+            let kinds = [w[0].kind(), w[1].kind(), w[2].kind(), w[3].kind()];
+            kinds == [SyntaxKind::DOT, SyntaxKind::IDENT, SyntaxKind::L_PAREN, SyntaxKind::R_PAREN] && guard_named(w[1].text(), 0).is_some()
+        })
 }
 
 /// What a method makes of a guard that it is called on.
@@ -298,6 +310,34 @@ mod tests {
         for body in ["unsafe { return 1; }", "'a: { return 1; }", "(return 1)", "{ { return 1; } }", "match x { _ => unsafe { return 1 } }"]
         {
             assert_eq!(count(&format!("fn f() -> u8 {{ {body} }}")), 1, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_return_that_ends_a_body_in_a_macro_s_arguments_is_needless() {
+        for (text, want) in [
+            ("m!(g(|| { return 1; }))", 1),
+            ("m!(|| return 1, async { return 2; })", 2),
+            ("m!(n!(|| { return 1; }))", 1),
+            ("m!(|x| if x { return 1 } else { return 2 })", 2),
+            ("m! { fn g() -> u8 { let _ = || { return 1; }; return 2; } }", 1),
+            ("cfg_if! { if #[cfg(a)] { fn g() -> u8 { return 1; } } else { fn g() -> u8 { return 2; } } }", 2),
+            ("cfg_if::cfg_if! { if #[cfg(a)] { f! { fn g() -> u8 { return 1; } } } }", 0),
+            ("m! { a => || { return 1; }, }", 1),
+            // Not known to end anything, or not last.
+            ("m!(return 1)", 0),
+            ("m!(|| { if x { return 1; } 2 })", 0),
+            // The macro's own syntax: its parameters, or something after the `return`.
+            ("proptest! { fn t(a in 0..9) { return; } }", 0),
+            ("proptest! { fn t(a in 0..9) { g(|| { return; }); } }", 1),
+            ("m!(|| { return 1; @ 2 })", 0),
+            ("m!(|| { #[allow(clippy::needless_return)] return 1; })", 0),
+            ("cfg_if! { if #[cfg(a)] { #[allow(clippy::needless_return)] fn g() { return; } fn h() { return; } } }", 1),
+            ("m!(|| { return a.lock().unwrap().len(); })", 0),
+            ("m!(|| { return matches!(*a.lock().unwrap(), 1); })", 0),
+            ("stringify!(|| { return 1; })", 0),
+        ] {
+            assert_eq!(count(&format!("fn f() {{ {text}; }}")), want, "{text}");
         }
     }
 

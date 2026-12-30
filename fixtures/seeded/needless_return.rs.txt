@@ -63,3 +63,70 @@ fn of_a_guard_that_is_taken(m: &Mutex<Vec<u8>>) -> usize {
 fn of_a_drain_that_is_taken(v: &mut Vec<u8>) -> Vec<u8> {
     return v.drain(..).collect(); //~ clippy::needless_return
 }
+
+macro_rules! id {
+    ($($t:tt)*) => { $($t)* };
+}
+
+/// The function that it makes is its own to clippy.
+macro_rules! rebuilt {
+    (fn $f:ident() -> $of:ty $body:block) => { fn $f() -> $of $body };
+}
+
+macro_rules! cfg_if {
+    (if #[$cfg:meta] { $($t:tt)* }) => { $($t)* };
+}
+
+fn call(f: impl Fn() -> u8) -> u8 {
+    f()
+}
+
+fn in_vec() {
+    let _ = vec![call(|| { return 1; })]; //~ clippy::needless_return
+    let _ = vec![async { return 1; }]; //~ clippy::needless_return
+}
+
+fn in_a_macro_in_a_macro() {
+    println!("{}", format!("{}", call(|| return 1))); //~ clippy::needless_return
+}
+
+fn in_parentheses() {
+    println!("{}", call(|| ((return 1)))); //~ clippy::needless_return
+}
+
+fn in_an_arm(x: u8) {
+    id!(|| match x {
+        1 => return 2, //~ clippy::needless_return
+        _ => 3,
+    });
+}
+
+fn not_last(x: u8) {
+    println!("{}", call(|| { if x == 1 { return 1; } 2 }));
+}
+
+fn allowed() {
+    id!(|| { #[allow(clippy::needless_return)] return 1; });
+}
+
+fn of_a_guard_there(m: &Mutex<Vec<u8>>) {
+    id!(|| { return m.lock().unwrap().len(); });
+}
+
+fn of_a_guard_in_another_macro(m: &Mutex<Vec<u8>>) {
+    id!(|| { return matches!(m.lock().unwrap().len(), 1); });
+}
+
+rebuilt! {
+    fn of_a_macro() -> u8 {
+        return 2;
+    }
+}
+
+cfg_if! {
+    if #[cfg(unix)] {
+        fn handed_on() -> u8 {
+            return 2; //~ clippy::needless_return
+        }
+    }
+}

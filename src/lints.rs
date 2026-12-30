@@ -1800,7 +1800,7 @@ impl Lint {
     }
 
     /// What this port gets wrong because it has no types or expansion: the doc's fidelity table. In a macro's arguments
-    /// only `byte_char_slices`, `dbg_macro`, `todo`, `unwrap_used`, `expect_used`, `panic`, `unimplemented`, `unreachable`,
+    /// only `byte_char_slices`, `dbg_macro`, `needless_return`, `todo`, `unwrap_used`, `expect_used`, `panic`, `unimplemented`, `unreachable`,
     /// `panic_in_result_fn` and the lints of `src/syntax/` look (the last in std's macros
     /// alone), and clippy reports every lint there. That holds for the `try!(..)` of edition 2015 too, whose argument is code
     /// like any other: the lints that don't look in arguments miss what is in it.
@@ -1848,9 +1848,12 @@ impl Lint {
                  `#[macro_use]`, and isn't when a file of the package gives the name to one that others may call"
             }
             Lint::NeedlessReturn => {
-                "a `return` that ends a closure or an `async` block in a macro's arguments; a value that uses a guard it makes, on which \
+                "a `return` that ends a macro's arguments themselves, whose function isn't known to end there (`id! { return 1; }`), or a \
+                 function there, but for `cfg_if!`'s, as clippy is silent where the macro writes the function around a `$body:block`; in a macro \
+                 that takes a closure apart, or leaves it out, the `return` that ends one is reported, and clippy is silent; a value that uses a guard it makes, on which \
                  clippy is silent, is known by the names of std's methods (`m.lock().unwrap().len()`, `borrow`, `read`, `drain` and the \
-                 like): one of another name or in a macro's arguments has a finding, and another type's method of such a name has none, `Peekable::peek_mut` too"
+                 like): one of another name has a finding, and another type's method of such a name has none, `Peekable::peek_mut` too, nor has a \
+                 `matches!` in another macro's arguments"
             }
             Lint::RedundantFieldNames => "a struct in a macro's arguments",
             Lint::TooManyArguments => "an `extern` function and a trait impl's method are skipped by name, not by resolved ABI",
