@@ -1,6 +1,6 @@
 //! The lints on how a crate lays out its modules: `inline_modules`, `mod_module_files` and `self_named_module_files`, ported from clippy's
 //! `module_style.rs` at its `rust-1.100.0` tag, `definition_in_module_root`, from its `definition_in_module_root.rs`, and `too_long_first_doc_paragraph` on the docs in a module's file;
-//! and rustc's `non_snake_case` on the name of a module that is in a file.
+//! rustc's `non_snake_case` on the name of a module that is in a file; and `duplicated_attributes` on a level in a module's file that its `mod` sets too.
 //!
 //! They need what a crate's `mod`s load ([`Crate`]). An inline module of tests is left alone, and so is what a `#[path]` puts elsewhere. But clippy
 //! passes over a module where all three are allowed, and what is in it is then as if that one weren't there ([`is_seen`]).
@@ -11,13 +11,14 @@ use crate::krate::{Crate, Load, Module};
 use crate::names::Names;
 use crate::nesting;
 use crate::outline::{At, Attrs, Item, attrs_of, metas};
-use crate::source::{LineIndex, head_start, own_attrs};
+use crate::source::{LineIndex, cfg_attr, head_start, own_attrs};
 use crate::syntax::exported_docs::TOO_LONG;
+use crate::syntax::levels_of_file;
 use crate::texts::Texts;
 use crate::work::counted;
 use crate::{Config, Finding, Level, Lint};
-use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 /// What takes a finding: its file, the lint, where, what it says and its levels.
@@ -49,6 +50,7 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, root:
     let on = |lint| config.on.has(lint);
     let of_this_file = [
         Lint::DefinitionInModuleRoot,
+        Lint::DuplicatedAttributes,
         Lint::InlineModules,
         Lint::ModModuleFiles,
         Lint::NonSnakeCase,
@@ -63,7 +65,8 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, root:
             crate::work::found(lint);
         }
         let At { line, column } = at;
-        let finding = |level| Finding { lint, level, line, column, message: message.to_string(), suggestion: None };
+        let suggestion = crate::suggest::always_of(lint);
+        let finding = |level| Finding { lint, level, line, column, message: message.to_string(), suggestion: suggestion.clone() };
         out.extend(levels.into_iter().map(|level| (file.to_path_buf(), finding(level))));
     };
     let loads: HashMap<usize, &Load> = krate.loads.iter().map(|load| (load.module, load)).collect();
@@ -133,6 +136,9 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, root:
     }
     if on(Lint::TooLongFirstDocParagraph) {
         long_docs(krate, config, &mut add);
+    }
+    if on(Lint::DuplicatedAttributes) {
+        duplicated(krate, config, texts, &mut add);
     }
     if on(Lint::DefinitionInModuleRoot) {
         definitions(krate, config, texts, &mut add);
@@ -205,6 +211,60 @@ fn long_docs(krate: &Crate<'_>, config: &Config, add: &mut Add<'_>) {
             add(&load.file, lint, at, TOO_LONG, levels);
         }
     }
+}
+
+/// `duplicated_attributes` between a `mod` and the `#![..]`s of its file, which rustc reads as one list. What the file repeats by itself is
+/// found with the file, so only the first of each level is one here; where that is a repeat of the file's own in the other build, the report has it once
+/// (`add_crate_wide` in `tree.rs`). A file is parsed only when its outline says that it repeats one.
+fn duplicated(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, add: &mut Add<'_>) {
+    let lint = Lint::DuplicatedAttributes;
+    for load in krate.loads.iter().filter(|load| load.own_levels > 0) {
+        let module = &krate.modules[load.module];
+        let Some(parent) = module.parent.map(|parent| &krate.modules[parent]) else { continue };
+        let item = parent.children.iter().find(|(_, children)| children.contains(&load.module)).map(|(item, _)| &parent.items[*item]);
+        let Some(Item::Mod(m)) = item.filter(|item| matches!(item, Item::Mod(m) if !m.attrs.levels.is_empty())) else { continue };
+        let own = &load.attrs.levels[load.attrs.levels.len() - load.own_levels..];
+        let repeated = [false, true].map(|test| {
+            let (on_mod, in_file) = (levels_set(&m.attrs.levels, test, config), levels_set(own, test, config));
+            on_mod.intersection(&in_file).cloned().collect::<BTreeSet<_>>()
+        });
+        if repeated.iter().all(BTreeSet::is_empty) || levels_of(krate, config, lint, module, &Attrs::default()).is_empty() {
+            continue;
+        }
+        let Some(text) = texts.read(&load.file) else { continue };
+        let Some(file) = nesting::tree_in(&text, config.edition) else { continue };
+        // Each place, with the builds in which it is a repeat.
+        let mut places: BTreeMap<TextSize, Vec<bool>> = BTreeMap::new();
+        for (test, mut left) in [false, true].into_iter().zip(repeated) {
+            for (level, at) in levels_of_file(file.syntax(), test, &config.features) {
+                if left.remove(&level) {
+                    places.entry(at).or_default().push(test);
+                }
+            }
+        }
+        let lines = LineIndex::new(&text);
+        for (at, builds) in places {
+            let (line, column) = lines.position(&text, at);
+            let levels = levels_in(krate, config, lint, module, &Attrs::default(), &|test| builds.contains(&test));
+            add(&load.file, lint, At { line, column }, "duplicated attribute", levels);
+        }
+    }
+}
+
+/// What the attributes `levels` of an outline set in the build that `test` says, as [`levels_of_file`] has it.
+fn levels_set(levels: &[String], test: bool, config: &Config) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for text in levels {
+        let given = match cfg_attr(text) {
+            Some((when, given)) if cfg::holds_in(when, test, &config.features) == Some(true) => given,
+            Some(_) => continue,
+            None => vec![text.as_str()],
+        };
+        for (name, lints) in given.into_iter().filter_map(|t| t.strip_suffix(')')?.split_once('(')) {
+            out.extend(cfg::split(lints).into_iter().filter(|l| !l.is_empty() && !l.contains('=')).map(|lint| format!("{name}:{lint}")));
+        }
+    }
+    out
 }
 
 /// Clippy's `requires_test_cfg`: `test`, or an `all` with one.
@@ -377,5 +437,56 @@ mod tests {
             found(&[("src/lib.rs", "#[path = \"a/mod.rs\"]\nmod b;"), ("src/a/mod.rs", "struct A;")], Lint::DefinitionInModuleRoot),
             ["src/a/mod.rs:1"]
         );
+    }
+
+    /// #42: rustc reads the attributes of a `mod` and those in its file as one list.
+    #[test]
+    fn a_level_that_a_mod_and_its_file_both_set_is_found() {
+        let of = |on_mod: &str, in_file: &str| {
+            let lib = format!("{on_mod}\nmod a;");
+            found_in_here(&[("src/lib.rs", &lib), ("src/a.rs", in_file)], Lint::DuplicatedAttributes)
+        };
+        let (outer, inner) = ("#[allow(dead_code)]", "#![allow(dead_code)]");
+        assert_eq!(of(outer, inner), ["src/a.rs:1"]);
+        assert_eq!(of("#[allow(dead_code, reason = \"a\")]", inner), ["src/a.rs:1"]);
+        assert_eq!(of("#[cfg(test)]\n#[allow(dead_code)]", inner), ["src/a.rs:1"]);
+        // Each once, with what the file repeats by itself.
+        assert_eq!(of(outer, "#![allow(\nunused_mut,\ndead_code)]\n#![allow(dead_code)]"), ["src/a.rs:3", "src/a.rs:4"]);
+        assert_eq!(of("#[allow(dead_code)]\n#[allow(dead_code)]", inner), ["src/a.rs:1", "src/lib.rs:2"]);
+        for (outer, inner) in [
+            ("", inner),
+            (outer, ""),
+            ("#[warn(dead_code)]", inner),
+            (outer, "#![allow(unused_mut)]"),
+            (outer, "#[allow(dead_code)]\nfn f() {}"),
+            ("#[allow(dead_code, clippy::duplicated_attributes)]", inner),
+            (outer, "#![allow(dead_code, clippy::duplicated_attributes)]"),
+        ] {
+            assert_eq!(of(outer, inner), NONE, "{outer} {inner}");
+        }
+        // Once, also where the file repeats it by itself in one build alone.
+        let of_test = "#![cfg_attr(test, allow(dead_code))]\n#![allow(dead_code)]";
+        assert_eq!(of(outer, of_test), ["src/a.rs:1", "src/a.rs:2"]);
+        assert_eq!(of("", of_test), ["src/a.rs:2"]);
+        let by_build = format!("#[cfg(not(test))]\n{outer}\nmod a;\n#[cfg(test)]\n#[path = \"a.rs\"]\nmod b;");
+        assert_eq!(found_in_here(&[("src/lib.rs", &by_build), ("src/a.rs", of_test)], Lint::DuplicatedAttributes), ["src/a.rs:2"]);
+        // Only the attributes of the `mod` itself count.
+        let files = [("src/lib.rs", "#[allow(dead_code)]\nmod o {\n#[path = \"a.rs\"]\nmod a;\n}"), ("src/o/a.rs", inner)];
+        assert_eq!(found_in_here(&files, Lint::DuplicatedAttributes), NONE);
+    }
+
+    #[test]
+    fn a_level_that_a_mod_and_its_file_both_set_in_no_one_build_is_not_found() {
+        let of = |on_mod: &str, in_file: &str| {
+            let lib = format!("#[{on_mod}]\nmod a;");
+            let file = format!("#![{in_file}]");
+            found_in_here(&[("src/lib.rs", &lib), ("src/a.rs", &file)], Lint::DuplicatedAttributes)
+        };
+        let (plain, test) = ("allow(dead_code)", "cfg_attr(test, allow(dead_code))");
+        assert_eq!(of(test, plain), ["src/a.rs:1"]);
+        assert_eq!(of(plain, test), ["src/a.rs:1"]);
+        assert_eq!(of(test, "cfg_attr(not(test), allow(dead_code))"), NONE);
+        // What a feature decides is left out, as within one file.
+        assert_eq!(of("cfg_attr(feature = \"a\", allow(dead_code))", plain), NONE);
     }
 }

@@ -79,12 +79,6 @@ const KNOWN: &[Known] = &[
         note: "Lint::gap: an attribute in a `cfg_attr` that a feature or a target decides, which is not looked at itself",
     },
     Known {
-        tag: "mod-attr-and-inner",
-        lints: &["clippy::duplicated_attributes"],
-        way: Way::NagzSilent,
-        note: "Lint::gap: an `#![..]` of a module's file against an attribute on its `mod` declaration, in another file",
-    },
-    Known {
         tag: "glob-in-module",
         lints: &[
             "clippy::borrowed_box",
@@ -347,14 +341,6 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             ],
         ),
         ("cfg-attr-other", lib("#![cfg_attr(unix, warn(clippy::restriction))]\n")),
-        (
-            "mod-attr-and-inner",
-            vec![
-                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
-                ("src/lib.rs", "#[allow(clippy::byte_char_slices)]\nmod a;\n".into()),
-                ("src/a.rs", "#![allow(clippy::byte_char_slices)]\n".into()),
-            ],
-        ),
         (
             "glob-in-module",
             vec![
@@ -796,6 +782,50 @@ fn a_checked_cast_is_found_beside_a_module_with_the_name_of_an_integer() {
     assert_eq!((found("clippy::checked_conversions"), found("clippy::legacy_numeric_constants") > 0), (3, true), "{theirs:?}");
 }
 
+/// #42: the attributes on a `mod` and those in its file are one list to rustc, in each build.
+#[test]
+fn a_level_on_a_mod_and_in_its_file_is_a_duplicated_attribute() {
+    let allow = "allow(dead_code)";
+    let of_test = "cfg_attr(test, allow(dead_code))";
+    let cases = [
+        (allow, allow, true),
+        ("allow(dead_code, unused_mut)", "allow(\n    unused_variables,\n    unused_mut, dead_code\n)", true),
+        (allow, "allow(dead_code)]\n#![allow(dead_code)", true),
+        ("allow(dead_code, reason = \"a\")", "allow(dead_code, reason = \"b\")", true),
+        ("allow(dead_code)]\n#[allow(dead_code)", allow, true),
+        ("cfg(test)]\n#[allow(dead_code)", allow, true),
+        (of_test, allow, true),
+        (allow, of_test, true),
+        ("cfg_attr(feature = \"off\", allow(dead_code))", allow, false),
+        (of_test, "cfg_attr(not(test), allow(dead_code))", false),
+        ("warn(dead_code)", allow, false),
+        ("allow(unused_mut)", allow, false),
+        ("allow(dead_code, clippy::duplicated_attributes)", allow, false),
+        (allow, "allow(dead_code, clippy::duplicated_attributes)", false),
+        ("allow(clippy::all)", "allow(clippy::all)", false),
+    ];
+    let mut files = std::collections::BTreeMap::new();
+    let mut lib = String::new();
+    for (n, (on_mod, in_file, _)) in cases.iter().enumerate() {
+        lib += &format!("#[{on_mod}]\nmod m{n};\n");
+        files.insert(format!("src/m{n}.rs"), format!("//! Docs.\n#![{in_file}]\npub fn f() {{}}\n"));
+    }
+    // One around the `mod` isn't on it.
+    lib += "#[allow(dead_code)]\nmod outer {\n    mod nested;\n}\n";
+    files.insert("src/outer/nested.rs".to_string(), "#![allow(dead_code)]\npub fn f() {}\n".to_string());
+    files.insert("src/lib.rs".to_string(), lib);
+    files.insert("Cargo.toml".to_string(), format!("{MANIFEST_2021}[features]\noff = []\n[workspace]\n"));
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    let of = |found: BTreeSet<Found>| found.into_iter().filter(|f| f.2 == "clippy::duplicated_attributes").collect::<BTreeSet<_>>();
+    let (theirs, ours) = (of(theirs), of(ours));
+    assert_eq!(ours, theirs);
+    let has = |name: &str| theirs.iter().any(|(file, _, _)| *file == format!("src/{name}.rs"));
+    for (n, (on_mod, in_file, found)) in cases.iter().enumerate() {
+        assert_eq!(has(&format!("m{n}")), *found, "{on_mod}, {in_file}");
+    }
+    assert!(!has("outer/nested"));
+}
+
 /// #42: a `return` ends a closure and an `async` block as it does a function. One that keeps a guard from outliving the locals it
 /// borrows from is left alone.
 #[test]
@@ -977,7 +1007,6 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("map-unwrap-or:unsettled", &[("src/lib.rs", 2, "clippy::map_unwrap_or")], &[]),
     ("index:inferred", &[("src/lib.rs", 3, "clippy::indexing_slicing")], &[]),
     ("cfg-attr-other", &[("src/lib.rs", 1, "clippy::blanket_clippy_restriction_lints")], &[]),
-    ("mod-attr-and-inner", &[("src/a.rs", 1, "clippy::duplicated_attributes")], &[]),
     ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
     ("cfg-target", &[("src/lib.rs", 2, "clippy::borrowed_box")], &[]),
     ("import", &[("src/lib.rs", 2, "clippy::wildcard_imports")], &[]),
