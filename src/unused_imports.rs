@@ -689,7 +689,7 @@ impl Code {
 // --- What a file says ---
 
 /// Each name that `tree` brings in, or its `{}`: with the whole path, and the name it has here. Globs and `as _` are left out.
-fn leaves(tree: &ast::UseTree) -> Vec<(ast::UseTree, Vec<String>, Option<String>)> {
+pub(crate) fn leaves(tree: &ast::UseTree) -> Vec<(ast::UseTree, Vec<String>, Option<String>)> {
     fn add(tree: &ast::UseTree, above: &[String], out: &mut Vec<(ast::UseTree, Vec<String>, Option<String>)>) {
         let mut path = above.to_vec();
         if let Some(own) = tree.path() {
