@@ -146,13 +146,17 @@ fn is_the_start(krate: &Crate<'_>, p: &Pending, (m, i): (usize, usize)) -> bool 
 }
 
 /// May `p`, the item `i` of the module `m`, be a finding in the build with `cfg(test)`, or in the one without, as `test` says?
+///
+/// One that no build here has (`check-cfg-off`) is under a predicate that doesn't hold, so what a `cfg_attr` gives there can't be asked of this
+/// build: it counts as given.
 fn is_for_build(krate: &Crate<'_>, p: &Pending, place: (usize, usize), config: &Config, test: bool) -> bool {
     // To clippy a proc macro exports its functions in its test build alone.
     let of_tests = krate.proc_macro && p.lint == Lint::MissingInlineInPublicItems;
     let holds = |when: &String| crate::cfg::holds_here(when, test, &config.features, config.build_target.as_deref());
+    let is_here = || krate.modules[place.0].attrs.cfg.iter().chain(&p.attrs.cfg).all(|when| holds(when) != Some(false));
     (test || !of_tests)
         && ((test && krate.harness) || !is_the_start(krate, p, place))
-        && p.unless.iter().all(|when| holds(when) == Some(false))
+        && (p.unless.is_empty() || (is_here() && p.unless.iter().all(|when| holds(when) == Some(false))))
 }
 
 /// A finding that waits for the exports.

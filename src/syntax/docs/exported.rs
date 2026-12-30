@@ -378,6 +378,9 @@ mod tests {
         for no_harness in ["test = false\nbench = false\n", "harness = false\n"] {
             assert_eq!(of("src/main.rs", &format!("{bin}{no_harness}")), [""; 0], "{no_harness}");
         }
+        for (kind, path) in [("test", "tests/t.rs"), ("bench", "benches/t.rs")] {
+            assert_eq!(of(path, &format!("[[{kind}]]\nname = \"t\"\nharness = false\n")), [""; 0], "{kind}");
+        }
         assert_eq!(of("examples/e.rs", ""), [""; 0]);
         assert_eq!(of("examples/e.rs", "[[example]]\nname = \"e\"\ntest = true\n"), ["examples/e.rs:2"]);
     }

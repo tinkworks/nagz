@@ -99,6 +99,7 @@ impl Target {
         // An example or a binary that is built as a library has no entry point.
         let types = table.and_then(|t| t.get("crate-type").or_else(|| t.get("crate_type"))).and_then(Value::as_array);
         let is_bin = types.is_none_or(|types| types.iter().any(|t| t.as_str() == Some("bin")));
+        let harness = says("harness").unwrap_or(true);
         Target {
             root,
             kind,
@@ -109,8 +110,13 @@ impl Target {
             test: kind == Kind::Test,
             edition_2015: if edition.is_some() { is_2015(edition) } else { package_2015 },
             lib: false,
-            entry: is_bin && matches!(kind, Kind::Bin | Kind::Example | Kind::Script),
-            harness: says("harness").unwrap_or(true),
+            // A test or a benchmark without the harness is a program like any other.
+            entry: match kind {
+                Kind::Bin | Kind::Example | Kind::Script => is_bin,
+                Kind::Test | Kind::Bench => !harness,
+                Kind::Lib => false,
+            },
+            harness,
             host: builds == Builds::Script,
             needs: needs.filter_map(Value::as_str).map(String::from).collect(),
         }

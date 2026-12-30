@@ -287,6 +287,21 @@ mod tests {
     }
 
     #[test]
+    fn an_attribute_of_a_cfg_attr_counts_on_an_item_that_no_build_here_has() {
+        // `found` checks what a `cfg` leaves out too: no build with `x` has a finding.
+        let manifest = "[package]\nname = \"a\"\nedition = \"2024\"\n[features]\nx = []\n";
+        let of = |text: &str| {
+            let lib = format!("#![warn(clippy::exhaustive_enums)]\n{text}\n");
+            found(&[("Cargo.toml", manifest), ("src/lib.rs", &lib)], Lint::ExhaustiveEnums).len()
+        };
+        let given = "#[cfg_attr(feature = \"x\", non_exhaustive)] pub enum E { A }";
+        assert_eq!(of(given), 1);
+        assert_eq!(of(&format!("#[cfg(feature = \"x\")] {given}")), 0);
+        assert_eq!(of(&format!("#[cfg(feature = \"x\")] pub mod m {{ {given} }}")), 0);
+        assert_eq!(of("#[cfg(feature = \"x\")] pub enum E { A }"), 1);
+    }
+
+    #[test]
     fn a_method_of_a_trait_is_exported_with_the_trait_and_the_type() {
         let lint = Lint::MissingInlineInPublicItems;
         let types = "pub struct A;\nstruct B;\npub trait T { fn t(); }\ntrait P { fn t(); }\n";
