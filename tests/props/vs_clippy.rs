@@ -812,6 +812,9 @@ fn a_return_that_ends_a_closure_or_uses_a_guard() {
         "let c = || { #[cfg(all())] return 1; #[cfg(any())] return 2; };",
         "let c = || { loop { return 1; } };",
         "let c = async { if true { return 1; } 2 };",
+        "let c = vec![|| { return 1; }];",
+        "println!(\"{:?}\", Some(1).map(|x| { return x + 1; }).filter(|x| return *x == 1));",
+        "assert!([1].iter().any(|x| { return *x > 1; }) || [1].iter().any(|x| { if *x == 1 { return true; } false }));",
     ]
     .iter()
     .enumerate()
@@ -866,7 +869,7 @@ fn a_return_that_ends_a_closure_or_uses_a_guard() {
     assert_eq!(ours, theirs);
     let of = |lines: std::ops::Range<u32>| theirs.iter().filter(|f| lines.contains(&f.1)).count();
     // By line: the closures, then the values.
-    assert_eq!((of(5..16), of(16..49)), (8, 18), "{theirs:?}");
+    assert_eq!((of(5..19), of(19..52)), (11, 18), "{theirs:?}");
 }
 
 /// #42: whether a `pub` method of a `pub` type is exported is for the crate to say, from all of its files.

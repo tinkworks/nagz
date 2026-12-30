@@ -8,12 +8,14 @@
 use crate::Lint;
 use crate::modtree::attr_text;
 use crate::nesting;
+use crate::returns;
 use crate::source::{self, head_start};
 use crate::syntax::scan::wanted;
+use crate::work::metered;
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, Direction, Edition, NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, WalkEvent};
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// What `unwrap_used` or `expect_used` says of a call of `method`, for the methods they cover.
@@ -279,6 +281,12 @@ fn hands_on_values(name: &str) -> bool {
     BORROWS_ARGUMENTS.contains(&name) || takes_a_pattern(name) || matches!(name, "dbg" | "try" | "vec")
 }
 
+/// Does the macro `name` hand on the items that it is given as they are? Clippy is silent on a function that a macro writes with a
+/// `$body:block` in it, as libc's `f!` does, and a call doesn't show which it is.
+fn hands_on_items(name: &str) -> bool {
+    name == "cfg_if"
+}
+
 /// What is around a place inside a macro's arguments, within the macro call.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Scope {
@@ -323,11 +331,19 @@ pub(crate) struct Found {
 
 /// The findings in the arguments of `call`, in source order; `names` are its file's.
 pub(crate) fn macro_arguments(call: &ast::MacroCall, names: &Names) -> Vec<Found> {
-    findings_in(call, names, is_candidate, finding)
+    findings_in(call, names, is_candidate, Finder { of: finding, returns: true })
 }
 
 /// What a lint says of a node, and where. The other node is the macro call in the file.
-type Finder = fn(&SyntaxNode, &SyntaxNode, &Names) -> Option<(Lint, TextSize, &'static str)>;
+type OfNode = fn(&SyntaxNode, &SyntaxNode, &Names) -> Option<(Lint, TextSize, &'static str)>;
+
+/// What is looked for in the arguments.
+#[derive(Clone, Copy)]
+struct Finder {
+    of: OfNode,
+    /// Whether `needless_return` looks at the functions, closures and `async` blocks there.
+    returns: bool,
+}
 
 /// What `finder` finds in the arguments of `call`, in source order. They are parsed when one of their tokens is a
 /// `candidate`.
@@ -362,7 +378,9 @@ fn findings_in(call: &ast::MacroCall, names: &Names, candidate: impl Fn(&SyntaxT
 /// `own` says whether a macro's name, called at a place, is that of one of the file's own.
 pub(crate) fn panics_in_arguments(call: &ast::MacroCall, names: &Names, own: impl Fn(&str, TextSize) -> bool) -> bool {
     let may_be = |t: &SyntaxToken| t.kind() == SyntaxKind::IDENT && panics(t.text()).is_some();
-    findings_in(call, names, may_be, panic_or_assertion).iter().any(|f| !f.scope.constant && !own(f.message, f.start))
+    findings_in(call, names, may_be, Finder { of: panic_or_assertion, returns: false })
+        .iter()
+        .any(|f| !f.scope.constant && !own(f.message, f.start))
 }
 
 /// `name` when it is that of a macro that `panic_in_result_fn` looks for.
@@ -382,7 +400,7 @@ fn panic_or_assertion(node: &SyntaxNode, _: &SyntaxNode, _: &Names) -> Option<(L
 /// Can `token` be part of a finding?
 fn is_candidate(token: &SyntaxToken) -> bool {
     match token.kind() {
-        SyntaxKind::BYTE => true,
+        SyntaxKind::BYTE | SyntaxKind::RETURN_KW => true,
         SyntaxKind::IDENT => match token.text() {
             "dbg" | "todo" => true,
             "panic" => wanted(Lint::Panic),
@@ -752,6 +770,8 @@ impl Arguments {
         let Some(tree) = self.parse(names.year) else { return };
         let (shift, parsed) = (tree.shift, tree.parsed);
         let mut scopes: Vec<(SyntaxNode, Scope)> = Vec::new();
+        // Of the bodies that the walk is in, the `return`s that aren't needed and that it hasn't come to.
+        let mut returns: HashSet<SyntaxNode> = HashSet::new();
         let mut nested = std::mem::take(&mut self.nested).into_iter().peekable();
         for event in tree.root.preorder_with_tokens() {
             let node = match event {
@@ -777,7 +797,16 @@ impl Arguments {
             if let Some(scope) = self.scope_of(&node, scope) {
                 scopes.push((node.clone(), scope));
             }
-            let Some((lint, start, message)) = finder(&node, call, names) else { continue };
+            let is_body = returns::is_a_body(&node) || (node.kind() == SyntaxKind::FN && hands_on_items(&self.name));
+            if finder.returns && is_body && tree.is_sound(&node) {
+                metered("needless_return", || returns::in_any_body(&node, &mut |_, at, _| _ = returns.insert(at.clone())));
+            }
+            let found = if returns.remove(&node) {
+                Some((Lint::NeedlessReturn, head_start(&node), returns::MESSAGE))
+            } else {
+                (finder.of)(&node, call, names)
+            };
+            let Some((lint, start, message)) = found else { continue };
             let borrows = BORROWS_ARGUMENTS.contains(&self.name.as_str());
             let skipped = match lint {
                 Lint::ByteCharSlices => match parsed {
@@ -847,6 +876,13 @@ struct Tree {
 }
 
 impl Tree {
+    /// Did the parser read `node` without an error, so that what is last in it is?
+    fn is_sound(&self, node: &SyntaxNode) -> bool {
+        let range = node.text_range();
+        let error = self.errors.get(self.errors.partition_point(|e| *e < range.start()));
+        error.is_none_or(|e| *e >= range.end())
+    }
+
     /// Whether the tree says what the attribute `i` of the arguments' `attrs` is on: the `{ .. }` it is in, with statements,
     /// arms or items, has no error. Other errors may be the macro's own syntax around it, as in `cfg_if!`'s `if #[cfg(a)]`.
     fn knows(&self, attrs: &[Attribute], i: usize) -> bool {
