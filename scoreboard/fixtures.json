@@ -385,14 +385,14 @@
     "clippy_only": 0
   },
   "clippy::exhaustive_enums": {
-    "both": 66,
+    "both": 69,
     "nagz_only": 0,
-    "clippy_only": 3
+    "clippy_only": 0
   },
   "clippy::exhaustive_structs": {
-    "both": 235,
+    "both": 237,
     "nagz_only": 0,
-    "clippy_only": 3
+    "clippy_only": 1
   },
   "clippy::exit": {
     "both": 10,
@@ -775,9 +775,9 @@
     "clippy_only": 2
   },
   "clippy::missing_inline_in_public_items": {
-    "both": 1296,
+    "both": 1300,
     "nagz_only": 0,
-    "clippy_only": 10
+    "clippy_only": 6
   },
   "clippy::missing_safety_doc": {
     "both": 45,

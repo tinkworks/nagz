@@ -443,7 +443,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::erasing_op` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::error_impl_error` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::excessive_nesting` | preview | gap; nothing generated |
-| `clippy::exhaustive_enums` | preview | a corpus compared without it; a difference in the fixtures; gap |
+| `clippy::exhaustive_enums` | preview | a corpus compared without it; gap |
 | `clippy::exhaustive_structs` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::exit` | preview | a difference on a corpus; gap; nothing generated |
 | `clippy::expect_used` | preview | a difference on a corpus; gap |
@@ -1290,6 +1290,9 @@ file's own `macro_rules!` (`src/expansion.rs`) and of those of the crate's other
   expression or a block of its own, such as `drop($e)`.
 - The others say nothing there: they ask what a name means, which type something has, or what is written between the tokens (a
   comment, a space), and an expansion doesn't have those; or they haven't been compared with clippy there.
+
+`missing_inline_in_public_items`, `exhaustive_enums` and `exhaustive_structs` ask what the crate exports, so they aren't in `Lint::within`: the outline that is made for
+them (`src/outline.rs`, `Reader::written`) has what a call of one of the file's own macros writes in the place of the call, in an `impl` or a trait too, and they report it as `Written` does.
 
 The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-30, 4 vCPU on Linux, clippy 1.100.1): 223 of the fixtures, each with all its
 code in a macro's definition, in the arguments of one that takes `$($t:tt)*` and in those of one that takes `$($i:item)*`, with the macro in the file of its call and in another one. nagz gives no finding there that clippy doesn't, by

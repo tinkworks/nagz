@@ -79,6 +79,8 @@ pub(crate) struct Expanded {
     pub(crate) text: String,
     /// The call in the file, which has the levels.
     pub(crate) call: SyntaxNode,
+    /// The call that this is of: that one, or one in what another call writes.
+    pub(crate) of: SyntaxNode,
     /// The attributes around this one in what other calls write, outermost first.
     pub(crate) attrs: Rc<Vec<String>>,
     /// Whether the call is where a constant is computed.
@@ -455,6 +457,7 @@ impl<'a> Expander<'a> {
             root: parse.tree().syntax().clone(),
             text,
             call: call.root.clone(),
+            of: call.node.clone(),
             attrs: Rc::clone(&call.attrs),
             constant: call.constant,
             pieces,

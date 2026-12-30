@@ -3,13 +3,17 @@
 
 use crate::Config;
 use crate::cfg;
+use crate::expansion::Expanded;
+use crate::exported_items;
 use crate::gated::{self, Gate, Implemented, Pending, Via};
+use crate::lints::Within;
 use crate::modtree::{module_name, squeeze};
 use crate::nesting;
 use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start};
 use crate::syntax::exported_docs;
 use crate::syntax::flow::loops::{self, over_one};
+use crate::syntax::is_rewritten;
 use crate::unused_imports::{self, Unused};
 use crate::work::counted;
 use ra_ap_syntax::ast::{self, HasAttrs, HasGenericParams, HasModuleItem, HasName, HasVisibility, VisibilityKind};
@@ -17,6 +21,7 @@ use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SourceFile, SyntaxKind, Synta
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// A line and a column, 1-based.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -347,9 +352,12 @@ fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<&C
     } else {
         crate::work::metered("unused_imports", || unused_imports::unused(text, file.syntax(), &lines))
     };
+    let written = demanded.map_or_default(|config| exported_items::written(text, file.syntax(), config));
     let reader = Reader {
         text,
         lines,
+        calls: Rc::new(written.iter().map(|made| (made.of.clone(), made)).collect()),
+        made: None,
         imports: RefCell::new(imports),
         bodies: may_need_safety_docs(text),
         calls_main,
@@ -423,6 +431,22 @@ pub(crate) fn metas(node: &SyntaxNode) -> Vec<Meta> {
     out
 }
 
+/// How [`given_cfg`] ends. It holds nowhere, and nobody writes it.
+const GIVEN: &str = ",any())";
+
+/// The predicate that a `cfg_attr(when, cfg(predicate))` puts on an item. It ends in a way that tells it from one that is written out,
+/// since clippy looks at the `cfg` that is left after expansion.
+fn given_cfg(when: &str, predicate: &str) -> String {
+    format!("any(not({when}),{predicate}{GIVEN}")
+}
+
+/// The `when` and the `predicate` of [`given_cfg`].
+pub(crate) fn cfg_given(text: &str) -> Option<(&str, &str)> {
+    let mut parts = cfg::split(text.strip_suffix(GIVEN)?.strip_prefix("any(")?).into_iter();
+    let when = parts.next()?.strip_prefix("not(")?.strip_suffix(')')?;
+    parts.next().filter(|_| parts.next().is_none()).map(|predicate| (when, predicate))
+}
+
 /// The attributes that [`Attrs`] keeps something of.
 const HANDED_DOWN: &[&str] = &["allow", "cfg", "deny", "doc", "expect", "forbid", "test", "warn"];
 
@@ -439,7 +463,7 @@ pub(crate) fn attrs_of(metas: Vec<Meta>) -> Option<Attrs> {
         let text = squeeze(meta.syntax());
         if let Some(predicate) = text.strip_prefix("cfg(").and_then(|t| t.strip_suffix(')')) {
             let predicate = match when {
-                Some(w) => format!("any(not({w}),{predicate})"),
+                Some(w) => given_cfg(&w, predicate),
                 None => predicate.to_string(),
             };
             match cfg::known(&predicate) {
@@ -587,6 +611,10 @@ fn uses(tree: &ast::UseTree, above: &[String], vis: Vis, cfg: &[String], out: &m
 struct Reader<'a> {
     text: &'a str,
     lines: LineIndex,
+    /// What the calls of the file's own macros write, by the call, where it is looked for ([`demanded`]).
+    calls: Rc<HashMap<SyntaxNode, &'a Expanded>>,
+    /// What a call writes, when that is the text, with the file's own.
+    made: Option<(&'a Expanded, &'a str, &'a LineIndex)>,
     /// Whether to look at methods and for items in blocks: something in the file may need safety docs.
     bodies: bool,
     /// Whether the file may call `main`, or a name that a `use` gives it: it has the text of a call or of a rename.
@@ -708,8 +736,17 @@ impl Reader<'_> {
     }
 
     fn item(&self, item: &ast::Item, out: &mut Vec<Item>) {
+        self.item_under(item, &Attrs::default(), out);
+    }
+
+    /// `item`, under the attributes `above` of the macro's call that writes it.
+    fn item_under(&self, item: &ast::Item, above: &Attrs, out: &mut Vec<Item>) {
         let node = item.syntax();
-        let Some(attrs) = attrs_of(metas(node)) else { return };
+        let Some(attrs) = attrs_of(metas(node)).map(|own| above.then(&own)) else { return };
+        // The file of a module that a macro writes isn't among those that are outlined again.
+        if self.made.is_some() && matches!(item, ast::Item::Module(m) if m.item_list().is_none()) {
+            return;
+        }
         let before = out.len();
         self.item_of(item, &attrs, out);
         if !matches!(item, ast::Item::Module(_) | ast::Item::MacroCall(_) | ast::Item::MacroRules(_)) {
@@ -717,10 +754,75 @@ impl Reader<'_> {
         }
         let meter = if self.demanded.is_some() { "exported_items" } else { "exports" };
         crate::work::metered(meter, || self.gated(node, &attrs, before, out));
+        if !self.calls.is_empty() {
+            self.written(item, &attrs, before, out);
+        }
         // Those of a module are its items', which took them.
         if node.kind() != SyntaxKind::MODULE && !self.imports.borrow().is_empty() {
             self.imports_in(node, &attrs, out);
         }
+    }
+
+    /// What the calls of the file's own macros write that are `item`, or in the braces of it when it is an `impl` or a trait: read as if it
+    /// were where the call is. The item has the attributes `attrs`, and `before` of `out` are before it.
+    fn written(&self, item: &ast::Item, attrs: &Attrs, before: usize, out: &mut Vec<Item>) {
+        if !gated::in_modules(item.syntax()) {
+            return;
+        }
+        let list = match item {
+            ast::Item::MacroCall(call) => {
+                let Some(reader) = self.of_call(call.syntax()) else { return };
+                for item in reader.made.iter().flat_map(|(made, ..)| made.root.children()).filter_map(ast::Item::cast) {
+                    reader.item_under(&item, attrs, out);
+                }
+                return;
+            }
+            ast::Item::Impl(of) => of.assoc_item_list(),
+            ast::Item::Trait(of) => of.assoc_item_list(),
+            _ => return,
+        };
+        for call in list.into_iter().flat_map(|l| counted(l.syntax().children())).filter(|n| n.kind() == SyntaxKind::MACRO_CALL) {
+            let Some(reader) = self.of_call(&call) else { continue };
+            let Some(attrs) = attrs_of(metas(&call)).map(|own| attrs.then(&own)) else { continue };
+            // The head of the `impl` or the trait is around what the call writes.
+            for item in reader.made.iter().flat_map(|(made, ..)| made.root.children()).filter_map(ast::Item::cast) {
+                reader.gated(item.syntax(), &attrs, before, out);
+                reader.written(&item, &attrs, before, out);
+            }
+        }
+    }
+
+    /// A reader of what `call` writes, when it is a call of one of the file's own macros that can be expanded. `None` where an attribute of
+    /// the call, or of what is around it, may rewrite it: what it writes is in a tree of its own, which doesn't have them.
+    fn of_call(&self, call: &SyntaxNode) -> Option<Reader<'_>> {
+        let made = *self.calls.get(call).filter(|_| !is_rewritten(call))?;
+        let (text, lines) = self.made.map_or((self.text, &self.lines), |(_, text, lines)| (text, lines));
+        Some(Reader {
+            text: &made.text,
+            lines: LineIndex::new(&made.text),
+            calls: Rc::clone(&self.calls),
+            made: Some((made, text, lines)),
+            imports: RefCell::default(),
+            // Only what the crate exports is asked of it.
+            bodies: false,
+            calls_main: false,
+            has_async: false,
+            has_unsafe: false,
+            may_have_sections: false,
+            demanded: self.demanded,
+            paths: Vec::new(),
+            keys: Vec::new(),
+            loops: Vec::new(),
+        })
+    }
+
+    /// Where the file has the finding of `c`. `None` when a macro writes what it is on and rustc's place for it isn't known.
+    fn place(&self, c: &gated::Candidate) -> Option<At> {
+        let Some((made, text, lines)) = self.made else { return Some(self.at(c.start)) };
+        // Only the file's own macros are expanded here, so the place is in the file.
+        let (_, start) = made.place(&c.node, c.start, c.lint).filter(|_| made.has(&c.node, Within::Written))?;
+        let (line, column) = lines.position(text, start);
+        Some(At { line, column })
     }
 
     /// The `use`s and items in `node`, an item with the attributes `attrs`, or itself, that no item in it took.
@@ -746,8 +848,10 @@ impl Reader<'_> {
     fn candidates(&self, node: &SyntaxNode) -> Vec<gated::Candidate> {
         if let Some(config) = self.demanded {
             let mut out = Vec::new();
-            crate::exported_items::candidates(node, &mut out);
-            crate::work::metered("absolute_paths", || crate::syntax::absolute_paths::candidates(node, config, &mut out));
+            exported_items::candidates(node, &mut out);
+            if self.made.is_none() {
+                crate::work::metered("absolute_paths", || crate::syntax::absolute_paths::candidates(node, config, &mut out));
+            }
             return out;
         }
         let mut out = gated::candidates(node);
@@ -798,8 +902,9 @@ impl Reader<'_> {
                 let more = said.entry(around).or_insert_with_key(|around| attrs_of(metas(around)));
                 own = own.and_then(|own| more.as_ref().map(|more| own.then(more)));
             }
-            let Some(attrs) = own else { continue };
-            let (suggestion, message) = if c.lint.suggests() {
+            let (Some(attrs), Some(at)) = (own, self.place(&c)) else { continue };
+            // An edit of a definition would be one of all its calls.
+            let (suggestion, message) = if c.lint.suggests() && self.made.is_none() {
                 let (config, docs) = (crate::Config::default(), crate::suggest::Docs::default());
                 crate::suggest::beside(c.lint, self.text, (&c.node, c.start), c.message, &config, &docs)
             } else {
@@ -807,7 +912,7 @@ impl Reader<'_> {
             };
             out.push(Item::Gated(Pending {
                 lint: c.lint,
-                at: self.at(c.start),
+                at,
                 message,
                 suggestion,
                 attrs,
@@ -818,7 +923,7 @@ impl Reader<'_> {
                 asks: c.asks,
                 unbuilt: c.unbuilt,
                 spare: c.spare,
-                unless: self.demanded.map_or_else(Vec::new, |_| crate::exported_items::spared_under(c.lint, &c.node)),
+                unless: self.demanded.map_or_else(Vec::new, |_| exported_items::spared_under(c.lint, &c.node)),
             }));
         }
     }
