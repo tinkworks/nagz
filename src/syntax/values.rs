@@ -1,0 +1,915 @@
+//! Lints on a value that std has something else for, or that nothing takes: `if a { Some(b) } else { None }`, `[a].iter()`, `None.iter()`, `a.ok();`,
+//! and a `loop` that nothing ends: [`LINTS`]. `iter_on_empty_collections` and `iter_on_single_items` are of clippy's `nursery`, and the others of its
+//! `restriction` group.
+//!
+//! Ported from their files in clippy (rust-clippy at `rust-1.100.0`), where each is a late pass. What is written decides them, but for `unused_result_ok`,
+//! which asks for a `Result`, and `infinite_loop`, which asks which functions never return: [`never_returns`] says what it goes by. What a macro
+//! that isn't known writes may leave a loop or a function: the two lints that ask that leave such code alone ([`Leaving`]).
+
+use super::arguments::{OwnMacros, is_known_std, is_wrapper};
+use super::calls::{ends_in, has_a};
+use super::constructs::is_checked;
+use super::flow::peel_blocks;
+use super::idioms::{around, in_const, msrv_allows, peel_parens};
+use super::options::facts::facts;
+use super::options::ty::{Cx, Ty};
+use super::scan::{Demand, wanted};
+use super::usages::late_start;
+use super::{Place, Sink, bare};
+use crate::work::counted;
+use crate::{Config, Lint};
+use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasLoopBody};
+use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
+
+/// The lints of this module.
+pub(super) const LINTS: &[Lint] =
+    &[Lint::IfThenSomeElseNone, Lint::InfiniteLoop, Lint::IterOnEmptyCollections, Lint::IterOnSingleItems, Lint::UnusedResultOk];
+
+const ANY: Demand = Demand::of(LINTS);
+const ON_ITERATORS: Demand = Demand::of(&[Lint::IterOnEmptyCollections, Lint::IterOnSingleItems]);
+
+/// The kinds of node that [`check`] is for.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    use SyntaxKind as K;
+    matches!(kind, K::EXPR_STMT | K::IF_EXPR | K::LOOP_EXPR | K::METHOD_CALL_EXPR)
+}
+
+/// Run the lints of this module on `node`.
+pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    use SyntaxKind as K;
+    if !ANY.is_there() {
+        return;
+    }
+    let sink: &mut Sink<'_> = &mut |lint, at: &SyntaxNode, start, message| {
+        if is_checked(at, config, outside) {
+            sink(lint, at, start, message);
+        }
+    };
+    match node.kind() {
+        K::EXPR_STMT if wanted(Lint::UnusedResultOk) => dropped_result(node, outside, sink),
+        K::IF_EXPR if wanted(Lint::IfThenSomeElseNone) => some_or_none(node, config, own, outside, sink),
+        K::LOOP_EXPR if wanted(Lint::InfiniteLoop) => endless(node, own, outside, sink),
+        K::METHOD_CALL_EXPR if ON_ITERATORS.is_there() => iterator_of_one(node, outside, sink),
+        _ => {}
+    }
+}
+
+/// Can the token have one of these lints find something in the arguments of a macro of std's?
+pub(super) fn may_matter(kind: SyntaxKind, text: &str) -> bool {
+    match kind {
+        SyntaxKind::IF_KW => wanted(Lint::IfThenSomeElseNone),
+        SyntaxKind::LOOP_KW => wanted(Lint::InfiniteLoop),
+        SyntaxKind::IDENT => match bare(text) {
+            "into_iter" | "iter" | "iter_mut" => ON_ITERATORS.is_there(),
+            "ok" => wanted(Lint::UnusedResultOk),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Is one of the lints that [`may_matter`] is for on?
+pub(super) fn is_on() -> bool {
+    ANY.is_there()
+}
+
+/// `a.ok();`.
+///
+/// Only a `Result`'s is meant. Where the type of `a` isn't known it is taken for one, unless the file has a function of that name, which may be the one.
+fn dropped_result(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    if !has_a(node, SyntaxKind::METHOD_CALL_EXPR) && !has_a(node, SyntaxKind::PAREN_EXPR) {
+        return;
+    }
+    let Some(statement) = ast::ExprStmt::cast(node.clone()).filter(|s| s.semicolon_token().is_some()) else { return };
+    let Some(ast::Expr::MethodCallExpr(call)) = statement.expr().and_then(peel_parens) else { return };
+    if call.name_ref().is_none_or(|n| bare(n.text()) != "ok") || call.arg_list().is_none_or(|l| l.args().next().is_some()) {
+        return;
+    }
+    let Some(receiver) = call.receiver() else { return };
+    let cx = Cx::new(call.syntax(), outside);
+    let is_result = match cx.expr(&receiver).peeled() {
+        Ty::Result(_) | Ty::Sure(_) => true,
+        Ty::Unknown => receiver.syntax().text() != "self" && !cx.facts.defs.contains_key("ok"),
+        _ => false,
+    };
+    if is_result {
+        let node = call.syntax();
+        sink(Lint::UnusedResultOk, node, late_start(node), "ignoring a result with `.ok()` is misleading".into());
+    }
+}
+
+/// Is `path` the variant `name` of std's `Option`, by its name alone or after `Option`?
+fn names_a_variant(path: &ast::Path, name: &str, outside: Option<&Place<'_>>) -> bool {
+    let is = |path: &ast::Path, name: &str| path.segment().and_then(|s| s.name_ref()).is_some_and(|n| bare(n.text()) == name);
+    if !is(path, name) {
+        return false;
+    }
+    let first = match path.qualifier() {
+        None => name,
+        Some(of) if is(&of, "Option") => "Option",
+        Some(_) => return false,
+    };
+    !facts(path.syntax(), outside).declares(first)
+}
+
+/// What is in `e` if it is a `Some(..)`.
+fn in_some(e: &ast::Expr, outside: Option<&Place<'_>>) -> Option<ast::Expr> {
+    let ast::Expr::CallExpr(call) = e else { return None };
+    let ast::Expr::PathExpr(callee) = call.expr().and_then(peel_parens)? else { return None };
+    let mut args = call.arg_list()?.args();
+    let (Some(arg), None) = (args.next(), args.next()) else { return None };
+    names_a_variant(&callee.path()?, "Some", outside).then_some(arg)
+}
+
+fn is_none(e: &ast::Expr, outside: Option<&Place<'_>>) -> bool {
+    matches!(e, ast::Expr::PathExpr(p) if p.path().is_some_and(|p| names_a_variant(&p, "None", outside)))
+}
+
+/// Is there a `let` among the conditions of `e`?
+fn has_let(e: ast::Expr) -> bool {
+    let mut todo = vec![e];
+    while let Some(e) = todo.pop() {
+        match e {
+            ast::Expr::LetExpr(_) => return true,
+            ast::Expr::ParenExpr(p) => todo.extend(p.expr()),
+            ast::Expr::BinExpr(b) if b.op_kind() == Some(ast::BinaryOp::LogicOp(ast::LogicOp::And)) => {
+                todo.extend(b.lhs());
+                todo.extend(b.rhs());
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `if a { Some(b) } else { None }`.
+fn some_or_none(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    let Some(e) = ast::IfExpr::cast(node.clone()) else { return };
+    let (Some(then), Some(ast::ElseBranch::Block(other))) = (e.then_branch(), e.else_branch()) else { return };
+    let Some(tail) = then.tail_expr().and_then(peel_parens) else { return };
+    // The one after an `else` is a part of that `if`.
+    let is_else = || node.parent().is_some_and(|p| p.kind() == SyntaxKind::IF_EXPR) && node.prev_sibling().is_some();
+    if in_some(&tail, outside).is_none()
+        || !peel_blocks(other.into()).is_some_and(|e| is_none(&e, outside))
+        || is_else()
+        || e.condition().is_none_or(has_let)
+        || in_const(node, outside)
+        || !msrv_allows(node, outside, config, 50)
+        || (Leaving { own, outside, of_a_loop: false }).is_in(then.syntax(), None)
+    {
+        return;
+    }
+    let method = if is_eager(&e, outside) && msrv_allows(node, outside, config, 62) { "then_some" } else { "then" };
+    let message = format!("this could be simplified with `bool::{method}`");
+    sink(Lint::IfThenSomeElseNone, node, late_start(node), message.into());
+}
+
+/// Is `e` a number that clippy works out: a literal or a constant, by how it is written?
+fn is_constant(e: &ast::Expr) -> bool {
+    let mut todo = vec![e.clone()];
+    while let Some(e) = todo.pop() {
+        match e {
+            ast::Expr::Literal(_) => {}
+            ast::Expr::ParenExpr(p) => todo.extend(p.expr()),
+            ast::Expr::PrefixExpr(p) => todo.extend(p.expr()),
+            ast::Expr::BinExpr(b) => {
+                todo.extend(b.lhs());
+                todo.extend(b.rhs());
+            }
+            ast::Expr::PathExpr(p) => {
+                let text = p.syntax().text().to_string();
+                let name = text.rsplit("::").next().unwrap_or_default();
+                if name.len() < 2 || name.contains(char::is_lowercase) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Is a value of `e` one that `==` compares in one step, as far as what is written says?
+fn may_be_primitive(e: &ast::Expr, cx: &Cx<'_>) -> bool {
+    match e {
+        ast::Expr::Literal(l) => {
+            !matches!(l.kind(), ast::LiteralKind::String(_) | ast::LiteralKind::ByteString(_) | ast::LiteralKind::CString(_))
+        }
+        ast::Expr::RefExpr(_) | ast::Expr::TupleExpr(_) | ast::Expr::ArrayExpr(_) | ast::Expr::RecordExpr(_) => false,
+        // A variant of an enum has a name that starts with a capital, and few have more than one capital and no small letter.
+        ast::Expr::PathExpr(p)
+            if p.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).is_some_and(|n| {
+                n.text().starts_with(char::is_uppercase) && (n.text().len() == 1 || n.text().contains(char::is_lowercase))
+            }) =>
+        {
+            false
+        }
+        e => matches!(cx.expr(e), Ty::Prim | Ty::Unknown),
+    }
+}
+
+/// Is `e` a number with a point?
+fn is_float(e: &ast::Expr) -> bool {
+    matches!(e, ast::Expr::Literal(l) if l.token().kind() == SyntaxKind::FLOAT_NUMBER)
+}
+
+/// Is there nothing in `e` that is better left until its condition holds? Its message says `then_some` then, and `then` otherwise. The types that clippy
+/// asks for are taken for numbers where nothing shows that they aren't.
+fn is_eager(e: &ast::IfExpr, outside: Option<&Place<'_>>) -> bool {
+    use SyntaxKind as K;
+    use ast::{ArithOp, BinaryOp, Expr};
+    let cx = Cx::new(e.syntax(), outside);
+    let mut todo = vec![e.syntax().clone()];
+    while let Some(node) = todo.pop() {
+        crate::work::step(1);
+        if node.kind() == K::STMT_LIST
+            && counted(node.children()).any(|n| matches!(n.kind(), K::EXPR_STMT | K::LET_STMT) || ast::Item::can_cast(n.kind()))
+        {
+            return false;
+        }
+        if let Some(e) = Expr::cast(node.clone()) {
+            let is_fine = match &e {
+                Expr::AwaitExpr(_)
+                | Expr::BreakExpr(_)
+                | Expr::ContinueExpr(_)
+                | Expr::ForExpr(_)
+                | Expr::IndexExpr(_)
+                | Expr::LoopExpr(_)
+                | Expr::ReturnExpr(_)
+                | Expr::TryExpr(_)
+                | Expr::WhileExpr(_) => false,
+                Expr::ClosureExpr(_) => continue,
+                // What is read through a pointer there may not be there to read.
+                Expr::BlockExpr(b) if b.unsafe_token().is_some() => false,
+                Expr::MacroExpr(m) => {
+                    let name = m.macro_call().and_then(|c| c.path()).map(|p| p.syntax().text().to_string());
+                    // One that calls nothing.
+                    if name.as_deref() != Some("matches") || node.text().to_string().matches('(').count() > 1 {
+                        return false;
+                    }
+                    continue;
+                }
+                // What a tuple struct or a variant is made with has a capital.
+                Expr::CallExpr(c) => match c.expr().and_then(peel_parens) {
+                    Some(Expr::PathExpr(p)) => {
+                        let name = p.path().and_then(|p| p.segment()).and_then(|s| s.name_ref());
+                        name.is_some_and(|n| bare(n.text()).starts_with(char::is_uppercase))
+                    }
+                    _ => false,
+                },
+                Expr::MethodCallExpr(m) => {
+                    let name = m.name_ref();
+                    let is_cheap = |n: &str| match n {
+                        "is_empty" | "len" => true,
+                        // Those of `AsRef` and `AsMut` may do anything.
+                        "as_mut" | "as_ref" => m.receiver().is_some_and(|r| matches!(cx.expr(&r).peeled(), Ty::Option(_) | Ty::Result(_))),
+                        n => n.starts_with("as_"),
+                    };
+                    name.is_some_and(|n| is_cheap(bare(n.text())) && !cx.facts.defs.contains_key(bare(n.text())))
+                        // The length of a literal is a constant, which clippy has no opinion of.
+                        && !matches!(m.receiver().and_then(peel_parens), Some(Expr::Literal(_)))
+                }
+                Expr::PrefixExpr(p) if p.op_kind() == Some(ast::UnaryOp::Neg) => {
+                    p.expr().is_some_and(|e| is_constant(&e) && !e.syntax().text().contains_char('.'))
+                }
+                Expr::BinExpr(b) => match (b.op_kind(), b.lhs(), b.rhs()) {
+                    (Some(BinaryOp::ArithOp(op)), Some(left), Some(right)) => match op {
+                        ArithOp::Shl | ArithOp::Shr => is_constant(&right),
+                        // `a / -1` may overflow.
+                        ArithOp::Div | ArithOp::Rem => is_constant(&right) && (is_constant(&left) || right.syntax().text() != "-1"),
+                        ArithOp::Add | ArithOp::Sub | ArithOp::Mul => {
+                            is_float(&left) || is_float(&right) || (is_constant(&left) && is_constant(&right))
+                        }
+                        ArithOp::BitAnd | ArithOp::BitOr | ArithOp::BitXor => true,
+                    },
+                    (Some(BinaryOp::CmpOp(_)), Some(left), Some(right)) => may_be_primitive(&left, &cx) && may_be_primitive(&right, &cx),
+                    (Some(BinaryOp::LogicOp(_)), ..) => true,
+                    _ => false,
+                },
+                _ => true,
+            };
+            if !is_fine {
+                return false;
+            }
+        }
+        todo.extend(node.children());
+    }
+    true
+}
+
+/// The macros of std's that write nothing that leaves the code around their call.
+const STAYING: &[&str] = &[
+    "addr_of",
+    "addr_of_mut",
+    "cfg",
+    "column",
+    "concat",
+    "dbg",
+    "env",
+    "eprint",
+    "eprintln",
+    "file",
+    "format",
+    "format_args",
+    "include_bytes",
+    "include_str",
+    "line",
+    "matches",
+    "module_path",
+    "offset_of",
+    "option_env",
+    "print",
+    "println",
+    "stringify",
+    "vec",
+    "write",
+    "writeln",
+];
+
+/// Those that may end in a panic.
+const PANICKING: &[&str] = &[
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "panic",
+    "todo",
+    "unimplemented",
+    "unreachable",
+];
+
+/// The macros of the crates `log` and `tracing`, which only log.
+const LOGGING: &[&str] = &["debug", "error", "event", "info", "log", "trace", "warn"];
+
+/// What is asked of the code in a block: whether it may leave the function around it, or with `of_a_loop` the loop that it is the body of.
+struct Leaving<'a, 'o> {
+    own: &'a OwnMacros<'o>,
+    outside: Option<&'a Place<'a>>,
+    of_a_loop: bool,
+}
+
+/// A name in a loop's body: where it is, and the labels of the loops around it.
+struct Spot {
+    node: SyntaxNode,
+    /// How many loops are around it.
+    depth: usize,
+    labels: Vec<String>,
+}
+
+fn text_of(label: Option<ast::Lifetime>) -> Option<String> {
+    Some(label?.text().to_string())
+}
+
+impl Leaving<'_, '_> {
+    /// May something in `block`, the body of the loop with the label `label`, leave? This is clippy's walk over the code: a `break` of a loop
+    /// around this one from a loop in it is none to it, and a `continue` of one is.
+    fn is_in(&self, block: &SyntaxNode, label: Option<String>) -> bool {
+        use SyntaxKind as K;
+        let mut todo = vec![Spot { node: block.clone(), depth: 0, labels: label.clone().into_iter().collect() }];
+        while let Some(Spot { node, depth, labels }) = todo.pop() {
+            crate::work::step(1);
+            let deeper = match node.kind() {
+                K::RETURN_EXPR | K::TRY_EXPR | K::YIELD_EXPR => return true,
+                // The code of a future is polled from here, which is a `yield` to clippy.
+                K::AWAIT_EXPR if !self.of_a_loop => return true,
+                K::BREAK_EXPR if self.of_a_loop => {
+                    let to = text_of(ast::BreakExpr::cast(node.clone()).and_then(|b| b.lifetime()));
+                    if depth == 0 || (to.is_some() && to == label) {
+                        return true;
+                    }
+                    continue;
+                }
+                K::CONTINUE_EXPR if self.of_a_loop => {
+                    let to = text_of(ast::ContinueExpr::cast(node.clone()).and_then(|c| c.lifetime()));
+                    if to.is_some_and(|to| !labels.contains(&to)) {
+                        return true;
+                    }
+                    continue;
+                }
+                K::CLOSURE_EXPR | K::CONST_ARG => continue,
+                K::MACRO_CALL => {
+                    if self.may_be_written_by(&node) {
+                        return true;
+                    }
+                    continue;
+                }
+                kind if ast::Item::can_cast(kind) => continue,
+                K::BLOCK_EXPR => {
+                    let block = ast::BlockExpr::cast(node.clone());
+                    if block.is_some_and(|b| b.async_token().is_some() || b.const_token().is_some() || b.gen_token().is_some()) {
+                        continue;
+                    }
+                    false
+                }
+                K::CALL_EXPR | K::METHOD_CALL_EXPR
+                    if self.of_a_loop && called(&node).is_some_and(|name| never_returns(&name, &node, self.outside)) =>
+                {
+                    return true;
+                }
+                K::FOR_EXPR | K::LOOP_EXPR | K::WHILE_EXPR => true,
+                _ => false,
+            };
+            if !deeper {
+                todo.extend(counted(node.children()).map(|node| Spot { node, depth, labels: labels.clone() }));
+                continue;
+            }
+            // What a `for` goes over is worked out before its loop.
+            let iterable = ast::ForExpr::cast(node.clone()).and_then(|f| f.iterable());
+            let named = node.children().find_map(ast::Label::cast).and_then(|l| text_of(l.lifetime()));
+            for child in counted(node.children()).filter(|c| c.kind() != K::LABEL) {
+                let is_before = iterable.as_ref().is_some_and(|i| *i.syntax() == child);
+                let around = labels.iter().chain(named.as_ref().filter(|_| !is_before)).cloned().collect();
+                todo.push(Spot { node: child, depth: depth + usize::from(!is_before), labels: around });
+            }
+        }
+        false
+    }
+
+    /// May what the macro `call` writes, or what is in its arguments, leave? Of a macro that isn't known that isn't known either.
+    fn may_be_written_by(&self, call: &SyntaxNode) -> bool {
+        let Some(call) = ast::MacroCall::cast(call.clone()) else { return true };
+        let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref());
+        let (Some(name), Some(tree)) = (name, call.token_tree()) else { return true };
+        let name = bare(name.text());
+        let is_fine = if is_known_std(&call, self.own) {
+            STAYING.contains(&name) || (!self.of_a_loop && PANICKING.contains(&name))
+        } else {
+            LOGGING.contains(&name) && !self.own.defines(&call)
+        };
+        !is_fine || self.is_among_the_tokens_of(tree.syntax())
+    }
+
+    /// May a token in the arguments `tree` of a macro leave, or name what does?
+    fn is_among_the_tokens_of(&self, tree: &SyntaxNode) -> bool {
+        use SyntaxKind as K;
+        let tokens = counted(tree.descendants_with_tokens()).filter_map(NodeOrToken::into_token).filter(|t| !t.kind().is_trivia());
+        let mut last: Option<SyntaxToken> = None;
+        for token in tokens {
+            let named = last.as_ref().filter(|t| t.kind() == K::IDENT).map(|t| bare(t.text()).to_string());
+            let leaves = match token.kind() {
+                K::RETURN_KW | K::QUESTION | K::YIELD_KW => true,
+                K::AWAIT_KW => !self.of_a_loop,
+                K::BREAK_KW | K::CONTINUE_KW => self.of_a_loop,
+                // A macro in the arguments.
+                K::BANG => named.is_some_and(|name| {
+                    !(STAYING.contains(&name.as_str()) || (!self.of_a_loop && PANICKING.contains(&name.as_str()))) || self.own.has(&name)
+                }),
+                K::L_PAREN if self.of_a_loop => named.is_some_and(|name| never_returns(&name, tree, self.outside)),
+                _ => false,
+            };
+            if leaves {
+                return true;
+            }
+            last = Some(token);
+        }
+        false
+    }
+}
+
+/// The last name of the function or method that `call` calls.
+fn called(call: &SyntaxNode) -> Option<String> {
+    let name = match ast::MethodCallExpr::cast(call.clone()) {
+        Some(method) => method.name_ref()?,
+        None => match ast::CallExpr::cast(call.clone())?.expr().and_then(peel_parens)? {
+            ast::Expr::PathExpr(p) => p.path()?.segment()?.name_ref()?,
+            _ => return None,
+        },
+    };
+    Some(bare(name.text()).to_string())
+}
+
+/// Is `ty` a `!`?
+fn is_never(ty: Option<ast::Type>) -> bool {
+    match ty {
+        Some(ast::Type::NeverType(_)) => true,
+        Some(ast::Type::ParenType(p)) => is_never(p.ty()),
+        _ => false,
+    }
+}
+
+/// Does a function named `name` return `!`: one of the file by what it says, and another when it has the name of one of std's that does?
+fn never_returns(name: &str, at: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
+    let facts = facts(at, outside);
+    if let Some(items) = facts.defs.get(name) {
+        let returned = |item: &SyntaxNode| ast::Fn::cast(item.clone()).and_then(|f| f.ret_type()).and_then(|r| r.ty());
+        return items.iter().any(|item| is_never(returned(item)));
+    }
+    matches!(name, "abort" | "exit" | "handle_alloc_error" | "panic_any" | "resume_unwind" | "unreachable_unchecked")
+}
+
+/// `loop { a() }` with nothing that ends it, in a function that doesn't say so with a `!`.
+fn endless(node: &SyntaxNode, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    let Some(e) = ast::LoopExpr::cast(node.clone()) else { return };
+    let Some(body) = e.loop_body() else { return };
+    let label = text_of(e.label().and_then(|l| l.lifetime()));
+    if (Leaving { own, outside, of_a_loop: true }).is_in(body.syntax(), label) {
+        return;
+    }
+    let around = around(node, outside);
+    let returned = around.iter().find_map(|n| match n.kind() {
+        SyntaxKind::FN => Some(ast::Fn::cast(n.clone())?.ret_type()),
+        SyntaxKind::CLOSURE_EXPR => Some(ast::ClosureExpr::cast(n.clone())?.ret_type()),
+        _ => None,
+    });
+    let Some(returned) = returned else { return };
+    let is_async = |n: &SyntaxNode| {
+        ast::BlockExpr::cast(n.clone()).is_some_and(|b| b.async_token().is_some())
+            || ast::ClosureExpr::cast(n.clone()).is_some_and(|c| c.async_token().is_some())
+    };
+    // A future that nothing awaits here is run by something else, which may end it.
+    let is_spawned = || around.iter().any(is_async) && !around.iter().any(|n| n.kind() == SyntaxKind::AWAIT_EXPR);
+    if !is_never(returned.and_then(|r| r.ty())) && !is_spawned() {
+        sink(Lint::InfiniteLoop, node, late_start(node), "infinite loop detected".into());
+    }
+}
+
+/// `[a].iter()`, `Some(a).iter()` and `None.iter()`.
+fn iterator_of_one(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    if !ends_in(node, Some(SyntaxKind::NAME_REF), |name| matches!(bare(name), "into_iter" | "iter" | "iter_mut")) {
+        return;
+    }
+    let Some(call) = ast::MethodCallExpr::cast(node.clone()) else { return };
+    let Some(name) = call.name_ref() else { return };
+    let name = bare(name.text());
+    if call.arg_list().is_none_or(|l| l.args().next().is_some()) {
+        return;
+    }
+    let Some(receiver) = call.receiver().and_then(peel_parens) else { return };
+    let is_empty = match &receiver {
+        ast::Expr::ArrayExpr(array) => match array.kind() {
+            ast::ArrayExprKind::ElementList(mut items) => match (items.next(), items.next()) {
+                (None, _) => true,
+                (Some(_), None) => false,
+                _ => return,
+            },
+            ast::ArrayExprKind::Repeat { .. } => return,
+        },
+        e if is_none(e, outside) => true,
+        e if in_some(e, outside).is_some() => false,
+        _ => return,
+    };
+    let (lint, what) = if is_empty {
+        (Lint::IterOnEmptyCollections, "an empty collection")
+    } else {
+        (Lint::IterOnSingleItems, "a collection with only one item")
+    };
+    if wanted(lint) && !has_a_set_type(node, outside) {
+        sink(lint, node, late_start(node), format!("`{name}` call on {what}").into());
+    }
+}
+
+/// Does what is around `node` need it to be of the type that it has, so that an iterator of another type can't be in its place? This is what
+/// clippy goes by: the arguments of a function, the branches of an `if` or a `match`, and what is returned.
+fn has_a_set_type(node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
+    use SyntaxKind as K;
+    let mut at = node.clone();
+    while let Some(parent) = at.parent() {
+        crate::work::step(1);
+        match parent.kind() {
+            K::MATCH_ARM_LIST | K::PAREN_EXPR | K::STMT_LIST => {}
+            K::BLOCK_EXPR => {
+                if ast::BlockExpr::cast(parent.clone()).is_some_and(|b| b.async_token().is_some() || b.const_token().is_some()) {
+                    return true;
+                }
+            }
+            K::MATCH_ARM if ast::MatchArm::cast(parent.clone()).and_then(|a| a.expr()).is_some_and(|e| *e.syntax() == at) => {}
+            K::MATCH_EXPR => {
+                if at.kind() != K::MATCH_ARM_LIST {
+                    return false;
+                }
+                if counted(at.children()).filter(|n| n.kind() == K::MATCH_ARM).count() != 1 {
+                    return true;
+                }
+            }
+            K::IF_EXPR => {
+                return !ast::IfExpr::cast(parent).and_then(|e| e.condition()).is_some_and(|c| *c.syntax() == at);
+            }
+            K::LET_STMT => return ast::LetStmt::cast(parent).is_some_and(|l| l.ty().is_some()),
+            K::ARG_LIST => {
+                let Some(call) = parent.parent() else { return true };
+                if is_wrapper(&call, outside) {
+                    return false;
+                }
+                // The type of what these start with is that of what their closure returns.
+                let starts = |name: String| matches!(name.as_str(), "fold" | "map_or" | "rfold" | "try_fold" | "try_rfold");
+                return call.kind() == K::CALL_EXPR || (at.prev_sibling().is_none() && called(&call).is_some_and(starts));
+            }
+            // `vec![a; 2]` is a call.
+            K::ARRAY_EXPR => {
+                let repeats = parent.children_with_tokens().any(|t| t.kind() == K::SEMICOLON);
+                return repeats && outside.is_some() && parent.ancestors().nth(4).is_some_and(|f| f.text_range().start() == 0.into());
+            }
+            K::BIN_EXPR
+            | K::CAST_EXPR
+            | K::EXPR_STMT
+            | K::FIELD_EXPR
+            | K::INDEX_EXPR
+            | K::LET_EXPR
+            | K::LOOP_EXPR
+            | K::METHOD_CALL_EXPR
+            | K::PREFIX_EXPR
+            | K::REF_EXPR
+            | K::TUPLE_EXPR
+            | K::WHILE_EXPR => return false,
+            _ => return true,
+        }
+        at = parent;
+    }
+    true
+}
+
+/// What the lints of this module get wrong, which [`Lint::gap`] says.
+pub(crate) fn gap(lint: Lint) -> &'static str {
+    match lint {
+        Lint::IfThenSomeElseNone => {
+            "a block that calls a macro that is neither std's nor one that logs, which is left alone, as the macro may return; whether the message says `then` or `then_some`, \
+             where only a type or what a function does decides that; code under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, which \
+             is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
+        }
+        Lint::InfiniteLoop => {
+            "a loop that calls a function of another file or crate that returns `!`, which is reported unless the function has the name of one of std's; a loop that calls a macro \
+             that is neither std's nor one that logs, which is left alone, as the macro may end the loop; code under a `cfg` in its file that is off or that the target \
+             decides, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
+        }
+        Lint::UnusedResultOk => {
+            "an `ok()` of a type that isn't `Result`, which is reported where nothing in the file shows the type; a `Result`'s where the file has a function of this name and \
+             doesn't show the type, which isn't; code under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, which is left \
+             alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
+        }
+        _ => {
+            "a method that takes the iterator and says of its type what a closure returns, but for `fold` and its kin; code under a `cfg` in its file that is off or that the \
+             target decides, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{found as findings, places, places_with};
+    use crate::{Config, Level, Lint, lint_source};
+
+    // The places and the answers in these tests are clippy 1.100.1's (2026-12-30).
+
+    /// The places of `lint` in `text`, and what it says there.
+    fn lines(lint: Lint, text: &str) -> Vec<String> {
+        findings(lint, text).into_iter().map(|(line, column, message)| format!("{line}:{column} {message}")).collect()
+    }
+
+    const NONE: [u32; 0] = [];
+
+    /// The columns of `lint` in a function's `body`, from the body's start.
+    fn columns(lint: Lint, body: &str) -> Vec<u32> {
+        places(lint, &format!("fn f() {{\n{body}\n}}")).into_iter().map(|(_, column)| column).collect()
+    }
+
+    #[test]
+    fn a_result_made_an_option_for_nothing_is_found() {
+        let columns = |body: &str| columns(Lint::UnusedResultOk, body);
+        for body in ["a.ok();", "(a.ok());", "write!(w, \"a\").ok();", "a.b()?.ok();", "a.r#ok();"] {
+            assert_eq!(columns(body), [1], "{body}");
+        }
+        assert_eq!(columns("vec![{ a.ok(); 1 }]; || { a.ok(); };"), [8, 27]);
+        for body in ["let b = a.ok();", "a.ok()", "a.ok().b();", "a.ok(1);", "a.err();", "ok();", "Some(1).ok();"] {
+            assert_eq!(columns(body), NONE, "{body}");
+        }
+        // Which `ok` it is isn't known, and here it is.
+        let own = "impl S { fn ok(&self) {} }\n";
+        assert_eq!(places(Lint::UnusedResultOk, &format!("{own}fn f() {{ a().ok(); }}")), []);
+        assert_eq!(places(Lint::UnusedResultOk, &format!("{own}fn f(a: Result<u8, u8>) {{ a.ok(); }}")), [(2, 27)]);
+    }
+
+    #[test]
+    fn an_if_that_makes_an_option_is_found() {
+        let columns = |body: &str| columns(Lint::IfThenSomeElseNone, body);
+        for body in [
+            "if a { Some(1) } else { None };",
+            "(if a { (Some(1)) } else { ({ None }) });",
+            "if a { b(); Option::Some(1) } else { Option::None };",
+            "if a { assert!(b); Some(1) } else { None };",
+            "if a { let b = || { return 1; }; Some(1) } else { None };",
+            "if a { if b { break; } Some(1) } else { None };",
+        ] {
+            assert_eq!(columns(body), [1], "{body}");
+        }
+        assert_eq!(columns("vec![if a { Some(1) } else { None }];"), [6]);
+        for body in [
+            "if a { None } else { Some(1) };",
+            "if a { Some(1) } else { b(); None };",
+            "if a { Some(1) } else { unsafe { None } };",
+            "if a { Some(b?) } else { None };",
+            "if a { Some(b.await) } else { None };",
+            "if a { if b { return; } Some(1) } else { None };",
+            "if a { ensure!(b); Some(1) } else { None };",
+            "if let b = a { Some(1) } else { None };",
+            "if a && let Some(b) = c { Some(b) } else { None };",
+            "if a { Some(1) } else if b { None } else { c };",
+            "if a { Some(1) };",
+            "const A: B = if a { Some(1) } else { None };",
+        ] {
+            assert_eq!(columns(body), NONE, "{body}");
+        }
+        // The second `if` is a part of the first, and the one in a block isn't.
+        assert_eq!(columns("if a { b } else if c { Some(1) } else { None };"), NONE);
+        assert_eq!(columns("if a { b } else { if c { Some(1) } else { None } };"), [19]);
+        let own = "enum E { Some(u8), None }\nuse E::{None, Some};\nfn f() { if a { Some(1) } else { None }; }";
+        assert_eq!(places(Lint::IfThenSomeElseNone, own), []);
+    }
+
+    #[test]
+    fn an_if_is_reported_as_the_msrv_allows() {
+        let found = |version: &str| {
+            let text = format!("#[clippy::msrv = \"{version}\"]\nfn f() {{ if a {{ Some(1) }} else {{ None }}; }}");
+            lines(Lint::IfThenSomeElseNone, &text)
+        };
+        assert_eq!(found("1.49"), [""; 0]);
+        assert_eq!(found("1.50"), ["2:10 this could be simplified with `bool::then`"]);
+        assert_eq!(found("1.62"), ["2:10 this could be simplified with `bool::then_some`"]);
+    }
+
+    #[test]
+    fn what_may_not_be_worked_out_before_is_left_for_later() {
+        let says = |condition: &str, value: &str| {
+            let text = format!("fn f(b: u8, s: &str, v: &[u8]) {{ if {condition} {{ Some({value}) }} else {{ None }}; }}");
+            let found = lines(Lint::IfThenSomeElseNone, &text);
+            found.first().and_then(|l| l.split("bool::").nth(1)).map_or_default(|m| m.trim_end_matches('`').to_string())
+        };
+        for value in [
+            "b", "&s.b", "-1", "1 + 1", "a + 1.0", "b << 1", "b / 2", "b as u16", "(b, [1])", "|| a()", "v.len()", "b == 2", "S(b)",
+            "0..b", "*b",
+        ] {
+            assert_eq!(says("a", value), "then_some", "{value}");
+        }
+        for value in [
+            "a()",
+            "b + 1",
+            "-b",
+            "-1.0",
+            "1 << b",
+            "2 / b",
+            "v[0]",
+            "s.a()",
+            "s.as_ref()",
+            "\"a\".len()",
+            "vec![1]",
+            "{ a(); 1 }",
+            "unsafe { *b }",
+            "s == s",
+            "a == E::A",
+        ] {
+            assert_eq!(says("a", value), "then", "{value}");
+        }
+        assert_eq!(says("a()", "1"), "then");
+        assert_eq!(says("matches!(b, 1 | 2) && !v.is_empty()", "1"), "then_some");
+    }
+
+    #[test]
+    fn a_loop_that_nothing_ends_is_found() {
+        let columns = |body: &str| columns(Lint::InfiniteLoop, body);
+        for body in [
+            "loop { a(); }",
+            "'a: loop { continue 'a; }",
+            "loop { while b { break; } for c in d { continue; } }",
+            "loop { 'b: loop { break 'b; } }",
+            "loop { let c = || { return 1; }; async { return 1; }; fn d() { return; } }",
+            "loop { println!(\"{}?\", a()); info!(\"a\"); }",
+            "loop { a.await; }",
+        ] {
+            assert_eq!(columns(body), [1], "{body}");
+        }
+        for body in [
+            "loop { break; }",
+            "loop { return; }",
+            "loop { a?; }",
+            "'a: loop { while b { break 'a; } }",
+            "loop { 'b: { break 'b; } }",
+            "loop { for c in { break; } {} }",
+            "loop { panic!(); }",
+            "loop { debug_assert!(a); }",
+            "loop { own!(); }",
+            "loop { println!(\"{}\", a?); }",
+            "loop { vec![todo!()]; }",
+            "loop { std::process::exit(1); }",
+            "loop { a.exit(); }",
+        ] {
+            assert_eq!(columns(body), NONE, "{body}");
+        }
+        // clippy takes a `break` of the outer loop for none of the inner one's, unless nothing is between them, and a `continue` for one.
+        assert_eq!(columns("'a: loop { loop { loop { break 'a; } } }"), [12]);
+        assert_eq!(columns("'a: loop { loop { continue 'a; } }"), [1]);
+    }
+
+    #[test]
+    fn a_loop_may_say_that_it_never_ends() {
+        let count = |text: &str| places(Lint::InfiniteLoop, text).len();
+        for text in [
+            "fn f() -> ! { loop { a(); } }",
+            "async fn f() -> ! { loop { a(); } }",
+            "fn f() { || -> ! { loop { a(); } }; }",
+            "fn f() { async { loop { a(); } }; }",
+            "fn f() { async || loop { a(); }; }",
+            "fn f() { loop { g(); } }\nfn g() -> ! { h() }",
+            "const A: u8 = loop { a(); };",
+        ] {
+            assert_eq!(count(text), 0, "{text}");
+        }
+        for text in [
+            "fn f() -> ! { || loop { a(); } }",
+            "async fn f() { async { loop { a(); } }.await; }",
+            "impl S { fn f() { loop { a(); } } }",
+            "static S: F = || loop { a(); };",
+            "fn f() { loop { exit(); } }\nfn exit() {}",
+        ] {
+            assert_eq!(count(text), 1, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_iterator_of_one_or_none_is_found() {
+        let one = |body: &str| columns(Lint::IterOnSingleItems, body);
+        let none = |body: &str| columns(Lint::IterOnEmptyCollections, body);
+        assert_eq!(one("[1].iter(); ([a],).b; Some(1).iter_mut().a(); ([1,]).into_iter();"), [1, 23, 47]);
+        assert_eq!(none("[].iter(); None.iter_mut(); Option::<u8>::None.into_iter(); None::<u8>.iter();"), [1, 12, 29, 61]);
+        for body in
+            ["[1, 2].iter();", "[1; 1].iter();", "[1].iter(2);", "vec![1].iter();", "(&[1]).iter();", "[1].len();", "a::Some(1).iter();"]
+        {
+            assert_eq!((one(body), none(body)), (vec![], vec![]), "{body}");
+        }
+        assert_eq!(lines(Lint::IterOnSingleItems, "fn f() { [1].iter(); }"), ["1:10 `iter` call on a collection with only one item"]);
+        assert_eq!(lines(Lint::IterOnEmptyCollections, "fn f() { None.into_iter(); }"), ["1:10 `into_iter` call on an empty collection"]);
+    }
+
+    #[test]
+    fn an_iterator_whose_type_is_set_stays() {
+        let count = |body: &str| columns(Lint::IterOnSingleItems, body).len();
+        for body in [
+            "let a: B = [1].iter();",
+            "a([1].iter());",
+            "Some([1].iter());",
+            "for a in [1].iter() {}",
+            "if a { [1].iter() } else { b };",
+            "match a { 1 => [1].iter(), _ => b };",
+            "match a { _ if [1].iter() => b };",
+            "|| [1].iter();",
+            "return [1].iter();",
+            "S { a: [1].iter() };",
+            "a.fold([1].iter(), b);",
+            "vec![[1].iter(); 2];",
+            "async { [1].iter() };",
+            "[1].iter()",
+        ] {
+            assert_eq!(count(body), 0, "{body}");
+        }
+        for body in [
+            "let a = { ([1].iter()) };",
+            "a.chain([1].iter());",
+            "a.fold(b, [1].iter());",
+            "a([1].iter().b());",
+            "match [1].iter() { _ => b };",
+            "match a { _ => [1].iter() };",
+            "while let a = [1].iter() {}",
+            "&[1].iter();",
+            "vec![[1].iter()];",
+            "[[1].iter(); 2];",
+            "dbg!([1].iter());",
+            "println!(\"{:?}\", [1].iter());",
+        ] {
+            assert_eq!(count(body), 1, "{body}");
+        }
+    }
+
+    /// Nothing turns them on: an attribute in the file does, and so does one for their group.
+    #[test]
+    fn they_are_off_until_something_turns_them_on() {
+        let text = "fn f() { a.ok(); [1].iter(); }\n";
+        for (lint, group) in [(Lint::UnusedResultOk, "restriction"), (Lint::IterOnSingleItems, "nursery")] {
+            assert_eq!(lint.default_level(), Level::Allow);
+            let count = |attribute: &str| {
+                lint_source(&format!("{attribute}\n{text}"), &Config::default()).iter().filter(|f| f.lint == lint).count()
+            };
+            assert_eq!(count(""), 0);
+            assert_eq!(count(&format!("#![warn(clippy::{group})]")), 1);
+            assert_eq!(places_with(lint, text, Config::default()).len(), 1);
+        }
+    }
+
+    /// Twice the code takes about twice the work: a loop in a loop is walked again, as deep as code nests.
+    #[test]
+    fn the_steps_grow_with_the_size() {
+        let mut config = Config::default();
+        for &lint in super::LINTS {
+            config.set(lint, Level::Warn);
+        }
+        let texts: [fn(usize) -> String; 4] = [
+            |n| format!("fn f() {{ loop {{ {} }} }}", "a();".repeat(n)),
+            |n| format!("fn f() {{ {} }}", "if a { Some(1) } else { None };".repeat(n)),
+            |n| format!("fn f() {{ {} }}", "a.b([1].iter());".repeat(n)),
+            |n| format!("fn f() {{ {} }}", "a.ok();".repeat(n)),
+        ];
+        for text in texts {
+            let steps = |n: usize| crate::work::steps(|| drop(lint_source(&text(n), &config)));
+            assert!(steps(400) < 5 * steps(100), "{}", &text(1));
+        }
+    }
+}

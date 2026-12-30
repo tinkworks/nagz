@@ -1,4 +1,4 @@
-//! Lints on what a few constructs say that isn't needed or isn't meant: an empty `impl Drop`, the brackets of a struct with no fields,
+//! Lints on what a few constructs say that isn't needed or isn't meant: an empty `impl Drop`, the brackets of a struct or a variant with no fields,
 //! `2 ^ 16`, a cast to `*const _`, an error that `map_err` drops, a string's characters compared one by one, an assertion with no
 //! message, and where a test is and how it is named: [`LINTS`]. All are of clippy's `restriction` group.
 //!
@@ -9,6 +9,7 @@
 use super::arguments::{self, OwnMacros};
 use super::bindings::names_a_constant;
 use super::literals::{decimal, integer};
+use super::options::facts::facts;
 use super::options::ty::{Cx, Ty};
 use super::restrictions::is_built;
 use super::scan::{Demand, wanted};
@@ -20,12 +21,13 @@ use crate::source::{cfg_attr, head_start, is_test, own_attrs, predicate};
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasGenericArgs, HasGenericParams, HasName, HasVisibility};
-use ra_ap_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
+use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
 
 /// The lints of this module, but for [`Lint::MissingAssertMessage`], which [`assertion`] finds and no family does.
 pub(super) const LINTS: &[Lint] = &[
     Lint::AsPointerUnderscore,
     Lint::EmptyDrop,
+    Lint::EmptyEnumVariantsWithBrackets,
     Lint::EmptyStructsWithBrackets,
     Lint::MapErrIgnore,
     Lint::RedundantTestPrefix,
@@ -41,7 +43,7 @@ const ON_TESTS: Demand = Demand::of(&[Lint::RedundantTestPrefix, Lint::TestsOuts
 /// The kinds of node that [`check`] is for.
 pub(super) fn wants(kind: SyntaxKind) -> bool {
     use SyntaxKind as K;
-    matches!(kind, K::BIN_EXPR | K::CAST_EXPR | K::FN | K::IMPL | K::METHOD_CALL_EXPR | K::STRUCT)
+    matches!(kind, K::BIN_EXPR | K::CAST_EXPR | K::ENUM | K::FN | K::IMPL | K::METHOD_CALL_EXPR | K::STRUCT)
 }
 
 /// Run the lints of this module on `node`.
@@ -58,6 +60,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     match node.kind() {
         K::BIN_EXPR if wanted(Lint::SuspiciousXorUsedAsPow) => power(node, sink),
         K::CAST_EXPR if wanted(Lint::AsPointerUnderscore) => pointer(node, sink),
+        K::ENUM if wanted(Lint::EmptyEnumVariantsWithBrackets) => variants(node, outside, sink),
         K::FN if ON_TESTS.is_there() => test(node, sink),
         K::IMPL if wanted(Lint::EmptyDrop) => drop_of_nothing(node, sink),
         K::METHOD_CALL_EXPR if ON_CALLS.is_there() => call(node, config, outside, sink),
@@ -94,6 +97,7 @@ pub(super) fn may_matter(kind: SyntaxKind, text: &str, solid: SyntaxKind) -> boo
             "chars" => wanted(Lint::StringLitCharsAny),
             _ => values_compared(text).is_some() && wanted(Lint::MissingAssertMessage),
         },
+        K::ENUM_KW => wanted(Lint::EmptyEnumVariantsWithBrackets),
         K::STRUCT_KW => wanted(Lint::EmptyStructsWithBrackets),
         // `*const _`, and `*const (_)`.
         K::L_PAREN | K::UNDERSCORE => matches!(solid, K::CONST_KW | K::MUT_KW) && wanted(Lint::AsPointerUnderscore),
@@ -105,6 +109,7 @@ pub(super) fn may_matter(kind: SyntaxKind, text: &str, solid: SyntaxKind) -> boo
 pub(super) fn is_on() -> bool {
     const IN_ARGUMENTS: Demand = Demand::of(&[
         Lint::AsPointerUnderscore,
+        Lint::EmptyEnumVariantsWithBrackets,
         Lint::EmptyStructsWithBrackets,
         Lint::MapErrIgnore,
         Lint::MissingAssertMessage,
@@ -277,6 +282,67 @@ fn brackets(node: &SyntaxNode, sink: &mut Sink<'_>) {
     sink(Lint::EmptyStructsWithBrackets, node, head.text_range().end(), message.into());
 }
 
+/// `enum E { A {}, B() }`, each reported after its name. One that has a comment in its brackets isn't, nor one with a number.
+fn variants(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    if !may_have_brackets(node) {
+        return;
+    }
+    let Some(list) = ast::Enum::cast(node.clone()).and_then(|e| e.variant_list()) else { return };
+    for variant in counted(list.variants()) {
+        let Some(fields) = variant.field_list().filter(|_| variant.eq_token().is_none()) else { continue };
+        // More than the two brackets.
+        if fields.syntax().children_with_tokens().filter(|e| e.kind() != SyntaxKind::WHITESPACE).count() != 2 {
+            continue;
+        }
+        let Some(name) = variant.name() else { continue };
+        if matches!(fields, ast::FieldList::TupleFieldList(_)) && !is_only_called(node, bare(name.text()), outside) {
+            continue;
+        }
+        let message = "enum variant has empty brackets";
+        sink(Lint::EmptyEnumVariantsWithBrackets, variant.syntax(), name.syntax().text_range().end(), message.into());
+    }
+}
+
+/// Has a variant of the enum `node` brackets with nothing but a space in them? Off the green tree: hardly any enum has, and this makes no node.
+fn may_have_brackets(node: &SyntaxNode) -> bool {
+    use SyntaxKind as K;
+    let green = node.green();
+    let lists = green.children().filter_map(NodeOrToken::into_node).filter(|n| SyntaxKind::from(n.kind().0) == K::VARIANT_LIST);
+    let variants = lists.flat_map(|list| list.children().filter_map(NodeOrToken::into_node));
+    counted(variants).flat_map(|v| v.children().filter_map(NodeOrToken::into_node)).any(|fields| {
+        matches!(SyntaxKind::from(fields.kind().0), K::RECORD_FIELD_LIST | K::TUPLE_FIELD_LIST)
+            && fields.children().filter(|c| SyntaxKind::from(c.kind().0) != K::WHITESPACE).count() == 2
+    })
+}
+
+/// Is the variant `name` of the enum `node`, a function without parameters, never taken as a function? Only an enum that no other file can name is
+/// known to have no such use.
+fn is_only_called(node: &SyntaxNode, name: &str, outside: Option<&Place<'_>>) -> bool {
+    let is_in_a_body = node.ancestors().skip(1).any(|n| n.kind() == SyntaxKind::STMT_LIST);
+    if outside.is_some() {
+        return false;
+    }
+    if !is_in_a_body {
+        let facts = facts(node, None);
+        let loads = |item: &SyntaxNode| ast::Module::cast(item.clone()).is_some_and(|m| m.item_list().is_none());
+        if ast::Enum::cast(node.clone()).is_none_or(|e| e.visibility().is_some()) || counted(facts.defs.values().flatten()).any(loads) {
+            return false;
+        }
+    }
+    // The name is before a bracket wherever it is, if it isn't taken as a function: also in the arguments of a macro.
+    let Some(file) = node.ancestors().last() else { return false };
+    let mut is_named = false;
+    !super::any_token(&file, |kind, text| {
+        let kind = SyntaxKind::from(kind);
+        if kind.is_trivia() {
+            return false;
+        }
+        let is_taken = is_named && !matches!(kind, SyntaxKind::L_PAREN | SyntaxKind::L_CURLY);
+        is_named = kind == SyntaxKind::IDENT && bare(text) == name;
+        is_taken
+    })
+}
+
 fn call(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     let Some(call) = ast::MethodCallExpr::cast(node.clone()) else { return };
     let Some(name) = call.name_ref() else { return };
@@ -392,6 +458,11 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              statement that a `cfg` takes away, and one whose `Drop` comes by a glob of the crate's own, which are left alone; one that a macro writes or \
              that is in the arguments of a macro that isn't std's"
         }
+        Lint::EmptyEnumVariantsWithBrackets => {
+            "a variant with `()` of an enum that another file can name, or whose name the file has for something else too, which is left alone; an enum under a `cfg` in its \
+             file that is off or that the target decides, or that a `cfg_attr` gives, which is left alone; one that a macro writes or that is in the \
+             arguments of a macro that isn't std's"
+        }
         Lint::EmptyStructsWithBrackets => {
             "a struct under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, and one whose every field a \
              `cfg_attr` takes away, which are left alone; one that a macro writes or that is in the arguments of a macro that isn't std's"
@@ -484,6 +555,25 @@ mod tests {
         assert_eq!(places(Lint::EmptyStructsWithBrackets, text), [(1, 9), (2, 13), (3, 25), (4, 9), (5, 9)]);
         let text = "struct A;\nstruct B { a: u8 }\nstruct C(#[cfg(any())] u8);\nenum D { E {}, F() }\nstruct G { #[cfg(any())] a: u8 }";
         assert_eq!(places(Lint::EmptyStructsWithBrackets, text), []);
+    }
+
+    #[test]
+    fn the_brackets_of_a_variant_are_found_after_its_name() {
+        let found = |text: &str| places(Lint::EmptyEnumVariantsWithBrackets, text);
+        assert_eq!(found("pub enum E {\n    A {},\n    #[a] B { },\n    C,\n    D(u8),\n}"), [(2, 6), (3, 11)]);
+        assert_eq!(found("pub enum E { A { /* a */ }, B { #[cfg(any())] a: u8 }, C {} = 1 }"), []);
+        assert_eq!(found("enum E { A(), B( ) }\nfn f() { E::A(); matches!(a, E::B()); }"), [(1, 11), (1, 16)]);
+        // A function: one that something takes, or that another file may.
+        for text in [
+            "enum E { A() }\nfn f() { a.map(E::A); }",
+            "enum E { A() }\nfn f() { println!(\"{:?}\", E::A); }",
+            "pub enum E { A() }",
+            "pub(crate) enum E { A() }",
+            "enum E { A() }\nmod a;",
+        ] {
+            assert_eq!(found(text), [], "{text}");
+        }
+        assert_eq!(found("mod a;\nfn f() { enum E { A() } }"), [(2, 20)]);
     }
 
     #[test]

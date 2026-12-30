@@ -74,6 +74,7 @@ pub enum Lint {
     ElseIfWithoutElse,
     EmptyDocs,
     EmptyDrop,
+    EmptyEnumVariantsWithBrackets,
     EmptyEnums,
     EmptyLineAfterDocComments,
     EmptyLineAfterOuterAttr,
@@ -82,6 +83,7 @@ pub enum Lint {
     EnumGlobUse,
     EnumVariantNames,
     ErasingOp,
+    ErrorImplError,
     ExcessiveNesting,
     ExhaustiveEnums,
     ExhaustiveStructs,
@@ -98,6 +100,7 @@ pub enum Lint {
     IdentityOp,
     IfNotElse,
     IfSameThenElse,
+    IfThenSomeElseNone,
     IgnoreWithoutReason,
     ImplHashBorrowWithStrAndBytes,
     ImplTraitInParams,
@@ -108,6 +111,7 @@ pub enum Lint {
     IneffectiveOpenOptions,
     InfallibleDestructuringMatch,
     InfallibleTryFrom,
+    InfiniteLoop,
     InherentToString,
     InherentToStringShadowDisplay,
     InitNumberedFields,
@@ -123,6 +127,8 @@ pub enum Lint {
     ItemsAfterStatements,
     ItemsAfterTestModule,
     IterNthZero,
+    IterOnEmptyCollections,
+    IterOnSingleItems,
     IterSkipZero,
     IteratorStepByZero,
     JustUnderscoresAndDigits,
@@ -228,6 +234,7 @@ pub enum Lint {
     RedundantTestPrefix,
     RefOptionRef,
     RefPatterns,
+    RenamedFunctionParams,
     RepeatOnce,
     ReprPackedWithoutAbi,
     ReserveAfterInitialization,
@@ -301,6 +308,7 @@ pub enum Lint {
     UnusedImports,
     UnusedLabels,
     UnusedParens,
+    UnusedResultOk,
     UnusedRounding,
     UnusedSelf,
     UnusedUnit,
@@ -400,6 +408,7 @@ impl Lint {
         Lint::ElseIfWithoutElse,
         Lint::EmptyDocs,
         Lint::EmptyDrop,
+        Lint::EmptyEnumVariantsWithBrackets,
         Lint::EmptyEnums,
         Lint::EmptyLineAfterDocComments,
         Lint::EmptyLineAfterOuterAttr,
@@ -408,6 +417,7 @@ impl Lint {
         Lint::EnumGlobUse,
         Lint::EnumVariantNames,
         Lint::ErasingOp,
+        Lint::ErrorImplError,
         Lint::ExcessiveNesting,
         Lint::ExhaustiveEnums,
         Lint::ExhaustiveStructs,
@@ -424,6 +434,7 @@ impl Lint {
         Lint::IdentityOp,
         Lint::IfNotElse,
         Lint::IfSameThenElse,
+        Lint::IfThenSomeElseNone,
         Lint::IgnoreWithoutReason,
         Lint::ImplHashBorrowWithStrAndBytes,
         Lint::ImplTraitInParams,
@@ -434,6 +445,7 @@ impl Lint {
         Lint::IneffectiveOpenOptions,
         Lint::InfallibleDestructuringMatch,
         Lint::InfallibleTryFrom,
+        Lint::InfiniteLoop,
         Lint::InherentToString,
         Lint::InherentToStringShadowDisplay,
         Lint::InitNumberedFields,
@@ -449,6 +461,8 @@ impl Lint {
         Lint::ItemsAfterStatements,
         Lint::ItemsAfterTestModule,
         Lint::IterNthZero,
+        Lint::IterOnEmptyCollections,
+        Lint::IterOnSingleItems,
         Lint::IterSkipZero,
         Lint::IteratorStepByZero,
         Lint::JustUnderscoresAndDigits,
@@ -554,6 +568,7 @@ impl Lint {
         Lint::RedundantTestPrefix,
         Lint::RefOptionRef,
         Lint::RefPatterns,
+        Lint::RenamedFunctionParams,
         Lint::RepeatOnce,
         Lint::ReprPackedWithoutAbi,
         Lint::ReserveAfterInitialization,
@@ -627,6 +642,7 @@ impl Lint {
         Lint::UnusedImports,
         Lint::UnusedLabels,
         Lint::UnusedParens,
+        Lint::UnusedResultOk,
         Lint::UnusedRounding,
         Lint::UnusedSelf,
         Lint::UnusedUnit,
@@ -720,6 +736,7 @@ impl Lint {
             Lint::ElseIfWithoutElse => "clippy::else_if_without_else",
             Lint::EmptyDocs => "clippy::empty_docs",
             Lint::EmptyDrop => "clippy::empty_drop",
+            Lint::EmptyEnumVariantsWithBrackets => "clippy::empty_enum_variants_with_brackets",
             Lint::EmptyEnums => "clippy::empty_enums",
             Lint::EmptyLineAfterDocComments => "clippy::empty_line_after_doc_comments",
             Lint::EmptyLineAfterOuterAttr => "clippy::empty_line_after_outer_attr",
@@ -728,6 +745,7 @@ impl Lint {
             Lint::EnumGlobUse => "clippy::enum_glob_use",
             Lint::EnumVariantNames => "clippy::enum_variant_names",
             Lint::ErasingOp => "clippy::erasing_op",
+            Lint::ErrorImplError => "clippy::error_impl_error",
             Lint::ExcessiveNesting => "clippy::excessive_nesting",
             Lint::ExhaustiveEnums => "clippy::exhaustive_enums",
             Lint::ExhaustiveStructs => "clippy::exhaustive_structs",
@@ -744,6 +762,7 @@ impl Lint {
             Lint::IdentityOp => "clippy::identity_op",
             Lint::IfNotElse => "clippy::if_not_else",
             Lint::IfSameThenElse => "clippy::if_same_then_else",
+            Lint::IfThenSomeElseNone => "clippy::if_then_some_else_none",
             Lint::IgnoreWithoutReason => "clippy::ignore_without_reason",
             Lint::ImplHashBorrowWithStrAndBytes => "clippy::impl_hash_borrow_with_str_and_bytes",
             Lint::ImplTraitInParams => "clippy::impl_trait_in_params",
@@ -754,6 +773,7 @@ impl Lint {
             Lint::IneffectiveOpenOptions => "clippy::ineffective_open_options",
             Lint::InfallibleDestructuringMatch => "clippy::infallible_destructuring_match",
             Lint::InfallibleTryFrom => "clippy::infallible_try_from",
+            Lint::InfiniteLoop => "clippy::infinite_loop",
             Lint::InherentToString => "clippy::inherent_to_string",
             Lint::InherentToStringShadowDisplay => "clippy::inherent_to_string_shadow_display",
             Lint::InitNumberedFields => "clippy::init_numbered_fields",
@@ -769,6 +789,8 @@ impl Lint {
             Lint::ItemsAfterStatements => "clippy::items_after_statements",
             Lint::ItemsAfterTestModule => "clippy::items_after_test_module",
             Lint::IterNthZero => "clippy::iter_nth_zero",
+            Lint::IterOnEmptyCollections => "clippy::iter_on_empty_collections",
+            Lint::IterOnSingleItems => "clippy::iter_on_single_items",
             Lint::IterSkipZero => "clippy::iter_skip_zero",
             Lint::IteratorStepByZero => "clippy::iterator_step_by_zero",
             Lint::JustUnderscoresAndDigits => "clippy::just_underscores_and_digits",
@@ -874,6 +896,7 @@ impl Lint {
             Lint::RedundantTestPrefix => "clippy::redundant_test_prefix",
             Lint::RefOptionRef => "clippy::ref_option_ref",
             Lint::RefPatterns => "clippy::ref_patterns",
+            Lint::RenamedFunctionParams => "clippy::renamed_function_params",
             Lint::RepeatOnce => "clippy::repeat_once",
             Lint::ReprPackedWithoutAbi => "clippy::repr_packed_without_abi",
             Lint::ReserveAfterInitialization => "clippy::reserve_after_initialization",
@@ -940,6 +963,7 @@ impl Lint {
             Lint::UnusedImports => "unused_imports",
             Lint::UnusedLabels => "unused_labels",
             Lint::UnusedParens => "unused_parens",
+            Lint::UnusedResultOk => "clippy::unused_result_ok",
             Lint::UnusedRounding => "clippy::unused_rounding",
             Lint::UseDebug => "clippy::use_debug",
             // Spelled in two parts so scripts/check-unsafe.sh, which greps for the lint's name, passes.
@@ -1038,9 +1062,11 @@ impl Lint {
             | Lint::ElidableLifetimeNames
             | Lint::ElseIfWithoutElse
             | Lint::EmptyDrop
+            | Lint::EmptyEnumVariantsWithBrackets
             | Lint::EmptyEnums
             | Lint::EmptyStructsWithBrackets
             | Lint::EnumGlobUse
+            | Lint::ErrorImplError
             | Lint::ExhaustiveEnums
             | Lint::ExhaustiveStructs
             | Lint::Exit
@@ -1049,15 +1075,19 @@ impl Lint {
             | Lint::FnParamsExcessiveBools
             | Lint::HostEndianBytes
             | Lint::IfNotElse
+            | Lint::IfThenSomeElseNone
             | Lint::IgnoreWithoutReason
             | Lint::ImplTraitInParams
             | Lint::IndexingSlicing
+            | Lint::InfiniteLoop
             | Lint::InlineAlways
             | Lint::InlineAsmX86AttSyntax
             | Lint::InlineAsmX86IntelSyntax
             | Lint::InlineModules
             | Lint::InlineTraitBounds
             | Lint::ItemsAfterStatements
+            | Lint::IterOnEmptyCollections
+            | Lint::IterOnSingleItems
             | Lint::LargeDigitGroups
             | Lint::LetUnderscoreUntyped
             | Lint::Linkedlist
@@ -1094,6 +1124,7 @@ impl Lint {
             | Lint::RedundantTestPrefix
             | Lint::RefOptionRef
             | Lint::RefPatterns
+            | Lint::RenamedFunctionParams
             | Lint::SameFunctionsInIfCondition
             | Lint::SelfNamedModuleFiles
             | Lint::SelfOnlyUsedInRecursion
@@ -1132,6 +1163,7 @@ impl Lint {
             | Lint::UnseparatedLiteralSuffix
             | Lint::UnusedAsync
             | Lint::UnusedAsyncTraitImpl
+            | Lint::UnusedResultOk
             | Lint::UnusedRounding
             | Lint::UnusedSelf
             | Lint::UnwrapUsed
@@ -1521,15 +1553,19 @@ impl Lint {
             | Lint::DocParagraphsMissingPunctuation
             | Lint::ElseIfWithoutElse
             | Lint::EmptyDrop
+            | Lint::EmptyEnumVariantsWithBrackets
             | Lint::EmptyStructsWithBrackets
+            | Lint::ErrorImplError
             | Lint::ExhaustiveEnums
             | Lint::ExhaustiveStructs
             | Lint::Exit
             | Lint::ExpectUsed
             | Lint::FieldScopedVisibilityModifiers
             | Lint::HostEndianBytes
+            | Lint::IfThenSomeElseNone
             | Lint::ImplTraitInParams
             | Lint::IndexingSlicing
+            | Lint::InfiniteLoop
             | Lint::InlineAsmX86AttSyntax
             | Lint::InlineAsmX86IntelSyntax
             | Lint::InlineModules
@@ -1558,6 +1594,7 @@ impl Lint {
             | Lint::RcMutex
             | Lint::RedundantTestPrefix
             | Lint::RefPatterns
+            | Lint::RenamedFunctionParams
             | Lint::SelfNamedModuleFiles
             | Lint::SemicolonInsideBlock
             | Lint::SemicolonOutsideBlock
@@ -1579,10 +1616,13 @@ impl Lint {
             | Lint::UnneededFieldPattern
             | Lint::Unreachable
             | Lint::UnseparatedLiteralSuffix
+            | Lint::UnusedResultOk
             | Lint::UnwrapUsed
             | Lint::UseDebug => &["clippy::restriction"],
             Lint::DocLinkCode
             | Lint::EmptyEnums
+            | Lint::IterOnEmptyCollections
+            | Lint::IterOnSingleItems
             | Lint::StringLitAsBytes
             | Lint::SuspiciousOperationGroupings
             | Lint::TooLongFirstDocParagraph
@@ -2009,6 +2049,7 @@ impl Lint {
             | Lint::UnusedRounding => crate::syntax::usages::gap(self),
             Lint::AsPointerUnderscore
             | Lint::EmptyDrop
+            | Lint::EmptyEnumVariantsWithBrackets
             | Lint::EmptyStructsWithBrackets
             | Lint::MapErrIgnore
             | Lint::MissingAssertMessage
@@ -2044,6 +2085,12 @@ impl Lint {
             Lint::DefinitionInModuleRoot | Lint::InlineModules | Lint::ModModuleFiles | Lint::SelfNamedModuleFiles => {
                 crate::module_files::gap(self)
             }
+            Lint::ErrorImplError | Lint::RenamedFunctionParams => crate::syntax::trait_names::gap(self),
+            Lint::IfThenSomeElseNone
+            | Lint::InfiniteLoop
+            | Lint::IterOnEmptyCollections
+            | Lint::IterOnSingleItems
+            | Lint::UnusedResultOk => crate::syntax::values::gap(self),
             Lint::LetUnderscoreUntyped | Lint::MinIdentChars => crate::syntax::naming::gap(self),
             Lint::ShadowReuse | Lint::ShadowSame | Lint::ShadowUnrelated => crate::syntax::shadowing::GAP,
             Lint::AbsolutePaths => crate::syntax::absolute_paths::GAP,
