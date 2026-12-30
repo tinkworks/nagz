@@ -109,6 +109,13 @@ pub(crate) struct Crates<'a> {
     pub(crate) seen: bool,
 }
 
+impl Crates<'_> {
+    /// Whether one is seen to have the file, and to load it by a `mod`.
+    fn seen_as(&self) -> (bool, bool) {
+        (self.seen, self.seen && self.views.iter().any(|v| v.of_mod.is_some()))
+    }
+}
+
 /// The lints that read one file and nothing else: [`lint_source_with`] without those that need its crate. `file` is
 /// `text`, parsed. `macros` are the names of std's macros that the package gives to its own. A finding is there once for
 /// each level that it has in one of the `crates`, as clippy prints it.
@@ -794,7 +801,7 @@ fn lint_for(
     let outside = tokens::Scope::default();
     crate::work::metered("names_scan", || {
         let above = || crates[at].views.iter().flat_map(|v| &v.above.attrs);
-        crate::syntax::scan::enter(file.syntax(), crates[at].seen, |lint| config.may_report(lint, above()));
+        crate::syntax::scan::enter(file.syntax(), crates[at].seen_as(), |lint| config.may_report(lint, above()));
     });
     let names = tokens::Names::new(own.year);
     for node in walk::nodes(file.syntax(), |kind| wants(kind) || crate::syntax::wants(kind)) {

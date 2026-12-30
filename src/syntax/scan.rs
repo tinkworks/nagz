@@ -45,6 +45,8 @@ pub(crate) struct Names {
     pub(crate) odd_constant: bool,
     /// A crate is seen to have the file as a module. Any other may be in one by an `include!`, where names come from what is around that.
     pub(crate) is_module: bool,
+    /// A crate is seen to load the file by a `mod`: it isn't only the root of the crates that have it.
+    pub(crate) has_a_mod: bool,
 }
 
 /// Lints that are off unless something turns them on and that look at much that most files have, such as every index: they
@@ -156,7 +158,7 @@ impl Demand {
 
 thread_local! {
     /// The names of the file that is being linted on this thread; all of them, where none is.
-    static CURRENT: Cell<Names> = const { Cell::new(Names { exit: true, cognitive_complexity: true, option_renamed: true, four_slashes: true, odd_constant: true, is_module: true, on_demand: ALL_ON_DEMAND }) };
+    static CURRENT: Cell<Names> = const { Cell::new(Names { exit: true, cognitive_complexity: true, option_renamed: true, four_slashes: true, odd_constant: true, is_module: true, has_a_mod: true, on_demand: ALL_ON_DEMAND }) };
     /// How many times a file was entered on this thread.
     static ENTERED: Cell<u64> = const { Cell::new(0) };
 }
@@ -169,9 +171,9 @@ pub(crate) fn file_number() -> u64 {
 
 /// Read the names of the file `root` once, for the nodes in it that ask [`names`]: a lint that needs them looks at many nodes,
 /// and walking up the tree to the file for each would cost more than the lint does.
-/// `is_module` is [`Names::is_module`], and `on` says whether something outside the file may report one of [`ON_DEMAND`] in it.
-pub(crate) fn enter(root: &SyntaxNode, is_module: bool, on: impl Fn(Lint) -> bool) {
-    let mut names = Names { is_module, ..read(root) };
+/// `is_module` is [`Names::is_module`], `has_a_mod` is [`Names::has_a_mod`], and `on` says whether something outside the file may report one of [`ON_DEMAND`] in it.
+pub(crate) fn enter(root: &SyntaxNode, (is_module, has_a_mod): (bool, bool), on: impl Fn(Lint) -> bool) {
+    let mut names = Names { is_module, has_a_mod, ..read(root) };
     names.on_demand |= ON_DEMAND.iter().enumerate().filter(|(_, l)| on(**l)).fold(0, |bits, (i, _)| bits | 1 << i);
     CURRENT.with(|c| c.set(names));
     ENTERED.with(|n| n.set(n.get() + 1));
@@ -205,6 +207,7 @@ fn read(root: &SyntaxNode) -> Names {
         four_slashes: false,
         odd_constant: false,
         is_module: true,
+        has_a_mod: true,
         on_demand: 0,
     };
     // The last word that is not trivia is `Option`, so that an `as` after it renames it.

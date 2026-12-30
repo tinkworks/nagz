@@ -6,7 +6,7 @@
 //! which asks for a `Result`, and `infinite_loop`, which asks which functions never return: [`never_returns`] says what it goes by. What a macro
 //! that isn't known writes may leave a loop or a function: the two lints that ask that leave such code alone ([`Leaving`]).
 
-use super::arguments::{OwnMacros, is_known_std, is_wrapper};
+use super::arguments::{OwnMacros, is_known_std, is_wrapper, match_of};
 use super::calls::{ends_in, has_a};
 use super::constructs::is_checked;
 use super::flow::peel_blocks;
@@ -14,8 +14,9 @@ use super::idioms::{around, in_const, msrv_allows, peel_parens};
 use super::options::facts::facts;
 use super::options::ty::{Cx, Ty};
 use super::scan::{Demand, wanted};
+use super::scope::renames_one_of;
 use super::usages::late_start;
-use super::{Place, Sink, bare};
+use super::{Name, Place, Sink, bare, resolve, segments};
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasLoopBody};
@@ -159,7 +160,7 @@ fn some_or_none(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside
     {
         return;
     }
-    let method = if is_eager(&e, outside) && msrv_allows(node, outside, config, 62) { "then_some" } else { "then" };
+    let method = if is_eager(&e, own, outside) && msrv_allows(node, outside, config, 62) { "then_some" } else { "then" };
     let message = format!("this could be simplified with `bool::{method}`");
     sink(Lint::IfThenSomeElseNone, node, late_start(node), message.into());
 }
@@ -215,7 +216,7 @@ fn is_float(e: &ast::Expr) -> bool {
 
 /// Is there nothing in `e` that is better left until its condition holds? Its message says `then_some` then, and `then` otherwise. The types that clippy
 /// asks for are taken for numbers where nothing shows that they aren't.
-fn is_eager(e: &ast::IfExpr, outside: Option<&Place<'_>>) -> bool {
+fn is_eager(e: &ast::IfExpr, own: &OwnMacros<'_>, outside: Option<&Place<'_>>) -> bool {
     use SyntaxKind as K;
     use ast::{ArithOp, BinaryOp, Expr};
     let cx = Cx::new(e.syntax(), outside);
@@ -243,10 +244,11 @@ fn is_eager(e: &ast::IfExpr, outside: Option<&Place<'_>>) -> bool {
                 Expr::BlockExpr(b) if b.unsafe_token().is_some() => false,
                 Expr::MacroExpr(m) => {
                     let name = m.macro_call().and_then(|c| c.path()).map(|p| p.syntax().text().to_string());
-                    // One that calls nothing.
-                    if name.as_deref() != Some("matches") || node.text().to_string().matches('(').count() > 1 {
-                        return false;
-                    }
+                    let call = m.macro_call().filter(|_| name.as_deref() == Some("matches"));
+                    let Some(made) = call.and_then(|c| match_of(c.syntax(), own.year)) else { return false };
+                    // Its pattern works nothing out.
+                    let guard = made.match_arm_list().and_then(|l| l.arms().next()).and_then(|a| a.guard()).and_then(|g| g.condition());
+                    todo.extend(made.expr().into_iter().chain(guard).map(|e| e.syntax().clone()));
                     continue;
                 }
                 // What a tuple struct or a variant is made with has a capital.
@@ -404,7 +406,7 @@ impl Leaving<'_, '_> {
                     false
                 }
                 K::CALL_EXPR | K::METHOD_CALL_EXPR
-                    if self.of_a_loop && called(&node).is_some_and(|name| never_returns(&name, &node, self.outside)) =>
+                    if self.of_a_loop && called(&node).is_some_and(|name| never_returns(&name, || path_of(&node), &node, self.outside)) =>
                 {
                     return true;
                 }
@@ -456,7 +458,7 @@ impl Leaving<'_, '_> {
                 K::BANG => named.is_some_and(|name| {
                     !(STAYING.contains(&name.as_str()) || (!self.of_a_loop && PANICKING.contains(&name.as_str()))) || self.own.has(&name)
                 }),
-                K::L_PAREN if self.of_a_loop => named.is_some_and(|name| never_returns(&name, tree, self.outside)),
+                K::L_PAREN if self.of_a_loop => named.is_some_and(|name| never_returns(&name, || path_before(&token), tree, self.outside)),
                 _ => false,
             };
             if leaves {
@@ -480,6 +482,29 @@ fn called(call: &SyntaxNode) -> Option<String> {
     Some(bare(name.text()).to_string())
 }
 
+/// The path of the function that `call` calls, from std where an import leads there. `None` for a method, and for a function of a type in brackets.
+fn path_of(call: &SyntaxNode) -> Option<Vec<String>> {
+    let ast::Expr::PathExpr(callee) = ast::CallExpr::cast(call.clone())?.expr().and_then(peel_parens)? else { return None };
+    let path = callee.path()?;
+    if let Name::Foreign(path) = resolve(&path) { Some(path) } else { segments(&path) }
+}
+
+/// The path that is written before the token `open`, a `(` in the arguments of a macro. `None` for a method.
+fn path_before(open: &SyntaxToken) -> Option<Vec<String>> {
+    use SyntaxKind as K;
+    let mut before = std::iter::successors(open.prev_token(), SyntaxToken::prev_token).filter(|t| !t.kind().is_trivia()).peekable();
+    let mut path = Vec::new();
+    while let Some(name) = before.next_if(|t| matches!(t.kind(), K::IDENT | K::SELF_KW | K::SELF_TYPE_KW | K::SUPER_KW | K::CRATE_KW)) {
+        path.push(bare(name.text()).to_string());
+        // `::` is two tokens here.
+        if before.next_if(|t| t.kind() == K::COLON).is_none() || before.next_if(|t| t.kind() == K::COLON).is_none() {
+            break;
+        }
+    }
+    path.reverse();
+    (path.len() != 1 || before.peek().is_none_or(|t| t.kind() != K::DOT)).then_some(path)
+}
+
 /// Is `ty` a `!`?
 fn is_never(ty: Option<ast::Type>) -> bool {
     match ty {
@@ -489,14 +514,47 @@ fn is_never(ty: Option<ast::Type>) -> bool {
     }
 }
 
-/// Does a function named `name` return `!`: one of the file by what it says, and another when it has the name of one of std's that does?
-fn never_returns(name: &str, at: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
+/// The functions of std's that return `!`.
+const ENDING_NAMES: &[&str] = &["abort", "exit", "handle_alloc_error", "panic_any", "resume_unwind", "unreachable_unchecked"];
+
+/// Each of them after its module.
+const ENDING: &[(&str, &str)] = &[
+    ("alloc", "handle_alloc_error"),
+    ("hint", "unreachable_unchecked"),
+    ("panic", "panic_any"),
+    ("panic", "resume_unwind"),
+    ("process", "abort"),
+    ("process", "exit"),
+];
+
+/// Does a function named `name` return `!`: one of the file by what it says, and another when it has the name of one of std's that does? Where the
+/// file has a function of such a name too, `path` says which of them is meant.
+fn never_returns(name: &str, path: impl FnOnce() -> Option<Vec<String>>, at: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
     let facts = facts(at, outside);
-    if let Some(items) = facts.defs.get(name) {
-        let returned = |item: &SyntaxNode| ast::Fn::cast(item.clone()).and_then(|f| f.ret_type()).and_then(|r| r.ty());
-        return items.iter().any(|item| is_never(returned(item)));
+    let in_file = outside.map_or(at, Place::outermost);
+    let Some(items) = facts.defs.get(name) else {
+        return ENDING_NAMES.contains(&name) || renames_one_of(in_file, name, ENDING_NAMES);
+    };
+    let returned = |item: &SyntaxNode| ast::Fn::cast(item.clone()).and_then(|f| f.ret_type()).and_then(|r| r.ty());
+    if items.iter().any(|item| is_never(returned(item))) {
+        return true;
     }
-    matches!(name, "abort" | "exit" | "handle_alloc_error" | "panic_any" | "resume_unwind" | "unreachable_unchecked")
+    if !ENDING_NAMES.contains(&name) {
+        return false;
+    }
+    let Some(path) = path() else { return false };
+    match path.as_slice() {
+        [root, .., _] if matches!(root.as_str(), "" | "alloc" | "core" | "std") => true,
+        // Only one that is beside the call or around it is surely meant by its name alone: an import may give std's.
+        [_] => {
+            let around: Vec<SyntaxNode> = in_file.ancestors().take_while(|n| n.kind() != SyntaxKind::MODULE).collect();
+            let is_near = |list: SyntaxNode| list.kind() != SyntaxKind::ASSOC_ITEM_LIST && around.contains(&list);
+            !items.iter().any(|item| item.parent().is_some_and(is_near))
+        }
+        // `process::exit`, by a `use` of std's module.
+        [module, _] => ENDING.contains(&(module.as_str(), name)) && !facts.declares(module),
+        _ => false,
+    }
 }
 
 /// `loop { a() }` with nothing that ends it, in a function that doesn't say so with a `!`.
@@ -629,7 +687,9 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         Lint::InfiniteLoop => {
-            "a loop that calls a function of another file or crate that returns `!`, which is reported unless the function has the name of one of std's; a loop that calls a macro \
+            "a loop that calls a function of another file or crate that returns `!`, which is reported unless the function has the name of one of std's, and one of std's that a `use` in \
+             a body gives another name; one that calls a function with \
+             such a name of another module of the file, by the name alone, which is left alone; a loop that calls a macro \
              that is neither std's nor one that logs, which is left alone, as the macro may end the loop; code under a `cfg` in its file that is off or that the target \
              decides, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
         }
@@ -762,6 +822,29 @@ mod tests {
         }
         assert_eq!(says("a()", "1"), "then");
         assert_eq!(says("matches!(b, 1 | 2) && !v.is_empty()", "1"), "then_some");
+        // The pattern of a `matches!` calls nothing.
+        for condition in [
+            "matches!(o, Some(_))",
+            "matches!((b, 1), (1, 2))",
+            "matches!(o, Some(x) if x > 1)",
+            "matches!(o, Some(x) if (x > 1))",
+            "matches!(r, Ok(1) | Err(W(_)))",
+            "matches!(W(b), W(1))",
+            "matches!(v.len(), 1)",
+            "matches!(b & (b), 1)",
+        ] {
+            assert_eq!(says(condition, "1"), "then_some", "{condition}");
+        }
+        for condition in [
+            "matches!(g(b), 1)",
+            "matches!((g)(b), 1)",
+            "matches!(o, Some(x) if g(x) > 1)",
+            "matches!(o, Some(x) if x + 1 == 2)",
+            "matches!(v[0], 1)",
+            "matches!(b + 1, 1)",
+        ] {
+            assert_eq!(says(condition, "1"), "then", "{condition}");
+        }
     }
 
     #[test]
@@ -798,6 +881,45 @@ mod tests {
         // clippy takes a `break` of the outer loop for none of the inner one's, unless nothing is between them, and a `continue` for one.
         assert_eq!(columns("'a: loop { loop { loop { break 'a; } } }"), [12]);
         assert_eq!(columns("'a: loop { loop { continue 'a; } }"), [1]);
+    }
+
+    #[test]
+    fn a_function_of_std_s_is_told_from_one_of_the_file_with_its_name() {
+        let own = "struct S;\nimpl S { fn exit(&self) {} fn abort(&self) {} }\nmod m { pub fn resume_unwind() {} pub mod process { pub fn exit() {} } }\n";
+        let count = |text: &str| places(Lint::InfiniteLoop, &format!("{own}{text}")).len();
+        for text in [
+            "fn f() { loop { std::process::exit(1); } }",
+            "fn f() { loop { ::std::process::abort(); } }",
+            "use std::process::exit; fn f() { loop { exit(1); } }",
+            "use std::process::exit as quit; fn f() { loop { quit(1); } }",
+            "use std::process as p; fn f() { loop { p::abort(); } }",
+            "fn f() { loop { println!(\"{}\", std::process::exit(1)); } }",
+        ] {
+            assert_eq!(count(text), 0, "{text}");
+        }
+        for text in [
+            "fn f(s: S) { loop { s.exit(); } }",
+            "fn f() { loop { S::exit(&S); } }",
+            "fn f() { loop { m::resume_unwind(); } }",
+            "fn f() { loop { m::process::exit(); } }",
+            "use m::process; fn f() { loop { process::exit(); } }",
+            "fn f() { loop { exit(); } }\nfn exit() {}",
+            "fn f() { fn exit() {} loop { println!(\"{:?}\", exit()); } }",
+            "fn f(s: S) { loop { println!(\"{:?}\", s.exit()); } }",
+            "fn f() { loop { println!(\"{:?}\", m::process::exit()); } }",
+        ] {
+            assert_eq!(count(text), 1, "{text}");
+        }
+        // A call without a path may be of std's where no function beside it has the name.
+        let method = "struct S;\nimpl S { fn exit(&self) {} }\nmod m { pub mod n { pub fn exit() {} } }\n";
+        for text in [
+            "use std::process; fn f() { loop { process::exit(1); } }",
+            "use std::process::*; fn f() { loop { exit(1); } }",
+            "use std::process::exit; fn f() { loop { println!(\"{:?}\", exit(1)); } }",
+            "use std::process; fn f() { loop { println!(\"{:?}\", process::exit(1)); } }",
+        ] {
+            assert_eq!(places(Lint::InfiniteLoop, &format!("{method}{text}")), [], "{text}");
+        }
     }
 
     #[test]

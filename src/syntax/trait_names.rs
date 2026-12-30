@@ -3,7 +3,8 @@
 //!
 //! Ported from `error_impl_error.rs` and `functions/renamed_function_params.rs` in clippy (rust-clippy at `rust-1.100.0`), late passes. They need
 //! the trait: one of the file by what it says, and one of std's by `params-of-std.txt`, the names of the parameters that each method of std's
-//! public stable traits has in the source of Rust 1.100.1 (`library/`), but for those of the `Fn` family. Any other trait is left alone.
+//! public stable traits has in the source of Rust 1.100.1 (`library/`), but for those of the `Fn` family and of
+//! `std::os::wasi`. Any other trait is left alone.
 
 use super::constructs::is_checked;
 use super::options::facts::facts;
@@ -51,11 +52,14 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
 /// Is the item `node` seen outside of the module that it is in?
 fn is_seen_outside(node: &SyntaxNode) -> bool {
     let Some(visibility) = ast::AnyHasVisibility::cast(node.clone()).and_then(|i| i.visibility()) else { return false };
+    // To an item of the crate's root `pub(crate)` says nothing. A file that no `mod` is seen to load may be the root.
+    let is_below_the_root = || names().has_a_mod || node.ancestors().skip(1).any(|n| n.kind() == SyntaxKind::MODULE);
     match visibility.kind() {
         VisibilityKind::Pub | VisibilityKind::PubSuper => true,
         VisibilityKind::PubSelf => false,
-        // To an item of the crate's root it says nothing. A file that isn't known to be a module may be the root.
-        VisibilityKind::PubCrate => names().is_module || node.ancestors().skip(1).any(|n| n.kind() == SyntaxKind::MODULE),
+        VisibilityKind::PubCrate => is_below_the_root(),
+        // As `pub(crate)`.
+        VisibilityKind::In(path) if path.syntax().text() == "crate" => is_below_the_root(),
         VisibilityKind::In(path) => path.syntax().text() != "self",
     }
 }
@@ -251,6 +255,8 @@ fn is_allowed(of: &Trait, config: &Config) -> bool {
         Trait::OfTheFile(t) => t.name().map_or_default(|n| bare(n.text()).to_string()),
     };
     config.items.allow_renamed_params_for.iter().filter_map(|path| path.split_once("::")).any(|(_, rest)| match of {
+        // Those of `std::os` have more than one path.
+        Trait::OfStd(_) if name.starts_with("os::") => rest.rsplit("::").next() == name.rsplit("::").next(),
         Trait::OfStd(_) => rest == name,
         Trait::OfTheFile(_) => rest.rsplit("::").next() == Some(name.as_str()),
     })
@@ -322,12 +328,12 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::ErrorImplError => {
             "a type whose `impl` of std's `Error` is in another module, or is written by a macro that isn't named `Error` or `Snafu` in a `derive`, and one that a `cfg_attr` \
              derives; an alias of a type of another module or crate, but for the errors of std's; a type that derives an `Error` that isn't std's trait, which is reported; a \
-             `pub(crate)` type in a file that nothing shows to be a module; code under a `cfg` in its file that is off or that the target decides, or that a \
+             `pub(crate)` type in a file that no `mod` is seen to load; code under a `cfg` in its file that is off or that the target decides, or that a \
              `cfg_attr` gives, which is left alone; code that a macro writes"
         }
         _ => {
-            "a trait of another file or of a crate that isn't std, whose parameters aren't known here; one of std's that is unstable, and one of `std::io` by a name that a glob gives; code \
-             under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, which is left alone; code that a macro writes"
+            "a trait of another file or of a crate that isn't std, whose parameters aren't known here; one of std's that is unstable or of `std::os::wasi`, and one of `std::io` or \
+             `std::os` by a name that a glob gives; code under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, which is left alone; code that a macro writes"
         }
     }
 }
@@ -335,7 +341,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{found as findings, places, places_with};
-    use crate::{Config, Lint};
+    use crate::{Cache, Config, Lint, Memory, lint_files};
+    use std::path::PathBuf;
 
     // The places and the answers in these tests are clippy 1.100.1's (2026-12-30).
 
@@ -367,6 +374,29 @@ mod tests {
     }
 
     #[test]
+    fn a_type_that_the_crate_sees_is_found_below_its_root() {
+        let of = |visibility: &str| format!("#[derive(Debug)]\n{visibility} struct Error;\n{IS}\n");
+        let found = |visibility: &str| {
+            let own = of(visibility);
+            let files = [
+                ("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n[lints.clippy]\nerror_impl_error = \"warn\"\n".to_string()),
+                ("src/lib.rs", format!("mod sub;\n{own}")),
+                ("src/main.rs", format!("fn main() {{}}\n{own}")),
+                ("src/bin/x.rs", format!("fn main() {{}}\n{own}")),
+                ("src/sub.rs", own),
+            ];
+            let files = Memory::new(files.map(|(path, text)| (PathBuf::from(path), text.into_bytes())));
+            let found = lint_files(&files, &Config::with_every_preview(), &mut Cache::default(), 1).findings;
+            found.into_iter().filter(|(_, f)| f.lint == Lint::ErrorImplError).map(|(path, _)| path).collect::<Vec<_>>()
+        };
+        for visibility in ["pub(crate)", "pub(in crate)"] {
+            assert_eq!(found(visibility), ["src/sub.rs"], "{visibility}");
+        }
+        assert_eq!(found("pub").len(), 4);
+        assert_eq!(places(Lint::ErrorImplError, &of("pub(crate)")), []);
+    }
+
+    #[test]
     fn an_alias_named_error_is_found_when_it_is_for_an_error() {
         let count = |ty: &str| places(Lint::ErrorImplError, &format!("pub type Error = {ty};")).len();
         for ty in ["std::io::Error", "core::fmt::Error", "std::num::ParseIntError", "(std::fmt::Error)", "std::sync::PoisonError<u8>"] {
@@ -387,6 +417,11 @@ mod tests {
         assert_eq!(found("use std::fmt;\nimpl fmt::Display for A { fn fmt(&self, mut a: B) {} }"), [(2, 45)]);
         assert_eq!(found("impl PartialEq for A { fn eq(&self, (a): &A) {} }"), [(1, 38)]);
         assert_eq!(found("impl Iterator for A { fn next(&mut self) {} fn nth(&mut self, a: usize) {} }"), [(1, 63)]);
+        assert_eq!(found("impl std::os::fd::FromRawFd for A { unsafe fn from_raw_fd(raw: i32) -> A { A } }"), [(1, 59)]);
+        assert_eq!(
+            found("use std::os::unix::io::FromRawFd;\nimpl FromRawFd for A { unsafe fn from_raw_fd(raw: i32) -> A { A } }"),
+            [(2, 46)]
+        );
         // The names that a glob may give, by the functions that go with them.
         assert_eq!(found("use a::*;\nimpl PartialEq for A { fn eq(&self, a: &A) {} }"), [(2, 37)]);
         assert_eq!(found("use core::ops::*;\nimpl Index<u8> for A { fn index(&self, a: u8) {} }"), [(2, 40)]);
@@ -396,6 +431,7 @@ mod tests {
             "impl std::ops::Add for A { fn add(self, _: A) {} }",
             "impl std::ops::Add for A { fn add(self, A(a): A) {} }",
             "impl a::Add for A { fn add(self, a: A) {} }",
+            "impl std::os::fd::FromRawFd for A { unsafe fn from_raw_fd(fd: i32) -> A { A } }",
             "mod fmt {}\nimpl fmt::Debug for A { fn fmt(&self, a: A) {} }",
             "impl From<u8> for A { fn from(a: u8) {} }",
             "impl std::str::FromStr for A { fn from_str(a: &str) {} }",

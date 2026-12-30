@@ -804,6 +804,13 @@ fn parse(tree: &SyntaxNode, takes: Takes, year: u16) -> Option<(SyntaxNode, Text
     parse.errors().is_empty().then(|| (parse.syntax_node(), shift))
 }
 
+/// The `match` that the macro call `call`, a `matches!`, is, in the edition `year`.
+pub(super) fn match_of(call: &SyntaxNode, year: u16) -> Option<ast::MatchExpr> {
+    let (_, tree) = name_and_tree(call)?;
+    let (root, _) = parse(&tree, Takes::Pattern, year)?;
+    counted(root.descendants()).find_map(ast::MatchExpr::cast)
+}
+
 /// How many characters are before `token` on its line.
 pub(super) fn column(token: &SyntaxToken) -> usize {
     let mut count = 0;
