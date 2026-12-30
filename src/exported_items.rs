@@ -368,9 +368,32 @@ mod tests {
         assert_eq!(of(&format!("{one}{nested}")), at(&[2]));
         assert_eq!(of(&format!("{one}{}", nested.replace("pub mod", "mod"))), at(&[]));
         assert_eq!(of("macro_rules! m { () => {\n fn a() {}\n}; }\npub trait T { m!(); }\ntrait P { m!(); }\n"), at(&[2]));
+        // `Lint::gap`: one of a nested call with an argument in it.
+        assert_eq!(of("macro_rules! n { ($n:ident) => {\n pub fn $n() {}\n}; }\nmacro_rules! m { () => { n!(x); }; }\nm!();\n"), at(&[]));
         // A type that a macro writes is one that an `impl` can be for.
         assert_eq!(of("macro_rules! m { ($n:ident) => { pub struct $n; }; }\nm!(A);\nimpl A {\n pub fn a() {}\n}\n"), at(&[4]));
         assert_eq!(lines("macro_rules! m { ($n:ident) => {\n pub enum $n { X }\n}; }\nm!(A);\n", Lint::ExhaustiveEnums), at(&[2]));
+    }
+
+    /// An attribute that may be a macro may rewrite what a call under it writes, as it may what is written out there.
+    #[test]
+    fn what_a_macro_writes_under_an_attribute_macro_has_no_finding() {
+        let lints = [Lint::MissingInlineInPublicItems, Lint::ExhaustiveEnums, Lint::ExhaustiveStructs];
+        let of = |text: &str| lints.map(|lint| lines(text, lint));
+        let all = "macro_rules! m { () => {\n pub fn a() {}\n pub enum E { X }\n pub struct S;\n}; }\n";
+        let method = "macro_rules! m { () => {\n pub fn a() {}\n}; }\npub struct A(u8);\n";
+        let outer = "macro_rules! o { () => { m!(); }; }\n";
+        let none = [at(&[]), at(&[]), at(&[])];
+        for (head, call) in [(all, "pub mod x { m!(); }"), (all, "m!();"), (method, "impl A { m!(); }")] {
+            // One that the compiler has leaves it as it is.
+            assert_eq!(of(&format!("{head}#[allow(dead_code)]\n{call}\n"))[0], at(&[2]), "{call}");
+            assert_eq!(of(&format!("{head}#[usdt::provider]\n{call}\n")), none, "{call}");
+        }
+        assert_eq!(of(&format!("{method}impl A {{ #[usdt::provider] m!(); }}\n")), none);
+        // A call that another macro writes, with the attribute on either.
+        assert_eq!(of(&format!("{all}{outer}o!();\n")), [at(&[2]), at(&[3]), at(&[4])]);
+        assert_eq!(of(&format!("{all}{outer}#[usdt::provider]\no!();\n")), none);
+        assert_eq!(of(&format!("{all}{}o!();\n", outer.replace("m!()", "#[usdt::provider] m!()"))), none);
     }
 
     #[test]

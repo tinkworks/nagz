@@ -13,6 +13,7 @@ use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start};
 use crate::syntax::exported_docs;
 use crate::syntax::flow::loops::{self, over_one};
+use crate::syntax::is_rewritten;
 use crate::unused_imports::{self, Unused};
 use crate::work::counted;
 use ra_ap_syntax::ast::{self, HasAttrs, HasGenericParams, HasModuleItem, HasName, HasVisibility, VisibilityKind};
@@ -791,9 +792,10 @@ impl Reader<'_> {
         }
     }
 
-    /// A reader of what `call` writes, when it is a call of one of the file's own macros that can be expanded.
+    /// A reader of what `call` writes, when it is a call of one of the file's own macros that can be expanded. `None` where an attribute of
+    /// the call, or of what is around it, may rewrite it: what it writes is in a tree of its own, which doesn't have them.
     fn of_call(&self, call: &SyntaxNode) -> Option<Reader<'_>> {
-        let made = *self.calls.get(call)?;
+        let made = *self.calls.get(call).filter(|_| !is_rewritten(call))?;
         let (text, lines) = self.made.map_or((self.text, &self.lines), |(_, text, lines)| (text, lines));
         Some(Reader {
             text: &made.text,
