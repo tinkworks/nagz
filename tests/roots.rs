@@ -343,8 +343,8 @@ fn a_file_whose_items_nest_deeper_than_the_cache_holds_is_checked_whole() {
         (nested("pub mod a { ", "pub unsafe fn f() {}", 33), Some("src/deep.rs:2:1")),
         (nested("pub mod a { ", "pub unsafe fn f() {}", 100), Some("src/deep.rs:2:1")),
         // Nothing outside of a body can name what is in it.
-        (nested("fn f() { ", "pub unsafe fn g() {}", 17), None),
-        (nested("fn f() { ", "impl crate::deep::S { pub unsafe fn g() {} }", 50), Some("src/deep.rs:2:23")),
+        (nested("pub fn f() { ", "pub unsafe fn g() {}", 17), None),
+        (nested("pub fn f() { ", "impl crate::deep::S { pub unsafe fn g() {} }", 50), Some("src/deep.rs:2:23")),
     ] {
         d.write("src/deep.rs", &format!("{text}pub struct S;\npub unsafe fn h() {{}}\n{UNWRAP}"));
         let want: Vec<&str> = in_it.into_iter().chain(["src/deep.rs:5:1", "src/deep.rs:6:33", "src/other.rs:1:1"]).collect();
@@ -388,8 +388,8 @@ fn a_flat_file_is_checked_however_long_it_is() {
         each("#[repr(C)] #[derive(Copy, Clone)] pub struct SN { pub a: u8 }\n"),
         // The lifetime is used: `extra_unused_lifetimes` (batch 12) reports one that isn't.
         each("impl<'a> T<'a> for S<N> { const A: u8 = N; }\n"),
-        format!("fn f() {{ match a {{ {} }} }}\n", each("A::B { .. } if c => { d() }\n\"N\" => { d() }\n")),
-        format!("fn f() {{ {} }}\n", each("if a == N { b() } else { c() }\nfor a in b { c() }\n")),
+        format!("pub fn f() {{ match a {{ {} }} }}\n", each("A::B { .. } if c => { d() }\n\"N\" => { d() }\n")),
+        format!("pub fn f() {{ {} }}\n", each("if a == N { b() } else { c() }\nfor a in b { c() }\n")),
     ] {
         d.write("src/lib.rs", &format!("{text}{UNWRAP}"));
         let out = d.nagz(".", &["."]);
@@ -417,9 +417,9 @@ fn a_long_chain_is_checked() {
     d.write("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n[lints.clippy]\nunwrap_used = \"warn\"\n");
     // Each nearly as deep as what is checked (1,000 nodes of the tree in each other), in a macro's arguments too.
     for (text, want) in [
-        (format!("fn f() {{\n{}x.unwrap(); }}\n", "!".repeat(900)), "src/lib.rs:2:901"),
-        (format!("fn f() {{ id!(\n{}x.unwrap()); }}\n", "!".repeat(900)), "src/lib.rs:2:901"),
-        (format!("fn f() {{\na{}.unwrap(); }}\n", ".b()".repeat(900)), "src/lib.rs:2:1"),
+        (format!("pub fn f() {{\n{}x.unwrap(); }}\n", "!".repeat(900)), "src/lib.rs:2:901"),
+        (format!("pub fn f() {{ id!(\n{}x.unwrap()); }}\n", "!".repeat(900)), "src/lib.rs:2:901"),
+        (format!("pub fn f() {{\na{}.unwrap(); }}\n", ".b()".repeat(900)), "src/lib.rs:2:1"),
     ] {
         d.write("src/lib.rs", &text);
         let out = d.nagz(".", &["."]);

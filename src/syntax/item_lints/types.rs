@@ -361,6 +361,7 @@ mod tests {
         let long = "Vec<Vec<Vec<Vec<Vec<Vec<Vec<Vec<Vec<Vec<&Box<u8>>>>>>>>>>";
         assert_eq!(boxed(&format!("fn f(x: {long}) {{}}")), []);
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         config.set(Lint::BorrowedBox, Level::Warn);
         config.apply_clippy_toml("type-complexity-threshold = 1000").expect("valid");
         assert_eq!(lint_source(&format!("fn f(x: {long}) {{}}"), &config).len(), 1);

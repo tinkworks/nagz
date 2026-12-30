@@ -7,11 +7,15 @@
 //!
 //! A trait may be used without its name, by its methods. So an import counts only when what it names is seen to be something else: by how
 //! it is written (`fmt`, `MAX_LEN`, `Kind::A`), as a type of std's ([`OF_STD`]), or as an item of the crate ([`Names`]).
+//!
+//! `dead_code` and `unused_macros` ask the same of an item that only its module sees, and of a `macro_rules!` that isn't exported
+//! ([`items_of`]): one with a name that nothing has but itself is dead, whatever types say.
 
 use crate::gated::{levels_in, levels_of, macros_of};
 use crate::hidden::Tree;
 use crate::krate::Crate;
 use crate::macros::Macros;
+use crate::modtree::squeeze;
 use crate::names::Names;
 use crate::outline::{At, Attrs, Item, Mod, Use, Vis, attrs_of, metas, segments, vis};
 use crate::source::LineIndex;
@@ -24,6 +28,7 @@ use ra_ap_syntax::{AstNode, Edition, SyntaxKind, SyntaxNode, SyntaxToken, TextRa
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -32,6 +37,13 @@ pub(crate) const GAP: &str = "a trait, or what may be one: a type of another cra
      module has for something else too, such as a variable or a second import, or in a macro's arguments; one that only a macro of the crate, or of a package that it depends on by a path, \
      may name; one in a file with an `include!`, or under an attribute that may be a macro; one that only code under another `cfg` than `test` uses; and an import that a macro of a \
      crate outside of the tree uses by its bare name, or one that the package's library has for the package's other crates, is taken for unused";
+
+pub(crate) const GAP_OF_ITEMS: &str = "a `pub` or `pub(crate)` item, a method, a variant and a field; an item in a body or in an `extern` block; one that only dead code names, or that \
+     something else shares its name with, such as a variable or what another module has (`other::name`); one under an attribute that may be a macro or ask for it, or a derive that isn't std's; one with an `allow` or an `expect` of `dead_code` inside it or on an `impl` of it; a function `main`; one in a file with an `include!`; \
+     one that only code under another `cfg` than `test` uses; and an item that is named through a module with a capital or one called `alloc`, `core` or `std` (`use super as M; M::f()`), or that a macro of a crate outside of the tree uses by its bare name, is taken for dead";
+
+pub(crate) const GAP_OF_MACROS: &str = "a macro that only another unused macro calls, or that an import nothing uses names; one in a body, or under an attribute that may be a macro; one in a file with an \
+     `include!`; one that only code under another `cfg` than `test` calls; and a macro that one of a crate outside of the tree calls by its bare name is taken for unused";
 
 /// The public types of std that share their name with no trait of its, made by `scripts/std-types.sh`.
 const OF_STD: &str = include_str!("std-types.txt");
@@ -49,13 +61,100 @@ fn is_a_type_of_std(name: &str) -> bool {
 /// A `use` with names that nothing in its file asks for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Unused {
-    /// The attributes from the module to the `use`, its own too.
+    /// The attributes from the module to the `use`, its own too. Most have none, and the cache has many of them.
+    #[serde(default, skip_serializing_if = "has_none")]
     pub attrs: Attrs,
     pub vis: Vis,
     /// It is in a body: no other file sees its names.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub block: bool,
+    /// What it is, when it is no `use`: an item, with its name as the one leaf.
+    #[serde(default, skip_serializing_if = "is_a_use")]
+    pub kind: Kind,
     pub leaves: Vec<Leaf>,
+}
+
+/// For serde, which gives a reference.
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "`skip_serializing_if` calls it with one")]
+fn is_a_use(kind: &Kind) -> bool {
+    kind.is_use()
+}
+
+fn has_none(attrs: &Attrs) -> bool {
+    *attrs == Attrs::default()
+}
+
+/// What has a name that nothing asks for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Kind {
+    #[default]
+    Use,
+    Fn,
+    Const,
+    Static,
+    Struct,
+    Enum,
+    Union,
+    Trait,
+    Alias,
+    Macro,
+}
+
+impl Kind {
+    fn is_use(self) -> bool {
+        self == Kind::Use
+    }
+
+    fn of(kind: SyntaxKind) -> Option<Kind> {
+        Some(match kind {
+            SyntaxKind::FN => Kind::Fn,
+            SyntaxKind::CONST => Kind::Const,
+            SyntaxKind::STATIC => Kind::Static,
+            SyntaxKind::STRUCT => Kind::Struct,
+            SyntaxKind::ENUM => Kind::Enum,
+            SyntaxKind::UNION => Kind::Union,
+            SyntaxKind::TRAIT => Kind::Trait,
+            SyntaxKind::TYPE_ALIAS => Kind::Alias,
+            SyntaxKind::MACRO_RULES => Kind::Macro,
+            _ => return None,
+        })
+    }
+
+    /// The namespaces that the crate asks for its name in.
+    fn spaces(self) -> u8 {
+        match self {
+            Kind::Use => ALL,
+            Kind::Macro => MACROS,
+            Kind::Fn | Kind::Const | Kind::Static => VALUES,
+            Kind::Struct => TYPES | VALUES,
+            Kind::Enum | Kind::Union | Kind::Trait | Kind::Alias => TYPES,
+        }
+    }
+
+    fn lint(self) -> Lint {
+        match self {
+            Kind::Use => Lint::UnusedImports,
+            Kind::Macro => Lint::UnusedMacros,
+            _ => Lint::DeadCode,
+        }
+    }
+
+    /// What rustc says of the item `name`.
+    fn message(self, name: &str) -> String {
+        let (what, never) = match self {
+            Kind::Use => return format!("unused import: `{name}`"),
+            Kind::Macro => return format!("unused macro definition: `{name}`"),
+            Kind::Fn => ("function", "used"),
+            Kind::Const => ("constant", "used"),
+            Kind::Static => ("static", "used"),
+            Kind::Struct => ("struct", "constructed"),
+            Kind::Enum => ("enum", "used"),
+            Kind::Union => ("union", "used"),
+            Kind::Trait => ("trait", "used"),
+            Kind::Alias => ("type alias", "used"),
+        };
+        format!("{what} `{name}` is never {never}")
+    }
 }
 
 /// One name of a `use`.
@@ -64,6 +163,8 @@ pub(crate) struct Leaf {
     pub at: At,
     /// As it is written, without the path before a `{`.
     pub text: String,
+    /// None for an item.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub path: Vec<String>,
     /// `None` for a `{}`, which has none.
     pub name: Option<String>,
@@ -202,8 +303,8 @@ struct Code {
     globs: Vec<TextSize>,
     /// The definitions of its macros.
     macros: Vec<TextRange>,
-    /// Whether it has the word `test`.
-    has_tests: bool,
+    /// Where it first has the word `test`: what is before that is in every build.
+    first_test: Option<TextSize>,
     /// Whether a node is for tests alone, by its own attributes.
     tests: RefCell<HashMap<SyntaxNode, bool>>,
     /// What a module itself has in every build, by its list of items.
@@ -223,6 +324,7 @@ struct Own {
 const TYPES: u8 = 1;
 const VALUES: u8 = 2;
 const MACROS: u8 = 4;
+const ALL: u8 = TYPES | VALUES | MACROS;
 
 /// The namespaces that `item` has its name in. A `macro_rules!` is left out: it is there only for what comes after it.
 fn spaces_of(item: &SyntaxNode) -> u8 {
@@ -250,14 +352,23 @@ struct Spot {
 impl Spot {
     /// The namespaces that its name may be looked for in.
     fn spaces(&self) -> u8 {
-        const ALL: u8 = TYPES | VALUES | MACROS;
         if self.token.kind() == SyntaxKind::STRING {
             return ALL;
         }
         if self.is_in_tokens() {
-            let next = std::iter::successors(self.token.next_token(), SyntaxToken::next_token).find(|t| !t.kind().is_trivia());
-            let is_a_path = next.is_some_and(|t| t.text() == "::" || (t.text() == ":" && t.next_token().is_some_and(|t| t.text() == ":")));
-            return if is_a_path { TYPES } else { ALL };
+            let mut rest = std::iter::successors(self.token.next_token(), SyntaxToken::next_token).filter(|t| !t.kind().is_trivia());
+            let next = rest.next();
+            let is_a_path = match &next {
+                Some(t) if t.text() == ":" => t.next_token().is_some_and(|t| t.text() == ":") && rest.next().is_some(),
+                next => next.as_ref().is_some_and(|t| t.text() == "::"),
+            };
+            let after = rest.next();
+            // The arguments of a function are after a `::` too: `f::<u8>()`.
+            if is_a_path && after.as_ref().is_none_or(|t| !t.text().starts_with('<')) {
+                return TYPES;
+            }
+            let is_a_call = next.is_some_and(|t| t.text() == "!") && after.is_some_and(|t| matches!(t.text(), "(" | "[" | "{"));
+            return if is_a_call { MACROS } else { ALL };
         }
         let Some(around) = self.node.parent() else { return ALL };
         if around.kind() != SyntaxKind::PATH_SEGMENT {
@@ -265,6 +376,8 @@ impl Spot {
         }
         let Some(of) = around.parent().and_then(|path| path.parent()) else { return ALL };
         match of.kind() {
+            // `[u8; N]` is an expression, and the `N` of `Buffer<N>` looks like a type.
+            SyntaxKind::PATH_TYPE if of.parent().is_some_and(|p| p.kind() == SyntaxKind::TYPE_ARG) => TYPES | VALUES,
             // What is before a `::`.
             SyntaxKind::PATH | SyntaxKind::PATH_TYPE | SyntaxKind::RECORD_EXPR | SyntaxKind::RECORD_PAT => TYPES,
             SyntaxKind::PATH_EXPR | SyntaxKind::PATH_PAT | SyntaxKind::TUPLE_STRUCT_PAT => VALUES,
@@ -302,6 +415,10 @@ struct Import<'a> {
     is_alike: bool,
     /// It is in the root of a crate of edition 2015, where every `use` and each `::name` starts.
     is_root: bool,
+    /// It is a `macro_rules!`, which all that comes after it sees by its bare name, in whatever module or file.
+    is_a_macro: bool,
+    /// The namespaces that it has its name in: all, for a `use`.
+    spaces: u8,
     seen: Seen<'a>,
 }
 
@@ -325,8 +442,9 @@ impl Import<'_> {
 /// What a file has to do with the import.
 #[derive(Clone, Copy)]
 enum Seen<'a> {
-    /// It has the `use`: what this is in, the module around that and the name's place.
-    Own(&'a Scope, TextRange),
+    /// It has the `use`: what this is in, the module around that and the name's place. Of an item, the places are its own and those
+    /// of its `impl`s.
+    Own(&'a Scope, &'a [TextRange]),
     /// It is a module in the import's own, or one that sees it.
     Below,
     /// Only a macro that it defines may use the import.
@@ -540,6 +658,11 @@ fn token_at(tree: &SyntaxNode, at: usize, word: &str) -> Option<SyntaxToken> {
     tree.covering_element(range).into_token()
 }
 
+/// Whether `text` may define a macro.
+fn may_define(text: &str) -> bool {
+    text.contains("macro_rules") || text.contains("macro ")
+}
+
 /// Where a `use` may start in `text`.
 fn use_places(text: &str) -> impl Iterator<Item = usize> {
     text.match_indices("use").map(|(at, _)| at).filter(|at| may_import(text, *at))
@@ -564,9 +687,16 @@ impl Code {
         let of_macros = of_items.iter().chain(&in_brackets).filter(is_an_argument).filter(|t| has_a_glob_in_tokens(t));
         globs.extend(of_macros.map(|t| t.text_range().start()));
         globs.sort_unstable();
-        let may_define = text.contains("macro_rules") || text.contains("macro ");
-        let macros = if may_define { nodes(&tree, is_a_macro).map(|n| n.text_range()).collect() } else { Vec::new() };
-        Code { tree, uses, globs, macros, has_tests: text.contains("test"), tests: RefCell::default(), names: RefCell::default() }
+        let macros = if may_define(text) { nodes(&tree, is_a_macro).map(|n| n.text_range()).collect() } else { Vec::new() };
+        Code {
+            tree,
+            uses,
+            globs,
+            macros,
+            first_test: text.find("test").and_then(|at| u32::try_from(at).ok()).map(TextSize::from),
+            tests: RefCell::default(),
+            names: RefCell::default(),
+        }
     }
 
     /// Whether what is at `at` is in a macro's definition.
@@ -579,7 +709,8 @@ impl Code {
     /// Whether only tests have `node`.
     fn is_for_tests(&self, node: &SyntaxNode) -> bool {
         let mut known = self.tests.borrow_mut();
-        self.has_tests
+        // What begins with an attribute of its own has the word in itself.
+        self.first_test.is_some_and(|at| at < node.text_range().end())
             && node.ancestors().any(|a| {
                 // Only what begins with an attribute, or may have one inside, is asked.
                 let is_attribute = |c: SyntaxNode| matches!(c.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT);
@@ -648,7 +779,7 @@ impl Code {
 
     /// In which builds `spot` may mean `import`.
     fn names(&self, spot: &Spot, import: &Import<'_>) -> Named {
-        if !self.may_mean(spot, import) {
+        if spot.spaces() & import.spaces == 0 || !self.may_mean(spot, import) {
             return Named::No;
         }
         if self.is_for_tests(&spot.node) { Named::Tests } else { Named::Yes }
@@ -658,7 +789,7 @@ impl Code {
         let (is_in, is_direct) = match import.seen {
             Seen::Own(scope, own) => {
                 let at = spot.node.text_range();
-                if own.contains_range(at) {
+                if own.iter().any(|own| own.contains_range(at)) {
                     return false;
                 }
                 let is_in = scope.list.text_range().contains_range(at);
@@ -667,6 +798,9 @@ impl Code {
             Seen::Below => (true, false),
             Seen::Macros => (false, false),
         };
+        if import.is_a_macro {
+            return !matches!(spot.how, Written::Not);
+        }
         let is_seen = is_in || import.shared && !matches!(import.seen, Seen::Macros);
         match &spot.how {
             Written::Not => false,
@@ -724,13 +858,149 @@ pub(crate) fn leaves(tree: &ast::UseTree) -> Vec<(ast::UseTree, Vec<String>, Opt
     out
 }
 
-/// A name of a `use` of the file, while its words are read.
+/// The attributes that leave what they are on as dead as it is: any other may be a macro, or have the linker or the compiler ask for it.
+const SAYS_NOTHING_OF_USES: &[&str] = &[
+    "allow",
+    "cfg",
+    "cold",
+    "deny",
+    "deprecated",
+    "doc",
+    "expect",
+    "forbid",
+    "inline",
+    "must_use",
+    "non_exhaustive",
+    "repr",
+    "target_feature",
+    "track_caller",
+    "warn",
+];
+
+/// The derives of std, whose `impl`s ask for nothing.
+const DERIVES: &[&str] = &["Clone", "Copy", "Debug", "Default", "Eq", "Hash", "Ord", "PartialEq", "PartialOrd"];
+
+/// Whether each attribute of `item` is known to ask for nothing.
+fn is_plain(item: &SyntaxNode) -> bool {
+    item.children().filter_map(ast::Attr::cast).filter_map(|a| a.meta()).all(|meta| {
+        let text = squeeze(meta.syntax());
+        let name = text.split(['(', '=']).next().unwrap_or_default();
+        match text.strip_prefix("derive(") {
+            Some(list) => list.trim_end_matches(')').split(',').all(|of| of.is_empty() || DERIVES.contains(&of)),
+            None => SAYS_NOTHING_OF_USES.contains(&name) || ["clippy::", "rustfmt::"].iter().any(|tool| name.starts_with(tool)),
+        }
+    })
+}
+
+/// The items in `list` that only its module sees, and the macros that aren't exported, each with the places that are its own; those of the
+/// modules in it too, but none in a body.
+fn items_of(list: &SyntaxNode, text: &str, out: &mut Vec<(SyntaxNode, Kind, String, Vec<TextRange>)>) {
+    let from = out.len();
+    // Each `impl` of a type that is named alone, by that name.
+    let mut impls: HashMap<String, Vec<TextRange>> = HashMap::new();
+    for item in list.children() {
+        if let Some(module) = ast::Module::cast(item.clone()) {
+            if let Some(inner) = module.item_list().filter(|_| !has_a_macro(&item)) {
+                items_of(inner.syntax(), text, out);
+            }
+            continue;
+        }
+        if let Some(of) = ast::Impl::cast(item.clone()) {
+            let Some(ast::Type::PathType(ty)) = of.self_ty() else { continue };
+            let range = item.text_range();
+            // The linker may ask for a function of it.
+            let is_asked_for = ["no_mangle", "export_name", "link_section"].iter().any(|name| text[range].contains(name));
+            if let Some([name]) = ty.path().and_then(|path| segments(&path)).as_deref()
+                && !is_asked_for
+                && !has_a_macro(&item)
+            {
+                impls.entry(name.clone()).or_default().push(range);
+            }
+            continue;
+        }
+        let Some(kind) = Kind::of(item.kind()) else { continue };
+        if ast::AnyHasVisibility::cast(item.clone()).is_some_and(|item| vis(&item) != Vis::Private) {
+            continue;
+        }
+        let Some(name) = ast::AnyHasName::cast(item.clone()).and_then(|i| i.name()) else { continue };
+        let name = name.text().trim_start_matches("r#").to_string();
+        // rustc says nothing of a `_name`, and what a file calls `main` may be where the program starts.
+        if name.starts_with('_') || (kind == Kind::Fn && name == "main" && list.kind() == SyntaxKind::SOURCE_FILE) {
+            continue;
+        }
+        let own = vec![item.text_range()];
+        out.push((item, kind, name, own));
+    }
+    for (_, kind, name, own) in &mut out[from..] {
+        if matches!(kind, Kind::Struct | Kind::Enum | Kind::Union) {
+            own.extend(impls.get(name).into_iter().flatten().copied().filter(|range| list.text_range().contains_range(*range)));
+        }
+    }
+}
+
+/// Whether the text says by itself that the word `name` at `at` is no use of it: it is a field's or a method's, or in a comment.
+fn is_plainly_no_use(text: &str, at: usize, name: &str) -> bool {
+    // A format may read it: `{:.N$}`.
+    if text[at + name.len()..].starts_with('$') {
+        return false;
+    }
+    let line = text[text[..at].rfind('\n').map_or(0, |end| end + 1)..at].trim_start();
+    // A line of a string or of a block comment may start with `//` too: a format reads what is after a `{`, and code is after the end.
+    let is_in_a_comment = line.starts_with("//") && !line.trim_end().ends_with('{') && !line.contains('"') && !line.contains("*/");
+    is_in_a_comment || (line.ends_with('.') && !line.ends_with(".."))
+}
+
+/// Whether the text says by itself that the word `name` at `at` is the function that is called there: `f(a)` and `m::f(a)`, but no `.f(a)`.
+fn is_plainly_a_call(text: &str, at: usize, name: &str) -> bool {
+    let line = text[text[..at].rfind('\n').map_or(0, |end| end + 1)..at].trim_start();
+    text[at + name.len()..].starts_with('(')
+        && !line.contains("//")
+        && !line.contains('"')
+        && !line.starts_with('*')
+        && !text[..at].trim_end().ends_with('.')
+}
+
+/// Whether the word at `at` may be what an item is called: `fn name`.
+fn may_be_defined(text: &str, at: usize) -> bool {
+    let before = text[..at].trim_end();
+    let from = before.len() - before.bytes().rev().take_while(|b| is_word(*b)).count();
+    matches!(&before[from..], "as" | "const" | "crate" | "enum" | "fn" | "mod" | "mut" | "static" | "struct" | "trait" | "type" | "union")
+}
+
+/// Whether an `allow` or an `expect` in what is an item's own has rustc take a part of it as live, and so what that names: the item too.
+/// One on the item itself is its level, and one on a field, a variant or a parameter is about that alone.
+fn has_a_live_part(c: &Candidate, text: &str, tree: &SyntaxNode) -> bool {
+    let is_live = |at: usize, word: &str| {
+        let Some(token) = token_at(tree, at, word).filter(|t| t.kind() == SyntaxKind::IDENT) else { return false };
+        let Some(attribute) = token.parent_ancestors().find(|a| a.kind() == SyntaxKind::ATTR) else {
+            // A macro's arguments may have an attribute.
+            return token.parent_ancestors().any(|a| a.kind() == SyntaxKind::TOKEN_TREE);
+        };
+        let is_of_a_part = |on: SyntaxNode| {
+            let about_itself = [SyntaxKind::RECORD_FIELD, SyntaxKind::TUPLE_FIELD, SyntaxKind::VARIANT, SyntaxKind::PARAM];
+            on != c.of && !about_itself.contains(&on.kind())
+        };
+        let said = squeeze(&attribute);
+        ["allow(", "expect("].iter().any(|level| said.contains(level)) && attribute.parent().is_some_and(is_of_a_part)
+    };
+    c.own.iter().any(|own| {
+        let from = usize::from(own.start());
+        words(&text[*own], |word| matches!(word, "dead_code" | "unused" | "warnings")).any(|(at, word)| is_live(from + at, word))
+    })
+}
+
+/// A name of a `use` of the file, or of an item, while its words are read.
 struct Candidate {
-    /// The place of its `use` among the file's.
-    of: usize,
+    /// The `use` or the item.
+    of: SyntaxNode,
+    kind: Kind,
+    spaces: u8,
+    /// What isn't asked for a use of it.
+    own: Vec<TextRange>,
     scope: Rc<Scope>,
     shared: bool,
-    tree: ast::UseTree,
+    /// What a finding points at.
+    tree: SyntaxNode,
     path: Vec<String>,
     name: Option<String>,
     named: Named,
@@ -739,25 +1009,22 @@ struct Candidate {
     if_root: bool,
 }
 
-/// The `use`s of a file with names that nothing in it asks for, the last first. The outline adds the attributes around each.
-pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(ast::Use, Unused)> {
-    if !text.contains("use") || includes(text) {
-        return Vec::new();
-    }
-    let code = Code::new(text, tree.clone());
+/// Each name of a `use` of the file and each item of it that may be a finding, in the order of the file.
+fn candidates(text: &str, tree: &SyntaxNode, code: &Code) -> Vec<Candidate> {
     let mut found: Vec<Candidate> = Vec::new();
     let mut scopes: HashMap<SyntaxNode, Rc<Scope>> = HashMap::new();
-    for (of, item) in code.uses.iter().enumerate() {
+    let scope_of = |list: &SyntaxNode| {
+        let (list, module) = (list.clone(), module_around(list));
+        Rc::new(Scope { is_rewritten: may_be_rewritten(&list), is_for_tests: code.is_for_tests(&list), list, module })
+    };
+    for item in &code.uses {
         let list = item.syntax().parent().filter(|_| vis(item) != Vis::Public);
         let (Some(list), Some(tree)) = (list, item.use_tree()) else { continue };
         let is_a_body = list.kind() == SyntaxKind::STMT_LIST;
         if !is_a_body && !matches!(list.kind(), SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE) {
             continue;
         }
-        let scope = scopes.entry(list).or_insert_with_key(|list| {
-            let (list, module) = (list.clone(), module_around(list));
-            Rc::new(Scope { is_rewritten: may_be_rewritten(&list), is_for_tests: code.is_for_tests(&list), list, module })
-        });
+        let scope = scopes.entry(list).or_insert_with_key(scope_of);
         if scope.is_rewritten || has_a_macro(item.syntax()) {
             continue;
         }
@@ -773,10 +1040,13 @@ pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(a
         let shared = vis(item) != Vis::Private;
         let leaves = leaves(&tree).into_iter().filter(|(_, path, name)| name.as_ref().is_none_or(|name| may_be_told(path, name)));
         found.extend(leaves.map(|(tree, path, name)| Candidate {
-            of,
+            of: item.syntax().clone(),
+            kind: Kind::Use,
+            spaces: ALL,
+            own: vec![tree.syntax().text_range()],
             scope: scope.clone(),
             shared,
-            tree,
+            tree: tree.syntax().clone(),
             path,
             name,
             named: Named::No,
@@ -784,6 +1054,40 @@ pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(a
             if_root: false,
         }));
     }
+    let mut items = Vec::new();
+    items_of(tree, text, &mut items);
+    for (of, kind, name, own) in items {
+        let Some(list) = of.parent() else { continue };
+        let scope = scopes.entry(list).or_insert_with_key(scope_of);
+        let named = ast::AnyHasName::cast(of.clone()).and_then(|i| i.name()).filter(|_| !scope.is_rewritten);
+        let Some(named) = named else { continue };
+        found.push(Candidate {
+            spaces: kind.spaces(),
+            of,
+            kind,
+            own,
+            scope: scope.clone(),
+            shared: false,
+            tree: named.syntax().clone(),
+            path: Vec::new(),
+            name: Some(name),
+            named: Named::No,
+            if_alike: false,
+            if_root: false,
+        });
+    }
+    // In the order of the file, as the outline takes them.
+    found.sort_by_key(|c| c.of.text_range().start());
+    found
+}
+
+/// The `use`s and the items of a file with names that nothing in it asks for, the last first. The outline adds the attributes around each.
+pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(SyntaxNode, Unused)> {
+    if includes(text) {
+        return Vec::new();
+    }
+    let code = Code::new(text, tree.clone());
+    let mut found = candidates(text, tree, &code);
     let sought = Sought::new(found.iter().filter_map(|c| c.name.clone()));
     // The candidates of each name that have no use yet.
     let mut open: Vec<Vec<usize>> = vec![Vec::new(); sought.all.len()];
@@ -802,14 +1106,19 @@ pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(a
         if open.is_empty() {
             continue;
         }
-        if matches!(open.as_slice(), [one] if found[*one].tree.syntax().text_range().contains(place(at))) {
+        if matches!(open.as_slice(), [one] if found[*one].own.iter().any(|own| own.contains(place(at)))) {
+            continue;
+        }
+        if is_plainly_no_use(text, at, word) {
             continue;
         }
         let Some(spot) = code.spot(at, word) else { continue };
         open.retain(|&i| {
             let c = &found[i];
-            let seen = Seen::Own(&c.scope, c.tree.syntax().text_range());
-            let import = Import { name: word, path: &c.path, shared: c.shared, is_alike: false, is_root: false, seen };
+            let seen = Seen::Own(&c.scope, &c.own);
+            let is_a_macro = c.kind == Kind::Macro;
+            let import =
+                Import { name: word, path: &c.path, shared: c.shared, is_alike: false, is_root: false, is_a_macro, spaces: c.spaces, seen };
             let named = code.names(&spot, &import);
             // What only the crate can say: its module's name, and whether that is the root of one of edition 2015.
             let (if_alike, if_root) = if named == Named::No {
@@ -831,24 +1140,27 @@ pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(a
             break;
         }
     }
-    by_use(found, &code, text, lines)
+    by_use(found, text, tree, lines)
 }
 
-/// What is left of `found`, by its `use`s, the last first.
-fn by_use(found: Vec<Candidate>, code: &Code, text: &str, lines: &LineIndex) -> Vec<(ast::Use, Unused)> {
-    let mut out: Vec<(ast::Use, Unused)> = Vec::new();
-    let mut last = None;
-    for c in found.into_iter().filter(|c| c.named != Named::Yes) {
-        let item = &code.uses[c.of];
-        if last != Some(c.of) {
-            last = Some(c.of);
+/// What is left of `found`, by its `use`s and items, the last first.
+fn by_use(found: Vec<Candidate>, text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(SyntaxNode, Unused)> {
+    let mut out: Vec<(SyntaxNode, Unused)> = Vec::new();
+    let is_left = |c: &Candidate| match c.kind {
+        Kind::Use => true,
+        Kind::Macro => is_plain(&c.of),
+        _ => is_plain(&c.of) && !has_a_live_part(c, text, tree),
+    };
+    for c in found.into_iter().filter(|c| c.named != Named::Yes && is_left(c)) {
+        if out.last().is_none_or(|(of, _)| *of != c.of) {
             let block = c.scope.list.kind() == SyntaxKind::STMT_LIST;
-            out.push((item.clone(), Unused { attrs: Attrs::default(), vis: vis(item), block, leaves: Vec::new() }));
+            let vis = ast::Use::cast(c.of.clone()).map_or(Vis::Private, |item| vis(&item));
+            out.push((c.of, Unused { attrs: Attrs::default(), vis, block, kind: c.kind, leaves: Vec::new() }));
         }
-        let (line, column) = lines.position(text, c.tree.syntax().text_range().start());
+        let (line, column) = lines.position(text, c.tree.text_range().start());
         let leaf = Leaf {
             at: At { line, column },
-            text: c.tree.syntax().text().to_string(),
+            text: if c.kind.is_use() { c.tree.text().to_string() } else { c.name.clone().unwrap_or_default() },
             path: c.path,
             name: c.name,
             tests: c.named == Named::Tests,
@@ -886,6 +1198,9 @@ struct Known {
     code: OnceCell<Option<Code>>,
 }
 
+/// See [`Asker::files_of`].
+type SeenBy<'k> = Rc<BTreeMap<&'k Path, bool>>;
+
 struct Asker<'c, 'k, 't, 'f> {
     krate: &'c Crate<'k>,
     config: &'c Config,
@@ -902,17 +1217,50 @@ struct Asker<'c, 'k, 't, 'f> {
     loads: Vec<bool>,
     /// The names of every [`Leaf`], and `include`.
     wanted: Sought,
+    /// The files of the modules that see a name, by those modules ([`Asker::files_of`]).
+    seers: RefCell<HashMap<Range<usize>, SeenBy<'k>>>,
     /// The files that were asked, `None` for one that can't be read.
     files: RefCell<HashMap<PathBuf, Option<Rc<Known>>>>,
 }
 
+/// The lints that [`check`] has the findings of.
+const LINTS: [Lint; 3] = [Lint::DeadCode, Lint::UnusedImports, Lint::UnusedMacros];
+
+/// What the crate has to say of: each with its module, and whether only builds with tests have it. What those name is used then, which
+/// leaves out most of a file of tests: its names are searched for in no file.
+fn asked<'k>(krate: &Crate<'k>, config: &Config) -> Vec<(usize, &'k Unused, bool)> {
+    let mut out = Vec::new();
+    for (m, module) in krate.modules.iter().enumerate() {
+        // It is the same for all without attributes in a module.
+        let mut of_module: BTreeMap<Lint, bool> = BTreeMap::new();
+        for item in module.items {
+            let Item::Unused(found) = item else { continue };
+            let lint = found.kind.lint();
+            if !config.on.has(lint) {
+                continue;
+            }
+            let ask = || levels_in(krate, config, lint, module, &found.attrs, &|test| !test).is_empty();
+            let only_tests = if found.attrs == Attrs::default() { *of_module.entry(lint).or_insert_with(ask) } else { ask() };
+            let is_told = || found.leaves.iter().all(|leaf| leaf.tests);
+            if only_tests && (is_told() || levels_of(krate, config, lint, module, &found.attrs).is_empty()) {
+                continue;
+            }
+            out.push((m, found, only_tests));
+        }
+    }
+    out
+}
+
 /// Every finding of the crate.
 pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree: &Tree<'_>, out: &mut Vec<(PathBuf, Finding)>) {
-    if !config.on.has(Lint::UnusedImports) {
+    if !LINTS.iter().any(|lint| config.on.has(*lint)) {
         return;
     }
-    let items = || krate.modules.iter().flat_map(|module| module.items);
-    let leaves = items().filter_map(|item| if let Item::Unused(found) = item { Some(&found.leaves) } else { None }).flatten();
+    let asked = asked(krate, config);
+    if asked.is_empty() {
+        return;
+    }
+    let leaves = asked.iter().flat_map(|(_, found, _)| &found.leaves);
     let wanted = Sought::new(leaves.filter_map(|leaf| leaf.name.clone()).chain(["include".to_string()]));
     let asker = Asker {
         krate,
@@ -926,39 +1274,34 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree:
         definers: OnceCell::new(),
         loads: krate.modules.iter().map(loads_more).collect(),
         wanted,
+        seers: RefCell::default(),
         files: RefCell::default(),
     };
-    for (m, module) in krate.modules.iter().enumerate() {
-        for item in module.items {
-            let Item::Unused(found) = item else { continue };
-            if levels_of(krate, config, Lint::UnusedImports, module, &found.attrs).is_empty() {
+    for (m, found, only_tests) in asked {
+        let (module, lint) = (&krate.modules[m], found.kind.lint());
+        let named = |leaf| match asker.named(m, found, leaf, only_tests) {
+            Named::Tests if only_tests => Named::Yes,
+            named => named,
+        };
+        let leaves: Vec<(&Leaf, Named)> = found.leaves.iter().map(|leaf| (leaf, named(leaf))).collect();
+        let mut last = None;
+        // A build without `cfg(test)` may have more of them than the one with it: rustc has a warning in each.
+        for test in [false, true] {
+            let is_unused = |named: Named| named == Named::No || (named == Named::Tests && !test);
+            let unused: Vec<&Leaf> = leaves.iter().filter(|(_, named)| is_unused(*named)).map(|(leaf, _)| *leaf).collect();
+            let Some(at) = unused.iter().map(|leaf| leaf.at).min().filter(|at| last != Some(*at)) else { continue };
+            let levels = levels_in(krate, config, lint, module, &found.attrs, &|t| t == test);
+            if levels.is_empty() {
                 continue;
             }
-            // Where only builds with tests have the `use`, what those name is used.
-            let only_tests = levels_in(krate, config, Lint::UnusedImports, module, &found.attrs, &|test| !test).is_empty();
-            let named = |leaf| match asker.named(m, found, leaf, only_tests) {
-                Named::Tests if only_tests => Named::Yes,
-                named => named,
-            };
-            let leaves: Vec<(&Leaf, Named)> = found.leaves.iter().map(|leaf| (leaf, named(leaf))).collect();
-            let mut last = None;
-            // A build without `cfg(test)` may have more of them than the one with it: rustc has a warning in each.
-            for test in [false, true] {
-                let is_unused = |named: Named| named == Named::No || (named == Named::Tests && !test);
-                let unused: Vec<&Leaf> = leaves.iter().filter(|(_, named)| is_unused(*named)).map(|(leaf, _)| *leaf).collect();
-                let Some(at) = unused.iter().map(|leaf| leaf.at).min().filter(|at| last != Some(*at)) else { continue };
-                let levels = levels_in(krate, config, Lint::UnusedImports, module, &found.attrs, &|t| t == test);
-                if levels.is_empty() {
-                    continue;
-                }
-                last = Some(at);
-                crate::work::found(Lint::UnusedImports);
-                let (At { line, column }, message) = (at, message(&unused));
-                out.extend(levels.into_iter().map(|level| {
-                    let finding = Finding { lint: Lint::UnusedImports, level, line, column, message: message.clone(), suggestion: None };
-                    (module.file.to_path_buf(), finding)
-                }));
-            }
+            last = Some(at);
+            crate::work::found(lint);
+            let (At { line, column }, message) =
+                (at, if found.kind.is_use() { message(&unused) } else { found.kind.message(&unused[0].text) });
+            out.extend(levels.into_iter().map(|level| {
+                let finding = Finding { lint, level, line, column, message: message.clone(), suggestion: None };
+                (module.file.to_path_buf(), finding)
+            }));
         }
     }
 }
@@ -978,8 +1321,21 @@ fn message(unused: &[&Leaf]) -> String {
 impl<'k> Asker<'_, 'k, '_, '_> {
     /// The crate's files that may define a macro, those that can't be read too.
     fn definers(&self) -> &[&'k Path] {
-        let find = || self.own.iter().copied().filter(|file| self.known(file).is_none_or(|known| known.defines)).collect();
+        // By the text alone: most define none, and aren't searched for the names.
+        let find = || self.own.iter().copied().filter(|file| self.texts.read(file).is_none_or(|text| may_define(&text))).collect();
         self.definers.get_or_init(find)
+    }
+
+    /// The files of the modules `of`, each with whether all of those that it is have `cfg(test)`: once for all that these see.
+    fn files_of(&self, of: Range<usize>) -> SeenBy<'k> {
+        let read = |of: &Range<usize>| {
+            let mut files = BTreeMap::new();
+            for module in &self.krate.modules[of.clone()] {
+                files.entry(module.file).and_modify(|test| *test &= module.attrs.test).or_insert(module.attrs.test);
+            }
+            Rc::new(files)
+        };
+        self.seers.borrow_mut().entry(of).or_insert_with_key(read).clone()
     }
 
     /// Whether something names `leaf`, of a `use` in the module `m`, or may, as far as the crate says.
@@ -988,7 +1344,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         if leaf.tests && only_tests {
             return Named::Yes;
         }
-        if may_be_a_trait(&leaf.path) == Trait::Ask && !self.is_no_trait(m, &leaf.path) {
+        if found.kind.is_use() && may_be_a_trait(&leaf.path) == Trait::Ask && !self.is_no_trait(m, &leaf.path) {
             return Named::Yes;
         }
         let own = self.krate.modules[m].file;
@@ -1001,38 +1357,40 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         let is_shared = found.vis != Vis::Private && !found.block;
         let seers = if is_shared { 0..self.krate.modules.len() } else { m..self.krate.modules[m].end };
         let seers = if found.block { m..m } else { seers };
-        let mut below: BTreeMap<&Path, bool> = BTreeMap::new();
-        for seer in &self.krate.modules[seers.clone()] {
-            // Whether each module that the file is has `cfg(test)`.
-            below.entry(seer.file).and_modify(|test| *test &= seer.attrs.test).or_insert(seer.attrs.test);
-        }
-        below.remove(own);
-        let ask = |file: &Path, seen: Seen<'_>| {
-            self.in_file(file, &Import { name, path: &leaf.path, shared: is_shared, is_alike, is_root, seen })
-        };
+        let is_a_macro = found.kind == Kind::Macro;
+        // A macro's name has no module.
+        let seers = if is_a_macro { 0..self.krate.modules.len() } else { seers };
+        let spaces = found.kind.spaces();
+        let below = self.files_of(seers.clone());
+        let below_it = Import { name, path: &leaf.path, shared: is_shared, is_alike, is_root, is_a_macro, spaces, seen: Seen::Below };
+        // Where only tests have it, one of them that names it is all there is to know: the macros are read for no more.
+        let is_told = |all: Named| all == Named::Yes || (only_tests && all == Named::Tests);
         let mut all = if leaf.tests { Named::Tests } else { Named::No };
-        for (&file, &test) in &below {
-            let named = ask(file, Seen::Below);
+        for (&file, &test) in below.iter().filter(|(file, _)| **file != own) {
+            let named = self.in_file(file, &below_it, test);
             all = all.max(if test { named.min(Named::Tests) } else { named });
-            if all == Named::Yes {
-                return all;
+            if is_told(all) {
+                return Named::Yes;
             }
         }
-        let of_macros = Import { name, path: &leaf.path, shared: is_shared, is_alike, is_root, seen: Seen::Macros };
+        let of_macros = Import { seen: Seen::Macros, ..below_it };
         let mut naming: BTreeSet<String> = BTreeSet::new();
         for file in self.definers().iter().filter(|file| **file != own && !below.contains_key(*file)) {
             let Some(more) = self.macros_naming(file, &of_macros) else { return Named::Yes };
             naming.extend(more);
         }
-        if self.may_call(naming, below.keys().copied().chain([own])) {
+        if self.may_call(naming, below.keys().copied().filter(|file| *file != own).chain([own])) {
             return Named::Yes;
         }
         // A module that a macro loads.
-        if all != Named::Yes && self.loads[seers].contains(&true) {
+        if self.loads[seers].contains(&true) {
             let Some(hidden) = self.hidden() else { return Named::Yes };
-            all = hidden.iter().map(|file| ask(file, Seen::Below)).fold(all, Named::max);
+            all = hidden.iter().map(|file| self.in_file(file, &below_it, false)).fold(all, Named::max);
         }
-        if all != Named::Yes && self.macros().is_some_and(|macros| macros.may_use(name, self.texts)) { Named::Yes } else { all }
+        if is_told(all) {
+            return Named::Yes;
+        }
+        if self.macros().is_some_and(|macros| macros.may_use(name, self.texts)) { Named::Yes } else { all }
     }
 
     /// Whether `path`, of a `use` in the module `m`, is seen to name an item of the crate that isn't a trait.
@@ -1100,10 +1458,13 @@ impl<'k> Asker<'_, 'k, '_, '_> {
     /// The macros that `file` defines and whose bodies may name `import`, or include a file that may; `None` where that can't be told.
     fn macros_naming(&self, file: &Path, import: &Import<'_>) -> Option<Vec<String>> {
         let known = self.known(file)?;
+        let text = self.texts.read(file)?;
+        // What is before the first macro, a field or in a comment is in no macro's body, and no file is parsed for it.
+        let first = ["macro_rules", "macro "].iter().filter_map(|word| text.find(word)).min()?;
         let places = [import.name, "include"].map(|name| (name, known.places.get(name)));
         let mut out = Vec::new();
         for (name, places) in places {
-            for &at in places.into_iter().flatten() {
+            for &at in places.into_iter().flatten().filter(|at| **at > first && !is_plainly_no_use(&text, **at, name)) {
                 let code = self.code(file, &known)?;
                 if !code.defines_at(at) {
                     continue;
@@ -1129,7 +1490,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
             for (at, word) in words(&text, |word| self.wanted.has(word)) {
                 places.entry(word.to_string()).or_default().push(at);
             }
-            let defines = text.contains("macro_rules") || text.contains("macro ");
+            let defines = may_define(&text);
             let starts = use_places(&text);
             let uses: Vec<(usize, usize)> = starts.map(|at| (at, text[at..].find(';').map_or(text.len(), |end| at + end))).collect();
             let in_brackets = |at: usize| text[at..].split(';').next().is_some_and(|of| of.contains('*'));
@@ -1148,14 +1509,23 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         known.code.get_or_init(parse).as_ref()
     }
 
-    /// Whether something in `file` may name `import`: yes too where that can't be told.
-    fn in_file(&self, file: &Path, import: &Import<'_>) -> Named {
+    /// Whether something in `file` may name `import`: yes too where that can't be told. Of a file that `is_for_tests`, which only they have,
+    /// whether that is in tests alone isn't asked.
+    fn in_file(&self, file: &Path, import: &Import<'_>, is_for_tests: bool) -> Named {
         let Some(known) = self.known(file).filter(|known| !known.includes) else { return Named::Yes };
         // Most files have no such word, and none is parsed for that.
         let Some(places) = known.places.get(import.name) else { return Named::No };
         // Most are in a `use` or after a path, and what those say is in the text: a file is parsed for the others.
         let mut rest = Vec::new();
         let Some(text) = self.texts.read(file) else { return Named::Yes };
+        // A call in a file of tests is told by its text, as nothing is left to ask of where it is.
+        let may_be_called = is_for_tests && import.spaces & VALUES != 0;
+        // One that stands alone is what a glob gives, in a file that is one module and has nothing of that name itself.
+        let is_of_a_glob = OnceCell::new();
+        let is_from_a_glob = || {
+            let is_other = |at: usize| may_be_defined(&text, at) || known.uses.iter().any(|(from, to)| (*from..*to).contains(&at));
+            known.has_a_glob && !places.iter().any(|at| is_other(*at)) && words(&text, |word| word == "mod").next().is_none()
+        };
         for &at in places {
             let next = known.uses.partition_point(|(from, _)| *from <= at);
             let of = next.checked_sub(1).map(|i| known.uses[i]).filter(|(_, to)| at < *to);
@@ -1171,14 +1541,28 @@ impl<'k> Asker<'_, 'k, '_, '_> {
                     }
                 }
                 Some(Written::Alone) => {
+                    let line = text[..at].rsplit('\n').next().unwrap_or_default();
+                    let is_called = import.is_a_macro && text[at + import.name.len()..].starts_with('!');
+                    // The word `test` is before what only tests have.
+                    if is_called && !line.contains("//") && !text[..at].contains("test") {
+                        return Named::Yes;
+                    }
+                    if may_be_called && is_plainly_a_call(&text, at, import.name) && *is_of_a_glob.get_or_init(is_from_a_glob) {
+                        return Named::Yes;
+                    }
                     // Without a glob a name that stands alone is the file's own, but for one that a macro has.
-                    if of.is_some() || known.has_a_glob || known.defines {
+                    if import.is_a_macro || of.is_some() || known.has_a_glob || known.defines {
                         rest.push(at);
                     }
                 }
                 Some(Written::After(names)) if !known.defines && !import.is_given_by(&names, false) => {}
                 // The word `test` is before what only tests have.
                 Some(Written::After(names)) if import.is_given_by(&names, false) && !text[..at].contains("test") => return Named::Yes,
+                Some(Written::After(names))
+                    if may_be_called && import.is_given_by(&names, false) && is_plainly_a_call(&text, at, import.name) =>
+                {
+                    return Named::Yes;
+                }
                 _ => rest.push(at),
             }
         }
@@ -1460,12 +1844,20 @@ mod tests {
             "use std::fmt;\n#[serde(with = \"fmt::x\")]\npub struct S;",
             "use a::MAX_LEN;\npub fn f() { println!(\"{MAX_LEN}\"); }",
             "use a::MAX_LEN;\npub fn f() { println!(\"{:>MAX_LEN$}\", 1); }",
+            "use a::MAX_LEN;\npub fn f() { println!(\"{:.MAX_LEN$}\", 1.0); }",
+            "use a::MAX_LEN;\npub fn f() { println!(\"{0:.MAX_LEN$}\", 1.0); }",
+            "use a::MAX_LEN;\npub fn f() { println!(\"a\n// {MAX_LEN}\"); }",
+            "use a::MAX_LEN;\npub fn f() { println!(\"a\n// {:>MAX_LEN$}\", 1); }",
+            "use a::MAX_LEN;\npub fn f() { g(\"a\n// b\", MAX_LEN); }",
+            "use a::name;\npub fn f() { /*\n// */ name(); }",
             "use a::name;\n#[name]\npub fn f() {}",
             "#[name]\nmod m { use std::fmt; }",
         ] {
             assert_eq!(messages(text), [""; 0], "{text}");
         }
-        assert_eq!(messages("use std::fmt;\n#[doc = \"fmt\"]\npub struct S;").len(), 1);
+        for text in ["use std::fmt;\n#[doc = \"fmt\"]\npub struct S;", "use a::name;\n// name() \npub fn f(a: S) { a.name(); }"] {
+            assert_eq!(messages(text).len(), 1, "{text}");
+        }
     }
 
     #[test]
@@ -1475,6 +1867,159 @@ mod tests {
         }
         for name in ["AtomicPrimitive", "Debug", "Error", "FromStr", "Hash", "Iterator", "OsStrExt", "Read", "Write"] {
             assert!(!is_a_type_of_std(name), "{name}");
+        }
+    }
+
+    /// The messages of `lint` in a library that is `text` alone.
+    fn said(lint: Lint, text: &str) -> Vec<String> {
+        let mut config = Config::default();
+        config.set(lint, Level::Warn);
+        lint_source(text, &config).into_iter().filter(|f| f.lint == lint).map(|f| f.message).collect()
+    }
+
+    // What rustc says in each of these is from real rustc 1.100.1 (2026-12-30).
+
+    #[test]
+    fn an_item_that_nothing_names_is_dead() {
+        for (text, message) in [
+            ("fn f() { f() }", "function `f` is never used"),
+            ("const C: u8 = 1;", "constant `C` is never used"),
+            ("static S: u8 = 1;", "static `S` is never used"),
+            ("struct S; impl Default for S { fn default() -> S { S } }", "struct `S` is never constructed"),
+            ("enum E { A } impl E { const B: E = E::A; }", "enum `E` is never used"),
+            ("union U { a: u8 }", "union `U` is never used"),
+            ("trait T {}", "trait `T` is never used"),
+            ("type A = u8;", "type alias `A` is never used"),
+            ("fn r#type() {}", "function `type` is never used"),
+        ] {
+            assert_eq!(said(Lint::DeadCode, text), [message], "{text}");
+        }
+        // What an `allow` says of a field, a variant or a parameter, or of another lint, leaves the item as dead as it is.
+        for text in [
+            "struct S { #[allow(dead_code)] a: Option<Box<S>> }",
+            "enum E { #[allow(dead_code)] A(Box<E>) }",
+            "fn f(#[allow(unused)] a: u8) { f(a) }",
+            "struct S; impl S { #[allow(unused_variables)] fn new() -> S { S } }",
+            "struct S; impl S { #[deny(dead_code)] fn new() -> S { S } }",
+            "struct S; impl S { /* allow(dead_code) */ fn new() -> S { S } }",
+        ] {
+            assert_eq!(said(Lint::DeadCode, text).len(), 1, "{text}");
+        }
+        // A macro has the name.
+        assert_eq!(said(Lint::DeadCode, "fn f() {} pub fn g() { println!(\"{}\", f!()); }").len(), 1);
+        assert_eq!(said(Lint::UnusedMacros, "macro_rules! m { () => { m!() }; }"), ["unused macro definition: `m`"]);
+    }
+
+    #[test]
+    fn an_item_that_something_may_ask_for_is_no_finding() {
+        for text in [
+            "pub fn f() {}",
+            "pub(crate) fn f() {}",
+            "fn main() {}",
+            "fn _f() {}",
+            "#[unsafe(no_mangle)] extern \"C\" fn f() {}",
+            "#[test] fn f() {}",
+            "#[other::entry] fn f() {}",
+            "#[derive(other::Register)] struct S;",
+            "struct S; #[other::methods] impl S {}",
+            "struct S; impl S { #[unsafe(no_mangle)] extern \"C\" fn f() {} }",
+            "#[allow(unused)] fn f() {}",
+            "const N: usize = 1; pub struct A<const K: usize>; pub fn f(_: A<N>) {}",
+            "#[derive(Default)] pub struct S { #[serde(default = \"port\")] pub a: u8 } fn port() -> u8 { 1 }",
+            "fn f<T>() {} pub fn g() { println!(\"{:?}\", f::<u8>()); }",
+            "macro_rules! m { () => { f :: <u8>() }; } fn f<T>() {} pub fn g() { m!() }",
+            "trait T { fn a(&self) {} } impl T for u8 {} pub fn f() { 1u8.a() }",
+            "fn f() {} other::call!(f);",
+            "fn f() {} include!(\"a.rs\");",
+            "macro_rules! m { () => { f() }; } fn f() {} pub fn g() { m!() }",
+            "const N: usize = 2; pub fn f(a: f64) -> String { format!(\"{:.N$}\", a) }",
+            "struct S; impl S { #[allow(dead_code)] fn new() -> S { S } }",
+            "struct S; impl S { #[allow(unused)] fn new() -> S { S } }",
+            "struct S; impl S { #[allow(warnings)] fn new() -> S { S } }",
+            "struct S; impl S { #[expect(dead_code)] fn new() -> S { S } }",
+            "struct S; impl S { #![allow(dead_code)] fn new() -> S { S } }",
+            "struct S; impl S { #[cfg_attr(all(), allow(dead_code))] fn new() -> S { S } }",
+            "struct S; #[allow(dead_code)] impl S { fn new() -> S { S } }",
+            "struct S; #[allow(dead_code)] impl Default for S { fn default() -> S { S } }",
+            "enum E { A } impl E { #[allow(dead_code)] fn n() -> E { E::A } }",
+            "trait T { #[allow(dead_code)] fn a(&self); }",
+            "fn f() { #[allow(dead_code)] fn g() { f() } }",
+            "fn f() { other::same! { #[allow(dead_code)] fn g() { f() } } }",
+        ] {
+            assert_eq!(said(Lint::DeadCode, text), [""; 0], "{text}");
+        }
+        for text in [
+            "#[macro_export] macro_rules! m { () => {}; }",
+            "macro_rules! m { () => {}; } mod a { mod b { m!(); } }",
+            "macro_rules! m { () => {}; } other::call!(m!());",
+            "#[other::attribute] macro_rules! m { () => {}; }",
+        ] {
+            assert_eq!(said(Lint::UnusedMacros, text), [""; 0], "{text}");
+        }
+    }
+
+    #[test]
+    fn another_file_may_name_an_item_or_call_a_macro() {
+        let of = |lint: Lint, lib: &str, a: &str| found(&[("src/lib.rs", lib), ("src/a.rs", a)], lint).len();
+        for a in ["pub fn g() { super::f(); }", "use super::*; pub fn g() { f(); }", "use crate::f; pub fn g() { f(); }"] {
+            assert_eq!(of(Lint::DeadCode, "mod a;\nfn f() {}\n", a), 0, "{a}");
+        }
+        for a in ["", "pub fn f() {}", "use super::*; fn f() {} pub fn g() { f(); }", "// super::f()"] {
+            assert_eq!(of(Lint::DeadCode, "mod a;\nfn f() {}\n", a), 1, "{a}");
+        }
+        let lib = "macro_rules! m { () => {}; }\nmod a;\n";
+        for a in ["m!();", "mod b { m! {} }", "pub fn f() { other::call!(m!()) }"] {
+            assert_eq!(of(Lint::UnusedMacros, lib, a), 0, "{a}");
+        }
+        for a in ["", "// m!()", "pub fn m() {}", "pub fn f() { let m = 1; }"] {
+            assert_eq!(of(Lint::UnusedMacros, lib, a), 1, "{a}");
+        }
+        // One that a module has for the crate.
+        let lib = "#[macro_use]\nmod a;\npub fn f() { m!(); }\n";
+        assert_eq!(of(Lint::UnusedMacros, lib, "macro_rules! m { () => {}; }\nmacro_rules! n { () => {}; }\n"), 1);
+        // A macro of another file writes the name where it is called.
+        let lib = "#[macro_use]\nmod a;\nfn f() {}\npub fn g() { m!(); }\n";
+        assert_eq!(of(Lint::DeadCode, lib, "macro_rules! m { () => { f() }; }\n"), 0);
+        assert_eq!(of(Lint::DeadCode, lib, "macro_rules! m { () => { h() }; }\n"), 1);
+        let lib = "#[macro_use]\nmod a;\nconst DIGITS: usize = 2;\npub fn g() -> String { m!(1.0) }\n";
+        assert_eq!(of(Lint::DeadCode, lib, "macro_rules! m { ($x:expr) => { format!(\"{:.DIGITS$}\", $x) }; }\n"), 0);
+    }
+
+    #[test]
+    fn what_only_tests_ask_for_is_dead_without_them() {
+        let text =
+            "fn a() {}\n#[cfg(test)]\nfn b() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { super::a(); super::b(); }\n}\n";
+        assert_eq!(said(Lint::DeadCode, text), ["function `a` is never used"]);
+    }
+
+    #[test]
+    fn a_file_of_tests_uses_what_it_calls() {
+        let lib = "#[cfg(test)]\nmod a;\n#[cfg(test)]\nfn f() {}\n";
+        let dead = |a: &str| found(&[("src/lib.rs", lib), ("src/a.rs", a)], Lint::DeadCode).len();
+        for a in [
+            "#[test]\nfn t() { super::f(); }",
+            "#[test]\nfn t() { assert_eq!(super::f(), ()); }",
+            "use super::*;\n#[test]\nfn t() { f(); }",
+            "use super::*;\n#[test]\nfn t() { assert_eq!(f(), ()); }",
+            "mod b { use super::super::*;\n#[test]\nfn t() { f(); } }",
+        ] {
+            assert_eq!(dead(a), 0, "{a}");
+        }
+        // It has its own, or a method, a field, a word or a module of that name.
+        for a in [
+            "use super::*;\nfn f() {}\n#[test]\nfn t() { f(); }",
+            "use super::*;\n#[test]\nfn t() { b.f(); }",
+            "use super::*;\n#[test]\nfn t() { b\n    .f(); }",
+            "use super::*;\n#[test]\nfn t() { b(); } // f()",
+            "use super::*;\n#[test]\nfn t() { b(\"f()\"); }",
+            "use super::*;\n/* as\n * f() */\n#[test]\nfn t() {}",
+            "#[test]\nfn t() { b(); } // super::f()",
+            "#[test]\nfn t() { b(\"super::f()\"); }",
+            "#[test]\nfn t() { std::f(); }",
+            "#[test]\nfn t() { super::f::g(); }",
+            "#[test]\nfn t() { f(); }",
+        ] {
+            assert_eq!(dead(a), 1, "{a}");
         }
     }
 

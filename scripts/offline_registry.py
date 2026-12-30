@@ -61,8 +61,8 @@ def rewrite_manifest(crate):
 
 
 # rustc's own lints that nagz ports, which have no `clippy::`.
-RUSTC = {"deprecated", "ellipsis_inclusive_range_patterns", "non_camel_case_types", "non_snake_case", "non_upper_case_globals", "path_statements",
-         "redundant_semicolons", "unexpected_cfgs", "unsafe_code", "unused_attributes", "unused_braces", "unused_doc_comments", "unused_imports", "unused_labels", "unused_parens", "while_true"}
+RUSTC = {"dead_code", "deprecated", "ellipsis_inclusive_range_patterns", "non_camel_case_types", "non_snake_case", "non_upper_case_globals", "path_statements",
+         "redundant_semicolons", "unexpected_cfgs", "unsafe_code", "unused_attributes", "unused_braces", "unused_doc_comments", "unused_imports", "unused_labels", "unused_macros", "unused_parens", "while_true"}
 
 
 def full(lint):

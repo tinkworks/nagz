@@ -1786,6 +1786,7 @@ mod cfg_return_tests {
     fn a_plain_return_and_one_with_an_expect_of_the_lint_are_still_needless() {
         assert_eq!(returns("fn f() -> u8 {\n    return 1;\n}\n"), 1);
         let mut c = Config::default();
+        c.set(Lint::DeadCode, Level::Allow);
         c.set(Lint::NeedlessReturn, Level::Warn);
         // The expect is fulfilled by the finding, which it then allows: no output, as in clippy.
         let expect = "fn f() -> u8 {\n    #[expect(clippy::needless_return)]\n    return 1;\n}\n";
