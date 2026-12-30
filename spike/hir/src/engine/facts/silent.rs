@@ -76,7 +76,12 @@ pub fn silent(node: &SyntaxNode, functions: &[TextRange]) -> Option<Vec<String>>
         around.children().filter_map(ast::Attr::cast).try_for_each(|a| attribute(&a, &mut names))?;
     }
     let own = |range: TextRange| !functions.iter().any(|f| f.contains_range(range));
+    let import = matches!(node.kind(), SyntaxKind::USE | SyntaxKind::USE_TREE | SyntaxKind::EXTERN_CRATE);
     for node in node.descendants().filter(|n| own(n.text_range())) {
+        // `use a::b as assert;` in a body gives a macro std's name there, and [`taken`] has only the imports among the items.
+        if node.kind() == SyntaxKind::RENAME && !import {
+            return None;
+        }
         look(&node, &mut names)?;
     }
     for token in tokens(node).filter(|t| own(t.text_range())) {
@@ -247,6 +252,8 @@ mod tests {
     fn what_no_lint_can_fire_in_is_silent() {
         for text in [
             "use a::b;",
+            "use a::b as c;",
+            "fn f() { use a::b; b(c) }",
             "pub struct S { a: &'static str }",
             "enum E { A, B }",
             "enum E { A([u8; 900]) }",
@@ -288,6 +295,9 @@ mod tests {
             "fn f() { matches!(a, Some(ref b)) }",
             "fn f() { enum E { A(u8), B } }",
             "fn f() { macro_rules! assert { () => {} } assert!() }",
+            "fn f() { use a::b as assert; assert!(c) }",
+            "fn f() { use a::{b, c as assert}; assert!(d) }",
+            "const C: () = { use a::b as assert; assert!(c) };",
             "type T = [u8; { g(); 1 }];",
             "const C: u8 = a.unwrap();",
             "#[tokio::test] async fn f() {}",

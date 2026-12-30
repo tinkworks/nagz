@@ -605,7 +605,8 @@ What it misses or says too much of:
 - **What the change reaches** is answered from the text of now where that is enough (`facts/silent.rs`): an item in which no lint
   can fire, whatever its types are, has no finding. Such an item has no `.unwrap()` or `.clone()`, no `&` or `ref`, no
   statement that drops a value, no enum with two variants and a field, and no macro or attribute but std's that write none of
-  these. A macro is std's if no other crate's, and none of the workspace, has its name. What is left is unknown: it is named on
+  these. A macro is std's if no other crate's, and none of the workspace, has its name, and nothing in the item is imported under another name (`use a::b as assert;` in a
+  body). What is left is unknown: it is named on
   stderr, nothing is said of it and the exit code is 3.
 - **`update`** loads the workspace, infers only what the change reaches and keeps the rest. **`verify`** does that, builds a new index
   too and compares them, reads and bytes included.

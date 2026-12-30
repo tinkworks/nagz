@@ -234,6 +234,23 @@ fn a_build_script_that_says_nothing_may_read_the_sources() {
     }
 }
 
+/// A macro of the crate that an import in the body gives the name of std's isn't std's: this one drops a `Result`.
+#[test]
+fn a_macro_renamed_in_a_body_is_not_stds() {
+    let lib = |h: &str| {
+        format!(
+            "#[macro_export]\nmacro_rules! dropping {{ ($a:expr) => {{ {{ $crate::make(); let _ = $a; }} }} }}\n\
+             pub fn make() -> Result<u8, u8> {{ Ok(1) }}\npub fn h(a: bool) {{ {h} }}\n"
+        )
+    };
+    let dir = krate("renamed", &[("src/lib.rs", &lib("let _ = a;"))]);
+    let _ = std::fs::remove_file(dir.with_extension("index"));
+    assert_eq!(facts(&dir, "build").0, 0);
+    std::fs::write(dir.join("src/lib.rs"), lib("use crate::dropping as assert; assert!(a)")).expect("a file");
+    let (code, _, said) = facts(&dir, "check");
+    assert_eq!(code, 3, "{said}");
+}
+
 /// An edited item in which nothing can fire has its answer in its text, and one in which something may hasn't.
 #[test]
 fn an_edit_that_no_lint_can_fire_in_is_answered() {

@@ -113,7 +113,7 @@ fn state(path: &Path) -> Result<String, String> {
 /// Whether a package's `build.rs` can't have read a file: it names nothing that could, and no other crate. Many scripts only pass
 /// an argument to the linker, by the target, and say nothing to cargo.
 fn reads_no_file(dir: &Path) -> bool {
-    const READ: [&str; 18] = [
+    const READ: [&str; 22] = [
         "Command",
         "File",
         "OpenOptions",
@@ -126,11 +126,15 @@ fn reads_no_file(dir: &Path) -> bool {
         "include_str",
         "is_dir",
         "is_file",
+        "is_symlink",
         "metadata",
         "mod",
         "net",
         "process",
         "read_dir",
+        "read_link",
+        "symlink_metadata",
+        "try_exists",
         "unsafe",
     ];
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
@@ -162,6 +166,22 @@ mod tests {
         assert_eq!(read("other", said, false), (named(&["/c", "b"]), named(&["X"])));
         assert_eq!(read("silent", "cargo:rustc-cfg=y\n", true), (named(&["p"]), vec![]));
         assert_eq!(read("silent-other", "", false), (vec![], vec![]));
+    }
+
+    /// Each name that asks the file system something, in a script that says nothing to cargo.
+    #[test]
+    fn a_silent_script_that_can_read_a_file_is_not_let_off() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/scripts-tests/reads-no-file");
+        std::fs::create_dir_all(&dir).expect("a directory");
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"p\"\n").expect("a file");
+        let lets_off = |body: &str| {
+            std::fs::write(dir.join("build.rs"), format!("fn main() {{ {body} }}\n")).expect("a file");
+            reads_no_file(&dir)
+        };
+        assert!(lets_off("println!(\"cargo::rustc-link-arg=-s\");"));
+        for name in ["exists", "try_exists", "metadata", "symlink_metadata", "read_link", "is_symlink", "is_file", "is_dir", "read_dir"] {
+            assert!(!lets_off(&format!("_ = std::path::Path::new(\"a\").{name}();")), "{name}");
+        }
     }
 
     #[test]
