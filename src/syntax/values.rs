@@ -14,9 +14,9 @@ use super::idioms::{around, in_const, msrv_allows, peel_parens};
 use super::options::facts::facts;
 use super::options::ty::{Cx, Ty};
 use super::scan::{Demand, wanted};
-use super::scope::renames_one_of;
+use super::scope::{import_of, in_scope, renames_one_of};
 use super::usages::late_start;
-use super::{Name, Place, Sink, bare, resolve, segments};
+use super::{Name, Place, Sink, bare, segments};
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasLoopBody};
@@ -243,8 +243,11 @@ fn is_eager(e: &ast::IfExpr, own: &OwnMacros<'_>, outside: Option<&Place<'_>>) -
                 // What is read through a pointer there may not be there to read.
                 Expr::BlockExpr(b) if b.unsafe_token().is_some() => false,
                 Expr::MacroExpr(m) => {
-                    let name = m.macro_call().and_then(|c| c.path()).map(|p| p.syntax().text().to_string());
-                    let call = m.macro_call().filter(|_| name.as_deref() == Some("matches"));
+                    let is_matches = |c: &ast::MacroCall| {
+                        let name = c.path().and_then(|p| p.segment()).and_then(|s| s.name_ref());
+                        name.is_some_and(|n| bare(n.text()) == "matches") && is_known_std(c, own)
+                    };
+                    let call = m.macro_call().filter(is_matches);
                     let Some(made) = call.and_then(|c| match_of(c.syntax(), own.year)) else { return false };
                     // Its pattern works nothing out.
                     let guard = made.match_arm_list().and_then(|l| l.arms().next()).and_then(|a| a.guard()).and_then(|g| g.condition());
@@ -482,11 +485,10 @@ fn called(call: &SyntaxNode) -> Option<String> {
     Some(bare(name.text()).to_string())
 }
 
-/// The path of the function that `call` calls, from std where an import leads there. `None` for a method, and for a function of a type in brackets.
+/// The path of the function that `call` calls, as it is written. `None` for a method, and for a function of a type in brackets.
 fn path_of(call: &SyntaxNode) -> Option<Vec<String>> {
     let ast::Expr::PathExpr(callee) = ast::CallExpr::cast(call.clone())?.expr().and_then(peel_parens)? else { return None };
-    let path = callee.path()?;
-    if let Name::Foreign(path) = resolve(&path) { Some(path) } else { segments(&path) }
+    segments(&callee.path()?)
 }
 
 /// The path that is written before the token `open`, a `(` in the arguments of a macro. `None` for a method.
@@ -527,32 +529,49 @@ const ENDING: &[(&str, &str)] = &[
     ("process", "exit"),
 ];
 
-/// Does a function named `name` return `!`: one of the file by what it says, and another when it has the name of one of std's that does? Where the
-/// file has a function of such a name too, `path` says which of them is meant.
+/// Does a function named `name` return `!`: one of the file by what it says, and another when it has the name of one of std's that does, or a `use`
+/// gives it that name? Where the file has a function of the name too, `path`, as it is written, says which of them is meant.
 fn never_returns(name: &str, path: impl FnOnce() -> Option<Vec<String>>, at: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
     let facts = facts(at, outside);
+    // The file's `use`s are around the call of the macro that `at` is in the arguments of.
     let in_file = outside.map_or(at, Place::outermost);
-    let Some(items) = facts.defs.get(name) else {
-        return ENDING_NAMES.contains(&name) || renames_one_of(in_file, name, ENDING_NAMES);
-    };
+    let is_one_of_std_s = ENDING_NAMES.contains(&name);
+    let may_be_std_s = || is_one_of_std_s || renames_one_of(in_file, name, ENDING_NAMES);
+    let Some(items) = facts.defs.get(name) else { return may_be_std_s() };
     let returned = |item: &SyntaxNode| ast::Fn::cast(item.clone()).and_then(|f| f.ret_type()).and_then(|r| r.ty());
     if items.iter().any(|item| is_never(returned(item))) {
         return true;
     }
-    if !ENDING_NAMES.contains(&name) {
+    if !may_be_std_s() {
         return false;
     }
     let Some(path) = path() else { return false };
+    // The nearest scope around the call with a function of the name, which is meant by the name alone unless a nearer one imports it.
+    let near = if path.len() == 1 {
+        let around = in_file.ancestors().take_while(|n| n.kind() != SyntaxKind::MODULE);
+        let has_one =
+            |list: &SyntaxNode| list.kind() != SyntaxKind::ASSOC_ITEM_LIST && items.iter().any(|item| item.parent().as_ref() == Some(list));
+        counted(around).find(has_one)
+    } else {
+        None
+    };
+    let import = path.first().and_then(|first| import_of(first, in_file));
+    if let Some(near) = &near
+        && import.as_ref().is_none_or(|(by, _)| by == near || !by.ancestors().any(|n| n == *near))
+    {
+        return false;
+    }
+    let meant = match import {
+        Some((by, to)) => in_scope(&to.into_iter().chain(path.iter().skip(1).cloned()).collect::<Vec<_>>(), &by),
+        None => in_scope(&path, in_file),
+    };
+    let path = if let Name::Foreign(meant) = meant { meant } else { path };
     match path.as_slice() {
-        [root, .., _] if matches!(root.as_str(), "" | "alloc" | "core" | "std") => true,
-        // Only one that is beside the call or around it is surely meant by its name alone: an import may give std's.
-        [_] => {
-            let around: Vec<SyntaxNode> = in_file.ancestors().take_while(|n| n.kind() != SyntaxKind::MODULE).collect();
-            let is_near = |list: SyntaxNode| list.kind() != SyntaxKind::ASSOC_ITEM_LIST && around.contains(&list);
-            !items.iter().any(|item| item.parent().is_some_and(is_near))
-        }
+        [root, .., last] if matches!(root.as_str(), "" | "alloc" | "core" | "std") => ENDING_NAMES.contains(&last.as_str()),
+        // It may be std's, by a glob or by an import of an import.
+        [_] => near.is_none() && is_one_of_std_s,
         // `process::exit`, by a `use` of std's module.
-        [module, _] => ENDING.contains(&(module.as_str(), name)) && !facts.declares(module),
+        [module, last] => ENDING.contains(&(module.as_str(), last.as_str())) && !facts.declares(module),
         _ => false,
     }
 }
@@ -688,7 +707,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::InfiniteLoop => {
             "a loop that calls a function of another file or crate that returns `!`, which is reported unless the function has the name of one of std's, and one of std's that a `use` in \
-             a body gives another name; one that calls a function with \
+             a body gives another name, or that has one by a glob of the module with that `use` where the file has a function of the name; one that calls a function with \
              such a name of another module of the file, by the name alone, which is left alone; a loop that calls a macro \
              that is neither std's nor one that logs, which is left alone, as the macro may end the loop; code under a `cfg` in its file that is off or that the target \
              decides, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
@@ -822,6 +841,11 @@ mod tests {
         }
         assert_eq!(says("a()", "1"), "then");
         assert_eq!(says("matches!(b, 1 | 2) && !v.is_empty()", "1"), "then_some");
+        for path in ["std::matches", "core::matches", "::std::matches", "r#matches"] {
+            assert_eq!(says(&format!("{path}!(o, Some(_))"), "1"), "then_some", "{path}");
+            assert_eq!(says(&format!("{path}!(g(b), 1)"), "1"), "then", "{path}");
+        }
+        assert_eq!(says("other::matches!(o, Some(_))", "1"), "then");
         // The pattern of a `matches!` calls nothing.
         for condition in [
             "matches!(o, Some(_))",
@@ -920,6 +944,48 @@ mod tests {
         ] {
             assert_eq!(places(Lint::InfiniteLoop, &format!("{method}{text}")), [], "{text}");
         }
+    }
+
+    #[test]
+    fn a_function_of_std_s_with_another_name_is_told_from_one_of_the_file() {
+        let count = |text: &str| {
+            places(Lint::InfiniteLoop, &format!("struct S;\nimpl S {{ fn quit(&self) {{}} fn exit(&self) {{}} }}\n{text}")).len()
+        };
+        let quit = "use std::process::exit as quit;";
+        for text in [
+            "fn f() { loop { quit(1); } }",
+            "fn f() { loop { println!(\"{:?}\", quit(1)); } }",
+            "fn f() { loop { println!(\"{:?}\", quit(1)); quit(1); } }",
+            "fn f() { fn quit(a: i32) {} { use std::process::exit as quit; loop { quit(1); } } }",
+        ] {
+            assert_eq!(count(&format!("{quit}\n{text}")), 0, "{text}");
+        }
+        for text in [
+            "fn f(s: S) { loop { s.quit(); } }",
+            "fn f() { loop { S::quit(&S); } }",
+            "fn f() { fn quit(a: i32) {} loop { quit(1); } }",
+            "fn f(s: S) { loop { println!(\"{:?}\", s.quit()); } }",
+        ] {
+            assert_eq!(count(&format!("{quit}\n{text}")), 1, "{text}");
+        }
+        // One of the file's, or of std's that returns, has the name by the import.
+        for text in [
+            "use m::exit as quit; mod m { pub fn exit(a: i32) {} } fn f() { loop { quit(1); } }",
+            "use std::mem::drop as exit; fn f() { loop { exit(1); } }",
+        ] {
+            assert_eq!(count(text), 1, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_path_in_a_macro_s_arguments_is_followed_by_the_imports() {
+        let count = |text: &str| places(Lint::InfiniteLoop, text).len();
+        let of_std = "use std::process; fn f() { loop { println!(\"{:?}\", process::exit(1)); } }\nmod q { fn process() {} fn exit() {} }";
+        assert_eq!(count(of_std), 0);
+        let of_the_file = "use m::process; mod m { pub mod process { pub fn exit(a: i32) {} } }\nfn f() { loop { println!(\"{:?}\", process::exit(1)); } }";
+        assert_eq!(count(of_the_file), 1);
+        let near = "use std::process::exit; fn f() { fn exit(a: i32) {} loop { println!(\"{:?}\", exit(1)); } loop { exit(1); } }";
+        assert_eq!(count(near), 2);
     }
 
     #[test]

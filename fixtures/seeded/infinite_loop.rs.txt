@@ -128,3 +128,26 @@ fn to_a_label() { 'a: { loop { if work() { break 'a; } } } }
 fn to_an_outer() { 'a: for b in 0..3 { loop { if work() { continue 'a; } } } }
 fn whiles() { while true { work(); } }
 const C: fn() = || { loop { work(); } }; //~ clippy::infinite_loop
+
+mod of_std_by_another_name {
+    use std::process::abort as quit;
+    struct S;
+    impl S { fn quit(&self) {} }
+    fn ends() { loop { quit(); } }
+    fn ends_in_a_macro() { loop { println!("{:?}", quit()); } }
+    fn method(a: &S) { loop { a.quit(); } } //~ clippy::infinite_loop
+    fn nearer() { fn quit() {} loop { quit(); } } //~ clippy::infinite_loop
+    fn nearest() { fn quit() {} { use std::process::abort as quit; loop { quit(); } } }
+}
+
+mod of_std_in_a_macro {
+    use std::process;
+    fn ends() { loop { println!("{:?}", process::abort()); } }
+    mod other { fn process() {} fn abort() {} }
+}
+
+mod of_the_file_in_a_macro {
+    use super::of_the_file_in_a_macro::inner::process;
+    mod inner { pub mod process { pub fn abort() {} } }
+    fn returns() { loop { println!("{:?}", process::abort()); } } //~ clippy::infinite_loop
+}
