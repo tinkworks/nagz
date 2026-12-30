@@ -522,7 +522,8 @@ pub enum Scoped {
         /// It has a `#[macro_export]`, in a `cfg_attr` too: the crate's root has it by its path.
         exported: bool,
     },
-    /// What a `use` that others may name it by gives a name to: its path as it is written, and the name. `None` for a `*`.
+    /// What a `use` that others may name it by gives a name to: its path as it is written, and the name. `None` for a `*`. Not one with
+    /// a capital, as few macros have one and most types do.
     Use {
         path: Vec<String>,
         name: Option<String>,
@@ -638,6 +639,11 @@ fn reexported(items: &[ast::Item]) -> Vec<String> {
     names
 }
 
+/// Whether `name` starts with a capital, as a type's does.
+pub(crate) fn is_capital(name: &str) -> bool {
+    name.starts_with(char::is_uppercase)
+}
+
 /// What a `use` gives a name to: the path as it is written, without `r#`, with an empty name before a leading `::`. A `{self}` stays as its
 /// last, which is no macro.
 pub(crate) struct Import {
@@ -702,7 +708,11 @@ fn collect(
             // Without a visibility only the modules below have it, which isn't followed.
             ast::Item::Use(of) if of.visibility().is_some() => {
                 let sure = !of.attrs().any(|a| attr_text(&a).starts_with("cfg"));
-                let given = of.use_tree().map_or_default(|tree| imports(&tree)).into_iter();
+                let given = of
+                    .use_tree()
+                    .map_or_default(|tree| imports(&tree))
+                    .into_iter()
+                    .filter(|given| !given.name.as_deref().is_some_and(is_capital));
                 out.scopes.items.extend(given.map(|Import { path, name }| Scoped::Use { path, name, sure }));
                 continue;
             }
@@ -893,20 +903,24 @@ pub(crate) fn may_load(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Fi
 /// The file that `decl` loads, a `mod name;` in `file`: the first of its [`places`] that there is.
 pub(crate) fn loads(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files) -> Option<PathBuf> {
     step(1);
-    places(file, mod_rs, decl, files).into_iter().find(|c| files.has(c))
+    places(file, mod_rs, decl, files).find(|c| files.has(c))
 }
 
 /// Where the file that `decl` loads may be. `mod_rs` says whether the modules of `file` live beside it, as those of a crate
 /// root do, or in the directory of its name.
-fn places(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files) -> Vec<PathBuf> {
+fn places(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files) -> impl Iterator<Item = PathBuf> {
     let (nested, name_of_file) = around(file, mod_rs, decl);
-    let candidates = if let Some(path) = &decl.path {
-        vec![nested.join(path)]
-    } else {
-        let dir = nested.join(name_of_file);
-        vec![dir.join(format!("{}.rs", decl.name)), dir.join(&decl.name).join("mod.rs")]
-    };
-    candidates.into_iter().map(|c| normalize(&c, files)).collect()
+    let by_name = decl.path.is_none();
+    let dir = if by_name { nested.join(name_of_file) } else { nested };
+    // Most have the first, and the second isn't made for them.
+    (0..=usize::from(by_name)).map(move |at| {
+        let place = match &decl.path {
+            Some(path) => dir.join(path),
+            None if at == 0 => dir.join(format!("{}.rs", decl.name)),
+            None => dir.join(&decl.name).join("mod.rs"),
+        };
+        normalize(&place, files)
+    })
 }
 
 /// The directory of the modules of the module that `decl` is in, in `file`.
@@ -1437,7 +1451,7 @@ impl ModTree {
             };
             for (path, cfg) in &decl.cfg_paths {
                 let one = ModDecl { path: Some(path.clone()), ..decl.clone() };
-                let (place, found) = (places(file, mod_rs, &one, files), loads(file, mod_rs, &one, files));
+                let (place, found) = (places(file, mod_rs, &one, files).collect::<Vec<_>>(), loads(file, mod_rs, &one, files));
                 let with: Vec<String> = has.iter().chain([cfg]).cloned().collect();
                 if found.is_none() && built {
                     self.lost(file, &one, &place, &with, files);
@@ -1457,7 +1471,7 @@ impl ModTree {
                 self.outside.extend(place.into_iter().filter(|p| !inside(files.root(), p)).map(|p| (p, file.to_path_buf())));
             }
             let Some(child) = loads(file, mod_rs, decl, files) else {
-                let places = places(file, mod_rs, decl, files);
+                let places: Vec<PathBuf> = places(file, mod_rs, decl, files).collect();
                 if built {
                     // Only the builds where no `cfg_attr` gives it a path look for the file of its name.
                     let off = decl.cfg_paths.iter().map(|(_, cfg)| format!("not({cfg})"));

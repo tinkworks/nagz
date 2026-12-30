@@ -2,13 +2,13 @@
 //! a definition, or a `use` of one of those, gives it to the module that it is in.
 //!
 //! As in [`super`], what this isn't sure of is no answer: a `cfg` on the way, a module that two `mod`s have, a `use` of something that it
-//! doesn't know.
+//! doesn't know, a name with a capital (a file keeps no `use` of one, [`Scoped::Use`]).
 
 use super::{Defined, Node};
-use crate::modtree::{Scoped, Summary};
+use crate::modtree::{Scoped, Summary, is_capital};
 use crate::work::step;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -66,10 +66,10 @@ enum Found<'a> {
 type Modules<'a> = BTreeMap<String, Module<'a>>;
 type Had<'a> = Rc<Vec<(String, Defined<'a>)>>;
 
-/// The modules of each crate that has a macro by a path.
+/// The modules of each crate that has a macro by a path, with the names that such a macro may have ([`names`]).
 #[derive(Default)]
 pub(crate) struct Paths<'a> {
-    crates: Vec<Modules<'a>>,
+    crates: Vec<(Modules<'a>, HashSet<&'a str>)>,
     /// The crates that have a file, and the module that it is there.
     homes: HashMap<&'a Path, Vec<(usize, String)>>,
     known: RefCell<HashMap<(usize, &'a str), Had<'a>>>,
@@ -77,6 +77,8 @@ pub(crate) struct Paths<'a> {
 
 /// What [`super::Walk`] knows of the files.
 pub(super) struct Read<'r, 'a> {
+    /// Those that are read, each by the path that the others have it by.
+    pub(super) files: &'r HashSet<&'a Path>,
     pub(super) summaries: &'a HashMap<PathBuf, Summary>,
     /// What each `mod name;` of a file loads.
     pub(super) below: &'r HashMap<Node<'a>, Rc<Vec<Vec<Node<'a>>>>>,
@@ -88,19 +90,27 @@ impl<'a> Paths<'a> {
     pub(super) fn of(roots: &[&'a Path], read: &Read<'_, 'a>) -> Paths<'a> {
         let mut out = Paths::default();
         let is_exported = |s: &Summary| s.scopes.items.iter().any(|item| matches!(item, Scoped::Rules { exported: true, .. }));
-        if read.named.is_empty() && !read.summaries.values().any(is_exported) {
+        let exporting = read.summaries.iter().filter(|(_, s)| is_exported(s)).filter_map(|(file, _)| read.files.get(file.as_path()));
+        let giving: HashSet<usize> = read.named.keys().map(|((file, _), _)| file).chain(exporting).map(|file| address(file)).collect();
+        if giving.is_empty() {
             return out;
         }
-        for root in roots {
-            let Some((modules, homes)) = modules((root, true), read) else { continue };
-            let is_one = |entry: &Entry<'_>| matches!(entry, Entry::Macro(Some(_)));
-            if !modules.values().any(|m| m.names.values().flatten().any(is_one)) {
+        let walked: Vec<(Node<'_>, HashSet<(usize, bool)>)> =
+            roots.iter().map(|root| ((*root, true), reached((*root, true), read))).collect();
+        let has_one = |files: &HashSet<(usize, bool)>, of: &HashSet<usize>| files.iter().any(|(file, _)| of.contains(file));
+        let of_giving: HashSet<usize> =
+            walked.iter().filter(|(_, files)| has_one(files, &giving)).flat_map(|(_, files)| files).map(|(file, _)| *file).collect();
+        // One that gives none counts for the files that it has with one that does.
+        for (root, _) in walked.iter().filter(|(_, files)| has_one(files, &of_giving)) {
+            let Some((modules, homes)) = modules(*root, read) else { continue };
+            let names = names(&modules);
+            if names.is_empty() {
                 // Files that other crates have too are asked for there: here no path has a macro.
                 out.live(homes, usize::MAX);
                 continue;
             }
             out.live(homes, out.crates.len());
-            out.crates.push(modules);
+            out.crates.push((modules, names));
         }
         out
     }
@@ -132,7 +142,7 @@ impl<'a> Paths<'a> {
     }
 
     fn in_crate(&self, of: usize, name: &'a str) -> Had<'a> {
-        let Some(modules) = self.crates.get(of) else { return Rc::default() };
+        let Some((modules, _)) = self.crates.get(of).filter(|(_, names)| names.contains(name)) else { return Rc::default() };
         if let Some(known) = self.known.borrow().get(&(of, name)) {
             return Rc::clone(known);
         }
@@ -146,6 +156,40 @@ impl<'a> Paths<'a> {
         self.known.borrow_mut().insert((of, name), Rc::clone(&found));
         found
     }
+}
+
+/// The names that some module has a macro by: most calls are of none, and no module is asked for them.
+fn names<'a>(modules: &Modules<'a>) -> HashSet<&'a str> {
+    let all = || modules.values().flat_map(|m| &m.names).flat_map(|(name, entries)| entries.iter().map(|entry| (*name, *entry)));
+    let mut out: HashSet<&str> = all().filter(|(_, entry)| matches!(entry, Entry::Macro(Some(_)))).map(|(name, _)| name).collect();
+    out.retain(|name| !is_capital(name));
+    // What a `use` gives another name, and what another `use` gives that one.
+    let mut before = 0;
+    while before != out.len() {
+        before = out.len();
+        let handed =
+            all().filter(|(_, entry)| matches!(entry, Entry::Use(path) if path.last().is_some_and(|last| out.contains(last.as_str()))));
+        let handed: Vec<&str> = handed.map(|(name, _)| name).collect();
+        out.extend(handed);
+    }
+    out
+}
+
+/// Which of the files read `file` is: each has one path there, and hashing that costs more.
+fn address(file: &Path) -> usize {
+    file.as_os_str().as_encoded_bytes().as_ptr().addr()
+}
+
+/// The files that the crate with the root `root` has, by their [`address`]es, each with whether its modules live beside it.
+fn reached<'a>(root: Node<'a>, read: &Read<'_, 'a>) -> HashSet<(usize, bool)> {
+    let mut out = HashSet::from([(address(root.0), root.1)]);
+    let mut todo = vec![root];
+    while let Some(node) = todo.pop() {
+        step(1);
+        let files = read.below.get(&node).into_iter().flat_map(|below| below.iter().flatten());
+        todo.extend(files.filter(|(file, beside)| out.insert((address(file), *beside))));
+    }
+    out
 }
 
 /// The modules of the crate with the root `root`, and which its files are. `None` for one that has files in too many ways.

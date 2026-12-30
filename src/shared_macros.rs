@@ -97,7 +97,7 @@ pub(crate) fn shared<'a>(
             out.insert(node.0, found);
         }
     }
-    let paths = Paths::of(&roots, &paths::Read { summaries, below: &walk.below, named: &walk.named });
+    let paths = Paths::of(&roots, &paths::Read { files: &walk.files, summaries, below: &walk.below, named: &walk.named });
     (out, paths)
 }
 

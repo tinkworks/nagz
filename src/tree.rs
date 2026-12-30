@@ -1963,23 +1963,18 @@ impl<'a> Shared<'a> {
             let mut by_path: BTreeMap<&str, _> = BTreeMap::new();
             let mut todo = vec![file];
             while let Some(text) = todo.pop() {
-                for name in shared_macros::called(text).filter(|_| here.is_some()) {
-                    if by_path.contains_key(name) {
-                        continue;
+                for name in shared_macros::called(text) {
+                    if known.contains(name) && called.insert(name) {
+                        todo.extend(names.iter().filter(|one| one.name == name).filter_map(|one| text_of(one.of.as_ref()?)));
                     }
+                    let Some(here) = here.filter(|_| !by_path.contains_key(name)) else { continue };
                     let having = paths.having(path, name);
                     // An exported one of another file has its name alone in the root.
-                    let in_root = |(module, of): &(String, Defined<'_>)| Some(module.as_str()) == here && of.file != path;
-                    if having.iter().any(in_root)
-                        || (!having.is_empty() && [text, file].iter().any(|t| shared_macros::may_name_by_path(t, name)))
-                    {
+                    let in_root = |(module, of): &(String, Defined<'_>)| module == here && of.file != path;
+                    let is_named = || [text, file].iter().any(|text| shared_macros::may_name_by_path(text, name));
+                    if having.iter().any(in_root) || !having.is_empty() && is_named() {
                         todo.extend(having.iter().filter_map(|(_, of)| text_of(of)));
                         by_path.insert(name, having);
-                    }
-                }
-                for name in shared_macros::called(text).filter(|name| known.contains(name)) {
-                    if called.insert(name) {
-                        todo.extend(names.iter().filter(|one| one.name == name).filter_map(|one| text_of(one.of.as_ref()?)));
                     }
                 }
             }
@@ -1992,8 +1987,8 @@ impl<'a> Shared<'a> {
             };
             let mut given: Vec<(Option<Defined<'a>>, Given<'a>)> = names.into_iter().map(by_name).collect();
             for (name, having) in &by_path {
-                given.extend(having.iter().zip(here.iter().cycle()).map(|((module, of), here)| {
-                    let by = Some(ByPath { here: (*here).to_string(), module: module.clone() });
+                given.extend(having.iter().map(|(module, of)| {
+                    let by = Some(ByPath { here: here.unwrap_or_default().to_string(), module: module.clone() });
                     (Some(*of), Given { text: text_of(of), name, scope: 0..u32::MAX, by })
                 }));
             }
