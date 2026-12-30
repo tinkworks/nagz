@@ -537,7 +537,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::needless_range_loop` | preview | gap |
 | `clippy::needless_raw_string_hashes` | preview | gap |
 | `clippy::needless_raw_strings` | preview | gap |
-| `clippy::needless_return` | preview | gap; known: return:in-closure |
+| `clippy::needless_return` | preview | gap |
 | `clippy::new_ret_no_self` | preview | gap; known: cfg-target |
 | `clippy::no_mangle_with_rust_abi` | preview | gap; known: cfg-target |
 | `clippy::non_ascii_literal` | preview | a difference on a corpus; gap |
@@ -644,7 +644,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::unnested_or_patterns` | preview | gap; nothing generated |
 | `clippy::unreachable` | preview | gap |
 | `clippy::unreadable_literal` | preview | a difference on a corpus; gap |
-| `unsafe_code` | preview | a difference on a corpus; gap; known: safety:macro-writes-fn |
+| `unsafe_code` | preview | a difference on a corpus; gap; known: clippy::macro_metavars_in_unsafe; known: safety:macro-writes-fn |
 | `clippy::unsafe_removed_from_name` | preview | gap; nothing generated |
 | `clippy::unseparated_literal_suffix` | preview | a difference in the fixtures; a difference on a corpus; gap; known: cfg-target |
 | `clippy::unused_async` | preview | a difference on a corpus; gap; nothing generated |
@@ -656,7 +656,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `unused_labels` | preview | a corpus compared without it; gap |
 | `unused_parens` | preview | a corpus compared without it; gap |
 | `clippy::unused_rounding` | preview | a corpus compared without it; gap; known: cfg-target |
-| `clippy::unused_self` | preview | a difference in the fixtures; a difference on a corpus; gap; known: expect:user-type; known: self:pub-method; nothing generated |
+| `clippy::unused_self` | preview | a difference on a corpus; gap; nothing generated |
 | `clippy::unused_unit` | preview | gap |
 | `clippy::unusual_byte_groupings` | preview | gap |
 | `clippy::unwrap_used` | preview | a difference on a corpus; gap; known: unwrap:user-type |
@@ -2360,7 +2360,7 @@ merge with batch 12, `python3 -I scripts/scoreboard.py fixtures --check` (the 23
 The four misses: `undocumented_unsafe_blocks` in three `unsafe` blocks in the arguments of `format!` and `write!`
 (`fixtures/seeded/excessive_nesting.rs.txt:198` and `:199`, `fixtures/seeded/manual_c_str_literals.rs.txt:125`),
 and `unused_self` on a `pub` method of a `pub` type in a private module that nothing re-exports
-(`fixtures/seeded/missing_safety_doc.rs.txt:159`: clippy knows it isn't exported).
+(`fixtures/seeded/missing_safety_doc.rs.txt:159`: clippy knows it isn't exported), which nagz has reported since it asks the crate (#42).
 
 **On the 252 crates of crates.io's most downloaded that build** (the newest release of the 260 most downloaded on 2026-12-20; 8 don't
 build with clippy: `http`, `num-traits`, `subtle`, `want`, `try-lock`, `mime`, `bumpalo`, `schemars`), each lint forced on at every site
