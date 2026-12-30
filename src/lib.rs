@@ -76,6 +76,7 @@ mod tree;
 #[cfg(feature = "types")]
 pub mod types;
 mod units;
+mod unused_imports;
 mod work;
 
 pub use cache::{Cache, Limits};

@@ -206,9 +206,13 @@ pub(super) fn is_there_with(other: &SyntaxNode, node: &SyntaxNode, config: &Conf
 
 /// Can an attribute on `node` or around it be a macro that writes other code than the file has? One of a file's own is no
 /// macro: `#![no_std]`, `#![feature(..)]`.
-fn may_be_rewritten(node: &SyntaxNode) -> bool {
-    let around = node.ancestors().filter(|n| n.kind() != SyntaxKind::SOURCE_FILE);
-    around.flat_map(|n| own_attrs(&n).collect::<Vec<_>>()).any(|a| !is_no_macro(&a))
+pub(crate) fn may_be_rewritten(node: &SyntaxNode) -> bool {
+    node.ancestors().filter(|n| n.kind() != SyntaxKind::SOURCE_FILE).any(|n| has_a_macro(&n))
+}
+
+/// Can an attribute on `node` itself be such a macro?
+pub(crate) fn has_a_macro(node: &SyntaxNode) -> bool {
+    own_attrs(node).any(|a| !is_no_macro(&a))
 }
 
 /// Is `attribute` one of the compiler's or a tool's, or what a derive of serde's reads? `#[unsafe(..)]` holds only the compiler's.

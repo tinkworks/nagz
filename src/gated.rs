@@ -289,7 +289,7 @@ pub(crate) fn may_export_member(method: &SyntaxNode) -> bool {
 pub(crate) type ByMacro = std::collections::BTreeMap<(PathBuf, u32, u32), bool>;
 
 /// What the macros that `krate` may call say of `wanted`; `tests` says whether code that only tests have counts.
-fn macros_of(
+pub(crate) fn macros_of(
     krate: &Crate<'_>,
     texts: &Texts<'_>,
     tree: &Tree<'_>,
