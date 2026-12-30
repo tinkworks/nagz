@@ -834,6 +834,170 @@ fn a_level_on_a_mod_and_in_its_file_is_a_duplicated_attribute() {
     assert!(!has("outer/nested"));
 }
 
+/// What the macros of a file write for the crate to export, in each place that a call may be in.
+const EXPORTED_BY_MACROS: &str = r#"#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::missing_inline_in_public_items, clippy::exhaustive_enums, clippy::exhaustive_structs)]
+macro_rules! plain {
+    () => {
+        pub fn p1() {}
+        pub enum PE { A }
+        pub struct PS;
+        #[inline]
+        pub fn p2() {}
+        fn p3() {}
+        #[non_exhaustive]
+        pub enum PF { A }
+    };
+}
+plain!();
+macro_rules! named {
+    ($n:ident, $s:ident, $e:ident) => {
+        pub fn $n() {}
+        pub struct $s;
+        pub enum $e { A }
+    };
+}
+named!(n1, N2, N3);
+named!(n4, N5, N6);
+macro_rules! given {
+    ($i:item) => { $i };
+}
+given!(pub fn g1() {});
+given! {
+    pub enum G2 { A }
+}
+given! { pub struct G3; }
+macro_rules! tokens {
+    ($($t:tt)*) => { $($t)* };
+}
+tokens! {
+    pub fn t1() {}
+    pub struct T2;
+    impl T2 {
+        pub fn t3() {}
+    }
+}
+macro_rules! attrs {
+    ($(#[$m:meta])* $n:ident) => { $(#[$m])* pub fn $n() {} };
+}
+attrs!(a1);
+attrs!(#[inline] a2);
+attrs!(#[doc = "x"] a3);
+#[allow(clippy::missing_inline_in_public_items)]
+mod quiet { macro_rules! q { () => { pub fn q1() {} }; } q!(); }
+pub use quiet::*;
+mod hidden { macro_rules! h { ($n:ident) => {
+    pub fn $n() {}
+}; } h!(h1); h!(h2); }
+pub use hidden::h1;
+mod private { macro_rules! h { ($n:ident) => {
+    pub fn $n() {}
+}; } h!(h1); }
+macro_rules! ty {
+    ($n:ident) => {
+        pub struct $n(pub u8);
+        impl $n {
+            pub fn new() {}
+        }
+        impl Clone for $n {
+            fn clone(&self) -> Self { $n(0) }
+        }
+        pub trait Tr {
+            fn tr() {}
+        }
+        impl Tr for $n {
+            fn tr() {}
+        }
+    };
+}
+ty!(Ty);
+pub struct Own(u8);
+struct Priv(u8);
+macro_rules! methods {
+    ($($t:ty),*) => { $(impl Tr for $t {
+        fn tr() {}
+    })* };
+}
+methods!(Own, Priv);
+macro_rules! inside {
+    () => {
+        pub fn inside() {}
+    };
+}
+impl Own { inside!(); }
+impl Priv { inside!(); }
+macro_rules! outer {
+    () => { inner_one!(); };
+}
+macro_rules! inner_one {
+    () => {
+        pub fn i1() {}
+    };
+}
+outer!();
+macro_rules! module {
+    ($n:ident) => {
+        pub mod $n {
+            pub fn m1() {}
+            pub struct M2;
+        }
+    };
+}
+module!(mm);
+macro_rules! gated {
+    () => {
+        #[cfg(any())]
+        pub fn c1() {}
+        #[cfg(test)]
+        pub fn c2() {}
+        #[cfg_attr(all(), inline)]
+        pub fn c3() {}
+        #[allow(clippy::missing_inline_in_public_items)]
+        pub fn c4() {}
+    };
+}
+gated!();
+#[cfg(any())]
+plain!();
+macro_rules! asyncs {
+    ($q:tt $n:ident) => {
+        pub $q fn $n() {}
+    };
+}
+asyncs!(async as1);
+asyncs!(const as2);
+"#;
+
+/// #42: seeds 5150 and 910042. What a macro of the file writes is exported like any other item.
+#[test]
+fn what_a_macro_writes_is_exported_as_clippy_has_it() {
+    let files = [("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", EXPORTED_BY_MACROS.to_string())];
+    let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let found = |lint: &str| theirs.iter().filter(|f| f.2 == lint).count();
+    let counts = ["missing_inline_in_public_items", "exhaustive_enums", "exhaustive_structs"].map(|l| found(&format!("clippy::{l}")));
+    assert!(counts.iter().all(|&n| n > 2), "{counts:?}: {theirs:?}");
+}
+
+/// #42: a module is one of tests where a `cfg_attr` gives it its `cfg(test)`, in each build by itself.
+#[test]
+fn a_module_that_a_cfg_attr_makes_one_of_tests_is_no_inline_module() {
+    let given = ["unix", "windows", "all()", "any()", "test", "not(test)", "feature = \"on\"", "feature = \"off\""];
+    let mut lib = String::from("#![allow(dead_code)]\n#![warn(clippy::inline_modules)]\n");
+    for (n, when) in given.iter().enumerate() {
+        for (m, cfg) in ["test", "all(test, any(unix, windows))", "any(test, unix)"].iter().enumerate() {
+            lib += &format!("#[cfg_attr({when}, cfg({cfg}))]\nmod m{n}_{m} {{\n    mod inside {{}}\n}}\n");
+        }
+    }
+    lib += "#[cfg(any(not(unix), test))]\nmod plain {}\n";
+    let manifest = format!("{MANIFEST_2021}[features]\ndefault = [\"on\"]\non = []\noff = []\n[workspace]\n");
+    let files = [("Cargo.toml".to_string(), manifest), ("src/lib.rs".to_string(), lib)].into_iter().collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    assert!(theirs.len() > 10, "{theirs:?}");
+}
+
 /// #42: an attribute that silences a lint does so from a `cfg_attr` too, and one that may be there leaves nothing sure to report.
 #[test]
 fn an_attribute_that_a_cfg_attr_may_give_silences_what_it_would() {
