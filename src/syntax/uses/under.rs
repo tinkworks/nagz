@@ -18,6 +18,11 @@ fn may_give_a_cfg(attribute: &str) -> bool {
     predicate(attribute).is_some() || cfg_attr(attribute).is_some_and(|(_, given)| given.into_iter().any(may_give_a_cfg))
 }
 
+/// May an attribute of `item` leave it out of a build?
+pub(super) fn may_be_left_out(item: &SyntaxNode) -> bool {
+    own_attrs(item).any(|a| condition(a).is_some())
+}
+
 /// The attributes of a file that may leave code out, each with the text it is on.
 pub(super) struct Attributes(Vec<(TextRange, String)>);
 
@@ -45,7 +50,7 @@ pub(super) fn always_there(root: &SyntaxNode, found: &mut dyn FnMut(&SyntaxToken
     while let Some(event) = walk.next() {
         crate::work::step(1);
         match event {
-            WalkEvent::Enter(NodeOrToken::Node(node)) if own_attrs(&node).any(|a| condition(a).is_some()) => walk.skip_subtree(),
+            WalkEvent::Enter(NodeOrToken::Node(node)) if may_be_left_out(&node) => walk.skip_subtree(),
             WalkEvent::Enter(NodeOrToken::Token(token)) => found(&token),
             _ => {}
         }

@@ -15,6 +15,8 @@ pub(super) struct Import {
     /// What the `use` is an item of: the file, a module's items or a body.
     pub(super) scope: SyntaxNode,
     pub(super) path: Vec<String>,
+    /// The `use` itself.
+    pub(super) item: SyntaxNode,
 }
 
 #[derive(Default)]
@@ -54,13 +56,20 @@ impl Facts {
                 let (Some(scope), Some(tree)) = (u.syntax().parent(), u.use_tree()) else { continue };
                 for (_, path, name) in crate::unused_imports::leaves(&tree) {
                     if let Some(name) = name {
-                        imports.entry(name).or_default().push(Import { scope: scope.clone(), path });
+                        imports.entry(name).or_default().push(Import { scope: scope.clone(), path, item: u.syntax().clone() });
                     }
                 }
             }
             imports
         };
         self.imports.get_or_init(read).get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// May `item`, which gives a name in `scope`, be left out of a build in which a glob `use` there gives the name instead? In the
+    /// other builds the item hides what the glob gives.
+    pub(super) fn a_glob_may_stand_in(&self, item: &SyntaxNode, scope: &SyntaxNode) -> bool {
+        let a_glob = |u: &ast::Use| u.syntax().parent().as_ref() == Some(scope) && tokens(u.syntax()).any(|t| t.kind() == SyntaxKind::STAR);
+        super::under::may_be_left_out(item) && self.uses.iter().any(a_glob)
     }
 
     /// Whether something in the file of `node`, whose facts these are, may use `name` as a value in every build: not only what a `cfg`

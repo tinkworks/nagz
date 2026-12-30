@@ -132,7 +132,7 @@ fn may_be_exported(function: &ast::Fn, imp: &ast::Impl) -> bool {
 fn imports_a_private_type(imp: &SyntaxNode, name: &str, facts: &Facts) -> bool {
     let Some(here) = imp.parent() else { return false };
     let mut beside = facts.imports(name).iter().filter(|i| i.scope == here).peekable();
-    beside.peek().is_some() && beside.all(|import| names_a_private_type(import, facts))
+    beside.peek().is_some() && beside.all(|import| !facts.a_glob_may_stand_in(&import.item, &here) && names_a_private_type(import, facts))
 }
 
 /// Is what `import` names a type of the file with no plain `pub`, in each place where the file declares it?
@@ -157,6 +157,7 @@ fn names_a_private_type(import: &Import, facts: &Facts) -> bool {
             let public = ast::AnyHasVisibility::cast(ty.clone()).is_some_and(|d| is_pub(d.visibility()));
             // A `use` beside the type may give its name under another `cfg`, and an alias is the type that it names.
             let or_another = facts.imports(name).iter().any(|i| Some(&i.scope) == ty.parent().as_ref());
+            let or_another = or_another || ty.parent().is_some_and(|scope| facts.a_glob_may_stand_in(ty, &scope));
             !public && !or_another && ty.kind() != SyntaxKind::TYPE_ALIAS
         })
 }
@@ -282,6 +283,12 @@ mod tests {
         assert_eq!(there("#[cfg(a)] struct Q; #[cfg(b)] pub use b::Q;", "use super::Q;"), 0);
         assert_eq!(there("struct Q;", "#[cfg(a)] use super::Q; #[cfg(b)] use b::Q;"), 0);
         assert_eq!(there("#[cfg(a)] mod a { pub(super) struct Q; } #[cfg(b)] mod a;", "use super::a::Q;"), 0);
+        // A glob gives the name only where the item that would hide it is left out.
+        assert_eq!(there("#[cfg(a)] struct Q; #[cfg(b)] pub use b::*;", "use super::Q;"), 0);
+        assert_eq!(there("#[cfg_attr(b, cfg(a))] struct Q; pub use b::*;", "use super::Q;"), 0);
+        assert_eq!(there("struct Q;", "#[cfg(a)] use super::Q; #[cfg(b)] use b::*;"), 0);
+        assert_eq!(there("struct Q; pub use b::*;", "use super::Q; use b::*;"), 1);
+        assert_eq!(there("#[cfg(a)] struct Q;", "use super::Q; use b::*;"), 1);
         // An alias is another type.
         assert_eq!(there("pub struct T; type Q = T;", "use super::Q;"), 0);
     }
