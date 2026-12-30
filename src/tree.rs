@@ -1816,7 +1816,8 @@ fn unread<'a>(files: &'a [(PathBuf, usize)], read: &'a [Option<Read>], idle: &'a
     files.iter().zip(read).filter(move |((path, _), r)| idle.contains(path) && !is_text(r)).map(|((path, _), _)| path)
 }
 
-/// The findings of whole crates, in the order of the files', then those of the root manifest.
+/// The findings of whole crates, in the order of the files', then those of the root manifest. One that a file has by itself too, in another
+/// build perhaps, is there once.
 fn add_crate_wide(
     source: &Whole<'_>,
     findings: &mut Vec<(String, Finding)>,
@@ -1825,7 +1826,11 @@ fn add_crate_wide(
     (tree, summaries): (&ModTree, &HashMap<PathBuf, Summary>),
 ) {
     if !crate_wide.is_empty() {
-        findings.extend(crate_wide.into_iter().flat_map(|(path, found)| found.into_iter().map(move |f| (path.clone(), f))));
+        let key = |path: &str, f: &Finding| (path.to_string(), f.line, f.column, f.lint, f.level, f.message.clone());
+        let of_files = findings.iter().filter(|(path, _)| crate_wide.contains_key(path));
+        let known: BTreeSet<_> = of_files.map(|(path, f)| key(path, f)).collect();
+        let found = crate_wide.into_iter().flat_map(|(path, found)| found.into_iter().map(move |f| (path.clone(), f)));
+        findings.extend(found.filter(|(path, f)| !known.contains(&key(path, f))));
         findings.sort_by(|(a, f), (b, g)| (Path::new(a), f.line, f.column).cmp(&(Path::new(b), g.line, g.column)));
     }
     crate::module_paths::settle(findings, tree, summaries, source);

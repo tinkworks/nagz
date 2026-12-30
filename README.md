@@ -425,7 +425,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::double_parens` | preview | gap |
 | `clippy::duplicate_mod` | preview | gap; known: twice-cfg |
 | `clippy::duplicate_underscore_argument` | preview | gap |
-| `clippy::duplicated_attributes` | preview | gap; known: cfg-attr-other; known: mod-attr-and-inner |
+| `clippy::duplicated_attributes` | preview | gap; known: cfg-attr-other |
 | `clippy::elidable_lifetime_names` | preview | a difference on a corpus; gap; known: glob-in-module |
 | `ellipsis_inclusive_range_patterns` | preview | a corpus compared without it; gap; nothing generated |
 | `clippy::else_if_without_else` | preview | a difference on a corpus; gap; known: cfg-target |

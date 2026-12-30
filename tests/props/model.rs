@@ -1457,9 +1457,6 @@ fn write_mod(
     }
     let mut tags = place.tags.clone();
     tags.push(form.tag());
-    // The levels that the module's file sets hold for the attributes of its `mod` too.
-    let both = (form != Form::Inline && !c.attrs.is_empty() && !c.inner.is_empty()).then_some("mod-attr-and-inner");
-    tags.extend(both);
     tags.extend((twice_cfg && form == Form::File).then_some("twice-cfg"));
     let tags = with_cfg(&tags, &c.attrs);
     attr_lines(tree, file, &c.attrs, false, &tags);
@@ -1472,7 +1469,6 @@ fn write_mod(
         // The sibling loads again what the file loads by a `#[path]` too.
         child_tags.push("twice-cfg");
     }
-    child_tags.extend(both);
     tag_inside(&mut child_tags, &c.inner, &tags);
     match form {
         Form::Inline => {
