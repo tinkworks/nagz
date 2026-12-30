@@ -1647,6 +1647,21 @@ pub(crate) fn cfg_attr(text: &str) -> Option<(&str, Vec<&str>)> {
     (!parts.is_empty()).then(|| (parts.remove(0), parts))
 }
 
+/// Whether `node` may have the attribute `word` in both builds, with `cfg(test)` and without it, in a package with the features `on`:
+/// as it is written, or from a `cfg_attr` whose predicate isn't known to be off.
+pub(crate) fn may_have(node: &SyntaxNode, word: &str, on: &crate::builds::Features) -> bool {
+    [false, true].into_iter().all(|test| own_attrs(node).any(|attr| may_give(&attr, word, test, on)))
+}
+
+fn may_give(text: &str, word: &str, test: bool, on: &crate::builds::Features) -> bool {
+    match cfg_attr(text) {
+        Some((when, attrs)) => {
+            attrs.into_iter().any(|a| may_give(a, word, test, on)) && crate::cfg::holds_in(when, test, on) != Some(false)
+        }
+        None => text == word,
+    }
+}
+
 /// Where a node's own text starts: after the attributes and comments that lead it, which is
 /// where clippy points.
 pub(crate) fn head_start(node: &SyntaxNode) -> TextSize {
