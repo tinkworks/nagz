@@ -248,6 +248,11 @@ pub(super) fn may_be_rewritten(node: &SyntaxNode, even_if_kept: bool) -> bool {
     })
 }
 
+/// Whether an attribute of `node`, or of what is around it, may be a macro that rewrites it.
+pub(crate) fn is_rewritten(node: &SyntaxNode) -> bool {
+    node.ancestors().any(|n| may_be_rewritten(&n, true))
+}
+
 /// Whether clippy reads the docs of what is of this kind. An expression has them as a statement, and a macro's call is
 /// replaced by its expansion.
 fn is_documented(kind: SyntaxKind) -> bool {

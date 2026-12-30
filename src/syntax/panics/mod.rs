@@ -6,7 +6,7 @@
 //! clippy asks the compiler for the type of what is indexed. This reads it where it is written ([`super::options::ty`]) and
 //! says nothing where it isn't.
 
-mod result_fn;
+pub(in crate::syntax) mod result_fn;
 
 use super::arguments::OwnMacros;
 use super::idioms::resolve::{Ns, std_path};

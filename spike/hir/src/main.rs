@@ -27,6 +27,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use engine::facts::scripts::Inputs;
 use engine::{Engine, Finding};
 use ide_db::RootDatabase;
 use ide_db::base_db::SourceDatabase;
@@ -249,6 +250,10 @@ fn main() {
     let outside = outside(&workspace, &root);
     let layouts = args.layouts.clone().unwrap_or_else(|| target_directory(&workspace, &root).join("nagz-hir"));
     workspace.set_build_scripts(scripts);
+    let mut inputs = Inputs::default();
+    if facts.is_some() {
+        not_linted.extend(read_by_scripts(&workspace, &root, &mut inputs));
+    }
     let not_built = not_built(&workspace);
     let known_cfgs = !workspace.rustc_cfg.is_empty();
     if let Some(target) = args.target.as_ref().filter(|_| !known_cfgs) {
@@ -322,7 +327,7 @@ fn main() {
     }
     if let Some(run) = facts {
         let engine = engine_of(&args, db, &vfs, &files);
-        std::process::exit(run.with_engine(engine, &not_linted, &outside));
+        std::process::exit(run.with_engine(engine, &not_linted, &outside, &inputs));
     }
     if !lint(&args, db, &vfs, &files, &not_linted) {
         eprintln!("nagz-hir: not everything was linted");
@@ -628,6 +633,23 @@ fn target_directory(workspace: &ProjectWorkspace, root: &Path) -> PathBuf {
         ProjectWorkspaceKind::Cargo { cargo, .. } => AsRef::<Path>::as_ref(cargo.target_directory()).to_owned(),
         _ => root.join("target"),
     }
+}
+
+/// What the build scripts read, of every package. Returns those of which that isn't known.
+fn read_by_scripts(workspace: &ProjectWorkspace, root: &Path, inputs: &mut Inputs) -> Vec<String> {
+    let ProjectWorkspaceKind::Cargo { cargo, .. } = &workspace.kind else { return Vec::new() };
+    let target = target_directory(workspace, root);
+    let built = cargo.build_directory().map_or_else(|| target.clone(), |d| AsRef::<Path>::as_ref(d).to_owned());
+    let mut unknown = Vec::new();
+    for package in workspace.to_roots() {
+        let mut paths = package.include.iter().map(AsRef::<Path>::as_ref);
+        let Some(dir) = paths.next() else { continue };
+        // Beside the package's directory it has the parents of its targets, and the `OUT_DIR` if a script ran.
+        let outs: BTreeSet<&Path> = paths.filter(|p| p.ends_with("out") && (p.starts_with(&target) || p.starts_with(&built))).collect();
+        let local = cargo.packages().any(|p| cargo[p].is_local && Path::new(cargo[p].manifest.as_str()).parent() == Some(dir));
+        unknown.extend(outs.into_iter().filter_map(|out| inputs.of_script(root, dir, local, out).err()));
+    }
+    unknown
 }
 
 /// The directories of the packages that aren't under the root and come by a path, not from a registry or a git repository.

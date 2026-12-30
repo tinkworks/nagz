@@ -42,6 +42,7 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
                 when: When::AvoidsBreaking,
                 via: Via::Method(of),
                 traits: Vec::new(),
+                asks: None,
                 hides: Vec::new(),
                 unbuilt: None,
                 spare: true,
