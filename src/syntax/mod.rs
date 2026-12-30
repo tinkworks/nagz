@@ -381,7 +381,7 @@ static FAMILIES: &[Family] = {
         declared("mut_from_ref", borrows::wants, |node, at, sink| borrows::check(node, at.outside, sink)).of(&[Lint::MutFromRef]),
         declared("items_after_test_module", test_module::wants, |node, at, sink| test_module::check(node, at.config, at.outside, sink))
             .of(&[Lint::ItemsAfterTestModule]),
-        declared("trait_impls", trait_impls::wants, |node, at, sink| trait_impls::check(node, at.outside, sink)).of(&[
+        declared("trait_impls", trait_impls::wants, |node, at, sink| trait_impls::check(node, at.config, at.outside, sink)).of(&[
             Lint::PartialeqNeImpl,
             Lint::SerdeApiMisuse,
             Lint::SuspiciousArithmeticImpl,
