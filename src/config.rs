@@ -160,6 +160,8 @@ pub struct Config {
     pub max_struct_bools: u64,
     /// `max-fn-params-bools` in clippy.toml.
     pub max_fn_params_bools: u64,
+    /// `max-trait-bounds` in clippy.toml.
+    pub max_trait_bounds: u64,
     /// `struct-field-name-threshold` in clippy.toml.
     pub struct_field_name_threshold: u64,
     /// `accept-comment-above-attributes` in clippy.toml: `undocumented_unsafe_blocks` takes a comment above the attributes.
@@ -318,6 +320,7 @@ impl Default for Config {
             too_many_lines_threshold: 100,
             max_struct_bools: 3,
             max_fn_params_bools: 3,
+            max_trait_bounds: 3,
             struct_field_name_threshold: 3,
             accept_comment_above_attributes: true,
             accept_comment_above_statement: true,
@@ -819,6 +822,7 @@ impl Config {
             ("max-struct-bools", &mut self.max_struct_bools),
             ("literal-representation-threshold", &mut self.literal_representation_threshold),
             ("max-fn-params-bools", &mut self.max_fn_params_bools),
+            ("max-trait-bounds", &mut self.max_trait_bounds),
             ("struct-field-name-threshold", &mut self.struct_field_name_threshold),
         ] {
             *field = count(key).unwrap_or(*field);

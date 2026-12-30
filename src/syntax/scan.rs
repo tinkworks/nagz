@@ -70,7 +70,9 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::EmptyStructsWithBrackets,
     Lint::ErrorImplError,
     Lint::ExpectUsed,
+    Lint::FallibleImplFrom,
     Lint::FieldScopedVisibilityModifiers,
+    Lint::FormatPushString,
     Lint::HostEndianBytes,
     Lint::IfThenSomeElseNone,
     Lint::ImplTraitInParams,
@@ -89,6 +91,8 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::Panic,
     Lint::PanicInResultFn,
     Lint::PartialPubFields,
+    Lint::PathBufPushOverwrite,
+    Lint::PathbufInitThenPush,
     Lint::PrecedenceBits,
     Lint::PubUse,
     Lint::PubWithShorthand,
@@ -111,7 +115,9 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::SuspiciousXorUsedAsPow,
     Lint::TestsOutsideTestModule,
     Lint::TooLongFirstDocParagraph,
+    Lint::TraitDuplicationInBounds,
     Lint::TryErr,
+    Lint::TypeRepetitionInBounds,
     Lint::Unimplemented,
     Lint::UnnecessarySafetyDoc,
     Lint::UnnecessarySelfImports,
@@ -120,7 +126,9 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::UnseparatedLiteralSuffix,
     Lint::UnusedResultOk,
     Lint::UnusedRounding,
+    Lint::UnwrapInResult,
     Lint::UseDebug,
+    Lint::UselessLetIfSeq,
 ];
 
 /// All of [`ON_DEMAND`].

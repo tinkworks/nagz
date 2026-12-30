@@ -1,0 +1,251 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::useless_let_if_seq)]
+
+use std::cell::Cell;
+use std::sync::atomic::AtomicBool;
+
+fn f() -> bool { true }
+fn g(x: i32) -> i32 { x + 1 }
+
+fn found() -> i32 {
+    let mut a = 1; //~ clippy::useless_let_if_seq
+    if f() {
+        a = 2;
+    }
+
+    let b; //~ clippy::useless_let_if_seq
+    if f() {
+        b = 2;
+    } else {
+        b = 3;
+    }
+
+    let c: i32; //~ clippy::useless_let_if_seq
+    if f() {
+        f();
+        c = 2;
+    } else {
+        f();
+        c = 3;
+    }
+
+    let mut d = 1; //~ clippy::useless_let_if_seq
+    if f() {
+        d = 2;
+    } else {
+        f();
+    }
+
+    let mut e = g(1); //~ clippy::useless_let_if_seq
+    if f() {
+        (e) = g(2);
+    } else {
+    }
+
+    #[allow(unused_mut)]
+    let mut h = 1; //~ clippy::useless_let_if_seq
+    if let Some(x) = Some(1) {
+        h = x;
+    }
+    // A comment.
+    let mut i = 1; //~ clippy::useless_let_if_seq
+
+    // Another.
+    if f() && f() {
+        let j = 2;
+        i = j;
+    }
+    let mut k = 1; if f() { k = 2; } //~ clippy::useless_let_if_seq
+    a + b + c + d + e + h + i + k
+}
+
+fn at_the_end() {
+    let mut a = 1; //~ clippy::useless_let_if_seq
+    if f() {
+        a = 2;
+    }
+}
+
+fn others() -> i32 {
+    let mut a = 1;
+    if a == 1 {
+        a = 2;
+    }
+    let mut b = 1;
+    if f() {
+        b = b + 1;
+    }
+    let mut c = 1;
+    if f() {
+        g(c);
+        c = 2;
+    }
+    let mut d = 1;
+    if f() {
+        d += 1;
+    }
+    let mut e = 1;
+    if f() {
+        e = 2;
+        f();
+    }
+    let mut h = 1;
+    f();
+    if f() {
+        h = 2;
+    }
+    let i;
+    if f() {
+        i = 1;
+    } else if f() {
+        i = 2;
+    } else {
+        i = 3;
+    }
+    let mut j = 1;
+    if f() {
+        j = 2
+    }
+    let mut k = 1;
+    if f() {
+        k = 2;
+    };
+    let mut l = 1;
+    if f() {
+        println!("{l}");
+        l = 2;
+    }
+    let mut m = 1;
+    if f() {
+        println!("{}", m);
+        m = 2;
+    }
+    let mut n = 1;
+    if { let o = || n == 1; o() } {
+        n = 2;
+    }
+    let (mut p, q) = (1, 2);
+    if f() {
+        p = 2;
+    }
+    let r;
+    if f() {
+        r = 1;
+    } else {
+        panic!();
+    }
+    let mut s = 1;
+    if f() {
+        let mut s = 3;
+        s = 4;
+    }
+    let mut t = 1;
+    if f() {
+        s = 2;
+    }
+    a + b + c + d + e + h + i + j + k + l + m + n + p + q + r + s + t
+}
+
+struct Holds { a: i32, b: Cell<i32> }
+impl Holds {
+    fn a(&self, o: &Holds) -> i32 {
+        let mut a = 1; //~ clippy::useless_let_if_seq
+        if o.a == 1 {
+            a = o.a;
+        }
+        let mut b = 1; //~ clippy::useless_let_if_seq
+        if self.b() {
+            b = self.a;
+        }
+        a + b
+    }
+    fn b(&self) -> bool { true }
+}
+
+fn cells<T>(x: T, y: T, z: &Cell<i32>) {
+    let mut a = Cell::new(1);
+    if f() {
+        a = Cell::new(2);
+    }
+    let mut b: AtomicBool = AtomicBool::new(true);
+    if f() {
+        b = AtomicBool::new(false);
+    }
+    let mut c = x;
+    if f() {
+        c = y;
+    }
+    let mut d = z; //~ clippy::useless_let_if_seq
+    if f() {
+        d = z;
+    }
+    let mut e: Option<Cell<i32>> = None;
+    if f() {
+        e = Some(Cell::new(1));
+    }
+    let mut h = vec![Cell::new(1)]; //~ clippy::useless_let_if_seq
+    if f() {
+        h = Vec::new();
+    }
+}
+
+fn nested() {
+    let a = || {
+        let mut b = 1; //~ clippy::useless_let_if_seq
+        if f() {
+            b = 2;
+        }
+        b
+    };
+    for _ in 0..1 {
+        let mut c = 1; //~ clippy::useless_let_if_seq
+        if f() {
+            c = 2;
+        }
+        g(c);
+    }
+    let d = vec![{
+        let mut e = 1; //~ clippy::useless_let_if_seq
+        if f() {
+            e = 2;
+        }
+        e
+    }];
+    let mut h = String::new(); //~ clippy::useless_let_if_seq
+    if f() {
+        h = format!("{}", 1);
+    }
+    let mut i = "a";
+    if f() {
+        i = "b";
+        { i = "c"; }
+    }
+    unsafe {
+        let mut j = 1; //~ clippy::useless_let_if_seq
+        if f() {
+            j = 2;
+        }
+        g(j);
+    }
+}
+
+#[allow(clippy::useless_let_if_seq)]
+fn allowed() {
+    let mut a = 1;
+    if f() {
+        a = 2;
+    }
+}
+fn allowed_here() {
+    #[allow(clippy::useless_let_if_seq)]
+    let mut a = 1;
+    if f() {
+        a = 2;
+    }
+    let mut b = 1; //~ clippy::useless_let_if_seq
+    #[allow(clippy::useless_let_if_seq)]
+    if f() {
+        b = 2;
+    }
+}

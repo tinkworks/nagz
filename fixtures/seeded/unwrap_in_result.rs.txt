@@ -1,0 +1,115 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::unwrap_in_result)]
+
+use std::io;
+
+struct Own;
+impl Own {
+    fn fine(self) -> u8 { 1 }
+}
+
+type Answer = Result<u8, String>;
+
+fn option(a: Option<u8>, b: Result<u8, u8>) -> Option<u8> {
+    let c = a.unwrap(); //~ clippy::unwrap_in_result
+    let d = a.expect("a"); //~ clippy::unwrap_in_result
+    let e = b.unwrap();
+    let f = b.expect("b");
+    Some(c + d)
+}
+
+fn result(a: Option<u8>, b: Result<u8, u8>) -> Result<u8, u8> {
+    let c = a.unwrap();
+    let d = a.expect("a");
+    let e = b.unwrap(); //~ clippy::unwrap_in_result
+    let f = b.expect("b"); //~ clippy::unwrap_in_result
+    let g = b.unwrap_err();
+    let h = b.unwrap_or(1);
+    let i = "1".parse::<u8>().unwrap(); //~ clippy::unwrap_in_result
+    let j = a.ok_or(1u8).unwrap(); //~ clippy::unwrap_in_result
+    Ok(e + f)
+}
+
+fn aliases(a: Result<u8, u8>) -> io::Result<u8> { Ok(a.unwrap()) } //~ clippy::unwrap_in_result
+fn alias(a: Result<u8, u8>) -> Answer { Ok(a.unwrap()) } //~ clippy::unwrap_in_result
+fn formats(a: Result<u8, u8>) -> std::fmt::Result { a.unwrap(); Ok(()) } //~ clippy::unwrap_in_result
+
+fn in_macros(a: Result<u8, u8>, b: Option<u8>) -> Result<u8, u8> {
+    println!("{}", a.unwrap()); //~ clippy::unwrap_in_result
+    let c = vec![a.unwrap(), b.unwrap()]; //~ clippy::unwrap_in_result
+    assert_eq!(a.expect("a"), 1); //~ clippy::unwrap_in_result
+    Ok(1)
+}
+
+fn paths(a: Result<u8, u8>, b: Option<u8>) -> Result<u8, u8> {
+    Result::unwrap(a); //~ clippy::unwrap_in_result
+    Option::unwrap(b);
+    Result::expect(a, "a"); //~ clippy::unwrap_in_result
+    Result::<u8, u8>::unwrap(a); //~ clippy::unwrap_in_result
+    let c = Some(a).map(Result::unwrap);
+    Ok(1)
+}
+
+fn closures(a: Result<u8, u8>) -> Result<u8, u8> {
+    let b = || a.unwrap();
+    let c = async { a.unwrap() };
+    const D: u8 = Some(1u8).unwrap();
+    fn inner(a: Result<u8, u8>) -> u8 { a.unwrap() }
+    fn too(a: Result<u8, u8>) -> Result<u8, u8> { Ok(a.unwrap()) } //~ clippy::unwrap_in_result
+    let e = [1; Some(1usize).unwrap()];
+    Ok(a.unwrap()) //~ clippy::unwrap_in_result
+}
+
+async fn waits(a: Result<u8, u8>) -> Result<u8, u8> { Ok(a.unwrap()) }
+fn nothing(a: Result<u8, u8>) { a.unwrap(); }
+fn boxed(a: Result<u8, u8>) -> Box<Result<u8, u8>> { Box::new(Ok(a.unwrap())) }
+fn written(a: &mut String) -> Result<u8, u8> {
+    use std::fmt::Write;
+    write!(a, "a").unwrap(); //~ clippy::unwrap_in_result
+    a.write_fmt(format_args!("a")).expect("a"); //~ clippy::unwrap_in_result
+    Ok(1)
+}
+const fn constant(a: Option<u8>) -> Option<u8> { Some(a.unwrap()) } //~ clippy::unwrap_in_result
+
+impl Own {
+    fn a(a: Option<u8>) -> Option<u8> {
+        Some(a //~ clippy::unwrap_in_result
+            .unwrap())
+    }
+    fn b(&self, a: &mut Vec<u8>) -> Option<u8> { Some(a.pop().unwrap()) } //~ clippy::unwrap_in_result
+}
+
+trait Gives {
+    fn a(a: Option<u8>) -> Option<u8> { Some(a.unwrap()) }
+    fn b(a: Option<u8>) -> Option<u8>;
+}
+impl Gives for Own {
+    fn b(a: Option<u8>) -> Option<u8> { Some(a.unwrap()) } //~ clippy::unwrap_in_result
+}
+
+fn known(a: &str, b: Vec<u8>, c: std::sync::Mutex<u8>) -> Option<u8> {
+    let d = a.chars().next().unwrap(); //~ clippy::unwrap_in_result
+    let e = b.first().unwrap(); //~ clippy::unwrap_in_result
+    let f = b.iter().max().unwrap(); //~ clippy::unwrap_in_result
+    let g = a.split_once(' ').expect("a space"); //~ clippy::unwrap_in_result
+    let h = *c.lock().unwrap();
+    let i = a.parse::<u8>().unwrap();
+    let j = a.strip_prefix("a").unwrap(); //~ clippy::unwrap_in_result
+    let k = b.iter().position(|b| *b == 1).unwrap(); //~ clippy::unwrap_in_result
+    let l: u8 = a.len().try_into().unwrap();
+    Some(1)
+}
+
+fn known_too(a: &str, c: std::sync::Mutex<u8>) -> Result<u8, u8> {
+    let d = a.chars().next().unwrap();
+    let h = *c.lock().unwrap(); //~ clippy::unwrap_in_result
+    let i: u8 = a.parse().unwrap(); //~ clippy::unwrap_in_result
+    let l: u8 = a.len().try_into().unwrap(); //~ clippy::unwrap_in_result
+    let m = u8::try_from(a.len()).unwrap(); //~ clippy::unwrap_in_result
+    Ok(1)
+}
+
+#[allow(clippy::unwrap_in_result)]
+fn allowed(a: Option<u8>) -> Option<u8> { Some(a.unwrap()) }
+

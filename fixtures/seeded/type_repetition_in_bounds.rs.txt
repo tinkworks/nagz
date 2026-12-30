@@ -1,0 +1,166 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::type_repetition_in_bounds)]
+
+use std::fmt::{Debug, Display};
+
+fn twice<T>(a: T)
+where
+    T: Clone,
+    T: Copy, //~ clippy::type_repetition_in_bounds
+{
+}
+fn inline_too<T: Clone>(a: T)
+where
+    T: Copy, //~ clippy::type_repetition_in_bounds
+{
+}
+fn thrice<T>(a: T)
+where
+    T: Clone,
+    T: Copy, //~ clippy::type_repetition_in_bounds
+    T: Default, //~ clippy::type_repetition_in_bounds
+{
+}
+fn one_line<T, U>(a: T, b: U) where T: Clone, U: Clone, T: Copy, U: Copy {} //~ clippy::type_repetition_in_bounds
+fn once<T: Clone, U>(a: T, b: U)
+where
+    U: Clone,
+{
+}
+fn many<T>(a: T)
+where
+    T: Clone + Copy + Default + Debug,
+    T: Display,
+{
+}
+fn three<T>(a: T)
+where
+    T: Clone + Copy + Default,
+    T: Display, //~ clippy::type_repetition_in_bounds
+{
+}
+fn then_many<T>(a: T)
+where
+    T: Display,
+    T: Clone + Copy + Default + Debug,
+    T: PartialEq, //~ clippy::type_repetition_in_bounds
+{
+}
+fn lifetimes<'a, T>(a: &'a T)
+where
+    T: 'a,
+    T: Clone, //~ clippy::type_repetition_in_bounds
+{
+}
+fn on_lifetimes<'a, 'b, 'c>(a: &'a u8, b: &'b u8, c: &'c u8)
+where
+    'a: 'b,
+    'a: 'c,
+{
+}
+fn nothing<T>(a: T)
+where
+    T:,
+    T: Clone,
+{
+}
+fn may_be<T: ?Sized>(a: &T)
+where
+    T: Clone, //~ clippy::type_repetition_in_bounds
+{
+}
+fn may_be_too<T>(a: &T)
+where
+    T: ?Sized,
+    T: Debug, //~ clippy::type_repetition_in_bounds
+{
+}
+fn compound<T, U, const N: usize>(a: T, b: U)
+where
+    Vec<T>: Clone,
+    Vec<T>: Debug, //~ clippy::type_repetition_in_bounds
+    Vec<U>: Debug,
+    Option<Vec<T>>: Clone,
+    [T; N]: Clone,
+    [T; N]: Debug, //~ clippy::type_repetition_in_bounds
+    [T]: Debug,
+    [T]: PartialEq, //~ clippy::type_repetition_in_bounds
+    (T, U): Clone,
+    (T, U): Debug, //~ clippy::type_repetition_in_bounds
+    *const T: Clone,
+    *const T: Debug, //~ clippy::type_repetition_in_bounds
+    *mut T: Clone,
+{
+}
+fn references<'a, T: 'a>(a: &'a T)
+where
+    &'a T: Clone,
+    &'a T: Debug, //~ clippy::type_repetition_in_bounds
+    for<'b> &'b T: Default,
+    for<'b> &'b mut T: Debug,
+{
+}
+fn paths()
+where
+    String: Clone,
+    std::string::String: Debug,
+    std::string::String: Default, //~ clippy::type_repetition_in_bounds
+{
+}
+fn projected<I: Iterator>(a: I)
+where
+    I::Item: Clone,
+    I::Item: Debug, //~ clippy::type_repetition_in_bounds
+    <I as Iterator>::Item: Clone,
+    <I as Iterator>::Item: Debug, //~ clippy::type_repetition_in_bounds
+{
+}
+fn higher<F>(a: F)
+where
+    for<'a> F: Fn(&'a u8),
+    F: Clone, //~ clippy::type_repetition_in_bounds
+{
+}
+fn functions<T>(a: T)
+where
+    fn(T): Clone,
+    fn(T): Debug,
+{
+}
+struct Record<T: Clone>(T)
+where
+    T: Copy; //~ clippy::type_repetition_in_bounds
+impl<T: Clone> Record<T>
+where
+    T: Copy, //~ clippy::type_repetition_in_bounds
+{
+    fn method<U>(a: U)
+    where
+        T: Debug,
+        U: Clone,
+        U: Debug, //~ clippy::type_repetition_in_bounds
+    {
+    }
+}
+trait Of<T>
+where
+    Self: Sized,
+    Self: Clone, //~ clippy::type_repetition_in_bounds
+    T: Clone,
+    T: Debug, //~ clippy::type_repetition_in_bounds
+{
+    fn a<U: Clone>()
+    where
+        U: Debug; //~ clippy::type_repetition_in_bounds
+    fn b(a: impl Clone, b: impl Clone)
+    where
+        T: Default;
+}
+
+#[allow(clippy::type_repetition_in_bounds)]
+fn allowed<T: Clone>(a: T)
+where
+    T: Copy,
+{
+}

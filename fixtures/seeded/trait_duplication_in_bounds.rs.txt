@@ -1,0 +1,153 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::trait_duplication_in_bounds)]
+
+use std::any::Any;
+use std::clone::Clone as Same;
+use std::fmt::{Debug, Display};
+
+fn inline<T: Clone + Clone>(a: T) {} //~ clippy::trait_duplication_in_bounds
+fn inline_three<T: Clone + Default + Clone, Z: Copy>(a: T, b: Z) {} //~ clippy::trait_duplication_in_bounds
+fn by_path<T: Clone + std::clone::Clone>(a: T) {} //~ clippy::trait_duplication_in_bounds
+fn by_two_paths<T: Debug + std::fmt::Debug + core::fmt::Debug>(a: T) {} //~ clippy::trait_duplication_in_bounds
+fn wheres<T>(a: T)
+where
+    T: Clone + Clone, //~ clippy::trait_duplication_in_bounds
+{
+}
+fn both<T: Clone + Default, Z: Copy>(a: T, b: Z) //~ clippy::trait_duplication_in_bounds
+where
+    T: Clone + Default,
+{
+}
+fn one_of<
+    T: Clone
+        + Default, //~ clippy::trait_duplication_in_bounds
+    Z: Copy,
+>(a: T, b: Z)
+where
+    T: Default + Copy,
+    Z: Clone,
+{
+}
+fn generic<T: From<u8> + From<u8>>(a: T) {} //~ clippy::trait_duplication_in_bounds
+fn other_arguments<T: From<u8> + From<u16>>(a: T) {}
+fn functions<T: Fn(u8) -> u8 + Fn(u8) -> u8>(a: T) {} //~ clippy::trait_duplication_in_bounds
+fn other_functions<T: Fn(u8) -> u8 + Fn(u16) -> u16>(a: T) {}
+fn unit_functions<T: Fn() + Fn()>(a: T) {} //~ clippy::trait_duplication_in_bounds
+fn lifetimes<'a, T: 'a + Clone + Clone>(a: &'a T) {} //~ clippy::trait_duplication_in_bounds
+fn lifetimes_only<'a, T: 'a + 'a>(a: &'a T) {}
+fn items<I: Iterator<Item = u8> + Iterator<Item = u8>>(a: I) {} //~ clippy::trait_duplication_in_bounds
+fn concrete()
+where
+    String: Clone + Clone, //~ clippy::trait_duplication_in_bounds
+    Vec<u8>: Debug + Debug, //~ clippy::trait_duplication_in_bounds
+{
+}
+fn of_a_reference<T>(a: T)
+where
+    for<'a> &'a T: Clone + Clone,
+    [T]: Debug + Debug,
+    (T,): Debug + Debug,
+{
+}
+fn projected<I: Iterator>(a: I)
+where
+    I::Item: Clone + Clone,
+    <I as Iterator>::Item: Debug + Debug, //~ clippy::trait_duplication_in_bounds
+{
+}
+fn higher<T: for<'a> From<&'a u8> + for<'a> From<&'a u8>>(a: T) {}
+fn impl_trait(a: impl Clone + Clone, b: impl Debug) -> impl Clone + Clone {
+    1
+}
+fn const_items<const N: usize, T: Clone>(a: [T; N]) //~ clippy::trait_duplication_in_bounds
+where
+    T: Clone,
+{
+}
+fn separate<T>(a: T)
+where
+    T: Clone,
+    T: Clone,
+{
+}
+
+fn elided<T: Fn(&u8) + Fn(&u8)>(a: T) {}
+fn named<'a, T: Fn(&'a u8) + Fn(&'a u8)>(a: T) {} //~ clippy::trait_duplication_in_bounds
+fn no_answer<T: Fn(u8) + Fn(u8) -> ()>(a: T) {} //~ clippy::trait_duplication_in_bounds
+fn by_default<T: PartialEq<T> + PartialEq>(a: T) {}
+fn may_be<T: Sized + ?Sized>(a: &T) {}
+fn on_an_item<T: Iterator<Item: Clone> + Iterator<Item: Clone>>(a: T) {}
+fn renamed<T: Same + Clone>(a: T) {} //~ clippy::trait_duplication_in_bounds
+
+struct Record<T: Clone + Clone>(T); //~ clippy::trait_duplication_in_bounds
+struct Bounded<T: Clone>(T) //~ clippy::trait_duplication_in_bounds
+where
+    T: Clone;
+enum Choice<T: Clone + Clone> { //~ clippy::trait_duplication_in_bounds
+    A(T),
+}
+type Alias<T> = Vec<T>;
+impl<T: Clone + Clone> Record<T> { //~ clippy::trait_duplication_in_bounds
+    fn method<U: Debug + Debug>(&self, u: U) //~ clippy::trait_duplication_in_bounds
+    where
+        T: Clone + Clone, //~ clippy::trait_duplication_in_bounds
+        Self: Sized + Sized, //~ clippy::trait_duplication_in_bounds
+    {
+    }
+}
+
+trait Twice: Clone + Clone {} //~ clippy::trait_duplication_in_bounds
+trait Thrice: Clone + Default + Clone {} //~ clippy::trait_duplication_in_bounds
+trait Once: Clone + Default {}
+trait WithWhere: Clone
+where
+    Self: Clone + Default,
+{
+}
+trait OfSelf: Clone + Default + From<u8> {
+    fn a()
+    where
+        Self: Clone; //~ clippy::trait_duplication_in_bounds
+    fn b(&self) -> u8
+    where
+        Self: Default + Clone, //~ clippy::trait_duplication_in_bounds
+    {
+        1
+    }
+    fn c()
+    where
+        Self: From<u16>;
+    fn d()
+    where
+        Self: From<u8>; //~ clippy::trait_duplication_in_bounds
+    fn e()
+    where
+        Self: Copy + Debug;
+    fn f<T: Clone>(t: T)
+    where
+        T: Default;
+    type Made<T>
+    where
+        Self: Clone; //~ clippy::trait_duplication_in_bounds
+}
+trait NoBounds {
+    fn a(self)
+    where
+        Self: Sized;
+}
+
+fn object(a: &(dyn Any + Send + Send), b: &(dyn Any + Send + Sync)) {} //~ clippy::trait_duplication_in_bounds
+fn object_of_three(a: &(dyn Any + Send + Sync + Send)) {} //~ clippy::trait_duplication_in_bounds
+fn mutable(a: &mut (dyn Any + Send + std::marker::Send + 'static)) {} //~ clippy::trait_duplication_in_bounds
+fn boxed(a: Box<dyn Any + Send + Send>) {}
+fn in_a_box(a: Box<&(dyn Any + Send + Send)>) { //~ clippy::trait_duplication_in_bounds
+    let b: &(dyn Debug + Send + Send) = &1; //~ clippy::trait_duplication_in_bounds
+}
+struct Holds<'a> {
+    a: &'a (dyn Any + Send + Send), //~ clippy::trait_duplication_in_bounds
+}
+
+#[allow(clippy::trait_duplication_in_bounds)]
+fn allowed<T: Clone + Clone>(a: T) {}
