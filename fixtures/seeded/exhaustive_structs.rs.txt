@@ -66,3 +66,9 @@ pub struct Allowed;
 pub fn body() {
     pub struct InABody;
 }
+
+#[cfg_attr(any(), non_exhaustive)]
+pub struct NotGivenByACfg; //~ clippy::exhaustive_structs
+
+#[cfg_attr(all(), non_exhaustive)]
+pub struct GivenByACfg;
