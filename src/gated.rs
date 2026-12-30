@@ -119,6 +119,31 @@ pub(crate) enum Via {
     Expands { name: String, public: bool },
 }
 
+/// What a type, by its path from the module of the item, is to be if a finding is to be one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Asks {
+    /// None of the crate's own, but std's `Result` or an alias of it.
+    Result(Vec<String>),
+    /// One of the crate's own that has no lifetime among its parameters.
+    NoLifetime(Vec<String>),
+}
+
+impl Asks {
+    /// Is it so of the type, from the module `m`?
+    fn hold(&self, names: &Names<'_, '_>, m: usize) -> bool {
+        match self {
+            Asks::Result(path) => names.may_be_a_result(m, path),
+            Asks::NoLifetime(path) => names.lack_a_lifetime(m, path),
+        }
+    }
+}
+
+/// Is `p`, the item `i` of the module `m`, about the function that the program starts at? Nothing calls it, so its docs need no `# Errors`.
+fn is_the_start(krate: &Crate<'_>, p: &Pending, (m, i): (usize, usize)) -> bool {
+    let is_main = |back: usize| matches!(&krate.modules[m].items[i - back], Item::Fn { name, .. } if name == "main");
+    p.lint == Lint::MissingErrorsDoc && krate.entry && m == 0 && matches!(p.gate, Gate::Item { back } if is_main(back))
+}
+
 /// A finding that waits for the exports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Pending {
@@ -137,6 +162,9 @@ pub(crate) struct Pending {
     /// Parameters that the finding leaves out because a trait that bounds them isn't exported, each with its traits: for each,
     /// one of them has to be one of the crate's that isn't exported.
     pub hides: Vec<Vec<Vec<String>>>,
+    /// What a type that it names has to be, if the finding is to be one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<Box<Asks>>,
     /// An enum and one of its variants, which no code of the crate builds, if the finding is to be one.
     pub unbuilt: Option<(String, String)>,
     /// Reported when the item isn't exported (or `avoid-breaking-exported-api` is off); else when it is.
@@ -162,6 +190,8 @@ pub(crate) struct Candidate {
     pub traits: Vec<Vec<String>>,
     /// As in [`Pending`].
     pub hides: Vec<Vec<Vec<String>>>,
+    /// As in [`Pending`].
+    pub asks: Option<Box<Asks>>,
     /// An enum and one of its variants, which no code of the crate builds, if the finding is to be one.
     pub unbuilt: Option<(String, String)>,
     pub spare: bool,
@@ -215,7 +245,7 @@ pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Li
     let exportable = may_export(item);
     let mut found = if is_exported_kind(item.kind()) { candidates(item) } else { Vec::new() };
     if exported_docs::LINTS.iter().any(|&lint| is_wanted(lint)) {
-        exported_docs::candidates(item, true, &mut found);
+        exported_docs::candidates(item, true, true, &mut found);
     }
     for c in found {
         // A method is exported through its `impl`'s type, which only the crate knows, when it is `pub`.
@@ -246,7 +276,7 @@ pub(crate) fn exportable_method(method: &SyntaxNode) -> bool {
         && may_export_member(method)
 }
 
-fn may_export_member(method: &SyntaxNode) -> bool {
+pub(crate) fn may_export_member(method: &SyntaxNode) -> bool {
     ast::AnyHasVisibility::cast(method.clone()).is_some_and(|v| matches!(v.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub)))
 }
 
@@ -334,13 +364,15 @@ fn spared<'n, 'c: 'n, 'a: 'c>(
 /// Every finding of the crate that waits for its exports, with its file.
 ///
 /// `tree` gives the files that its macros may load, and `wanted` the names that the files of its package are searched for
-/// ([`unnamed`]). They are asked only when a candidate depends on them.
+/// ([`unnamed`]). They are asked only when a candidate depends on them. With `only`, the findings are those of its lints alone.
+#[expect(clippy::too_many_arguments, reason = "what a crate's findings wait for")]
 pub(crate) fn check<'w>(
     krate: &Crate<'_>,
     config: &Config,
     texts: &Texts<'_>,
     tree: &Tree<'_>,
     wanted: &dyn Fn() -> &'w Wanted,
+    only: Option<&[Lint]>,
     out: &mut Vec<(PathBuf, Finding)>,
     by_macro: &mut ByMacro,
 ) {
@@ -365,15 +397,20 @@ pub(crate) fn check<'w>(
         for (i, item) in module.items.iter().enumerate() {
             let Item::Gated(p) = item else { continue };
             // Those of a macro are for `metavars::check`.
-            if !p.when.holds(config) || matches!(p.gate, Gate::Expands { .. }) {
+            if !p.when.holds(config) || matches!(p.gate, Gate::Expands { .. }) || only.is_some_and(|lints| !lints.contains(&p.lint)) {
                 continue;
             }
-            let mut levels = levels_of(krate, config, p.lint, module, &p.attrs);
+            // To clippy a proc macro exports its functions in its test build alone.
+            let of_tests = krate.proc_macro && p.lint == Lint::MissingInlineInPublicItems;
+            let mut levels = levels_in(krate, config, p.lint, module, &p.attrs, &|test| test || !of_tests);
             if levels.is_empty() {
                 continue;
             }
             // Docs that aren't shown need no section, and none is one too many.
-            if p.lint == Lint::UnnecessarySafetyDoc && !config.check_private_items && (module.attrs.hidden || p.attrs.hidden) {
+            if matches!(p.lint, Lint::MissingErrorsDoc | Lint::UnnecessarySafetyDoc)
+                && !config.check_private_items
+                && (module.attrs.hidden || p.attrs.hidden)
+            {
                 continue;
             }
             if let Some(taken) = taken_back(p, module.file, texts, &macros, &more_values) {
@@ -408,6 +445,9 @@ pub(crate) fn check<'w>(
             if let Some((enumeration, variant)) = &p.unbuilt
                 && crate::item_names::is_built(krate, enumeration, variant, without_tests(), texts)
             {
+                continue;
+            }
+            if is_the_start(krate, p, (m, i)) || !p.asks.as_ref().is_none_or(|asks| asks.hold(names(), m)) {
                 continue;
             }
             match spared(p, (m, i), &names, config, None) {

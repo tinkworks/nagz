@@ -274,6 +274,7 @@ fn extra_unused_type_parameters(f: &ast::Fn, via: Via, out: &mut Vec<Candidate>)
             via: via.clone(),
             traits,
             hides,
+            asks: None,
             unbuilt: None,
             spare: true,
         });
@@ -530,6 +531,7 @@ fn position(ty: Option<ast::Type>, parameter: bool, node: &SyntaxNode, via: &Via
             via: via.clone(),
             traits: Vec::new(),
             hides: Vec::new(),
+            asks: None,
             unbuilt: None,
             spare: true,
         });

@@ -867,15 +867,11 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
     let mut new_line = false;
     // A `dbg!` makes a literal of the text of its arguments, comments and names too.
     let mut dbg = false;
-    let restricted = super::restrictions::is_on();
-    let forbids = super::usages::is_on();
-    let constructs = super::constructs::is_on();
-    let calls = super::calls::is_on();
-    let any_on = |lints: &[Lint]| lints.iter().any(|lint| config.on.has(*lint));
-    let (cases, leftovers) = (any_on(super::cases::LINTS), any_on(super::leftovers::LINTS));
-    let unused = any_on(super::unused::LINTS);
-    let unexpected = config.check_cfg.is_some() && config.on.has(Lint::UnexpectedCfgs);
+    let families = families_on(config);
     let names = super::naming::is_on();
+    let sequences = super::groupings::is_on();
+    let paths = super::absolute_paths::is_on();
+    let (mut operations, mut colons) = (0, 0);
     // A name that is too short, and what may bind it.
     let (mut short, mut pattern) = (false, matches!(takes, Takes::Pattern));
     for token in tree.descendants_with_tokens().filter_map(NodeOrToken::into_token).skip(1) {
@@ -932,21 +928,20 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
             }
         };
         dbg |= kind == K::IDENT && text == "dbg";
+        operations += usize::from(sequences && infix && super::groupings::is_operation(kind));
+        if paths {
+            colons = super::absolute_paths::colons(colons, kind, last, solid);
+        }
         if names {
             short |= kind == K::IDENT && super::naming::is_short(text, config);
             pattern |= super::naming::brings_a_pattern(kind, infix);
         }
         let found = found
             || (dbg && !text.is_ascii())
-            || (restricted && super::restrictions::may_matter(kind, text, last, solid))
-            || (forbids && super::usages::may_matter(kind, text, solid, config))
-            || (constructs && super::constructs::may_matter(kind, text, solid))
-            || (calls && super::calls::may_matter(kind, text))
-            || (cases && super::cases::may_matter(kind, text, solid))
-            || (leftovers && super::leftovers::may_matter(kind, text, last, solid))
-            || (unused && super::unused::may_matter(&token, solid))
-            || (unexpected && super::unexpected_cfgs::may_matter(text))
-            || (names && super::naming::may_matter(kind, solid));
+            || of_a_family(families, &token, last, solid, config)
+            || (names && super::naming::may_matter(kind, solid))
+            || (sequences && operations >= super::groupings::FEWEST)
+            || (paths && super::absolute_paths::may_matter(colons, config));
         if found
             || (short && pattern)
             || ((shift || bits > 0) && arithmetic)
@@ -967,6 +962,35 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
         }
     }
     false
+}
+
+/// Which of the families that [`of_a_family`] asks are on, in its order.
+fn families_on(config: &Config) -> [bool; 8] {
+    let any_on = |lints: &[Lint]| lints.iter().any(|lint| config.on.has(*lint));
+    [
+        super::restrictions::is_on(),
+        super::usages::is_on(),
+        super::constructs::is_on(),
+        super::calls::is_on(),
+        any_on(super::cases::LINTS),
+        any_on(super::leftovers::LINTS),
+        any_on(super::unused::LINTS),
+        config.check_cfg.is_some() && config.on.has(Lint::UnexpectedCfgs),
+    ]
+}
+
+/// May `token` matter to a family that is `on`? `last` is the token before it, and `solid` the one before that is no space.
+fn of_a_family(on: [bool; 8], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
+    let (kind, text) = (token.kind(), token.text());
+    let [restricted, forbids, constructs, calls, cases, leftovers, unused, unexpected] = on;
+    (restricted && super::restrictions::may_matter(kind, text, last, solid))
+        || (forbids && super::usages::may_matter(kind, text, solid, config))
+        || (constructs && super::constructs::may_matter(kind, text, solid))
+        || (calls && super::calls::may_matter(kind, text))
+        || (cases && super::cases::may_matter(kind, text, solid))
+        || (leftovers && super::leftovers::may_matter(kind, text, last, solid))
+        || (unused && super::unused::may_matter(token, solid))
+        || (unexpected && super::unexpected_cfgs::may_matter(text))
 }
 
 /// The first token after `token` that is no space.

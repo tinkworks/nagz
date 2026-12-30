@@ -1,0 +1,84 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::exhaustive_enums)]
+
+pub enum Plain { //~ clippy::exhaustive_enums
+    A,
+    B(u8),
+}
+
+/// Docs.
+#[derive(Clone, Debug)]
+#[repr(u8)]
+pub enum WithAttributes { //~ clippy::exhaustive_enums
+    A,
+}
+
+pub enum Empty {} //~ clippy::exhaustive_enums
+
+pub enum Generic<T: Clone> { //~ clippy::exhaustive_enums
+    A(T),
+}
+
+#[non_exhaustive]
+pub enum NonExhaustive {
+    A,
+}
+
+#[cfg_attr(all(), non_exhaustive)]
+pub enum GivenByACfg {
+    A,
+}
+
+enum Private {
+    A,
+}
+
+pub(crate) enum OfTheCrate {
+    A,
+}
+
+#[allow(clippy::exhaustive_enums)]
+pub enum Allowed {
+    A,
+}
+
+mod hidden {
+    pub enum Hidden {
+        A,
+    }
+
+    pub enum Reexported { //~ clippy::exhaustive_enums
+        A,
+    }
+
+    #[allow(clippy::exhaustive_enums)]
+    pub mod deep {
+        pub enum Allowed {
+            A,
+        }
+    }
+}
+pub use hidden::Reexported;
+pub use hidden::deep::Allowed as Renamed;
+
+pub mod shown {
+    pub enum Shown { //~ clippy::exhaustive_enums
+        A,
+    }
+
+    enum Private {
+        A,
+    }
+}
+
+pub fn body() {
+    pub enum InABody {
+        A,
+    }
+}
+
+#[cfg(test)]
+pub enum InTests { //~ clippy::exhaustive_enums
+    A,
+}

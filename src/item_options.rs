@@ -1,4 +1,4 @@
-//! The `clippy.toml` options of the lints that read the names of things: `disallowed-names`,
+//! The `clippy.toml` options of the lints that read the names of things: `absolute-paths-max-segments`, `absolute-paths-allowed-crates`, `disallowed-names`,
 //! `allowed-idents-below-min-chars` and the two beside it, `enum-variant-name-threshold`, `upper-case-acronyms-aggressive`, `avoid-breaking-exported-api`,
 //! `allow-private-module-inception`, `warn-unsafe-macro-metavars-in-private-macros` and `msrv`, read as clippy 1.100.1's `conf.rs` does.
 
@@ -30,6 +30,10 @@ pub(crate) struct ItemOptions {
     pub(crate) allowed_idents_below_min_chars: Vec<String>,
     /// `min-ident-chars-lint-trait-impl`: the names that an `impl` has from its trait are looked at too.
     pub(crate) min_ident_chars_lint_trait_impl: bool,
+    /// `absolute-paths-max-segments`: a path with more names is one for `absolute_paths`.
+    pub(crate) absolute_paths_max_segments: u64,
+    /// `absolute-paths-allowed-crates`: the crates that one may start at all the same.
+    pub(crate) absolute_paths_allowed_crates: Vec<String>,
     /// `msrv` is before Rust 1.40, which has `#[non_exhaustive]`.
     pub(crate) no_non_exhaustive: bool,
 }
@@ -46,6 +50,8 @@ impl Default for ItemOptions {
             min_ident_chars_threshold: 1,
             allowed_idents_below_min_chars: DEFAULT_ALLOWED_IDENTS.iter().map(ToString::to_string).collect(),
             min_ident_chars_lint_trait_impl: false,
+            absolute_paths_max_segments: 2,
+            absolute_paths_allowed_crates: Vec::new(),
             no_non_exhaustive: false,
         }
     }
@@ -83,6 +89,13 @@ impl ItemOptions {
         }
         if let Some(b) = flag("min-ident-chars-lint-trait-impl") {
             self.min_ident_chars_lint_trait_impl = b;
+        }
+        let most = doc.get("absolute-paths-max-segments").and_then(toml::Value::as_integer);
+        if let Some(count) = most.and_then(|i| u64::try_from(i).ok()) {
+            self.absolute_paths_max_segments = count;
+        }
+        if let Some(words) = doc.get("absolute-paths-allowed-crates").and_then(toml::Value::as_array) {
+            self.absolute_paths_allowed_crates = with_defaults(words, &[]);
         }
         if let Some(version) = doc.get("msrv").and_then(toml::Value::as_str) {
             self.no_non_exhaustive = crate::config::is_before(version, 40);
