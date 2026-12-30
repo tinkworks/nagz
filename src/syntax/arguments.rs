@@ -910,6 +910,7 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
             K::L_CURLY | K::IF_KW if solid == K::R_CURLY => !new_line,
             K::WHITESPACE if last == K::ELSE_KW => text.contains('\n'),
             K::AT | K::CONST_KW | K::FN_KW | K::POUND | K::STATIC_KW | K::THIN_ARROW | K::USE_KW => true,
+            K::IDENT if super::panics::may_matter(text) => true,
             K::IDENT => text == "option_env" || text.bytes().all(|b| b == b'_' || b.is_ascii_digit()) || super::idioms::may_matter(&token),
             // An index, for the lints that look at one.
             K::L_BRACK if infix && super::panics::looks_at_indices() => true,
@@ -973,7 +974,7 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
 }
 
 /// Which of the families that [`of_a_family`] asks are on, in its order.
-fn families_on(config: &Config) -> [bool; 9] {
+fn families_on(config: &Config) -> [bool; 10] {
     let any_on = |lints: &[Lint]| lints.iter().any(|lint| config.on.has(*lint));
     [
         super::restrictions::is_on(),
@@ -981,6 +982,7 @@ fn families_on(config: &Config) -> [bool; 9] {
         super::constructs::is_on(),
         super::calls::is_on(),
         super::values::is_on(),
+        super::pushes::is_on(),
         any_on(super::cases::LINTS),
         any_on(super::leftovers::LINTS),
         any_on(super::unused::LINTS),
@@ -989,14 +991,15 @@ fn families_on(config: &Config) -> [bool; 9] {
 }
 
 /// May `token` matter to a family that is `on`? `last` is the token before it, and `solid` the one before that is no space.
-fn of_a_family(on: [bool; 9], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
+fn of_a_family(on: [bool; 10], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
     let (kind, text) = (token.kind(), token.text());
-    let [restricted, forbids, constructs, calls, values, cases, leftovers, unused, unexpected] = on;
+    let [restricted, forbids, constructs, calls, values, pushes, cases, leftovers, unused, unexpected] = on;
     (restricted && super::restrictions::may_matter(kind, text, last, solid))
         || (forbids && super::usages::may_matter(kind, text, solid, config))
         || (constructs && super::constructs::may_matter(kind, text, solid))
         || (calls && super::calls::may_matter(kind, text))
         || (values && super::values::may_matter(kind, text))
+        || (pushes && super::pushes::may_matter(kind, text, last))
         || (cases && super::cases::may_matter(kind, text, solid))
         || (leftovers && super::leftovers::may_matter(kind, text, last, solid))
         || (unused && super::unused::may_matter(token, solid))

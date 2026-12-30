@@ -13,6 +13,7 @@ mod bindings;
 mod bit_masks;
 pub(crate) mod blocks;
 mod borrows;
+pub(crate) mod bounds;
 pub(crate) mod branches;
 pub(crate) mod calls;
 pub(crate) mod cases;
@@ -44,6 +45,7 @@ pub(crate) mod options;
 pub(crate) mod panics;
 mod patterns;
 mod pedantic_attrs;
+pub(crate) mod pushes;
 pub(crate) mod raw_strings;
 pub(crate) mod restrictions;
 pub(crate) mod scan;
@@ -364,10 +366,12 @@ static FAMILIES: &[Family] = {
             Lint::UndocumentedUnsafeBlocks,
         ]),
         metering(panics::wants, |node, at, sink| panics::check(node, at.config, at.own, at.outside, sink)).of(&[
+            Lint::FallibleImplFrom,
             Lint::IndexingSlicing,
             Lint::Panic,
             Lint::PanicInResultFn,
             Lint::StringSlice,
+            Lint::UnwrapInResult,
         ]),
         declared("bindings", bindings::wants, |node, at, sink| bindings::check(node, at.config, at.outside, sink)).of(&[
             Lint::DisallowedNames,
@@ -403,6 +407,8 @@ static FAMILIES: &[Family] = {
         declared("values", values::wants, |node, at, sink| values::check(node, at.config, at.own, at.outside, sink)).of(values::LINTS),
         declared("trait_names", trait_names::wants, |node, at, sink| trait_names::check(node, at.config, at.outside, sink))
             .of(trait_names::LINTS),
+        declared("bounds", bounds::wants, |node, at, sink| bounds::check(node, at.config, at.outside, sink)).of(bounds::LINTS),
+        declared("pushes", pushes::wants, |node, at, sink| pushes::check(node, at.config, at.own, at.outside, sink)).of(pushes::LINTS),
         declared("shadowing", shadowing::wants, |node, at, sink| shadowing::check(node, at.config, at.own, at.outside, sink))
             .of(shadowing::LINTS),
         declared("naming", naming::wants, |node, at, sink| naming::check(node, at.config, at.outside, sink)).of(naming::LINTS),

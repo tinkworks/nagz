@@ -102,12 +102,15 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, root:
                 add(krate.modules[parent].file, Lint::NonSnakeCase, at, &message, levels);
             }
         } else {
-            let of_tests = m.attrs.cfg.iter().any(|cfg| asks_for_tests(cfg));
-            for (inner, _) in around[i].iter_mut().zip(seen).filter(|(_, seen)| *seen) {
+            let of_tests = [false, true].map(|test| m.attrs.cfg.iter().any(|cfg| asks_for_tests(cfg, test, config)));
+            for ((inner, _), of_tests) in around[i].iter_mut().zip(seen).zip(of_tests).filter(|((_, seen), _)| *seen) {
                 inner.tests |= of_tests;
             }
-            if on(Lint::InlineModules) && !of_tests {
-                let is_found = |test: bool| !outer[usize::from(test)].tests && !outer[usize::from(test)].by_path;
+            if on(Lint::InlineModules) && of_tests != [true; 2] {
+                let is_found = |test: bool| {
+                    let outer = outer[usize::from(test)];
+                    !of_tests[usize::from(test)] && !outer.tests && !outer.by_path
+                };
                 let levels = levels_in(krate, config, Lint::InlineModules, module, &Attrs::default(), &is_found);
                 add(module.file, Lint::InlineModules, m.head, "inline module found", levels);
             }
@@ -267,10 +270,15 @@ fn levels_set(levels: &[String], test: bool, config: &Config) -> BTreeSet<String
     out
 }
 
-/// Clippy's `requires_test_cfg`: `test`, or an `all` with one.
-fn asks_for_tests(predicate: &str) -> bool {
+/// Clippy's `requires_test_cfg`: `test`, or an `all` with one. One that a `cfg_attr` gives is there in the build `test` unless the condition
+/// is known to be off in it.
+fn asks_for_tests(predicate: &str, test: bool, config: &Config) -> bool {
+    if let Some((when, given)) = crate::outline::cfg_given(predicate) {
+        return asks_for_tests(given, test, config)
+            && cfg::holds_here(when, test, &config.features, config.build_target.as_deref()) != Some(false);
+    }
     let all = predicate.strip_prefix("all(").and_then(|rest| rest.strip_suffix(')'));
-    predicate == "test" || all.is_some_and(|list| cfg::split(list).into_iter().any(asks_for_tests))
+    predicate == "test" || all.is_some_and(|list| cfg::split(list).into_iter().any(|one| asks_for_tests(one, test, config)))
 }
 
 /// Is `file` in a directory `tests` that no `src` is around? Tests share code in a `mod.rs` there.
@@ -328,6 +336,17 @@ mod tests {
         assert_eq!(of("#[cfg(test)]\nmod a { mod b {} }\n#[cfg(all(unix, all(test)))]\nmod c {}\nmod d { #![cfg(test)] }"), NONE);
         assert_eq!(of("#[cfg(any(test, unix))]\nmod a {}\n#[cfg(not(test))]\nmod b {}"), ["src/lib.rs:2", "src/lib.rs:4"]);
         assert_eq!(of("#[allow(clippy::inline_modules)]\nmod a {}"), NONE);
+    }
+
+    #[test]
+    fn a_cfg_that_a_cfg_attr_gives_asks_for_tests_where_it_is_given() {
+        let of = |attr: &str| found_here(&[("src/lib.rs", &format!("#[{attr}]\nmod a {{\nmod b {{}}\n}}"))], Lint::InlineModules).len();
+        assert_eq!([of("cfg_attr(all(), cfg(test))"), of("cfg_attr(not(windows), cfg(test))")], [0, if cfg!(windows) { 2 } else { 0 }]);
+        assert_eq!(of("cfg_attr(any(unix, windows), cfg(all(test, any(unix, windows))))"), 0);
+        // Given in one build of the two, or in none.
+        assert_eq!([of("cfg_attr(test, cfg(test))"), of("cfg_attr(all(unix, windows), cfg(test))")], [2, 2]);
+        // Clippy knows no `any`.
+        assert_eq!(of("cfg(any(not(any(unix, windows)), test))"), 2);
     }
 
     #[test]

@@ -397,6 +397,33 @@ fn panic_or_assertion(node: &SyntaxNode, _: &SyntaxNode, _: &Names) -> Option<(L
     own.then(|| (Lint::PanicInResultFn, head_start(node), name))
 }
 
+/// Does the macro call `call` have a `panic!` of std's or an `unwrap()` in its arguments, in code of the function around it? `own` says whether a name, called
+/// at a place, is that of something of the file's own.
+pub(crate) fn failures_in_arguments(call: &ast::MacroCall, names: &Names, own: impl Fn(&str, TextSize) -> bool) -> bool {
+    let may_be = |t: &SyntaxToken| t.kind() == SyntaxKind::IDENT && matches!(t.text(), "panic" | "unwrap");
+    findings_in(call, names, may_be, Finder { of: failure, returns: false }).iter().any(|f| !f.scope.constant && !own(f.message, f.start))
+}
+
+/// [`finding`] for [`failures_in_arguments`], with the name as the message.
+fn failure(node: &SyntaxNode, _: &SyntaxNode, _: &Names) -> Option<(Lint, TextSize, &'static str)> {
+    let name = if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+        let is_unwrap = call.name_ref()?.text() == "unwrap" && call.arg_list()?.args().next().is_none();
+        // Clippy leaves alone what a macro gives.
+        let is_made = matches!(inside_parens(call.receiver()?)?, ast::Expr::MacroExpr(_));
+        (is_unwrap && !is_made).then_some("unwrap")?
+    } else {
+        let path = ast::MacroCall::cast(node.clone())?.path()?;
+        (path.segment()?.name_ref()?.text() == "panic" && source::is_std_path(&path)).then_some("panic")?
+    };
+    let is_apart = |n: &SyntaxNode| {
+        n.kind() == SyntaxKind::CLOSURE_EXPR
+            || ast::BlockExpr::cast(n.clone()).is_some_and(|b| b.async_token().is_some() || b.gen_token().is_some())
+    };
+    // The first function is the one around the arguments.
+    let own = node.ancestors().filter(|n| n.kind() == SyntaxKind::FN).count() < 2 && !node.ancestors().any(|n| is_apart(&n));
+    own.then(|| (Lint::FallibleImplFrom, head_start(node), name))
+}
+
 /// Can `token` be part of a finding?
 fn is_candidate(token: &SyntaxToken) -> bool {
     match token.kind() {

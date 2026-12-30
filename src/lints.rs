@@ -93,8 +93,10 @@ pub enum Lint {
     ExplicitWrite,
     ExtraUnusedLifetimes,
     ExtraUnusedTypeParameters,
+    FallibleImplFrom,
     FieldScopedVisibilityModifiers,
     FnParamsExcessiveBools,
+    FormatPushString,
     FourForwardSlashes,
     FromOverInto,
     HostEndianBytes,
@@ -207,7 +209,9 @@ pub enum Lint {
     PanicInResultFn,
     PartialPubFields,
     PartialeqNeImpl,
+    PathBufPushOverwrite,
     PathStatements,
+    PathbufInitThenPush,
     PermissionsSetReadonlyFalse,
     PointersInNomemAsmBlock,
     PossibleMissingComma,
@@ -282,8 +286,10 @@ pub enum Lint {
     TooManyArguments,
     TooManyLines,
     ToplevelRefArg,
+    TraitDuplicationInBounds,
     TryErr,
     TypeComplexity,
+    TypeRepetitionInBounds,
     UndocumentedUnsafeBlocks,
     UnexpectedCfgs,
     UnicodeNotNfc,
@@ -315,11 +321,13 @@ pub enum Lint {
     UnusedSelf,
     UnusedUnit,
     UnusualByteGroupings,
+    UnwrapInResult,
     UnwrapUsed,
     UpperCaseAcronyms,
     UseDebug,
     UselessAttribute,
     UselessConcat,
+    UselessLetIfSeq,
     VerboseBitMask,
     WhileTrue,
     WildcardImports,
@@ -451,8 +459,10 @@ impl Lint {
         Lint::ExplicitWrite,
         Lint::ExtraUnusedLifetimes,
         Lint::ExtraUnusedTypeParameters,
+        Lint::FallibleImplFrom,
         Lint::FieldScopedVisibilityModifiers,
         Lint::FnParamsExcessiveBools,
+        Lint::FormatPushString,
         Lint::FourForwardSlashes,
         Lint::FromOverInto,
         Lint::HostEndianBytes,
@@ -565,7 +575,9 @@ impl Lint {
         Lint::PanicInResultFn,
         Lint::PartialPubFields,
         Lint::PartialeqNeImpl,
+        Lint::PathBufPushOverwrite,
         Lint::PathStatements,
+        Lint::PathbufInitThenPush,
         Lint::PermissionsSetReadonlyFalse,
         Lint::PointersInNomemAsmBlock,
         Lint::PossibleMissingComma,
@@ -640,8 +652,10 @@ impl Lint {
         Lint::TooManyArguments,
         Lint::TooManyLines,
         Lint::ToplevelRefArg,
+        Lint::TraitDuplicationInBounds,
         Lint::TryErr,
         Lint::TypeComplexity,
+        Lint::TypeRepetitionInBounds,
         Lint::UndocumentedUnsafeBlocks,
         Lint::UnexpectedCfgs,
         Lint::UnicodeNotNfc,
@@ -673,11 +687,13 @@ impl Lint {
         Lint::UnusedSelf,
         Lint::UnusedUnit,
         Lint::UnusualByteGroupings,
+        Lint::UnwrapInResult,
         Lint::UnwrapUsed,
         Lint::UpperCaseAcronyms,
         Lint::UseDebug,
         Lint::UselessAttribute,
         Lint::UselessConcat,
+        Lint::UselessLetIfSeq,
         Lint::VerboseBitMask,
         Lint::WhileTrue,
         Lint::WildcardImports,
@@ -781,8 +797,10 @@ impl Lint {
             Lint::ExplicitWrite => "clippy::explicit_write",
             Lint::ExtraUnusedLifetimes => "clippy::extra_unused_lifetimes",
             Lint::ExtraUnusedTypeParameters => "clippy::extra_unused_type_parameters",
+            Lint::FallibleImplFrom => "clippy::fallible_impl_from",
             Lint::FieldScopedVisibilityModifiers => "clippy::field_scoped_visibility_modifiers",
             Lint::FnParamsExcessiveBools => "clippy::fn_params_excessive_bools",
+            Lint::FormatPushString => "clippy::format_push_string",
             Lint::FourForwardSlashes => "clippy::four_forward_slashes",
             Lint::FromOverInto => "clippy::from_over_into",
             Lint::HostEndianBytes => "clippy::host_endian_bytes",
@@ -895,7 +913,9 @@ impl Lint {
             Lint::PanicInResultFn => "clippy::panic_in_result_fn",
             Lint::PartialPubFields => "clippy::partial_pub_fields",
             Lint::PartialeqNeImpl => "clippy::partialeq_ne_impl",
+            Lint::PathBufPushOverwrite => "clippy::path_buf_push_overwrite",
             Lint::PathStatements => "path_statements",
+            Lint::PathbufInitThenPush => "clippy::pathbuf_init_then_push",
             Lint::PermissionsSetReadonlyFalse => "clippy::permissions_set_readonly_false",
             Lint::PointersInNomemAsmBlock => "clippy::pointers_in_nomem_asm_block",
             Lint::PossibleMissingComma => "clippy::possible_missing_comma",
@@ -970,8 +990,10 @@ impl Lint {
             Lint::TooManyArguments => "clippy::too_many_arguments",
             Lint::TooManyLines => "clippy::too_many_lines",
             Lint::ToplevelRefArg => "clippy::toplevel_ref_arg",
+            Lint::TraitDuplicationInBounds => "clippy::trait_duplication_in_bounds",
             Lint::TryErr => "clippy::try_err",
             Lint::TypeComplexity => "clippy::type_complexity",
+            Lint::TypeRepetitionInBounds => "clippy::type_repetition_in_bounds",
             Lint::UndocumentedUnsafeBlocks => "clippy::undocumented_unsafe_blocks",
             Lint::UnicodeNotNfc => "clippy::unicode_not_nfc",
             Lint::Unimplemented => "clippy::unimplemented",
@@ -993,6 +1015,7 @@ impl Lint {
             Lint::UnusedParens => "unused_parens",
             Lint::UnusedResultOk => "clippy::unused_result_ok",
             Lint::UnusedRounding => "clippy::unused_rounding",
+            Lint::UnwrapInResult => "clippy::unwrap_in_result",
             Lint::UseDebug => "clippy::use_debug",
             // Spelled in two parts so scripts/check-unsafe.sh, which greps for the lint's name, passes.
             Lint::Unreachable => "clippy::unreachable",
@@ -1009,6 +1032,7 @@ impl Lint {
             Lint::UpperCaseAcronyms => "clippy::upper_case_acronyms",
             Lint::UselessAttribute => "clippy::useless_attribute",
             Lint::UselessConcat => "clippy::useless_concat",
+            Lint::UselessLetIfSeq => "clippy::useless_let_if_seq",
             Lint::VerboseBitMask => "clippy::verbose_bit_mask",
             Lint::WhileTrue => "while_true",
             Lint::WildcardImports => "clippy::wildcard_imports",
@@ -1099,8 +1123,10 @@ impl Lint {
             | Lint::ExhaustiveStructs
             | Lint::Exit
             | Lint::ExpectUsed
+            | Lint::FallibleImplFrom
             | Lint::FieldScopedVisibilityModifiers
             | Lint::FnParamsExcessiveBools
+            | Lint::FormatPushString
             | Lint::HostEndianBytes
             | Lint::IfNotElse
             | Lint::IfThenSomeElseNone
@@ -1139,6 +1165,8 @@ impl Lint {
             | Lint::Panic
             | Lint::PanicInResultFn
             | Lint::PartialPubFields
+            | Lint::PathBufPushOverwrite
+            | Lint::PathbufInitThenPush
             | Lint::PrecedenceBits
             | Lint::PrintStderr
             | Lint::PrintStdout
@@ -1176,7 +1204,9 @@ impl Lint {
             | Lint::Todo
             | Lint::TooLongFirstDocParagraph
             | Lint::TooManyLines
+            | Lint::TraitDuplicationInBounds
             | Lint::TryErr
+            | Lint::TypeRepetitionInBounds
             | Lint::UndocumentedUnsafeBlocks
             | Lint::UnicodeNotNfc
             | Lint::Unimplemented
@@ -1194,8 +1224,10 @@ impl Lint {
             | Lint::UnusedResultOk
             | Lint::UnusedRounding
             | Lint::UnusedSelf
+            | Lint::UnwrapInResult
             | Lint::UnwrapUsed
             | Lint::UseDebug
+            | Lint::UselessLetIfSeq
             | Lint::VerboseBitMask
             | Lint::WildcardImports => Level::Allow,
             Lint::AbsurdExtremeComparisons
@@ -1613,6 +1645,7 @@ impl Lint {
             | Lint::Panic
             | Lint::PanicInResultFn
             | Lint::PartialPubFields
+            | Lint::PathbufInitThenPush
             | Lint::PrecedenceBits
             | Lint::PrintStderr
             | Lint::PrintStdout
@@ -1647,16 +1680,22 @@ impl Lint {
             | Lint::Unreachable
             | Lint::UnseparatedLiteralSuffix
             | Lint::UnusedResultOk
+            | Lint::UnwrapInResult
             | Lint::UnwrapUsed
             | Lint::UseDebug => &["clippy::restriction"],
             Lint::DocLinkCode
             | Lint::EmptyEnums
+            | Lint::FallibleImplFrom
             | Lint::IterOnEmptyCollections
             | Lint::IterOnSingleItems
+            | Lint::PathBufPushOverwrite
             | Lint::StringLitAsBytes
             | Lint::SuspiciousOperationGroupings
             | Lint::TooLongFirstDocParagraph
-            | Lint::UnusedRounding => &["clippy::nursery"],
+            | Lint::TraitDuplicationInBounds
+            | Lint::TypeRepetitionInBounds
+            | Lint::UnusedRounding
+            | Lint::UselessLetIfSeq => &["clippy::nursery"],
             Lint::CheckedConversions
             | Lint::CollapsibleElseIf
             | Lint::DecimalBitwiseOperands
@@ -1667,6 +1706,7 @@ impl Lint {
             | Lint::ElidableLifetimeNames
             | Lint::EnumGlobUse
             | Lint::FnParamsExcessiveBools
+            | Lint::FormatPushString
             | Lint::IfNotElse
             | Lint::IgnoreWithoutReason
             | Lint::InlineAlways
@@ -1764,6 +1804,7 @@ impl Lint {
             | Lint::UnsafeCode
             | Lint::UnsafeRemovedFromName
             | Lint::UnseparatedLiteralSuffix
+            | Lint::UselessLetIfSeq
             | Lint::VerboseBitMask
             | Lint::ZeroPrefixedLiteral => Within::Written,
             Lint::BlocksInConditions
@@ -1789,6 +1830,7 @@ impl Lint {
             | Lint::RedundantFieldNames
             | Lint::SimilarNames
             | Lint::TypeComplexity
+            | Lint::TypeRepetitionInBounds
             | Lint::UnreadableLiteral
             | Lint::UnusualByteGroupings
             | Lint::UnwrapUsed => Within::Given,
@@ -2227,6 +2269,10 @@ impl Lint {
             | Lint::IterOnSingleItems
             | Lint::UnusedResultOk => crate::syntax::values::gap(self),
             Lint::LetUnderscoreUntyped | Lint::MinIdentChars => crate::syntax::naming::gap(self),
+            Lint::TraitDuplicationInBounds | Lint::TypeRepetitionInBounds => crate::syntax::bounds::gap(self),
+            Lint::FormatPushString | Lint::PathBufPushOverwrite | Lint::PathbufInitThenPush | Lint::UselessLetIfSeq => {
+                crate::syntax::pushes::gap(self)
+            }
             Lint::ShadowReuse | Lint::ShadowSame | Lint::ShadowUnrelated => crate::syntax::shadowing::GAP,
             Lint::AbsolutePaths => crate::syntax::absolute_paths::GAP,
             Lint::InlineAsmX86AttSyntax | Lint::InlineAsmX86IntelSyntax => crate::syntax::asm::GAP,
@@ -2235,12 +2281,14 @@ impl Lint {
                 crate::gaps::of_exported(self)
             }
             Lint::ExpectUsed
+            | Lint::FallibleImplFrom
             | Lint::IndexingSlicing
             | Lint::Panic
             | Lint::PanicInResultFn
             | Lint::StringSlice
             | Lint::Unimplemented
-            | Lint::Unreachable => crate::syntax::panics::gap(self),
+            | Lint::Unreachable
+            | Lint::UnwrapInResult => crate::syntax::panics::gap(self),
             Lint::BorrowedBox | Lint::InitNumberedFields | Lint::Linkedlist | Lint::NoMangleWithRustAbi | Lint::PubUnderscoreFields => {
                 crate::syntax::item_lints::gap(self)
             }
