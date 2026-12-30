@@ -834,9 +834,9 @@ fn levels_on(decl: &ModDecl) -> Vec<String> {
 /// The files that `decl` loads, in the builds where a `cfg_attr` gives it a path and in the others, each with whether its
 /// modules live beside it.
 pub(crate) fn may_load(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files) -> Vec<(PathBuf, bool)> {
-    let given = decl.cfg_paths.iter().map(|(path, _)| ModDecl { path: Some(path.clone()), ..decl.clone() });
-    let ways = given.chain([decl.clone()]);
-    ways.filter_map(|d| loads(file, mod_rs, &d, files).map(|child| (modules_beside(&d, &child), child))).map(|(b, c)| (c, b)).collect()
+    let load = |d: &ModDecl| loads(file, mod_rs, d, files).map(|child| (modules_beside(d, &child), child)).map(|(b, c)| (c, b));
+    let given = decl.cfg_paths.iter().filter_map(|(path, _)| load(&ModDecl { path: Some(path.clone()), ..decl.clone() }));
+    given.chain(load(decl)).collect()
 }
 
 /// The file that `decl` loads, a `mod name;` in `file`: the first of its [`places`] that there is.
@@ -1072,6 +1072,8 @@ struct Exact {
 /// For each file that a target's crate has, what it inherits, once for each way that differs.
 #[derive(Debug, Default)]
 pub(crate) struct ModTree {
+    /// The root of each crate walked: a manifest is read once for all that ask for these.
+    pub(crate) roots: Vec<PathBuf>,
     /// Each way with the package that has it, by its place among those walked.
     files: HashMap<PathBuf, Vec<(usize, View)>>,
     /// The files that a crate has in a way that isn't here: past [`MOST_VIEWS`] or [`DEEPEST`].
@@ -1142,6 +1144,7 @@ impl ModTree {
                     conds.push("test".to_string());
                 }
                 tree.file(&target.root, (at, view), (true, on, &conds), (summaries, files), &mut Vec::new());
+                tree.roots.push(target.root);
             }
         }
         tree.follow_macros(summaries, files);

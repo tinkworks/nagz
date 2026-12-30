@@ -1372,7 +1372,7 @@ pub(crate) fn lint_scoped(
     // A file that the module tree knows has its own root's attributes, and not those of the package's other crates.
     let in_tree: Vec<Config> = configs.iter().map(Config::without_crate_root).collect();
     let names = std_names(&files, &summaries, (&packages.dirs, source), &tree);
-    let mut shared = metered("expansions", || Shared::of(&files, &read, &packages.dirs, &summaries, source));
+    let mut shared = metered("expansions", || Shared::of(&files, &read, &tree.roots, &summaries, source));
     let mut elsewhere = Elsewhere::default();
     if scope.is_some_and(|s| !s.all) {
         elsewhere = Elsewhere::new(&files, &read, &names, configs, &guessed, (&idle, &set_aside));
@@ -1937,12 +1937,12 @@ impl<'a> Shared<'a> {
     fn of(
         files: &'a [(PathBuf, usize)],
         read: &'a [Option<Read>],
-        dirs: &[PathBuf],
+        roots: &[PathBuf],
         summaries: &'a HashMap<PathBuf, Summary>,
         source: &dyn Files,
     ) -> Shared<'a> {
         let mut out = Shared { given: HashMap::new(), places: HashMap::new(), called: HashSet::new() };
-        let mut all = shared_macros::shared(files, dirs, summaries, source);
+        let mut all = shared_macros::shared(files, roots, summaries, source);
         if all.is_empty() {
             return out;
         }

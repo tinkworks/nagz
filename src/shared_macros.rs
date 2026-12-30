@@ -7,7 +7,6 @@
 
 use crate::files::Files;
 use crate::modtree::{Scoped, Scopes, Summary, may_load};
-use crate::targets::built;
 use crate::work::step;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
@@ -39,10 +38,10 @@ pub(crate) struct Shared<'a> {
 /// A file, and whether its modules live beside it.
 type Node<'a> = (&'a Path, bool);
 
-/// For each of `files` that some crate of the packages in `dirs` has, the macros of other files that it may call by their names.
+/// For each of `files` that some crate has, by the crates' `roots`, the macros of other files that it may call by their names.
 pub(crate) fn shared<'a>(
     files: &'a [(PathBuf, usize)],
-    dirs: &[PathBuf],
+    roots: &[PathBuf],
     summaries: &'a HashMap<PathBuf, Summary>,
     source: &dyn Files,
 ) -> HashMap<&'a Path, Vec<Shared<'a>>> {
@@ -50,11 +49,18 @@ pub(crate) fn shared<'a>(
     if !summaries.values().any(has_rules) {
         return HashMap::new();
     }
-    let files = files.iter().map(|(path, _)| path.as_path()).collect();
-    let mut walk =
-        Walk { files, summaries, source, below: HashMap::new(), handed: HashMap::new(), entry: HashMap::new(), todo: VecDeque::new() };
-    for target in dirs.iter().flat_map(|dir| built(dir, source)) {
-        if let Some(&root) = walk.files.get(target.root.as_path()) {
+    let read = files.iter().map(|(path, _)| path.as_path()).collect();
+    let mut walk = Walk {
+        files: read,
+        summaries,
+        source,
+        below: HashMap::new(),
+        handed: HashMap::new(),
+        entry: HashMap::new(),
+        todo: VecDeque::new(),
+    };
+    for root in roots {
+        if let Some(&root) = walk.files.get(root.as_path()) {
             walk.enter((root, true), &Rc::default());
         }
     }
@@ -63,10 +69,10 @@ pub(crate) fn shared<'a>(
         walk.follow(node, names, true);
     }
     let mut out: HashMap<&Path, Vec<Shared<'_>>> = HashMap::new();
-    let nodes: BTreeSet<Node<'_>> = walk.entry.keys().copied().collect();
     let mut had: HashSet<&Path> = HashSet::new();
-    for node in nodes {
-        let names = Rc::clone(&walk.entry[&node]);
+    // In the order of the files, so that two runs give the same.
+    for node in files.iter().flat_map(|(path, _)| [(path.as_path(), false), (path.as_path(), true)]) {
+        let Some(names) = walk.entry.get(&node).map(Rc::clone) else { continue };
         let mut found: Vec<Shared<'_>> = names.iter().map(|(name, of)| Shared { name, scope: 0..u32::MAX, of: *of }).collect();
         // Where any name may be another macro's, none is known.
         match walk.follow(node, names, false) {
