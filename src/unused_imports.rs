@@ -18,11 +18,12 @@ use crate::macros::Macros;
 use crate::modtree::squeeze;
 use crate::names::Names;
 use crate::outline::{At, Attrs, Item, Mod, Use, Vis, attrs_of, metas, segments, vis};
-use crate::source::LineIndex;
+use crate::source::{LineIndex, cfg_attr};
 use crate::syntax::impls::{has_a_macro, may_be_rewritten};
 use crate::syntax::walk::nodes;
 use crate::texts::{Texts, Wanted};
 use crate::{Config, Finding, Lint, nesting};
+use ra_ap_parser::LexedStr;
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, Edition, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use serde::{Deserialize, Serialize};
@@ -33,14 +34,15 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-pub(crate) const GAP: &str = "a trait, or what may be one: a type of another crate or one that is named by an import, a name of std's that isn't one of its types; a glob, an `as _`, a `crate as name` and a `pub use`; an import whose name the \
+pub(crate) const GAP: &str = "a trait, or what may be one: a type of another crate or one that is named by an import, a name of std's that isn't one of its types; a glob, but for one of a module in braces in the same file with nothing in it that may have a name that isn't seen (a trait, a macro's call, a `use` that isn't private, an attribute that may be a macro) and no more than 64 names; \
+     an `as _`, a `crate as name` and a `pub use` that the crate exports, or may; a `pub` glob that gives nothing `pub`, where something uses it or the crate exports its module; an import whose name the \
      module has for something else too, such as a variable or a second import, or in a macro's arguments; one that only a macro of the crate, or of a package that it depends on by a path, \
      may name; one in a file with an `include!`, or under an attribute that may be a macro; one that only code under another `cfg` than `test` uses; and an import that a macro of a \
-     crate outside of the tree uses by its bare name, or one that the package's library has for the package's other crates, is taken for unused";
+     crate outside of the tree uses by its bare name, one that is named through a module with a capital or one imported as `alloc`, `core` or `std` (`use super as M; M::name`), or one that the package's library has for the package's other crates, is taken for unused";
 
 pub(crate) const GAP_OF_ITEMS: &str = "a `pub` or `pub(crate)` item, a method, a variant and a field; an item in a body or in an `extern` block; one that only dead code names, or that \
      something else shares its name with, such as a variable or what another module has (`other::name`); one under an attribute that may be a macro or ask for it, or a derive that isn't std's; one with an `allow` or an `expect` of `dead_code` inside it or on an `impl` of it; a function `main`; one in a file with an `include!`; \
-     one that only code under another `cfg` than `test` uses; and an item that is named through a module with a capital or one called `alloc`, `core` or `std` (`use super as M; M::f()`), or that a macro of a crate outside of the tree uses by its bare name, is taken for dead";
+     one that only code under another `cfg` than `test` uses; and an item that is named through a module with a capital or one imported as `alloc`, `core` or `std` (`use super as M; M::f()`), or that a macro of a crate outside of the tree uses by its bare name, is taken for dead";
 
 pub(crate) const GAP_OF_MACROS: &str = "a macro that only another unused macro calls, or that an import nothing uses names; one in a body, or under an attribute that may be a macro; one in a file with an \
      `include!`; one that only code under another `cfg` than `test` calls; and a macro that one of a crate outside of the tree calls by its bare name is taken for unused";
@@ -175,9 +177,15 @@ pub(crate) struct Leaf {
     /// `use std::path::Path;` of a module `path`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub if_alike: bool,
+    /// It is a name that a glob gives: the glob has one for each, with the same place and text, and is unused when all are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub glob: bool,
     /// A path from the crate's root names it, as every `use` and `::name` in edition 2015, if it is there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub if_root: bool,
+    /// The names of std's crates that something in the file has it after: a use of it where its module or one around it is called so.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub if_std: u8,
 }
 
 /// Whether an import of `path` may bring in a trait.
@@ -194,7 +202,22 @@ fn is_capital(name: &str) -> bool {
 }
 
 fn is_std(path: &[String]) -> bool {
-    matches!(path.iter().find(|name| !name.is_empty()).map(String::as_str), Some("alloc" | "core" | "std"))
+    path.iter().find(|name| !name.is_empty()).is_some_and(|first| std_crate(first) != 0)
+}
+
+/// The crate of std's called `name`, as a bit: none for any other name.
+fn std_crate(name: &str) -> u8 {
+    match name {
+        "alloc" => 1,
+        "core" => 2,
+        "std" => 4,
+        _ => 0,
+    }
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde calls it so")]
+fn is_zero(bits: &u8) -> bool {
+    *bits == 0
 }
 
 /// Does `path` start in the crate, whatever is imported?
@@ -413,6 +436,8 @@ struct Import<'a> {
     shared: bool,
     /// Its module is called as the one that it comes from: `use std::path::Path;` in a `mod path`.
     is_alike: bool,
+    /// The names of std's crates ([`std_crate`]) that its module has, or one around it: `alloc::name` may be it in a `mod alloc`.
+    std_around: u8,
     /// It is in the root of a crate of edition 2015, where every `use` and each `::name` starts.
     is_root: bool,
     /// It is a `macro_rules!`, which all that comes after it sees by its bare name, in whatever module or file.
@@ -429,12 +454,17 @@ impl Import<'_> {
         // The name where the import has it from isn't the import: `use std::fmt;` and `std::fmt::Error`. But its own module may have the same
         // name, and more of the crate may have such a module when it sees the import.
         let from = self.path.split_last().map_or(&[][..], |(_, from)| from);
-        let is_its_own = from == names || (!self.shared && !self.is_alike && from.last() == Some(of));
+        // The same path is the same module only from where the import is: `parser::Parser` in the root goes through `mod parser`, whose
+        // `pub use parser::Parser;` is of the `parser` inside it. One from `crate` is the same everywhere.
+        let is_same_path = from == names && (is_direct || !self.is_alike || names[0] == "crate");
+        let is_its_own = is_same_path || (!self.shared && !self.is_alike && from.last() == Some(of));
+        let first = names.iter().find(|name| !name.is_empty()).map_or(0, |first| std_crate(first));
+        let is_of_std = first & !self.std_around != 0;
         match of.as_str() {
             "self" => true,
             // From the import's own module that is what is above it.
             "super" => !is_direct,
-            _ => !(is_its_own || is_capital(of) || is_std(names)),
+            _ => !(is_its_own || is_capital(of) || is_of_std),
         }
     }
 }
@@ -699,6 +729,11 @@ impl Code {
         }
     }
 
+    /// Whether a `use` in `range` has a glob.
+    fn has_a_glob_in(&self, range: TextRange) -> bool {
+        self.globs.get(self.globs.partition_point(|at| *at < range.start())).is_some_and(|at| *at < range.end())
+    }
+
     /// Whether what is at `at` is in a macro's definition.
     fn defines_at(&self, at: usize) -> bool {
         let next = self.macros.partition_point(|range| usize::from(range.start()) <= at);
@@ -858,6 +893,75 @@ pub(crate) fn leaves(tree: &ast::UseTree) -> Vec<(ast::UseTree, Vec<String>, Opt
     out
 }
 
+/// The most names of a glob that are asked for.
+const MOST_OF_A_GLOB: usize = 64;
+
+/// Each glob of `tree`, a `use` in `scope`, that is of a module in braces in the same file, with its path and the names that it gives; none
+/// where one of them can't be seen, or may be a trait's.
+fn globs(tree: &ast::UseTree, scope: &Scope) -> Vec<(ast::UseTree, Vec<String>, Vec<String>)> {
+    let stars = tree.syntax().descendants().filter_map(ast::UseTree::cast).filter(|tree| tree.star_token().is_some());
+    let read = |glob: ast::UseTree| {
+        let mut path = Vec::new();
+        for of in glob.syntax().ancestors().take_while(|a| a.kind() != SyntaxKind::USE).filter_map(ast::UseTree::cast) {
+            let Some(own) = of.path() else { continue };
+            let mut all = segments(&own)?;
+            all.append(&mut path);
+            path = all;
+        }
+        let (first, rest) = path.split_first()?;
+        let (mut list, rest) = match first.as_str() {
+            "self" => (scope.module.clone()?, rest),
+            // What a body has itself may have the name too.
+            _ if scope.list.kind() == SyntaxKind::STMT_LIST => return None,
+            _ => (scope.list.clone(), path.as_slice()),
+        };
+        if rest.is_empty() {
+            return None;
+        }
+        for name in rest {
+            let has_it = |m: &ast::Module| m.name().is_some_and(|n| n.text().trim_start_matches("r#") == name.as_str());
+            let mut all = list.children().filter_map(ast::Module::cast).filter(has_it);
+            let one = all.next().filter(|m| all.next().is_none() && !has_a_macro(m.syntax()))?;
+            list = one.item_list()?.syntax().clone();
+        }
+        let given = given_by(&list)?;
+        Some((glob, path, given))
+    };
+    stars.filter_map(read).collect()
+}
+
+/// The names that a glob gives of the items in `list`, a module that it isn't in. `None` where that can't be told,
+/// or one may be a trait.
+fn given_by(list: &SyntaxNode) -> Option<Vec<String>> {
+    let mut names = BTreeSet::new();
+    for item in list.children() {
+        match item.kind() {
+            SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT | SyntaxKind::MACRO_RULES => continue,
+            SyntaxKind::IMPL if !has_a_macro(&item) => continue,
+            _ if !is_plain(&item) => return None,
+            _ => {}
+        }
+        let vis = vis(&ast::AnyHasVisibility::cast(item.clone())?);
+        match item.kind() {
+            _ if vis == Vis::Private && !matches!(item.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::EXTERN_BLOCK) => continue,
+            SyntaxKind::FN
+            | SyntaxKind::CONST
+            | SyntaxKind::STATIC
+            | SyntaxKind::STRUCT
+            | SyntaxKind::ENUM
+            | SyntaxKind::UNION
+            | SyntaxKind::TYPE_ALIAS
+            | SyntaxKind::MODULE => {}
+            _ => return None,
+        }
+        names.insert(ast::AnyHasName::cast(item)?.name()?.text().trim_start_matches("r#").to_string());
+        if names.len() > MOST_OF_A_GLOB {
+            return None;
+        }
+    }
+    Some(names.into_iter().collect())
+}
+
 /// The attributes that leave what they are on as dead as it is: any other may be a macro, or have the linker or the compiler ask for it.
 const SAYS_NOTHING_OF_USES: &[&str] = &[
     "allow",
@@ -882,14 +986,19 @@ const DERIVES: &[&str] = &["Clone", "Copy", "Debug", "Default", "Eq", "Hash", "O
 
 /// Whether each attribute of `item` is known to ask for nothing.
 fn is_plain(item: &SyntaxNode) -> bool {
-    item.children().filter_map(ast::Attr::cast).filter_map(|a| a.meta()).all(|meta| {
-        let text = squeeze(meta.syntax());
-        let name = text.split(['(', '=']).next().unwrap_or_default();
-        match text.strip_prefix("derive(") {
-            Some(list) => list.trim_end_matches(')').split(',').all(|of| of.is_empty() || DERIVES.contains(&of)),
-            None => SAYS_NOTHING_OF_USES.contains(&name) || ["clippy::", "rustfmt::"].iter().any(|tool| name.starts_with(tool)),
-        }
-    })
+    item.children().filter_map(ast::Attr::cast).filter_map(|a| a.meta()).all(|meta| asks_for_nothing(&squeeze(meta.syntax())))
+}
+
+/// [`is_plain`] of one attribute, `text`: a `cfg_attr` is what it gives.
+fn asks_for_nothing(text: &str) -> bool {
+    if let Some((_, given)) = cfg_attr(text) {
+        return given.into_iter().all(asks_for_nothing);
+    }
+    let name = text.split(['(', '=']).next().unwrap_or_default();
+    match text.strip_prefix("derive(") {
+        Some(list) => list.trim_end_matches(')').split(',').all(|of| of.is_empty() || DERIVES.contains(&of)),
+        None => SAYS_NOTHING_OF_USES.contains(&name) || ["clippy::", "rustfmt::"].iter().any(|tool| name.starts_with(tool)),
+    }
 }
 
 /// The items in `list` that only its module sees, and the macros that aren't exported, each with the places that are its own; those of the
@@ -1004,9 +1113,12 @@ struct Candidate {
     path: Vec<String>,
     name: Option<String>,
     named: Named,
-    /// [`Leaf::if_alike`] and [`Leaf::if_root`].
+    /// [`Leaf::glob`].
+    glob: bool,
+    /// [`Leaf::if_alike`], [`Leaf::if_root`] and [`Leaf::if_std`].
     if_alike: bool,
     if_root: bool,
+    if_std: u8,
 }
 
 /// Each name of a `use` of the file and each item of it that may be a finding, in the order of the file.
@@ -1018,7 +1130,7 @@ fn candidates(text: &str, tree: &SyntaxNode, code: &Code) -> Vec<Candidate> {
         Rc::new(Scope { is_rewritten: may_be_rewritten(&list), is_for_tests: code.is_for_tests(&list), list, module })
     };
     for item in &code.uses {
-        let list = item.syntax().parent().filter(|_| vis(item) != Vis::Public);
+        let list = item.syntax().parent();
         let (Some(list), Some(tree)) = (list, item.use_tree()) else { continue };
         let is_a_body = list.kind() == SyntaxKind::STMT_LIST;
         if !is_a_body && !matches!(list.kind(), SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE) {
@@ -1039,7 +1151,7 @@ fn candidates(text: &str, tree: &SyntaxNode, code: &Code) -> Vec<Candidate> {
         };
         let shared = vis(item) != Vis::Private;
         let leaves = leaves(&tree).into_iter().filter(|(_, path, name)| name.as_ref().is_none_or(|name| may_be_told(path, name)));
-        found.extend(leaves.map(|(tree, path, name)| Candidate {
+        let candidate = |tree: &ast::UseTree, path: Vec<String>, name: Option<String>, glob: bool| Candidate {
             of: item.syntax().clone(),
             kind: Kind::Use,
             spaces: ALL,
@@ -1050,9 +1162,21 @@ fn candidates(text: &str, tree: &SyntaxNode, code: &Code) -> Vec<Candidate> {
             path,
             name,
             named: Named::No,
+            glob,
             if_alike: false,
             if_root: false,
-        }));
+            if_std: 0,
+        };
+        found.extend(leaves.map(|(tree, path, name)| candidate(&tree, path, name, false)));
+        if code.has_a_glob_in(item.syntax().text_range()) {
+            for (tree, path, names) in globs(&tree, scope) {
+                if names.is_empty() {
+                    found.push(candidate(&tree, path.clone(), None, true));
+                }
+                let of = |name: String| (path.iter().cloned().chain([name.clone()]).collect(), name);
+                found.extend(names.into_iter().map(of).map(|(path, name)| candidate(&tree, path, Some(name), true)));
+            }
+        }
     }
     let mut items = Vec::new();
     items_of(tree, text, &mut items);
@@ -1072,8 +1196,10 @@ fn candidates(text: &str, tree: &SyntaxNode, code: &Code) -> Vec<Candidate> {
             path: Vec::new(),
             name: Some(name),
             named: Named::No,
+            glob: false,
             if_alike: false,
             if_root: false,
+            if_std: 0,
         });
     }
     // In the order of the file, as the outline takes them.
@@ -1117,19 +1243,35 @@ pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(S
             let c = &found[i];
             let seen = Seen::Own(&c.scope, &c.own);
             let is_a_macro = c.kind == Kind::Macro;
-            let import =
-                Import { name: word, path: &c.path, shared: c.shared, is_alike: false, is_root: false, is_a_macro, spaces: c.spaces, seen };
+            let import = Import {
+                name: word,
+                path: &c.path,
+                shared: c.shared,
+                is_alike: false,
+                std_around: 0,
+                is_root: false,
+                is_a_macro,
+                spaces: c.spaces,
+                seen,
+            };
             let named = code.names(&spot, &import);
-            // What only the crate can say: its module's name, and whether that is the root of one of edition 2015.
-            let (if_alike, if_root) = if named == Named::No {
+            // What only the crate can say: its module's name and those around it, and whether it is the root of one of edition 2015.
+            let (if_alike, if_root, if_std) = if named == Named::No {
                 let is_of_a_file = c.scope.list.kind() == SyntaxKind::SOURCE_FILE;
                 let alike = Import { is_alike: true, ..import };
-                (code.may_mean(&spot, &alike), is_of_a_file && code.may_mean(&spot, &Import { is_root: true, ..import }))
+                let first = match &spot.how {
+                    Written::After(names) => names.iter().find(|name| !name.is_empty()).map_or(0, |first| std_crate(first)),
+                    _ => 0,
+                };
+                let is_of_std = first != 0 && code.may_mean(&spot, &Import { std_around: first, ..alike });
+                let is_root = is_of_a_file && code.may_mean(&spot, &Import { is_root: true, ..import });
+                (code.may_mean(&spot, &alike), is_root, if is_of_std { first } else { 0 })
             } else {
-                (false, false)
+                (false, false, 0)
             };
             found[i].if_alike |= if_alike;
             found[i].if_root |= if_root;
+            found[i].if_std |= if_std;
             let c = &found[i];
             found[i].named = if named == Named::Tests && c.scope.is_for_tests { Named::Yes } else { c.named.max(named) };
             let is_open = found[i].named != Named::Yes;
@@ -1151,7 +1293,10 @@ fn by_use(found: Vec<Candidate>, text: &str, tree: &SyntaxNode, lines: &LineInde
         Kind::Macro => is_plain(&c.of),
         _ => is_plain(&c.of) && !has_a_live_part(c, text, tree),
     };
-    for c in found.into_iter().filter(|c| c.named != Named::Yes && is_left(c)) {
+    // One name of a glob is a use of it.
+    let used: HashSet<TextRange> = found.iter().filter(|c| c.glob && c.named == Named::Yes).map(|c| c.tree.text_range()).collect();
+    let is_unused = |c: &Candidate| c.named != Named::Yes && !(c.glob && used.contains(&c.tree.text_range()));
+    for c in found.into_iter().filter(|c| is_unused(c) && is_left(c)) {
         if out.last().is_none_or(|(of, _)| *of != c.of) {
             let block = c.scope.list.kind() == SyntaxKind::STMT_LIST;
             let vis = ast::Use::cast(c.of.clone()).map_or(Vis::Private, |item| vis(&item));
@@ -1164,8 +1309,10 @@ fn by_use(found: Vec<Candidate>, text: &str, tree: &SyntaxNode, lines: &LineInde
             path: c.path,
             name: c.name,
             tests: c.named == Named::Tests,
+            glob: c.glob,
             if_alike: c.if_alike,
             if_root: c.if_root,
+            if_std: c.if_std,
         };
         if let Some((_, unused)) = out.last_mut() {
             unused.leaves.push(leaf);
@@ -1186,16 +1333,167 @@ fn includes(text: &str) -> bool {
 struct Known {
     /// Whether it has an `include!`, whose file may name anything.
     includes: bool,
+    /// Where it has each of the names.
+    places: HashMap<String, Vec<usize>>,
+    /// Read for a file that has a name that is asked for: most have none.
+    uses: OnceCell<Uses>,
+    /// Read for a file with a name that is told but for the word `test` before it.
+    covered: OnceCell<Covered>,
+    /// Its parse, once one of them is asked for; none for one that nests too deep.
+    code: OnceCell<Option<Code>>,
+}
+
+impl Known {
+    /// Its `use`s: `text` is its own.
+    fn uses(&self, text: &str) -> &Uses {
+        self.uses.get_or_init(|| Uses::new(text))
+    }
+}
+
+/// What the text of a file says of what brings names into it.
+struct Uses {
     /// Whether it may define a macro.
     defines: bool,
     /// Whether it may have a glob.
     has_a_glob: bool,
     /// From each of its `use`s to its `;`.
-    uses: Vec<(usize, usize)>,
-    /// Where it has each of the names.
-    places: HashMap<String, Vec<usize>>,
-    /// Its parse, once one of them is asked for; none for one that nests too deep.
-    code: OnceCell<Option<Code>>,
+    all: Vec<(usize, usize)>,
+}
+
+impl Uses {
+    fn new(text: &str) -> Uses {
+        let all: Vec<(usize, usize)> = use_places(text).map(|at| (at, text[at..].find(';').map_or(text.len(), |end| at + end))).collect();
+        let in_brackets = |at: usize| text[at..].split(';').next().is_some_and(|of| of.contains('*'));
+        let has_a_glob = all.iter().any(|(from, to)| text[*from..*to].contains('*')) || uses_in_brackets(text).any(in_brackets);
+        Uses { defines: may_define(text), has_a_glob, all }
+    }
+}
+
+/// The parts of a file that its tokens don't say are code in every build that has the file: comments, literals, attributes, and what an
+/// attribute with the word `test` may be on. Reading them costs a small part of what a parse does.
+struct Covered(Vec<Range<usize>>);
+
+impl Covered {
+    fn new(text: &str, edition: Edition) -> Covered {
+        use SyntaxKind as K;
+        let lexed = LexedStr::new(edition, text);
+        let after = |i: usize| (i + 1..lexed.len()).find(|i| !lexed.kind(*i).is_trivia());
+        let mut out = Vec::new();
+        // For each bracket that is open, whether such an attribute may be on what is read now, and whether it is on all of it. The first
+        // is the file.
+        let mut open = vec![(false, false)];
+        let mut from = None;
+        let mut i = 0;
+        while i < lexed.len() {
+            let start = i;
+            let kind = lexed.kind(i);
+            match kind {
+                K::POUND => {
+                    let bang = after(i).filter(|i| lexed.kind(*i) == K::BANG);
+                    if let Some(bracket) = after(bang.unwrap_or(i)).filter(|i| lexed.kind(*i) == K::L_BRACK) {
+                        let (mut depth, mut has_test) = (0_usize, false);
+                        for at in bracket..lexed.len() {
+                            i = at;
+                            match lexed.kind(at) {
+                                K::L_BRACK => depth += 1,
+                                K::R_BRACK => depth -= 1,
+                                _ => has_test |= lexed.text(at) == "test",
+                            }
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        if depth != 0 {
+                            return Covered::all(text);
+                        }
+                        if let Some((next, all)) = open.last_mut() {
+                            *(if bang.is_some() { all } else { next }) |= has_test;
+                        }
+                        out.push(lexed.text_start(start)..lexed.text_range(i).end);
+                    }
+                }
+                K::L_CURLY | K::L_PAREN | K::L_BRACK => open.push((false, false)),
+                K::R_CURLY | K::R_PAREN | K::R_BRACK => {
+                    open.pop();
+                    // Only what can't go on with what the attribute is on says that this ended: not the `if` of `A { a } if b => c`.
+                    let is_over = kind == K::R_CURLY && after(i).is_none_or(|i| starts_another(lexed.kind(i)));
+                    match open.last_mut() {
+                        Some((next, _)) => *next &= !is_over,
+                        None => return Covered::all(text),
+                    }
+                }
+                K::SEMICOLON => open.last_mut().into_iter().for_each(|(next, _)| *next = false),
+                _ if kind == K::COMMENT || kind.is_literal() => out.push(lexed.text_range(i)),
+                _ => {}
+            }
+            let is_for_tests = open.iter().any(|(next, all)| *next || *all);
+            if is_for_tests {
+                from.get_or_insert(lexed.text_start(start));
+            } else if let Some(from) = from.take() {
+                out.push(from..lexed.text_range(i).end);
+            }
+            i += 1;
+        }
+        if open.len() != 1 || lexed.errors().next().is_some() {
+            return Covered::all(text);
+        }
+        out.extend(from.map(|from| from..text.len()));
+        out.sort_unstable_by_key(|range| (range.start, range.end));
+        // Those in another go, so that the last one that starts before a place is the one that may have it.
+        let mut end = 0;
+        out.retain(|range| {
+            let is_more = range.end > end;
+            end = end.max(range.end);
+            is_more
+        });
+        Covered(out)
+    }
+
+    fn all(text: &str) -> Covered {
+        Covered(std::iter::once(0..text.len()).collect())
+    }
+
+    fn has(&self, at: usize) -> bool {
+        let next = self.0.partition_point(|range| range.start <= at);
+        next.checked_sub(1).is_some_and(|i| self.0[i].end > at)
+    }
+}
+
+/// Whether a token after a `}` is of another item, statement or arm than the one that the `}` is of.
+fn starts_another(kind: SyntaxKind) -> bool {
+    use SyntaxKind as K;
+    let is_word = matches!(
+        kind,
+        K::IDENT
+            | K::CONST_KW
+            | K::ENUM_KW
+            | K::FN_KW
+            | K::IMPL_KW
+            | K::LET_KW
+            | K::MOD_KW
+            | K::PUB_KW
+            | K::RETURN_KW
+            | K::SELF_KW
+            | K::STATIC_KW
+            | K::STRUCT_KW
+            | K::TRAIT_KW
+            | K::TYPE_KW
+            | K::USE_KW
+    );
+    is_word || matches!(kind, K::POUND | K::R_CURLY)
+}
+
+/// What the text of a file says of a name.
+enum Told {
+    Named(Named),
+    /// Its parse says what these places are.
+    Asks(Asks),
+}
+
+/// The places of a name that the parse of a file is asked of.
+struct Asks {
+    known: Rc<Known>,
+    places: Vec<usize>,
 }
 
 /// See [`Asker::files_of`].
@@ -1207,6 +1505,8 @@ struct Asker<'c, 'k, 't, 'f> {
     texts: &'c Texts<'t>,
     tree: &'c Tree<'f>,
     names: OnceCell<Names<'c, 'k>>,
+    /// The modules whose `pub` names other crates may have.
+    open: OnceCell<Vec<bool>>,
     macros: OnceCell<Option<Macros>>,
     hidden: OnceCell<Option<Vec<PathBuf>>>,
     /// The crate's files.
@@ -1230,13 +1530,25 @@ const LINTS: [Lint; 3] = [Lint::DeadCode, Lint::UnusedImports, Lint::UnusedMacro
 /// leaves out most of a file of tests: its names are searched for in no file.
 fn asked<'k>(krate: &Crate<'k>, config: &Config) -> Vec<(usize, &'k Unused, bool)> {
     let mut out = Vec::new();
+    // The modules that a `pub mod` at each step leads to, which export every `pub use`: no name is looked up for those. One without a
+    // name exports nothing.
+    let mut is_public = vec![false; krate.modules.len()];
     for (m, module) in krate.modules.iter().enumerate() {
+        is_public[m] |= m == 0;
+        for (i, of) in &module.children {
+            if is_public[m] && matches!(&module.items[*i], Item::Mod(found) if found.vis == Vis::Public) {
+                for child in of {
+                    is_public[*child] = true;
+                }
+            }
+        }
         // It is the same for all without attributes in a module.
         let mut of_module: BTreeMap<Lint, bool> = BTreeMap::new();
         for item in module.items {
             let Item::Unused(found) = item else { continue };
             let lint = found.kind.lint();
-            if !config.on.has(lint) {
+            let is_exported = found.vis == Vis::Public && !found.block && is_public[m];
+            if !config.on.has(lint) || (is_exported && found.leaves.iter().all(|leaf| leaf.name.is_some())) {
                 continue;
             }
             let ask = || levels_in(krate, config, lint, module, &found.attrs, &|test| !test).is_empty();
@@ -1256,7 +1568,15 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree:
     if !LINTS.iter().any(|lint| config.on.has(*lint)) {
         return;
     }
-    let asked = asked(krate, config);
+    let mut asked = asked(krate, config);
+    let names = OnceCell::new();
+    // What the crate exports is used, and no file is searched for its name.
+    let open: OnceCell<Vec<bool>> = OnceCell::new();
+    let is_open = |m: usize| open.get_or_init(|| names.get_or_init(|| Names::new(krate)).open_modules())[m];
+    asked.retain(|(m, found, _)| {
+        let may_be_exported = found.vis == Vis::Public && !found.block && found.leaves.iter().all(|leaf| leaf.name.is_some());
+        !(may_be_exported && is_open(*m))
+    });
     if asked.is_empty() {
         return;
     }
@@ -1267,7 +1587,8 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree:
         config,
         texts,
         tree,
-        names: OnceCell::new(),
+        names,
+        open,
         macros: OnceCell::new(),
         hidden: OnceCell::new(),
         own: krate.modules.iter().map(|module| module.file).collect(),
@@ -1283,7 +1604,15 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree:
             Named::Tests if only_tests => Named::Yes,
             named => named,
         };
-        let leaves: Vec<(&Leaf, Named)> = found.leaves.iter().map(|leaf| (leaf, named(leaf))).collect();
+        let mut leaves: Vec<(&Leaf, Named)> = Vec::new();
+        for leaf in &found.leaves {
+            match leaves.last_mut().filter(|(last, _)| leaf.glob && last.at == leaf.at) {
+                // Another name of the same glob.
+                Some((_, all)) if *all == Named::Yes => {}
+                Some((_, all)) => *all = named(leaf).max(*all),
+                None => leaves.push((leaf, named(leaf))),
+            }
+        }
         let mut last = None;
         // A build without `cfg(test)` may have more of them than the one with it: rustc has a warning in each.
         for test in [false, true] {
@@ -1340,17 +1669,27 @@ impl<'k> Asker<'_, 'k, '_, '_> {
 
     /// Whether something names `leaf`, of a `use` in the module `m`, or may, as far as the crate says.
     fn named(&self, m: usize, found: &Unused, leaf: &Leaf, only_tests: bool) -> Named {
+        // In edition 2015 a path starts at the crate's root, and the glob's module was looked for beside it.
+        if leaf.glob && self.krate.edition_2015 && m != 0 && leaf.path[0] != "self" {
+            return Named::Yes;
+        }
         let Some(name) = &leaf.name else { return Named::No };
         if leaf.tests && only_tests {
             return Named::Yes;
         }
-        if found.kind.is_use() && may_be_a_trait(&leaf.path) == Trait::Ask && !self.is_no_trait(m, &leaf.path) {
+        if found.vis == Vis::Public && !found.block && self.may_be_exported(m) {
+            return Named::Yes;
+        }
+        // What a glob gives was seen to be no trait.
+        if found.kind.is_use() && !leaf.glob && may_be_a_trait(&leaf.path) == Trait::Ask && !self.is_no_trait(m, &leaf.path) {
             return Named::Yes;
         }
         let own = self.krate.modules[m].file;
         let is_alike = leaf.path.iter().nth_back(1).is_some_and(|from| from == self.krate.modules[m].name);
         let is_root = m == 0 && !found.block && self.krate.edition_2015;
-        if (leaf.if_alike && is_alike) || (leaf.if_root && is_root) {
+        let around = std::iter::successors(Some(m), |m| self.krate.modules[*m].parent);
+        let std_around = around.fold(0, |all, m| all | std_crate(self.krate.modules[m].name));
+        if (leaf.if_alike && is_alike) || (leaf.if_root && is_root) || leaf.if_std & std_around != 0 {
             return Named::Yes;
         }
         // The modules that see the import, by their files.
@@ -1362,13 +1701,30 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         let seers = if is_a_macro { 0..self.krate.modules.len() } else { seers };
         let spaces = found.kind.spaces();
         let below = self.files_of(seers.clone());
-        let below_it = Import { name, path: &leaf.path, shared: is_shared, is_alike, is_root, is_a_macro, spaces, seen: Seen::Below };
+        let below_it =
+            Import { name, path: &leaf.path, shared: is_shared, is_alike, std_around, is_root, is_a_macro, spaces, seen: Seen::Below };
         // Where only tests have it, one of them that names it is all there is to know: the macros are read for no more.
         let is_told = |all: Named| all == Named::Yes || (only_tests && all == Named::Tests);
         let mut all = if leaf.tests { Named::Tests } else { Named::No };
+        // The answer is the same in any order, and a parse costs the most: every file's text is asked first, then the files that are
+        // parsed already.
+        let most = |test: bool| if test { Named::Tests } else { Named::Yes };
+        let mut asks = Vec::new();
         for (&file, &test) in below.iter().filter(|(file, _)| **file != own) {
-            let named = self.in_file(file, &below_it, test);
-            all = all.max(if test { named.min(Named::Tests) } else { named });
+            match self.by_text(file, &below_it, test) {
+                Told::Named(named) => all = all.max(named.min(most(test))),
+                Told::Asks(of) => asks.push((file, test, of)),
+            }
+            if is_told(all) {
+                return Named::Yes;
+            }
+        }
+        asks.sort_by_key(|(_, _, of)| of.known.code.get().is_none());
+        for (file, test, of) in asks {
+            // One that can't say more isn't parsed.
+            if all < most(test) {
+                all = all.max(self.by_parse(file, &below_it, of).min(most(test)));
+            }
             if is_told(all) {
                 return Named::Yes;
             }
@@ -1393,6 +1749,15 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         if self.macros().is_some_and(|macros| macros.may_use(name, self.texts)) { Named::Yes } else { all }
     }
 
+    fn names(&self) -> &Names<'_, 'k> {
+        self.names.get_or_init(|| Names::new(self.krate))
+    }
+
+    /// Whether other crates may have the `pub` names of the module `m`.
+    fn may_be_exported(&self, m: usize) -> bool {
+        self.open.get_or_init(|| self.names().open_modules())[m]
+    }
+
     /// Whether `path`, of a `use` in the module `m`, is seen to name an item of the crate that isn't a trait.
     fn is_no_trait(&self, m: usize, path: &[String]) -> bool {
         let from = if self.krate.edition_2015 { 0 } else { m };
@@ -1406,7 +1771,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         if !is_relative(path) && !is_block && !self.krate.modules[from].items.iter().any(is_here) {
             return false;
         }
-        let names = self.names.get_or_init(|| Names::new(self.krate));
+        let names = self.names();
         let item = names.only(m, path, false, true).or_else(|| {
             // What a macro, another crate or a `cfg` may make a type of the name too is a trait for all that is known.
             names.types(m, path).is_empty().then(|| names.only(m, path, true, true))?
@@ -1490,12 +1855,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
             for (at, word) in words(&text, |word| self.wanted.has(word)) {
                 places.entry(word.to_string()).or_default().push(at);
             }
-            let defines = may_define(&text);
-            let starts = use_places(&text);
-            let uses: Vec<(usize, usize)> = starts.map(|at| (at, text[at..].find(';').map_or(text.len(), |end| at + end))).collect();
-            let in_brackets = |at: usize| text[at..].split(';').next().is_some_and(|of| of.contains('*'));
-            let has_a_glob = uses.iter().any(|(from, to)| text[*from..*to].contains('*')) || uses_in_brackets(&text).any(in_brackets);
-            Rc::new(Known { includes: includes(&text), defines, has_a_glob, uses, places, code: OnceCell::new() })
+            Rc::new(Known { includes: includes(&text), places, uses: OnceCell::new(), covered: OnceCell::new(), code: OnceCell::new() })
         });
         self.files.borrow_mut().insert(file.to_path_buf(), known.clone());
         known
@@ -1512,23 +1872,32 @@ impl<'k> Asker<'_, 'k, '_, '_> {
     /// Whether something in `file` may name `import`: yes too where that can't be told. Of a file that `is_for_tests`, which only they have,
     /// whether that is in tests alone isn't asked.
     fn in_file(&self, file: &Path, import: &Import<'_>, is_for_tests: bool) -> Named {
-        let Some(known) = self.known(file).filter(|known| !known.includes) else { return Named::Yes };
+        match self.by_text(file, import, is_for_tests) {
+            Told::Named(named) => named,
+            Told::Asks(of) => self.by_parse(file, import, of),
+        }
+    }
+
+    /// [`Asker::in_file`], as far as its text says.
+    fn by_text(&self, file: &Path, import: &Import<'_>, is_for_tests: bool) -> Told {
+        let Some(known) = self.known(file).filter(|known| !known.includes) else { return Told::Named(Named::Yes) };
         // Most files have no such word, and none is parsed for that.
-        let Some(places) = known.places.get(import.name) else { return Named::No };
+        let Some(places) = known.places.get(import.name) else { return Told::Named(Named::No) };
         // Most are in a `use` or after a path, and what those say is in the text: a file is parsed for the others.
-        let mut rest = Vec::new();
-        let Some(text) = self.texts.read(file) else { return Named::Yes };
+        let (mut rest, mut given) = (Vec::new(), Vec::new());
+        let Some(text) = self.texts.read(file) else { return Told::Named(Named::Yes) };
+        let uses = known.uses(&text);
         // A call in a file of tests is told by its text, as nothing is left to ask of where it is.
         let may_be_called = is_for_tests && import.spaces & VALUES != 0;
         // One that stands alone is what a glob gives, in a file that is one module and has nothing of that name itself.
         let is_of_a_glob = OnceCell::new();
         let is_from_a_glob = || {
-            let is_other = |at: usize| may_be_defined(&text, at) || known.uses.iter().any(|(from, to)| (*from..*to).contains(&at));
-            known.has_a_glob && !places.iter().any(|at| is_other(*at)) && words(&text, |word| word == "mod").next().is_none()
+            let is_other = |at: usize| may_be_defined(&text, at) || uses.all.iter().any(|(from, to)| (*from..*to).contains(&at));
+            uses.has_a_glob && !places.iter().any(|at| is_other(*at)) && words(&text, |word| word == "mod").next().is_none()
         };
         for &at in places {
-            let next = known.uses.partition_point(|(from, _)| *from <= at);
-            let of = next.checked_sub(1).map(|i| known.uses[i]).filter(|(_, to)| at < *to);
+            let next = uses.all.partition_point(|(from, _)| *from <= at);
+            let of = next.checked_sub(1).map(|i| uses.all[i]).filter(|(_, to)| at < *to);
             let how = match of {
                 Some((from, _)) => written_in_a_use(&text[from + "use".len()..at]),
                 None => written_after(&text[..at]),
@@ -1545,33 +1914,50 @@ impl<'k> Asker<'_, 'k, '_, '_> {
                     let is_called = import.is_a_macro && text[at + import.name.len()..].starts_with('!');
                     // The word `test` is before what only tests have.
                     if is_called && !line.contains("//") && !text[..at].contains("test") {
-                        return Named::Yes;
+                        return Told::Named(Named::Yes);
                     }
                     if may_be_called && is_plainly_a_call(&text, at, import.name) && *is_of_a_glob.get_or_init(is_from_a_glob) {
-                        return Named::Yes;
+                        return Told::Named(Named::Yes);
                     }
                     // Without a glob a name that stands alone is the file's own, but for one that a macro has.
-                    if import.is_a_macro || of.is_some() || known.has_a_glob || known.defines {
+                    if import.is_a_macro || of.is_some() || uses.has_a_glob || uses.defines {
                         rest.push(at);
                     }
                 }
-                Some(Written::After(names)) if !known.defines && !import.is_given_by(&names, false) => {}
+                Some(Written::After(names)) if !uses.defines && !import.is_given_by(&names, false) => {}
                 // The word `test` is before what only tests have.
-                Some(Written::After(names)) if import.is_given_by(&names, false) && !text[..at].contains("test") => return Named::Yes,
+                Some(Written::After(names)) if import.is_given_by(&names, false) && !text[..at].contains("test") => {
+                    return Told::Named(Named::Yes);
+                }
                 Some(Written::After(names))
                     if may_be_called && import.is_given_by(&names, false) && is_plainly_a_call(&text, at, import.name) =>
                 {
-                    return Named::Yes;
+                    return Told::Named(Named::Yes);
                 }
-                _ => rest.push(at),
+                how => {
+                    if matches!(how, Some(Written::After(names)) if import.is_given_by(&names, false)) {
+                        given.push(at);
+                    }
+                    rest.push(at);
+                }
             }
         }
-        if rest.is_empty() {
-            return Named::No;
+        // What isn't in tests, although the word is before it. An import takes its name in every space, so that the path is all there is to ask.
+        if import.spaces == ALL && known.code.get().is_none() && !given.is_empty() {
+            let covered = known.covered.get_or_init(|| Covered::new(&text, nesting::edition(self.config.edition)));
+            if given.iter().any(|at| !covered.has(*at)) {
+                return Told::Named(Named::Yes);
+            }
         }
+        rest.retain(|at| !is_plainly_no_use(&text, *at, import.name));
+        if rest.is_empty() { Told::Named(Named::No) } else { Told::Asks(Asks { places: rest, known: known.clone() }) }
+    }
+
+    /// [`Asker::in_file`], of the places that its text doesn't tell of.
+    fn by_parse(&self, file: &Path, import: &Import<'_>, Asks { known, places }: Asks) -> Named {
         let Some(code) = self.code(file, &known) else { return Named::Yes };
         let mut all = Named::No;
-        for spot in rest.into_iter().filter_map(|at| code.spot(at, import.name)) {
+        for spot in places.into_iter().filter_map(|at| code.spot(at, import.name)) {
             all = all.max(code.names(&spot, import));
             if all == Named::Yes {
                 break;
@@ -1592,7 +1978,7 @@ fn loads_more(module: &crate::krate::Module<'_>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Written, is_a_type_of_std, words, written_after, written_in_a_use};
+    use super::{Code, Covered, Written, is_a_type_of_std, words, written_after, written_in_a_use};
     use crate::crate_lints::tests::found;
     use crate::{Config, Level, Lint, lint_source};
 
@@ -1671,6 +2057,150 @@ mod tests {
         assert_eq!(of(shared, "pub fn f(_: &crate::b::Path) {}\n"), 0);
         assert_eq!(of(shared, "use crate::b::*;\npub fn f(_: &Path) {}\n"), 0);
         assert_eq!(of(shared, "use std::path::Path;\npub fn f(_: &Path) {}\n"), 1);
+    }
+
+    #[test]
+    fn a_pub_use_that_the_crate_exports_is_no_finding() {
+        let of = |text: &str| unused(&[("src/lib.rs", text)]).len();
+        let inner = "mod b { pub fn name() {} } pub use self::b::name;";
+        assert_eq!(of(&format!("mod a {{ {inner} }}")), 1);
+        for exported in [
+            inner.to_string(),
+            format!("pub mod a {{ {inner} }}"),
+            format!("mod a {{ {inner} }} pub use a::*;"),
+            format!("mod a {{ {inner} }} mod c {{ pub use crate::a::*; }} pub use c::*;"),
+            format!("mod a {{ pub mod d {{ {inner} }} }} pub use a::d as e;"),
+            format!("mod a {{ {inner} }} other::export! {{ pub use a::*; }}"),
+        ] {
+            assert_eq!(of(&exported), 0, "{exported}");
+        }
+        // A glob in what nothing exports hands nothing on.
+        assert_eq!(of(&format!("mod a {{ {inner} }} mod c {{ pub use crate::a::*; }}")), 1);
+        // One in a body is the body's.
+        assert_eq!(of("pub fn f() { pub use std::fmt; }"), 1);
+        // A module in another file, which one of them exports and the other doesn't.
+        let a = ("src/a.rs", "pub use std::fmt;\n");
+        assert_eq!(unused(&[("src/lib.rs", "mod a;\n"), a]).len(), 1);
+        assert_eq!(unused(&[("src/lib.rs", "pub mod a;\n"), a]).len(), 0);
+        assert_eq!(
+            unused(&[("src/lib.rs", "mod a;\n#[path = \"b.rs\"]\nmod c;\n"), a, ("src/b.rs", "pub use crate::a::fmt as g;\n")]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_glob_is_unused_when_all_that_it_gives_is() {
+        let of = |text: &str| messages(&format!("mod a {{ {text} }}"));
+        let glob = ["unused import: `b::*`"];
+        assert_eq!(of("mod b { pub fn one() {} pub struct Two; fn three() {} } use b::*;"), glob);
+        assert_eq!(of("mod b { pub fn one() {} pub struct Two; } pub use b::*;"), glob);
+        assert_eq!(of("mod b { fn one() {} } use b::*;"), glob);
+        assert_eq!(of("pub mod b { pub mod c { pub fn one() {} } } use self::b::c::*;"), ["unused import: `self::b::c::*`"]);
+        assert_eq!(of("mod b { pub fn one() {} pub mod c { pub fn two() {} } } use b::{one, c::*};"), ["unused imports: `c::*` and `one`"]);
+        for used in [
+            "mod b { pub fn one() {} pub fn two() {} } use b::*; pub fn f() { two() }",
+            "mod b { pub fn one() {} } pub use b::*; mod c { use super::*; pub fn f() { one() } }",
+            // What isn't seen, or may be used without its name.
+            "mod b { pub trait Of { fn of(&self) {} } } use b::*;",
+            "mod b { other::items!(); } use b::*;",
+            "mod b { pub use other::Name; } use b::*;",
+            "mod b { #[other::attribute] pub fn one() {} } use b::*;",
+            "mod b { #[derive(other::Derive)] pub struct One; } use b::*;",
+            "#[other::attribute] mod b { pub fn one() {} } use b::*;",
+            "#[cfg(a)] mod b {} #[cfg(not(a))] mod b { pub trait Of {} } use b::*;",
+            "mod b { pub fn one() {} } pub fn f() { mod b { pub trait Of {} } use b::*; }",
+            "use other::*;",
+        ] {
+            assert_eq!(of(used).len(), 0, "{used}");
+        }
+        // No more names than are asked for.
+        let many =
+            |n: usize| of(&format!("mod b {{ {} }} use b::*;", (0..n).map(|i| format!("pub fn f{i}() {{}}")).collect::<String>())).len();
+        assert_eq!((many(super::MOST_OF_A_GLOB), many(super::MOST_OF_A_GLOB + 1)), (1, 0));
+        // rustc exports a glob by what it gives.
+        assert_eq!(messages("pub mod a { mod b {} pub use self::b::*; }"), ["unused import: `self::b::*`"]);
+        assert_eq!(messages("pub mod a { mod b { pub fn one() {} } pub use self::b::*; }").len(), 0);
+        // What only tests use.
+        assert_eq!(of("mod b { pub fn one() {} pub fn two() {} } use b::*; #[cfg(test)] mod t { fn t() { super::one() } }"), glob);
+    }
+
+    /// In edition 2015 `use b::*;` is of the root's `b`, whatever the module has.
+    #[test]
+    fn a_glob_of_edition_2015_starts_at_the_root() {
+        let of = |edition: &str, path: &str| {
+            let manifest = format!("[package]\nname = \"a\"\nedition = \"{edition}\"\n");
+            let lib =
+                format!("mod b {{ pub fn one() {{}} }}\nmod a {{ mod b {{ pub fn two() {{}} }} use {path}::*; pub fn f() {{ one() }} }}\n");
+            unused(&[("Cargo.toml", &manifest), ("src/lib.rs", &lib)]).len()
+        };
+        assert_eq!((of("2015", "b"), of("2015", "self::b"), of("2021", "b")), (0, 1, 1));
+        // One of an empty module has no name to ask for.
+        let of_an_empty_one = |edition: &str| {
+            let manifest = format!("[package]\nname = \"a\"\nedition = \"{edition}\"\n");
+            let lib = "mod b { pub fn one() {} }\nmod a { mod b {} use b::*; pub fn f() { one() } }\n";
+            unused(&[("Cargo.toml", &manifest), ("src/lib.rs", lib)]).len()
+        };
+        assert_eq!((of_an_empty_one("2015"), of_an_empty_one("2021")), (0, 1));
+    }
+
+    #[test]
+    fn a_module_may_be_called_as_the_one_that_it_imports_from() {
+        // In a file of its own, and in braces.
+        let of = |name: &str, inner: &str, call: &str| {
+            let root = format!("fn main() {{ {call}; }}\n");
+            let in_files = unused(&[("src/main.rs", &format!("mod {name};\n{root}")), (&format!("src/{name}.rs"), inner)]).len();
+            assert_eq!(unused(&[("src/main.rs", &format!("mod {name} {{ {inner} }}\n{root}"))]).len(), in_files, "{inner} {call}");
+            in_files
+        };
+        let import = "mod fs { pub fn open() {} } pub use fs::open;";
+        let glob = "mod fs { pub fn open() {} } pub use fs::*;";
+        for (inner, call) in [
+            (import, "fs::open()"),
+            (import, "self::fs::open()"),
+            (import, "crate::fs::open()"),
+            (glob, "fs::open()"),
+            ("mod fs { pub fn open() {} } pub(crate) use fs::open;", "fs::open()"),
+            ("mod fs { pub fn open() {} } pub use self::fs::open;", "self::fs::open()"),
+        ] {
+            assert_eq!((of("fs", inner, call), of("fs", inner, "other()")), (0, 1), "{inner} {call}");
+        }
+        // A path from the module itself is the import's own.
+        assert_eq!(of("fs", &format!("{import} pub fn f() {{ fs::open() }}"), "fs::f()"), 1);
+        // One from the crate's root is the same everywhere.
+        let files = [("src/main.rs", "mod a;\nmod fs;\nfn main() { crate::fs::open(); }\n"), ("src/fs.rs", "pub fn open() {}\n")];
+        assert_eq!(unused(&[files[0], files[1], ("src/a.rs", "pub mod fs { pub use crate::fs::open; }\n")]).len(), 1);
+        // The one that the root imports, as a module of the name hands it on.
+        let parser = [("src/parser/mod.rs", "mod parser;\npub use parser::Parser;\n"), ("src/parser/parser.rs", "pub struct Parser;\n")];
+        let root = "mod parser;\nuse parser::Parser;\nfn main() { drop(Parser); }\n";
+        assert_eq!(unused(&[("src/main.rs", root), parser[0], parser[1]]).len(), 0);
+    }
+
+    #[test]
+    fn a_module_may_be_called_as_a_crate_of_stds() {
+        for name in ["alloc", "core", "std"] {
+            let of = |inner: &str, call: &str| {
+                let root = format!("fn main() {{ {call}; }}\n");
+                let in_files = unused(&[("src/main.rs", &format!("mod {name};\n{root}")), (&format!("src/{name}.rs"), inner)]).len();
+                assert_eq!(unused(&[("src/main.rs", &format!("mod {name} {{ {inner} }}\n{root}"))]).len(), in_files, "{inner} {call}");
+                in_files
+            };
+            let import = "mod imp { pub fn grab() {} } pub use imp::grab;";
+            assert_eq!((of(import, &format!("{name}::grab()")), of(import, "other()")), (0, 1));
+            // Another crate of std's isn't it.
+            let another = if name == "std" { "core" } else { "std" };
+            assert_eq!(of(import, &format!("{another}::grab()")), 1);
+            // The module around its own.
+            let below = format!("pub mod b {{ {import} }}");
+            assert_eq!((of(&below, &format!("{name}::b::grab()")), of(&below, "other()")), (0, 1));
+            // Both at once.
+            let alike = format!("mod {name} {{ pub fn grab() {{}} }} pub use {name}::grab;");
+            assert_eq!((of(&alike, &format!("{name}::grab()")), of(&alike, "other()")), (0, 1));
+        }
+        // A module of any other name says nothing of std's.
+        assert_eq!(
+            unused(&[("src/main.rs", "mod a;\nfn main() { std::fmt::format(); }\n"), ("src/a.rs", "pub use std::fmt::format;\n")]).len(),
+            1
+        );
     }
 
     #[test]
@@ -1880,6 +2410,20 @@ mod tests {
     // What rustc says in each of these is from real rustc 1.100.1 (2026-12-30).
 
     #[test]
+    fn a_cfg_attr_asks_for_what_it_gives() {
+        let of = |attribute: &str, item: &str, lint: Lint| said(lint, &format!("#[{attribute}]\n{item}")).len();
+        let (rules, f) = ("macro_rules! m { () => {}; }", "fn f() {}");
+        assert_eq!(of("cfg_attr(unix, warn(clippy::todo))", rules, Lint::UnusedMacros), 1);
+        assert_eq!(of("cfg_attr(unix, macro_export)", rules, Lint::UnusedMacros), 0);
+        assert_eq!(of("cfg_attr(unix, cfg_attr(all(), inline), cold)", f, Lint::DeadCode), 1);
+        assert_eq!(of("cfg_attr(all(), derive(Debug, Clone))", "struct S;", Lint::DeadCode), 1);
+        for asks in ["unsafe(no_mangle)", "other::entry", "cfg_attr(all(), other::entry)", "inline, other::entry"] {
+            assert_eq!(of(&format!("cfg_attr(unix, {asks})"), f, Lint::DeadCode), 0, "{asks}");
+        }
+        assert_eq!(of("cfg_attr(all(), derive(other::Register))", "struct S;", Lint::DeadCode), 0);
+    }
+
+    #[test]
     fn an_item_that_nothing_names_is_dead() {
         for (text, message) in [
             ("fn f() { f() }", "function `f` is never used"),
@@ -1990,6 +2534,100 @@ mod tests {
         let text =
             "fn a() {}\n#[cfg(test)]\nfn b() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { super::a(); super::b(); }\n}\n";
         assert_eq!(said(Lint::DeadCode, text), ["function `a` is never used"]);
+    }
+
+    /// Whether the tokens of `text` leave open that its word `x` is in tests alone.
+    fn is_covered(text: &str) -> bool {
+        let at = words(text, |word| word == "x").next().expect("a place").0;
+        Covered::new(text, ra_ap_syntax::Edition::LATEST).has(at)
+    }
+
+    #[test]
+    fn the_tokens_say_what_no_attribute_with_test_is_on() {
+        for open in [
+            "#[cfg(test)] mod t; use a::x;",
+            "#[cfg(all(test, unix))]\nmod t;\n// test\nfn f() { a::x() }",
+            "#[cfg(test)] mod t { fn f() {} } fn f() { a::x() }",
+            "#[test] fn t() -> [u8; 2] { [0; 2] } fn f() { a::x() }",
+            "fn f() { #[cfg(test)] g(); a::x() }",
+            "fn f() { #[cfg(test)] if g() { h(); } a::x() }",
+            "struct S { #[cfg(test)] a: u8 } fn f() { a::x() }",
+            "mod t { #![cfg(test)] } fn f() { a::x() }",
+            "#[derive(Debug)] struct S(a::x);",
+        ] {
+            assert!(!is_covered(open), "{open}");
+        }
+        for covered in [
+            "#[cfg(test)] use a::x;",
+            "#[cfg(test)] #[allow(b)] pub(crate) use a::{b, x};",
+            "#[test] fn t(a: [u8; 2]) { a::x() }",
+            "#[cfg(test)] mod t { mod u { fn f() {} fn g() { a::x() } } }",
+            "#![cfg(test)] fn f() {} fn g() { a::x() }",
+            "mod t { #![cfg(test)] fn f() {} fn g() { a::x() } }",
+            "fn f() { #[cfg(test)] if g() { h(); } else { a::x() } }",
+            "fn f() { match g() { #[cfg(test)] A { a } if a => a::x(), _ => {} } }",
+            "#[cfg(test)] impl B<{ 2 }> for C { fn f() { a::x() } }",
+            "#[cfg(test)] fn t() where B<{ 2 }>: C { a::x() }",
+            "#[cfg_attr(b, cfg(test))] fn t() { a::x() }",
+            "// a::x",
+            "/* a::x */",
+            "fn f() { g(\"a::x\") }",
+            "#[b(a::x)] fn f() {}",
+            // What isn't read to its end.
+            "fn f() { a::x(",
+            "} fn f() { a::x() }",
+            "#[b fn f() { a::x() }",
+            "fn f() { a::x(); \"",
+        ] {
+            assert!(is_covered(covered), "{covered}");
+        }
+    }
+
+    /// On the code of nagz itself: what the tokens say is in every build is no test's by the parse either.
+    #[test]
+    fn the_tokens_never_say_more_than_the_parse() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut open, mut all) = (0, 0);
+        for name in ["unused_imports.rs", "outline.rs", "tree.rs", "nesting.rs", "cache.rs", "lints.rs", "modtree.rs"] {
+            let text = std::fs::read_to_string(dir.join(name)).expect(name);
+            let covered = Covered::new(&text, ra_ap_syntax::Edition::LATEST);
+            let tree = crate::nesting::tree_in(&text, 2024).expect(name);
+            let code = Code::new(&text, ra_ap_syntax::AstNode::syntax(&tree).clone());
+            let tokens = code.tree.descendants_with_tokens().filter_map(ra_ap_syntax::NodeOrToken::into_token);
+            for token in tokens.filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT) {
+                all += 1;
+                if !covered.has(usize::from(token.text_range().start())) {
+                    open += 1;
+                    assert!(!code.is_for_tests(&token.parent().expect("a node")), "{name}: {:?}", token.text_range());
+                }
+            }
+        }
+        assert!(open * 3 > all, "{open} of {all}");
+    }
+
+    /// The order in which the files are asked, and what their texts say before a parse, change no answer.
+    #[test]
+    fn a_name_after_the_word_test_counts_in_the_builds_that_have_it() {
+        let of = |b: &str| {
+            let lib = "mod a;\nmod b;\nmod c { pub fn name() {} }\n";
+            found(&[("src/lib.rs", lib), ("src/a.rs", "pub use crate::c::name;\n"), ("src/b.rs", b)], Lint::UnusedImports).len()
+        };
+        for used in [
+            "#[cfg(test)]\nmod t {}\npub fn f() { crate::a::name() }",
+            "// A test.\nuse crate::a::name;\npub fn f() { name() }",
+            "pub fn f() { #[cfg(test)] { g() } crate::a::name() }",
+        ] {
+            assert_eq!(of(used), 0, "{used}");
+        }
+        for unused in [
+            "",
+            "#[cfg(test)]\nmod t { fn f() { crate::a::name() } }",
+            "#[cfg(test)]\nuse crate::a::name;\n#[test]\nfn t() { name() }",
+            "// The test of `crate::a::name`.\n",
+            "#[cfg(test)]\nmod t {}\n/* crate::a::name */\npub fn f() { g(\"crate::a::name\") }",
+        ] {
+            assert_eq!(of(unused), 1, "{unused}");
+        }
     }
 
     #[test]

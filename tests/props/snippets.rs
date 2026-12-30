@@ -160,7 +160,10 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
     ("clippy::misrefactored_assign_op", "pub fn f_N(mut a: u8, b: u8) -> u8 {\n    a += a + b;\n    a\n}"),
     ("clippy::missing_assert_message", "pub fn f_N(x: u8) {\n    assert!(x > 1);\n}"),
     ("clippy::missing_errors_doc", "pub fn f_N() -> Result<(), ()> {\n    Ok(())\n}"),
-    ("clippy::missing_inline_in_public_items", "struct S_N;\nimpl From<S_N> for u8 {\n    fn from(_: S_N) -> u8 {\n        1\n    }\n}"),
+    (
+        "clippy::missing_inline_in_public_items",
+        "struct S_N;\n---\nimpl From<S_N> for u8 {\n    fn from(_: S_N) -> u8 {\n        1\n    }\n}",
+    ),
     ("clippy::mistyped_literal_suffixes", "pub fn f_N() -> f32 {\n    1E2_32\n}"),
     ("clippy::mixed_case_hex_literals", "pub fn f_N() -> u32 {\n    0x1aB\n}"),
     ("clippy::modulo_one", "pub fn f_N(x: u8) -> u8 {\n    x % 1\n}"),
