@@ -1,0 +1,66 @@
+//! What `min_max` finds: a `min` and a `max` whose bounds leave one result.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::min_max)]
+use std::cmp::{max, max as my_max, min, min as my_min};
+
+const LARGE: usize = 3;
+
+struct NotOrd(u64);
+
+impl NotOrd {
+    fn min(self, x: u64) -> NotOrd {
+        NotOrd(x)
+    }
+
+    fn max(self, x: u64) -> NotOrd {
+        NotOrd(x)
+    }
+}
+
+macro_rules! clamp {
+    ($x:expr) => {
+        min(1, max(3, $x)) //~ clippy::min_max
+    };
+}
+
+fn functions(x: usize) {
+    let _ = min(1, max(3, x)); //~ clippy::min_max
+    let _ = max(min(x, 1), 3); //~ clippy::min_max
+    let _ = my_max(3, my_min(x, 1)); //~ clippy::min_max
+}
+
+fn methods(x: usize, f: f32) {
+    let _ = x.min(1).max(3); //~ clippy::min_max
+    let _ = x.max(3).min(1); //~ clippy::min_max
+    let _ = f.max(3.0).min(1.0); //~ clippy::min_max
+}
+
+fn mixed(x: isize, s: &str) {
+    let _ = max(x.min(1), 1); //~ clippy::min_max
+    let _ = min(-1, x.max(0)); //~ clippy::min_max
+    let _ = min("Apple", max("Zoo", s)); //~ clippy::min_max
+}
+
+fn of_a_name(x: usize) {
+    // The other bound is then taken for what varies.
+    let _ = min(1, max(3, LARGE)); //~ clippy::min_max
+    let _ = x.max(1 + 2).min(usize::MIN); //~ clippy::min_max
+    let _ = clamp!(x);
+}
+
+fn fine(x: usize, y: isize) {
+    let _ = min(3, max(1, x));
+    let _ = min(1, max(LARGE, x));
+    let _ = min(max(y, -1), 3);
+}
+
+fn fine_2(x: usize, f: f32) {
+    let _ = f.min(3.0).max(1.0);
+    let _ = x.max(3).max(1);
+    let _ = NotOrd(1).min(1).max(3);
+}
+
+#[allow(clippy::min_max)]
+fn allowed(x: usize) {
+    let _ = min(1, max(3, x));
+}

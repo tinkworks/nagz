@@ -42,6 +42,12 @@ const KNOWN: &[Known] = &[
         note: "Lint::gap: an item (or unsafe code) that a macro writes",
     },
     Known {
+        tag: "legacy:constant",
+        lints: &["deprecated"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: an item of another crate, std's too: rustc 1.100 deprecates `std::u32::MAX`",
+    },
+    Known {
         tag: "return:in-closure",
         lints: &["clippy::needless_return"],
         way: Way::NagzSilent,
@@ -102,6 +108,7 @@ const KNOWN: &[Known] = &[
             "clippy::borrowed_box",
             "clippy::box_collection",
             "clippy::elidable_lifetime_names",
+            "clippy::empty_drop",
             "clippy::extra_unused_lifetimes",
             "clippy::from_over_into",
             "clippy::inherent_to_string",
@@ -111,6 +118,8 @@ const KNOWN: &[Known] = &[
             "clippy::needless_lifetimes",
             "clippy::option_option",
             "clippy::partialeq_ne_impl",
+            "clippy::rc_buffer",
+            "clippy::rc_mutex",
             "clippy::ref_option_ref",
             "clippy::to_string_trait_impl",
         ],
@@ -120,17 +129,36 @@ const KNOWN: &[Known] = &[
     Known {
         tag: "cfg-target",
         lints: &[
+            "clippy::as_conversions",
+            "clippy::as_pointer_underscore",
+            "clippy::as_underscore",
+            "clippy::big_endian_bytes",
             "clippy::borrowed_box",
+            "clippy::cfg_not_test",
+            "clippy::create_dir",
+            "clippy::decimal_literal_representation",
             "clippy::derive_ord_xor_partial_ord",
             "clippy::derived_hash_with_manual_eq",
             "clippy::else_if_without_else",
+            "clippy::empty_drop",
+            "clippy::empty_enums",
+            "clippy::empty_structs_with_brackets",
             "clippy::field_scoped_visibility_modifiers",
             "clippy::from_over_into",
+            "clippy::host_endian_bytes",
+            "clippy::impl_trait_in_params",
             "clippy::infallible_try_from",
             "clippy::inherent_to_string",
             "clippy::init_numbered_fields",
+            "clippy::inline_trait_bounds",
+            "clippy::let_underscore_untyped",
             "clippy::linkedlist",
+            "clippy::little_endian_bytes",
             "clippy::many_single_char_names",
+            "clippy::map_err_ignore",
+            "clippy::map_with_unused_argument_over_ranges",
+            "clippy::min_ident_chars",
+            "clippy::missing_assert_message",
             "clippy::must_use_unit",
             "clippy::new_ret_no_self",
             "clippy::no_mangle_with_rust_abi",
@@ -139,13 +167,28 @@ const KNOWN: &[Known] = &[
             "clippy::pub_use",
             "clippy::pub_with_shorthand",
             "clippy::pub_without_shorthand",
+            "clippy::question_mark_used",
+            "clippy::redundant_test_prefix",
+            "clippy::ref_patterns",
             "clippy::self_named_constructors",
+            "clippy::semicolon_inside_block",
+            "clippy::semicolon_outside_block",
             "clippy::separated_literal_suffix",
+            "clippy::shadow_reuse",
+            "clippy::shadow_same",
+            "clippy::shadow_unrelated",
             "clippy::similar_names",
             "clippy::single_char_lifetime_names",
+            "clippy::string_lit_as_bytes",
+            "clippy::string_lit_chars_any",
+            "clippy::suspicious_xor_used_as_pow",
+            "clippy::tests_outside_test_module",
+            "clippy::try_err",
             "clippy::unnecessary_self_imports",
             "clippy::unneeded_field_pattern",
             "clippy::unseparated_literal_suffix",
+            "clippy::unused_rounding",
+            "clippy::use_debug",
         ],
         way: Way::NagzSilent,
         note: "Lint::gap: code under a `cfg` that the target decides (`unix`, `windows`, `target_*`) isn't reported, as nagz can't know the target",
@@ -174,15 +217,17 @@ pub(crate) fn compare(files: &std::collections::BTreeMap<String, String>) -> Res
     let toolchain =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("rust-toolchain.toml")).expect("rust-toolchain.toml");
     std::fs::write(dir.0.join("rust-toolchain.toml"), toolchain).expect("a file");
-    let theirs = clippy(&dir.0, &[])?;
+    let theirs = clippy(&dir.0, &["--all-targets"], &[])?;
     Ok((theirs, nagz(&dir.0)))
 }
 
 /// What clippy reports in the crate at `root` for the lints nagz ports; an error that isn't a lint's means the
-/// generator wrote a crate that doesn't compile.
-fn clippy(root: &Path, flags: &[&str]) -> Result<BTreeSet<Found>, String> {
+/// generator wrote a crate that doesn't compile. `cargo` has cargo's own flags.
+pub(crate) fn clippy(root: &Path, cargo: &[&str], flags: &[&str]) -> Result<BTreeSet<Found>, String> {
     let out = Command::new("cargo")
-        .args(["clippy", "--all-targets", "--message-format=json", "--quiet", "--offline", "--"])
+        .args(["clippy", "--message-format=json", "--quiet", "--offline"])
+        .args(cargo)
+        .arg("--")
         .args(flags)
         .current_dir(root)
         // A lint at deny stops cargo from building what depends on the crate that has it, and clippy then says nothing about
@@ -277,6 +322,7 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
     let lib = |text: &str| vec![("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", text.to_string())];
     vec![
         ("safety:macro-writes-fn", lib("macro_rules! m {\n    () => {\n        pub unsafe fn g() {}\n    };\n}\nm!();\n")),
+        ("legacy:constant", lib("pub fn f() -> u32 {\n    #[allow(clippy::legacy_numeric_constants)]\n    std::u32::MAX\n}\n")),
         ("return:in-closure", lib("pub fn f() -> u8 {\n    let g = || {\n        return 1;\n    };\n    g()\n}\n")),
         (
             "unwrap:user-type",
@@ -538,6 +584,68 @@ fn a_file_that_a_macros_mod_loads_has_the_levels_on_the_mod() {
     }
 }
 
+/// #136: the difference that `scoreboard/proven.toml` explains for three lints, in each way that there is one. rustc reads no file as a module
+/// that a `cfg` leaves out, that only an `include!` loads (a call still, when clippy looks for these) or that nothing loads, so clippy has
+/// nothing there. nagz can't tell that a build script or a proc macro doesn't load it, and what it reports is what clippy has once a `mod` does.
+#[test]
+fn an_attribute_in_a_file_that_clippy_never_reads_is_as_wrong_as_in_one_that_it_does() {
+    let module = include_str!("../more-correct/off_module.rs.txt");
+    let manifest = format!("{MANIFEST_2021}[features]\non = []\n[lints.rust]\nunexpected_cfgs = \"allow\"\n[workspace]\n");
+    let run = |root: &str, script: &str| {
+        let files = [("Cargo.toml", &*manifest), ("build.rs", script), ("src/lib.rs", root), ("src/part.rs", module)];
+        let files = files.map(|(path, text)| (path.to_string(), text.to_string())).into_iter().collect();
+        compare(&files).unwrap_or_else(|e| panic!("{root}: it doesn't compile:\n{e}"))
+    };
+    let (read, ours) = run("pub mod part;\n", "fn main() {}\n");
+    assert_eq!(ours, read);
+    let lints: Vec<&str> = read.iter().map(|f| f.2.as_str()).collect();
+    assert_eq!(lints, ["clippy::non_minimal_cfg", "clippy::deprecated_clippy_cfg_attr", "clippy::unnecessary_clippy_cfg"]);
+    for root in ["#[cfg(feature = \"on\")]\npub mod part;\n", "pub mod m {\n    include!(\"part.rs\");\n}\n", ""] {
+        assert_eq!(run(root, "fn main() {}\n"), (BTreeSet::new(), read.clone()), "{root}");
+    }
+}
+
+/// #136: a build script's `mod` loads a file that an `include!` loads as well: clippy has the lints that run before macros there, by the `mod`.
+#[test]
+fn a_file_that_an_include_and_a_build_script_s_mod_load_keeps_its_findings() {
+    let module = include_str!("../more-correct/off_module.rs.txt");
+    let script = "fn main() {\n    let (from, to) = (std::env::var(\"CARGO_MANIFEST_DIR\").unwrap(), std::env::var(\"OUT_DIR\").unwrap());\n    \
+                  std::fs::write(format!(\"{to}/g.rs\"), format!(\"#[path = {:?}] pub mod made;\", format!(\"{from}/src/part.rs\"))).unwrap();\n}\n";
+    let made = "include!(concat!(env!(\"OUT_DIR\"), \"/g.rs\"));\n";
+    let manifest = format!("{MANIFEST_2021}[lints.rust]\nunexpected_cfgs = \"allow\"\n[workspace]\n");
+    for (root, more) in [
+        // The one file, and another of its name.
+        (format!("{made}pub mod m {{\n    include!(\"part.rs\");\n}}\n"), &[][..]),
+        (format!("{made}pub mod inc;\n"), &[("src/inc/mod.rs", "include!(\"part.rs\");\n"), ("src/inc/part.rs", "pub fn other() {}\n")]),
+    ] {
+        let files = [("Cargo.toml", &*manifest), ("build.rs", script), ("src/lib.rs", &*root), ("src/part.rs", module)];
+        let files = files.iter().chain(more).map(|(path, text)| ((*path).to_string(), (*text).to_string())).collect();
+        let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("{root}: it doesn't compile:\n{e}"));
+        let of_it = |all: &BTreeSet<Found>| {
+            all.iter().filter(|f| f.0.ends_with("src/part.rs")).map(|f| (f.1, f.2.clone())).collect::<BTreeSet<_>>()
+        };
+        assert_eq!((of_it(&ours), of_it(&theirs).len()), (of_it(&theirs), 3), "{root}");
+    }
+}
+
+/// #136: a name in an attribute may be raw, and rustc sets no limit on how deep a `cfg` nests.
+#[test]
+fn an_attribute_with_raw_names_or_many_levels_is_read_as_clippy_reads_it() {
+    let lib = format!(
+        "#[cfg(r#all())]\npub fn a() {{}}\n#[r#cfg(any(r#unix))]\npub fn b() {{}}\n#[cfg_attr(clippy, r#allow(clippy::todo))]\npub fn c() {{}}\n\
+         #[cfg_attr(r#clippy, allow(r#clippy::todo))]\npub fn d() {{}}\n#[cfg_attr(r#feature = \"cargo-clippy\", allow(dead_code))]\npub fn e() {{}}\n\
+         #[cfg({}unix{})]\npub fn f() {{}}\n",
+        "all(".repeat(100),
+        ")".repeat(100)
+    );
+    let manifest = format!("{MANIFEST_2021}[lints.rust]\nunexpected_cfgs = \"allow\"\n[workspace]\n");
+    let files = [("Cargo.toml".to_string(), manifest), ("src/lib.rs".to_string(), lib)].into_iter().collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let lines: BTreeSet<u32> = theirs.iter().map(|f| f.1).collect();
+    assert_eq!(lines, [1, 3, 5, 7, 9, 11].into(), "{theirs:?}");
+}
+
 /// #42: seed 72 at 300 cases. rustc takes a primitive's name that a `use` gives to a module for the primitive.
 #[test]
 fn a_primitive_keeps_its_name_beside_a_module_that_a_use_calls_so() {
@@ -688,7 +796,8 @@ fn a_checked_cast_is_found_beside_a_module_with_the_name_of_an_integer() {
     let code = "pub fn f(x: u32) -> bool {\n    x <= i32::MAX as u32\n}\npub fn g() -> i32 {\n    i32::max_value()\n}\n";
     let uses = ["std::fmt as u8", "std::fmt as i32", "std::u32", "std::i32", "std::{i32, u32}"];
     let modules = uses.iter().enumerate().map(|(n, of)| format!("pub mod m{n} {{\nuse {of};\n{code}}}\n"));
-    let lib = format!("#![allow(unused_imports)]\n{}", modules.collect::<String>());
+    // `i32::max_value()` is deprecated too, which nagz says of the crate's own items alone.
+    let lib = format!("#![allow(unused_imports, deprecated)]\n{}", modules.collect::<String>());
     let manifest = format!("{MANIFEST_2021}[lints.clippy]\nchecked_conversions = \"warn\"\n[workspace]\n");
     let files = [("Cargo.toml".to_string(), manifest), ("src/lib.rs".to_string(), lib)].into_iter().collect();
     let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
@@ -770,6 +879,7 @@ type Expected = &'static [(&'static str, u32, &'static str)];
 #[rustfmt::skip]
 const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("safety:macro-writes-fn", &[("src/lib.rs", 3, "clippy::missing_safety_doc")], &[]),
+    ("legacy:constant", &[("src/lib.rs", 3, "deprecated")], &[]),
     ("return:in-closure", &[("src/lib.rs", 3, "clippy::needless_return")], &[]),
     ("unwrap:user-type", &[], &[("src/lib.rs", 8, "clippy::unwrap_used")]),
     ("map-unwrap-or:unsettled", &[("src/lib.rs", 2, "clippy::map_unwrap_or")], &[]),
@@ -827,7 +937,10 @@ fn every_snippet(attr: &str) -> (String, Vec<(usize, &'static str)>) {
 #[test]
 fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them() {
     let groups = ["all", "pedantic", "nursery", "restriction"].map(|g| format!("{g} = {{ level = \"warn\", priority = -1 }}\n")).concat();
-    let manifest = format!("{MANIFEST_2021}[features]\nextra = []\n[lints.clippy]\n{groups}ref_patterns = \"allow\"\n[workspace]\n");
+    // The module around each snippet is one of `inline_modules`, which needs a module to be in a build.
+    let manifest = format!(
+        "{MANIFEST_2021}[features]\nextra = []\n[lints.clippy]\n{groups}ref_patterns = \"allow\"\ninline_modules = \"allow\"\n[workspace]\n"
+    );
     let off = if cfg!(windows) { "unix" } else { "windows" };
     let ours = |files: &std::collections::BTreeMap<String, String>, check_cfg_off: bool| {
         let dir = Scratch::new("cfg-off");
@@ -876,8 +989,8 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
         // What nagz can't tell of a target's `cfg` it can't tell of this one, whatever the setting.
         let gap = KNOWN.iter().find(|k| k.tag == "cfg-target").expect("an entry");
         let new: Vec<String> = only(&less, &more).into_iter().filter(|lint| !gap.lints.contains(&lint.as_str())).collect();
-        // This one waits for the whole crate, so it takes another tool's name for off all the same (README, `any(test, has_x)`; #197).
-        let silent: &[&str] = if cfg == "docsrs" { &["clippy::macro_metavars_in_unsafe"] } else { &[] };
+        // These wait for the whole crate, so they take another tool's name for off all the same (README, `any(test, has_x)`; #197).
+        let silent: &[&str] = if cfg == "docsrs" { &["clippy::macro_metavars_in_unsafe", "deprecated"] } else { &[] };
         assert_eq!(new, silent, "{cfg} with a build script");
         assert!(of_lib(&found).len() * 2 > all.len(), "{cfg}: {}", of_lib(&found).len());
     }
@@ -892,7 +1005,7 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
 #[test]
 fn each_snippet_breaks_its_lint_for_both() {
     let groups = ["all", "pedantic", "nursery", "restriction"].map(|g| format!("{g} = {{ level = \"warn\", priority = -1 }}\n")).concat();
-    // Where `ref_patterns` is on, clippy doesn't look for `toplevel_ref_arg`.
+    // Where `ref_patterns` is on, clippy doesn't look for `toplevel_ref_arg`: only its own snippet turns it on.
     let groups = format!("{groups}ref_patterns = \"allow\"\n");
     // Some lints are for some editions.
     let mut missing: BTreeSet<&str> = snippets::SNIPPETS.iter().map(|(lint, _)| *lint).collect();
@@ -985,8 +1098,182 @@ fn a_manifests_lint_has_the_level_of_the_root_and_of_the_command_line() {
             .map(|(path, f)| place(path, (f.line, f.column), f.lint.name()))
             .filter(|(.., lint)| lint == name)
             .collect();
-        let theirs = clippy(&dir.0, &flags).unwrap_or_else(|e| panic!("{attr} {flags:?}: {e}"));
+        let theirs = clippy(&dir.0, &["--all-targets"], &flags).unwrap_or_else(|e| panic!("{attr} {flags:?}: {e}"));
         let theirs: BTreeSet<Found> = theirs.into_iter().filter(|(.., lint)| lint == name).collect();
         assert_eq!((theirs.len(), &ours), (found, &theirs), "{attr} {flags:?}");
     }
+}
+
+/// Which names a `cfg` may have is said by the manifest, the workspace's and the build script: nagz and rustc find the same in
+/// each such package.
+#[test]
+fn the_names_that_a_package_declares_are_those_of_rustc() {
+    let names = ["a", "b", "feature = \"listed\"", "feature = \"kept\"", "feature = \"hidden\"", "feature = \"nope\"", "docsrs"];
+    // A name and its opposite: rustc looks into the one that is on alone.
+    let one = |name: &&str| {
+        format!(
+            "#[cfg({name})]\npub mod n {{\n    #[cfg(inside)]\n    fn f() {{}}\n}}\n#[cfg(not({name}))]\npub mod n {{\n    #[cfg(inside)]\n    fn f() {{}}\n}}\n"
+        )
+    };
+    let lib = names.iter().enumerate().map(|(n, name)| one(name).replace("mod n", &format!("mod n{n}"))).collect::<String>();
+    // Whether one with a value is on, nagz can't tell.
+    let lib = format!("{lib}#[cfg(a = \"x\")]\npub fn g() {{}}\n");
+    let own = "[lints.rust]\nunexpected_cfgs = { level = \"warn\", check-cfg = ['cfg(a, values(\"x\"))'] }\n";
+    let shared = "[lints]\nworkspace = true\n[workspace.lints.rust]\nunexpected_cfgs = { level = \"deny\", check-cfg = ['cfg(b)', 'cfg(inside)'] }\n";
+    let features = "[features]\nlisted = [\"dep:hidden\"]\n[dependencies]\nkept = { path = \"kept\", optional = true }\nhidden = { path = \"hidden\", optional = true }\n";
+    let script = |lines: &[&str]| {
+        let lines: String = lines.iter().map(|line| format!("    println!(\"{line}\");\n")).collect();
+        ("build.rs", format!("fn main() {{\n{lines}}}\n"))
+    };
+    let mut seen = BTreeSet::new();
+    for (more, others) in [
+        ("", vec![]),
+        (own, vec![]),
+        (shared, vec![]),
+        (features, vec![]),
+        ("", vec![script(&["cargo::rustc-check-cfg=cfg(a, b)", "cargo::rustc-cfg=a"])]),
+        ("", vec![script(&["cargo::rustc-cfg=a", "cargo:rustc-check-cfg=cfg(feature, values(\\\"nope\\\"))"])]),
+        ("", vec![script(&["cargo::rerun-if-changed=build.rs"])]),
+    ] {
+        let mut files = vec![("Cargo.toml", format!("{MANIFEST_2021}{more}[workspace]\n")), ("src/lib.rs", lib.clone())];
+        // Which of the names that it declares a script sets, nagz can't tell either.
+        if others.iter().any(|(path, _)| *path == "build.rs") {
+            files[1].1 = lib.replace("#[cfg(inside)]", "");
+        }
+        files.extend(others);
+        for name in ["kept", "hidden"].into_iter().filter(|_| more == features) {
+            let of = |path: &str| if name == "kept" { format!("kept/{path}") } else { format!("hidden/{path}") };
+            files.push((of("Cargo.toml").leak(), format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n")));
+            files.push((of("src/lib.rs").leak(), String::new()));
+        }
+        let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+        let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}\n{files:#?}"));
+        let of = |found: BTreeSet<Found>| found.into_iter().filter(|f| f.2 == "unexpected_cfgs").collect::<BTreeSet<_>>();
+        let theirs = of(theirs);
+        assert_eq!(of(ours), theirs, "{files:#?}");
+        seen.insert(theirs);
+    }
+    assert!(seen.len() > 5 && seen.iter().all(|found| !found.is_empty()), "{seen:#?}");
+}
+
+/// Where an attribute may be, each with a line of its own for it, `@`.
+const PLACES: &[(&str, &str)] = &[
+    ("module", "@\nmod m {}"),
+    ("use", "@\nuse std::io;"),
+    ("static", "@\nstatic A: u8 = 1;"),
+    ("const", "@\nconst A: u8 = 1;"),
+    ("function", "@\nfn f() {}"),
+    ("foreign module", "@\nextern \"C\" {}"),
+    ("type", "@\ntype T = u8;"),
+    ("enum", "@\nenum E { A }"),
+    ("variant", "enum E {\n@\nA }"),
+    ("struct", "@\nstruct S;"),
+    ("field", "struct S {\n@\na: u8 }"),
+    ("union", "@\nunion U { a: u8 }"),
+    ("trait", "@\ntrait T {}"),
+    ("impl", "struct S;\n@\nimpl S {}"),
+    ("trait impl", "struct S;\ntrait T {}\n@\nimpl T for S {}"),
+    ("associated const", "struct S;\nimpl S {\n@\nconst A: u8 = 1; }"),
+    ("method", "struct S;\nimpl S {\n@\nfn f() {} }"),
+    ("required method", "trait T {\n@\nfn f(); }"),
+    ("provided method", "trait T {\n@\nfn f() {} }"),
+    ("method of a trait", "struct S;\ntrait T { fn f(); }\nimpl T for S {\n@\nfn f() {} }"),
+    ("associated type", "trait T {\n@\ntype A; }"),
+    ("foreign function", "extern \"C\" {\n@\nfn f(); }"),
+    ("foreign static", "extern \"C\" {\n@\nstatic A: u8; }"),
+    ("macro", "@\nmacro_rules! m { () => {} }"),
+    ("call", "macro_rules! m { () => {} }\n@\nm! {}"),
+    ("call in a body", "fn f() {\n@\nprintln!(); }"),
+    ("let", "fn f() {\n@\nlet a = 1; }"),
+    ("expression", "fn f() {\n@\ng(); }\nfn g() {}"),
+    ("closure", "fn f() {\n@\n|| 1; }"),
+    ("loop", "fn f() {\n@\nloop { break; } }"),
+    ("while", "fn f() {\n@\nwhile g() {} }\nfn g() -> bool { true }"),
+    ("for", "fn f() {\n@\nfor _ in 0..1 {} }"),
+    ("break", "fn f() { loop {\n@\nbreak; } }"),
+    ("arm", "fn f() { match 1 {\n@\n_ => {} } }"),
+    ("type parameter", "struct S<\n@\nT>(T);"),
+    ("lifetime parameter", "struct S<\n@\n'a>(&'a u8);"),
+    ("const parameter", "struct S<\n@\nconst N: usize>;"),
+    ("field of a value", "struct S { a: u8 }\nfn f() { let s = S {\n@\na: 1 }; }"),
+    ("field of a pattern", "struct S { a: u8 }\nfn f(S {\n@\na }: S) {}"),
+];
+
+/// What `unused_attributes` knows of where an attribute may be (`rule` in `src/syntax/unused_attributes.rs`) is what rustc knows: each of
+/// them in each place that compiles.
+#[test]
+fn an_attribute_is_unused_where_rustc_says_so() {
+    let everywhere = [
+        "automatically_derived",
+        "cold",
+        "crate_name = \"a\"",
+        "crate_type = \"lib\"",
+        "feature()",
+        "ignore",
+        "link(name = \"a\")",
+        "link_name = \"a\"",
+        "link_section = \"__DATA,a\"",
+        "macro_escape",
+        "macro_export",
+        "macro_use",
+        "must_use",
+        "no_builtins",
+        "no_implicit_prelude",
+        "no_main",
+        "no_mangle",
+        "no_std",
+        "path = \"a.rs\"",
+        "recursion_limit = \"128\"",
+        "should_panic",
+        "type_length_limit = \"128\"",
+        "windows_subsystem = \"console\"",
+        "allow()",
+        "allow(non_ascii_idents)",
+        "cfg_attr(all(),)",
+    ];
+    // Elsewhere these are an error, or of use.
+    let calls: &[&str] = &["call", "call in a body"];
+    let some: &[(&str, &[&str])] = &[
+        ("deprecated", &["arm", "associated const", "call", "call in a body", "closure", "expression", "field", "function", "let"]),
+        ("export_name = \"a\"", &["arm", "call", "call in a body", "field", "macro"]),
+        (
+            "inline",
+            &["arm", "associated const", "call", "call in a body", "closure", "field", "foreign function", "function", "required method"],
+        ),
+        ("link_ordinal(1)", calls),
+        ("no_link", &["arm", "field", "macro"]),
+        ("non_exhaustive", &["arm", "call", "call in a body", "enum", "field", "macro", "struct", "variant"]),
+        ("proc_macro", calls),
+        ("proc_macro_attribute", calls),
+        ("proc_macro_derive(A)", calls),
+        ("repr(C, align(8))", &["call", "call in a body", "enum", "union"]),
+        ("track_caller", &["arm", "call", "call in a body", "field", "function", "macro", "method", "required method"]),
+        ("unsafe(naked)", calls),
+        ("used", &["call", "call in a body", "static"]),
+    ];
+    let is_an_error = |attr: &str, place: &str| attr == "no_mangle" && matches!(place, "closure" | "const");
+    let all = everywhere.iter().flat_map(|attr| PLACES.iter().map(move |(place, _)| (*attr, *place)));
+    let cells = all.chain(some.iter().flat_map(|(attr, places)| places.iter().map(move |place| (*attr, *place))));
+    let mut lib = String::from("#![allow(dead_code, unused, clippy::all)]\n#![warn(unused_attributes)]\n");
+    let mut of_line = std::collections::BTreeMap::new();
+    for (n, (attr, place)) in cells.filter(|(attr, place)| !is_an_error(attr, place)).enumerate() {
+        let (_, text) = PLACES.iter().find(|(name, _)| *name == place).expect("a place");
+        lib += &format!("mod c{n} {{\n");
+        let before = text.split('@').next().unwrap_or("");
+        let line = u32::try_from(lib.lines().count() + before.lines().count() + 1).expect("a line");
+        of_line.insert(line, format!("#[{attr}] on a {place}"));
+        lib += &format!("{}\n}}\n", text.replace('@', &format!("#[{attr}]")));
+    }
+    let files = [("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", lib)];
+    let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    let of = |found: BTreeSet<Found>| {
+        let lines = found.into_iter().filter(|f| f.2 == "unused_attributes").map(|f| f.1);
+        lines.map(|line| of_line.get(&line).cloned().unwrap_or_else(|| format!("line {line}"))).collect::<BTreeSet<_>>()
+    };
+    let (theirs, ours) = (of(theirs), of(ours));
+    let missed: Vec<_> = theirs.difference(&ours).collect();
+    let extra: Vec<_> = ours.difference(&theirs).collect();
+    assert!(missed.is_empty() && extra.is_empty(), "rustc alone: {missed:#?}\nnagz alone: {extra:#?}");
+    assert!(theirs.len() > 800 && theirs.len() < of_line.len(), "{} of {}", theirs.len(), of_line.len());
 }

@@ -135,7 +135,7 @@ fn is_a_comma(text: &str) -> bool {
 }
 
 /// The name that std's macro `def` has there, when it is one of std's.
-fn name_in_std(db: &RootDatabase, def: MacroDefId) -> Option<String> {
+pub(super) fn name_in_std(db: &RootDatabase, def: MacroDefId) -> Option<String> {
     if !is_core(db, def.krate) && !is_std(db, def.krate) {
         return None;
     }

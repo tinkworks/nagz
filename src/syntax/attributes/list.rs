@@ -67,7 +67,7 @@ pub(in crate::syntax) struct List {
     /// Docs that this can't read: a `doc` that is no string, or one in a `cfg_attr` that is on in some builds.
     pub(in crate::syntax) docs_unknown: bool,
     /// A `cfg_attr` gives something in the build with `cfg(test)` or in the one without it, and not in both.
-    pub(super) by_build: bool,
+    pub(in crate::syntax) by_build: bool,
 }
 
 impl List {
@@ -83,7 +83,7 @@ pub(in crate::syntax) fn of(node: &SyntaxNode, on: &Features) -> List {
 }
 
 /// [`of`], in the build that has `cfg(test)` or not, as `test` says.
-pub(super) fn in_build(node: &SyntaxNode, test: bool, on: &Features) -> List {
+pub(in crate::syntax) fn in_build(node: &SyntaxNode, test: bool, on: &Features) -> List {
     list(node, Some(test), on)
 }
 
@@ -119,7 +119,7 @@ pub(in crate::syntax) fn written(node: &SyntaxNode) -> impl Iterator<Item = Synt
         }
         counted(n.children()).take_while(|c| matches!(c.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT)).collect::<Vec<_>>()
     };
-    let own = if ast::AnyHasAttrs::can_cast(node.kind()) { leading(node) } else { Vec::new() };
+    let own = if ast::AnyHasAttrs::can_cast(node.kind()) || node.kind() == SyntaxKind::MACRO_EXPR { leading(node) } else { Vec::new() };
     let body = match node.kind() {
         SyntaxKind::FN => node.last_child().and_then(|b| b.first_child()).filter(|b| b.kind() == SyntaxKind::STMT_LIST),
         // A block that is a statement or a value has its own; that of a function, a loop or a branch is theirs.
@@ -172,6 +172,11 @@ fn expand(attr: &Attr, build: Build<'_>, list: &mut List) {
 }
 
 fn add(meta: &Meta, inner: bool, start: TextSize, (test, on): Build<'_>, list: &mut List) {
+    // `unsafe(a)` that a `cfg_attr` gives is the attribute `a` too.
+    let meta = match meta.list() {
+        Some([Inner::Meta(of)]) if meta.has_name("unsafe") => of,
+        _ => meta,
+    };
     if meta.has_name("cfg_attr") {
         list.entries.push(Entry::CfgAttrTrace { inner, start });
         let Some([predicate, attrs @ ..]) = meta.list() else { return };

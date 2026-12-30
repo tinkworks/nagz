@@ -62,7 +62,15 @@ fn index(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: 
     if !may_panic || !has_get(&ty) || (config.suppress_restriction_lint_in_const && in_const(node, outside)) {
         return;
     }
-    let message = if matches!(index, ast::Expr::RangeExpr(_)) { "slicing may panic" } else { "indexing may panic" };
+    // What of it is in the range is for its help (`src/suggest/helps.rs`).
+    let message = match &index {
+        ast::Expr::RangeExpr(r) => match (r.start().is_some(), r.end().is_some()) {
+            (false, _) => "slicing may panic\n  = help: ..n",
+            (_, false) => "slicing may panic\n  = help: n..",
+            _ => "slicing may panic\n  = help: n..m",
+        },
+        _ => "indexing may panic",
+    };
     sink(Lint::IndexingSlicing, node, expr_start(node), message.into());
 }
 

@@ -20,7 +20,7 @@
 //! there, and a `mod` with no file in it is no error.
 
 use crate::cfg;
-use crate::files::{Files, lexical};
+use crate::files::{Files, named_in};
 use crate::idle::{Guessing, Text, below, unnamed};
 use crate::modtree::{MOST_VIEWS, ModTree, Summary, View, may_load, module_dir};
 use crate::needed::Whole;
@@ -219,7 +219,7 @@ fn script(dir: &Path, files: &dyn Files) -> Script {
         out.roots.extend(target.root.ancestors().skip(1).take_while(|d| d.starts_with(dir)).map(Path::to_path_buf));
         if target.builds == Builds::Script {
             let paths = files.text(&target.root).map_or_default(|text| paths_in(&text));
-            out.named.get_or_insert_default().extend(paths.into_iter().map(|path| lexical(&dir.join(path))));
+            out.named.get_or_insert_default().extend(paths.into_iter().map(|path| named_in(dir, path)));
         }
     }
     out

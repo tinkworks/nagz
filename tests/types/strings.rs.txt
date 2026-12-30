@@ -1,0 +1,175 @@
+//! `repeat`, `is_digit` and `splitn` of each kind of receiver and number.
+use std::borrow::Cow;
+use std::rc::Rc;
+pub const ONCE: usize = 1;
+pub const NONE: usize = 0;
+pub const TEN: u32 = 10;
+pub static LIMIT: usize = 1;
+pub struct Wrap(char, String);
+impl std::ops::Deref for Wrap { type Target = char; fn deref(&self) -> &char { &self.0 } }
+pub struct Text(String);
+impl std::ops::Deref for Text { type Target = str; fn deref(&self) -> &str { &self.0 } }
+pub trait More { fn repeat(&self, _: u8) {} fn splitn(&self, _: usize, _: char) {} fn is_digit(&self, _: i64) {} }
+impl More for u8 {}
+impl More for [char; 3] {}
+pub trait Named { fn rsplitn_mut(&self, _: usize, _: char) {} }
+impl Named for str {}
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+macro_rules! one { () => { 1 }; }
+macro_rules! ten { ($c:expr) => { $c.is_digit(10) }; }
+macro_rules! by { ($c:expr, $f:ident) => { $c.$f(10) }; }
+macro_rules! radix { ($c:ident, $r:expr) => { $c.is_digit($r) }; }
+macro_rules! func { ($n:ident) => { pub fn $n(c: char, s: &str) { let _ = c.is_digit(10); let _ = s.repeat(1); let _ = s.splitn(0, 'a'); } }; }
+func!(made);
+pub fn repeats(s: &str, o: String, v: Vec<u8>, a: [u8; 3], l: &[u8], b: Box<str>, bs: Box<[u8]>, w: Cow<'_, str>, r: Rc<str>, rs: Rc<String>, t: Text, m: &mut String, i: Wrap, n: usize, vs: Vec<String>) {
+    let _ = s.repeat(1);
+    let _ = (&s).repeat(1);
+    let _ = (&&&s).repeat(1);
+    let _ = o.repeat(1);
+    let _ = (&o).repeat(1);
+    let _ = m.repeat(1);
+    let _ = o.as_str().repeat(1);
+    let _ = i.1.repeat(1);
+    let _ = v.repeat(1);
+    let _ = v[..].repeat(1);
+    let _ = v.as_slice().repeat(1);
+    let _ = (*v).repeat(1);
+    let _ = (*o).repeat(1);
+    let _ = a.repeat(1);
+    let _ = (&a).repeat(1);
+    let _ = l.repeat(1);
+    let _ = b.repeat(1);
+    let _ = bs.repeat(1);
+    let _ = w.repeat(1);
+    let _ = r.repeat(1);
+    let _ = rs.repeat(1);
+    let _ = t.repeat(1);
+    let _ = vs[0].repeat(1);
+    let _ = vs.iter().map(|s| s.repeat(1));
+    let _ = 3u8.repeat(1);
+    let _ = ['a'; 3].repeat(1);
+    let _ = b"abc".repeat(1);
+    let _ = "abc".repeat(1).repeat(1);
+    let _ = format!("a").repeat(1);
+    let _ = str::repeat(s, 1);
+    let _ = s.repeat(0);
+    let _ = s.repeat(0x1);
+    let _ = s.repeat(1_usize);
+    let _ = s.repeat((1));
+    let _ = (s.repeat(1));
+    let _ = s.repeat({ 1 });
+    let _ = s.repeat({ #[cfg(any())] f(); 1 });
+    let _ = s.repeat(const { 1 });
+    let _ = s.repeat(ONCE);
+    let _ = s.repeat(LIMIT);
+    let _ = s.repeat(n);
+    let _ = s.repeat(*&1);
+    let _ = s.repeat(1 * 1);
+    let _ = s.repeat(1 * ONCE);
+    let _ = s.repeat(1 as usize);
+    let _ = s.repeat(true as usize);
+    let _ = s.repeat(one!());
+    let _ = s.repeat(same!(1));
+    let _ = same!(s).repeat(1);
+    let _ = same!(s.repeat(1));
+    let _ = far::far_same!(s.repeat(1));
+    let _ = pm::give!(s.repeat(1));
+    println!("{}", s.repeat(1));
+    let _ = s.repeat(1 /* a */);
+    let _ = s
+        .repeat(
+            1,
+        );
+    #[allow(clippy::repeat_once, clippy::is_digit_ascii_radix, clippy::suspicious_splitn)]
+    { let _ = s.repeat(1); let _ = 'a'.is_digit(10); let _ = s.splitn(0, 'a'); }
+}
+pub fn digits(c: char, r: &char, rr: &&char, m: &mut char, b: Box<char>, w: Wrap, n: u32, s: &str, u: u8, a: [char; 3]) {
+    let _ = c.is_digit(10);
+    let _ = c.is_digit(16);
+    let _ = c.is_digit(2);
+    let _ = c.is_digit(36);
+    let _ = r.is_digit(10);
+    let _ = rr.is_digit(10);
+    let _ = m.is_digit(10);
+    let _ = b.is_digit(10);
+    let _ = w.is_digit(10);
+    let _ = w.0.is_digit(10);
+    let _ = a[0].is_digit(10);
+    let _ = a.is_digit(10);
+    let _ = u.is_digit(10);
+    let _ = (u as char).is_digit(10);
+    let _ = 'a'.is_digit(10);
+    let _ = c.is_digit(0b1010);
+    let _ = c.is_digit(0o20);
+    let _ = c.is_digit(10u32);
+    let _ = c.is_digit(TEN);
+    let _ = c.is_digit(n);
+    let _ = c.is_digit(5 * 2);
+    let _ = c.is_digit(TEN + 6);
+    let _ = c.is_digit({ 10 });
+    let _ = c.is_digit(if true { 10 } else { 16 });
+    let _ = c.is_digit(b'\n' as u32);
+    let _ = c.is_digit(b'\n'.into());
+    let _ = ten!(c);
+    let _ = by!(c, is_digit);
+    let _ = radix!(c, 10);
+    let _ = same!(c.is_digit(10));
+    let _ = same!(c).is_digit(10);
+    let _ = pm::give!(c.is_digit(16));
+    let _ = char::is_digit(c, 10);
+    let _ = s.chars().filter(|c| c.is_digit(10)).all(|c| c.is_digit(16));
+    let _ = s.starts_with(|c: char| c.is_digit(10));
+    let _ = s.chars().next().is_some_and(|c| !c.is_digit(10) && c.is_digit(16));
+    assert!(c.is_digit(10));
+}
+pub fn splits(s: &str, o: String, v: &mut Vec<u8>, l: &mut [u8], t: Text, n: usize, e: [u8; 0]) {
+    let _ = s.splitn(0, 'a');
+    let _ = s.splitn(1, 'a');
+    let _ = s.splitn(2, 'a');
+    let _ = s.rsplitn(0, 'a');
+    let _ = s.rsplitn(1, "a");
+    let _ = s.rsplitn_mut(1, 'a');
+    let _ = o.splitn(0, 'a');
+    let _ = t.splitn(0, 'a');
+    let _ = v.splitn(0, |x| *x == 1);
+    let _ = v.rsplitn(1, |x| *x == 1);
+    let _ = v.splitn_mut(0, |x| *x == 1);
+    let _ = v.splitn_mut(1, |x| *x == 1);
+    let _ = l.rsplitn_mut(0, |x| *x == 1);
+    let _ = l.rsplitn_mut(1, |x| *x == 1);
+    let _ = l.rsplitn_mut(2, |x| *x == 1);
+    let _ = 3u8.splitn(0, 'a');
+    let _ = "".splitn(0, 'a');
+    let _ = r"".splitn(1, 'a');
+    let _ = ("").splitn(1, 'a');
+    let _ = (&"").splitn(1, 'a');
+    let _ = "a".splitn(1, 'a');
+    let _ = b"".splitn(0, |x| *x == 1);
+    let _ = [0u8; 0].splitn(0, |x| *x == 1);
+    let _ = ([] as [u8; 0]).splitn(0, |x| *x == 1);
+    let _ = e.splitn(0, |x| *x == 1);
+    let _ = (&[0u8]).splitn(0, |x| *x == 1);
+    let _ = s.splitn(NONE, 'a');
+    let _ = s.splitn(ONCE, 'a');
+    let _ = s.splitn(ONCE + 1, 'a');
+    let _ = s.splitn(ONCE - 1, 'a');
+    let _ = s.splitn(LIMIT, 'a');
+    let _ = s.splitn(n, 'a');
+    let _ = s.splitn(usize::MIN, 'a');
+    let _ = s.splitn((0), 'a');
+    let _ = s.splitn({ 1 }, 'a');
+    let _ = s.splitn(one!(), 'a');
+    let _ = s.splitn(1, one!().to_string().as_str());
+    let _ = s.splitn(1, same!('a'));
+    let _ = same!(s.splitn(1, 'a'));
+    let _ = same!(s).splitn(1, 'a');
+    let _ = s.splitn(1, |c: char| c.is_digit(10));
+    let _ = str::splitn(s, 1, 'a');
+    for _ in s.splitn(1, 'a') {}
+    println!("{:?}", s.splitn(0, 'a').next());
+}
+pub static S: fn(char) -> bool = |c| c.is_digit(10);
+pub const K: fn(&str) -> String = |s| s.repeat(1);
+impl Wrap { pub fn m(&self) -> bool { let _ = self.1.repeat(1); let _ = self.1.splitn(0, 'a'); self.0.is_digit(10) } }
+#[cfg(test)]
+mod t { #[test] fn t() { let _ = 'a'.is_digit(10); let _ = "a".repeat(1); let _ = "a".splitn(0, 'a'); } }

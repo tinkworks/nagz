@@ -1,6 +1,7 @@
 //! `doc_markdown`'s look at the words of a piece of text, ported from clippy's `doc/markdown.rs`.
 
 use super::url::{self, Parsed};
+use std::ops::Range;
 
 /// What is wrong with a word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,9 +12,9 @@ pub(super) enum Problem {
     Ticks,
 }
 
-/// Where in `text` (a byte offset) its words have a problem, with the words in `valid` left out. `code_level` and
+/// The words of `text` (the bytes of each) that have a problem, with the words in `valid` left out. `code_level` and
 /// `quote_level` are how many `<code>` and quotes the text is in.
-pub(super) fn check(text: &str, valid: &dyn Fn(&str) -> bool, code_level: isize, quote_level: isize) -> Vec<(usize, Problem)> {
+pub(super) fn check(text: &str, valid: &dyn Fn(&str) -> bool, code_level: isize, quote_level: isize) -> Vec<(Range<usize>, Problem)> {
     let mut out = Vec::new();
     for orig_word in text.split(|c: char| c.is_whitespace() || c == '\'') {
         // Trim punctuation as in `some comment (see foo::bar).`, or `_foo bar_`, which is emphasized. A `::` at either end
@@ -57,7 +58,7 @@ pub(super) fn check(text: &str, valid: &dyn Fn(&str) -> bool, code_level: isize,
 
         let at = word.as_ptr().addr() - text.as_ptr().addr();
         if let Some(problem) = check_word(word, code_level, quote_level) {
-            out.push((at, problem));
+            out.push((at..at + word.len(), problem));
         }
     }
     out
@@ -117,13 +118,13 @@ mod tests {
     use super::{Problem, check};
 
     fn found(text: &str) -> Vec<(&str, Problem)> {
-        check(text, &|w| w == "GitHub", 0, 0).into_iter().map(|(at, p)| (text[at..].split(' ').next().unwrap_or(""), p)).collect()
+        check(text, &|w| w == "GitHub", 0, 0).into_iter().map(|(at, p)| (&text[at], p)).collect()
     }
 
     #[test]
     fn code_without_backticks_is_found() {
         assert_eq!(found("a foo_bar b"), [("foo_bar", Problem::Ticks)]);
-        assert_eq!(found("see std::io::Error."), [("std::io::Error.", Problem::Ticks)]);
+        assert_eq!(found("see std::io::Error."), [("std::io::Error", Problem::Ticks)]);
         assert_eq!(found("call foo() now"), [("foo()", Problem::Ticks)]);
         assert_eq!(found("an IoError and a MyType"), [("IoError", Problem::Ticks), ("MyType", Problem::Ticks)]);
     }
@@ -137,19 +138,19 @@ mod tests {
     #[test]
     fn a_url_is_a_problem_of_its_own() {
         assert_eq!(found("go to http://a.b/c_d now"), [("http://a.b/c_d", Problem::Url)]);
-        assert_eq!(found("go to (http://a.b)."), [("http://a.b).", Problem::Url)]);
+        assert_eq!(found("go to (http://a.b)."), [("http://a.b", Problem::Url)]);
     }
 
     #[test]
     fn code_in_code_or_a_quote_is_left() {
         assert_eq!(check("foo_bar", &|_| false, 1, 0), []);
         assert_eq!(check("foo_bar", &|_| false, 0, 1), []);
-        assert_eq!(check("http://a.b foo_bar", &|_| false, 1, 1), [(0, Problem::Url)]);
+        assert_eq!(check("http://a.b foo_bar", &|_| false, 1, 1), [(0..10, Problem::Url)]);
     }
 
     #[test]
     fn the_parentheses_of_a_word_go_with_it() {
-        assert_eq!(found("(see foo_bar(1))"), [("foo_bar(1))", Problem::Ticks)]);
-        assert_eq!(found("(a foo_bar)"), [("foo_bar)", Problem::Ticks)]);
+        assert_eq!(found("(see foo_bar(1))"), [("foo_bar(1)", Problem::Ticks)]);
+        assert_eq!(found("(a foo_bar)"), [("foo_bar", Problem::Ticks)]);
     }
 }

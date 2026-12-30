@@ -1,0 +1,61 @@
+#[macro_export]
+macro_rules! shout { () => { "loud" }; ($e:expr) => { $crate::take($e) }; }
+#[macro_export]
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+#[macro_export]
+macro_rules! item { () => { const ITEM: usize = 1; }; }
+#[macro_export]
+macro_rules! with_attribute { ($i:item) => { #[repr(C)] $i }; }
+#[macro_export]
+macro_rules! ty { () => { &'static str }; }
+#[macro_export]
+macro_rules! pat { () => { _ }; }
+#[macro_export]
+macro_rules! nothing { ($($t:tt)*) => {}; }
+#[macro_export]
+macro_rules! semi { ($e:expr) => { $e; }; }
+#[macro_export]
+macro_rules! twice { ($t:tt) => { $t + $t }; }
+#[macro_export]
+macro_rules! block { ($e:expr) => { { $e } }; }
+#[macro_export]
+macro_rules! parens { ($e:expr) => { ($e) }; }
+/// Its own code calls a listed macro.
+#[macro_export]
+macro_rules! says { () => { println!("said") }; }
+#[macro_export]
+macro_rules! says_too { ($e:expr) => { println!("{}", $e) }; }
+#[macro_export]
+macro_rules! struct_of { ($(#[$a:meta])* $v:vis struct $n:ident;) => { $(#[$a])* $v struct $n; }; }
+#[macro_export]
+macro_rules! visible { ($($i:tt)*) => { pub $($i)* }; }
+#[macro_export]
+macro_rules! ends { ($a:expr, $b:tt) => { $a + $b }; }
+#[macro_export]
+macro_rules! field { ($a:expr, $b:ident) => { $a.$b }; }
+pub fn take<T>(t: T) -> T { t }
+pub mod deep {
+    #[macro_export]
+    macro_rules! quiet { () => { 1 }; }
+    pub use quiet;
+    #[macro_export]
+    macro_rules! original { () => { 2 }; }
+}
+pub use original as renamed;
+pub use std::println as say;
+pub mod prelude { pub use std::println as print_line; pub use std::vec; }
+/// What it writes is handed on by another.
+#[macro_export]
+macro_rules! through { ($e:expr) => { $crate::same!($e + 1) }; }
+#[macro_export]
+macro_rules! through_all { ($e:expr) => { $crate::same!($e) }; }
+/// Its own call is in the arguments of another macro's.
+#[macro_export]
+macro_rules! in_arguments { ($($t:tt)+) => { println!("{} {}", format!($($t)+), vec![1].len()) }; }
+/// An attribute, two macros down.
+#[macro_export]
+macro_rules! deep_attribute { ($i:item) => { $crate::with_attribute!($i); }; }
+#[macro_export]
+macro_rules! documented { ($i:item) => { /** Docs. */ $i }; }
+#[macro_export]
+macro_rules! for_none { ($i:item) => { #[cfg(any())] const NONE: u8 = 1; $i }; }

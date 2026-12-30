@@ -8,3 +8,9 @@ at = [
     { file = "Cargo.toml", pattern = '^rust-version = "(.+)"' },
     { file = "clippy.toml", pattern = '^msrv = "(.+)"' },
 ]
+
+[[forbid]]
+id = "mek-every-change"
+why = "ci.yml runs every job on every pull request, so mek's pipeline must not skip one by path"
+files = ["mek/pull-request.js"]
+pattern = '\bplan\s*\(|\bwhen\b\s*[:,}]'

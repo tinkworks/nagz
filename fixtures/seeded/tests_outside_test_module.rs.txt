@@ -1,0 +1,52 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::tests_outside_test_module)]
+
+#[test]
+fn a() {} //~ clippy::tests_outside_test_module
+
+#[test] pub fn b() {} //~ clippy::tests_outside_test_module
+
+fn helper() {}
+
+#[test]
+fn nested() { //~ clippy::tests_outside_test_module
+    fn c() {} //~ clippy::tests_outside_test_module
+    struct S;
+    impl S { fn d(&self) {} } //~ clippy::tests_outside_test_module
+    trait T { fn e(); fn f() {} } //~ clippy::tests_outside_test_module
+}
+
+fn outer() {
+    #[test]
+    fn g() {} //~ clippy::tests_outside_test_module
+}
+
+mod plain {
+    #[test]
+    fn h() {} //~ clippy::tests_outside_test_module
+}
+
+#[cfg(all(test, not(any())))]
+mod more {
+    #[test]
+    fn i() {} //~ clippy::tests_outside_test_module
+}
+
+#[cfg_attr(test, test)]
+fn j() {} //~ clippy::tests_outside_test_module
+
+#[cfg(test)]
+#[test]
+fn k() {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a() {}
+
+    mod inner {
+        #[test]
+        fn b() { fn c() {} }
+    }
+}

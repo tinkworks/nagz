@@ -1,0 +1,12 @@
+disallowed-methods = [
+    "std::time::Instant::now",
+    "std::time::Instant::elapsed",
+    "std::thread::sleep",
+    "core::time::Duration::as_secs",
+    "std::time::Duration::as_millis",
+    "b::real",
+    "a::here",
+    "std::option::Option::unwrap",
+    "std::process::Command::new",
+    "std::rc::Rc::new",
+]

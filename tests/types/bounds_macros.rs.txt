@@ -1,0 +1,15 @@
+use proc_macro::*;
+#[proc_macro_attribute]
+pub fn same(_: TokenStream, item: TokenStream) -> TokenStream { item }
+#[proc_macro]
+pub fn write(_: TokenStream) -> TokenStream { "{ let arr = [1u8, 2]; let _ = arr[9]; let _ = &arr[5..]; }".parse().unwrap() }
+#[proc_macro]
+pub fn give(t: TokenStream) -> TokenStream { t }
+#[proc_macro]
+pub fn index(t: TokenStream) -> TokenStream {
+    let mut out = t; let i: TokenStream = "[9]".parse().unwrap(); out.extend(i); out
+}
+#[proc_macro]
+pub fn nine(_: TokenStream) -> TokenStream { "9".parse().unwrap() }
+#[proc_macro_derive(Arr)]
+pub fn arr(_: TokenStream) -> TokenStream { "const _: () = { fn f(arr: [u8; 2]) -> u8 { arr[9] } };".parse().unwrap() }

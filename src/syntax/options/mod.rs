@@ -41,6 +41,16 @@ pub(super) fn may_matter(name: &str) -> bool {
     matches!(name, "unwrap_or" | "unwrap_or_else" | "unwrap_or_default" | "open" | "set_readonly")
 }
 
+/// Is what `arg` gives, at `node`, of a type that Rust turns into no other where another is expected? A reference may be, and what isn't known.
+pub(crate) fn keeps_its_type(node: &SyntaxNode, arg: &ast::Expr) -> bool {
+    use ty::Ty;
+    matches!(arg, ast::Expr::Literal(_))
+        || matches!(
+            ty::Cx::new(node, None).expr(arg),
+            Ty::Prim | Ty::Option(_) | Ty::Result(_) | Ty::Sure(_) | Ty::String | Ty::Vec(_) | Ty::Keyed(_) | Ty::Adt(_)
+        )
+}
+
 /// What the lints of this module get wrong, which [`Lint::gap`] says.
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {

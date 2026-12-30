@@ -1,0 +1,38 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::unused_rounding)]
+
+fn numbers(x: f32) {
+    let a = 1f32.ceil(); //~ clippy::unused_rounding
+    let b = 1.0f32.floor(); //~ clippy::unused_rounding
+    let c = 1_0.0_f64.round(); //~ clippy::unused_rounding
+    let d = 1e3f64.round(); //~ clippy::unused_rounding
+    let e = -1.0f64.floor(); //~ clippy::unused_rounding
+}
+
+fn more(x: f32) {
+    let f = 1.5f32.ceil();
+    let g = (1.0f32).ceil();
+    let h = x.ceil();
+    let i = 1.0f32.trunc();
+    let j = f32::ceil(1.0);
+}
+
+fn chains(x: f32) {
+    let k = 1e-3f64.ceil();
+    let l = 1.0f32 //~ clippy::unused_rounding
+        .ceil();
+    let m = 1.0f32.ceil().floor(); //~ clippy::unused_rounding
+    println!("{}", 1.0f32.round()); //~ clippy::unused_rounding
+    assert!(1.0f32.round() > x); //~ clippy::unused_rounding
+}
+
+#[allow(clippy::unused_rounding)]
+fn allowed() {
+    let a = 1.0f32.ceil();
+}
+
+#[cfg(any())]
+fn gone() {
+    let a = 1.0f32.ceil();
+}

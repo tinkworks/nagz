@@ -1,0 +1,62 @@
+//! What `repeat_once` finds: `repeat` of a string or a slice with a 1 that is written there.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::repeat_once)]
+
+const ONCE: usize = 1;
+
+struct Other;
+
+impl Other {
+    fn repeat(&self, _: usize) {}
+}
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! repeated {
+    ($a:expr, $b:expr) => {
+        $a.repeat($b)
+    };
+}
+
+fn strings(s: &str, own: String) {
+    let _ = "abc".repeat(1); //~ clippy::repeat_once
+    let _ = s.repeat(1usize); //~ clippy::repeat_once
+    let _ = own.repeat((1)); //~ clippy::repeat_once
+}
+
+fn slices(s: &[u8], a: [u8; 5]) {
+    let _ = s.repeat(1); //~ clippy::repeat_once
+    let _ = a.repeat(2 - 1); //~ clippy::repeat_once
+    let _ = [1; 5].repeat({ 1 }); //~ clippy::repeat_once
+}
+
+fn others(s: &&str, own: &String, b: Box<str>) {
+    let _ = s.repeat(1); //~ clippy::repeat_once
+    let _ = own.repeat(1); //~ clippy::repeat_once
+    let _ = b[1..].repeat(1); //~ clippy::repeat_once
+}
+
+fn in_macros(s: &str) {
+    let _ = same!(s.repeat(1)); //~ clippy::repeat_once
+    let _ = s.repeat(same!(1)); //~ clippy::repeat_once
+    let _ = repeated!(s, 1);
+}
+
+fn fine(s: &str, n: usize) {
+    let _ = s.repeat(2);
+    let _ = s.repeat(ONCE);
+    let _ = s.repeat(n);
+}
+
+fn fine_2(v: Vec<u8>) {
+    let _ = v.repeat(1);
+    let _ = std::iter::repeat(1);
+    Other.repeat(1);
+}
+
+#[allow(clippy::repeat_once)]
+fn allowed(s: &str) {
+    let _ = s.repeat(1);
+}

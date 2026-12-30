@@ -51,7 +51,20 @@ fn pieces() -> Vec<String> {
 /// grew by 7.5% to keep it at 51; batch 22 left it 49, and the budget grew by 5% (2026-12-23). The
 /// fixtures of the lints on panics (#103) left it 49 too, so it grew by 5% again,
 /// and so did the 12 fixtures of the lints on `impl`s and signatures (#43): 4.6% more.
-const BUDGET: u64 = 24_800_000;
+/// The four on the value of a constant (#111), whose functions are short for it, left it 49 again: 3.2% more.
+/// The four on a comparison with a constant (#111), of three statements a function at most, took 0.4% more.
+/// The four on two comparisons and on the 0 of an iterator (#111), as short, took 0.8% more.
+/// The five on a result that is always the same and on a method's number (#111), as short, took 0.8% more.
+/// The 12 fixtures of the lints that forbid the use of something (#112), of four statements a function at most, took 1.9% more.
+/// The bodies and types of `from_over_into`'s fixture that its suggestions turn on (#108), as short, took 0.8% more.
+/// The nine fixtures of the lints on what a few constructs say (#112), of four statements a function at most, took 1.5% more.
+/// The eight of the lints on docs and on the layout of modules (#112), whose docs are long, took 3% more.
+/// The eight of the lints on names, shadowing and `mod.rs` (#112), of long functions, left the thinnest piece 49 cuts: 2.9% more.
+/// The eight of rustc's own lints (#113), of a few statements a function, took 1.1% more.
+/// The four on parentheses, braces and paths that do nothing (#113), of four statements a function at most, took 0.35% more.
+/// The one of `unexpected_cfgs` (#113), a longer one with many items, took 1.4% more.
+/// The one of `deprecated` (#113), whose items stand together in modules, left the thinnest piece 49 cuts: 1% more.
+const BUDGET: u64 = 29_600_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a
@@ -505,13 +518,16 @@ fn cut_at(text: &str, ends: &[usize], config: &Config) {
 /// The lints for an older edition, on their fixtures: the package's manifest says which edition it is.
 #[test]
 fn no_file_of_an_older_edition_that_is_cut_off_makes_a_lint_panic() {
-    let manifest = "[package]\nname = \"a\"\nedition = \"2021\"\n[lints.clippy]\nall = \"warn\"\n";
+    let seeded = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/seeded");
+    let of =
+        |edition| std::fs::read_dir(seeded.join(format!("edition-{edition}"))).expect("the fixtures").map(move |entry| (edition, entry));
     let mut cuts = 0;
-    for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/seeded/edition-2021")).expect("the fixtures") {
+    for (edition, entry) in of(2018).chain(of(2021)) {
+        let manifest = format!("[package]\nname = \"a\"\nedition = \"{edition}\"\n[lints.clippy]\nall = \"warn\"\n");
         let text = std::fs::read_to_string(entry.expect("an entry").path()).expect("a fixture");
         for item in text.split_inclusive("\n}\n") {
             for (end, _) in item.char_indices() {
-                let files = [("Cargo.toml", manifest), ("src/lib.rs", &item[..end])];
+                let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", &item[..end])];
                 let files = Memory::new(files.map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec())));
                 let report = lint_files(&files, &Config::with_every_preview(), &mut Cache::default(), 1);
                 assert_eq!((report.files, report.unchecked()), (1, vec![]), "cut after {:?}", &item[..end]);

@@ -1,0 +1,371 @@
+//! What `await_holding_lock` finds: a guard of a lock that a future keeps while it waits, as rustc's MIR has it.
+#![allow(dead_code, unused, let_underscore_lock, clippy::all)]
+#![warn(clippy::await_holding_lock)]
+
+use std::sync::{Mutex, MutexGuard, RwLock};
+
+async fn wait() {}
+
+async fn give(_: u8) -> u8 {
+    0
+}
+
+fn make(m: &Mutex<u8>) -> MutexGuard<'_, u8> {
+    m.lock().unwrap()
+}
+
+fn use_it(_: &u8) {}
+
+fn eat(_: MutexGuard<'_, u8>) {}
+
+async fn both(_: MutexGuard<'_, u8>, _: u8) { //~ clippy::await_holding_lock
+    wait().await;
+}
+
+async fn simple(m: &Mutex<u8>) {
+    let g = m.lock().unwrap(); //~ clippy::await_holding_lock
+    wait().await;
+}
+
+async fn dropped(m: &Mutex<u8>) {
+    let g = m.lock().unwrap();
+    drop(g);
+    wait().await;
+}
+
+async fn used_then_dropped(m: &Mutex<u8>) {
+    let g = m.lock().unwrap(); //~ clippy::await_holding_lock
+    use_it(&g);
+    drop(g);
+    wait().await;
+}
+
+async fn scoped(m: &Mutex<u8>) {
+    {
+        let mut g = m.lock().unwrap();
+        *g += 1;
+    }
+    wait().await;
+}
+
+async fn temp_stmt(m: &Mutex<u8>) {
+    *m.lock().unwrap() += 1;
+    wait().await;
+}
+
+async fn temp_arg(m: &Mutex<u8>) {
+    give(*m.lock().unwrap()).await; //~ clippy::await_holding_lock
+}
+
+async fn temp_let(m: &Mutex<u8>) {
+    let x = *m.lock().unwrap();
+    give(x).await;
+}
+
+async fn wild(m: &Mutex<u8>) {
+    let _ = m.lock().unwrap();
+    wait().await;
+}
+
+async fn wild_name(m: &Mutex<u8>) {
+    let _g = m.lock().unwrap(); //~ clippy::await_holding_lock
+    wait().await;
+}
+
+async fn extended(m: &Mutex<u8>) {
+    let g = &*m.lock().unwrap(); //~ clippy::await_holding_lock
+    wait().await;
+}
+
+async fn matched(m: &Mutex<u8>) {
+    match *m.lock().unwrap() { //~ clippy::await_holding_lock
+        0 => wait().await,
+        _ => {}
+    }
+}
+
+async fn matched_result_drop(m: &Mutex<u8>) {
+    match m.lock() {
+        Ok(g) => {
+            drop(g);
+            wait().await
+        }
+        Err(e) => {
+            let g = e.into_inner(); //~ clippy::await_holding_lock
+            wait().await
+        }
+    }
+}
+
+async fn if_let(m: &Mutex<u8>) {
+    if let Ok(g) = m.lock() { //~ clippy::await_holding_lock
+        wait().await;
+    } else {
+        wait().await;
+    }
+}
+
+async fn if_let_temp_else(m: &Mutex<Option<u8>>) {
+    if let Some(x) = *m.lock().unwrap() {
+        use_it(&x);
+    } else {
+        wait().await;
+    }
+}
+
+async fn while_cond(m: &Mutex<u8>) {
+    while *m.lock().unwrap() == 0 {
+        wait().await;
+    }
+}
+
+async fn while_let(m: &Mutex<Vec<u8>>) {
+    while let Some(x) = m.lock().unwrap().pop() { //~ clippy::await_holding_lock
+        give(x).await;
+    }
+}
+
+async fn for_head(m: &Mutex<Vec<u8>>) {
+    for x in m.lock().unwrap().iter() { //~ clippy::await_holding_lock
+        give(*x).await;
+    }
+}
+
+async fn for_body(m: &Mutex<Vec<u8>>, v: &[u8]) {
+    for x in v {
+        m.lock().unwrap().push(*x);
+        wait().await;
+    }
+}
+
+async fn loop_carried(m: &Mutex<u8>) {
+    let mut g; //~ clippy::await_holding_lock
+    loop {
+        wait().await;
+        g = m.lock().unwrap();
+        if *g == 1 {
+            break;
+        }
+    }
+}
+
+async fn loop_not_carried(m: &Mutex<u8>) {
+    loop {
+        wait().await;
+        let g = m.lock().unwrap();
+        if *g == 1 {
+            break;
+        }
+    }
+    wait().await;
+}
+
+async fn reassigned(m: &Mutex<u8>) {
+    let mut g = m.lock().unwrap(); //~ clippy::await_holding_lock
+    g = m.lock().unwrap();
+    drop(g);
+    wait().await;
+}
+
+async fn moved_to_var(m: &Mutex<u8>) {
+    let g = make(m);
+    let h = g; //~ clippy::await_holding_lock
+    wait().await;
+}
+
+async fn moved_to_struct(m: &Mutex<u8>) {
+    let g = make(m);
+    let h = Some(g);
+    wait().await;
+}
+
+async fn in_tuple(m: &Mutex<u8>) {
+    let h = (make(m), 1);
+    wait().await;
+}
+
+async fn out_of_tuple(m: &Mutex<u8>) {
+    let (a, b) = (make(m), 1); //~ clippy::await_holding_lock
+    wait().await;
+}
+
+async fn operand(m: &Mutex<u8>) {
+    let x = (make(m), give(1).await); //~ clippy::await_holding_lock
+}
+
+async fn operand_arg(m: &Mutex<u8>) {
+    both(make(m), give(1).await).await; //~ clippy::await_holding_lock
+}
+
+async fn param(g: MutexGuard<'_, u8>) { //~ clippy::await_holding_lock
+    wait().await;
+}
+
+async fn param_mut(mut g: MutexGuard<'_, u8>) { //~ clippy::await_holding_lock
+    *g += 1;
+    drop(g);
+    wait().await;
+}
+
+async fn param_ref(g: &MutexGuard<'_, u8>) {
+    wait().await;
+}
+
+async fn no_wait(g: MutexGuard<'_, u8>) {}
+
+async fn captured_ref(m: &Mutex<u8>) {
+    let g = make(m); //~ clippy::await_holding_lock
+    {
+        let f = || use_it(&g);
+        f();
+    }
+    drop(g);
+    wait().await;
+}
+
+async fn captured_move_block(m: &Mutex<u8>) {
+    let g = make(m);
+    let f = async move {
+        use_it(&g);
+        wait().await;
+    };
+    f.await;
+}
+
+async fn one_branch(m: &Mutex<u8>, b: bool) {
+    let g = make(m); //~ clippy::await_holding_lock
+    if b {
+        drop(g);
+    }
+    wait().await;
+}
+
+async fn both_branches(m: &Mutex<u8>, b: bool) {
+    let g = make(m);
+    if b {
+        drop(g);
+    } else {
+        eat(g);
+    }
+    wait().await;
+}
+
+async fn question(m: &Mutex<u8>) -> Result<(), std::io::Error> {
+    let g = m.lock().map_err(|_| std::io::Error::other("a"))?; //~ clippy::await_holding_lock
+    wait().await;
+    Ok(())
+}
+
+async fn let_else(m: &Mutex<u8>) {
+    let Ok(g) = m.lock() else { //~ clippy::await_holding_lock
+        wait().await;
+        return;
+    };
+    wait().await;
+}
+
+async fn let_else_temp(m: &Mutex<Option<u8>>) {
+    let Some(g) = *m.lock().unwrap() else {
+        wait().await;
+        return;
+    };
+    wait().await;
+}
+
+async fn chain(m: &Mutex<Option<u8>>, b: bool) {
+    if b && let Some(x) = *m.lock().unwrap() //~ clippy::await_holding_lock
+        && x == 1
+    {
+        wait().await
+    }
+}
+
+async fn and_or(m: &Mutex<u8>) {
+    let x = *m.lock().unwrap() == 1 && give(1).await == 1;
+    let y = *m.lock().unwrap() == 1 || give(1).await == 1;
+}
+
+async fn block_tail(m: &Mutex<u8>) {
+    let x = { *m.lock().unwrap() };
+    wait().await;
+    give({ *m.lock().unwrap() }).await;
+}
+
+async fn block_guard(m: &Mutex<u8>) {
+    let g = { //~ clippy::await_holding_lock
+        let h = make(m);
+        h
+    };
+    wait().await;
+}
+
+async fn labeled(m: &Mutex<u8>, b: bool) {
+    'a: {
+        let g = make(m);
+        if b {
+            break 'a;
+        }
+        drop(g);
+        wait().await;
+    }
+    wait().await;
+}
+
+async fn continues(m: &Mutex<u8>, b: bool) {
+    loop {
+        let g = make(m);
+        if b {
+            continue;
+        }
+        drop(g);
+        wait().await;
+    }
+}
+
+async fn rw(l: &RwLock<u8>) {
+    let r = l.read().unwrap(); //~ clippy::await_holding_lock
+    wait().await;
+    drop(r);
+    let w = l.write().unwrap(); //~ clippy::await_holding_lock
+    wait().await;
+}
+
+async fn nested(m: &Mutex<u8>) {
+    let g = make(m); //~ clippy::await_holding_lock
+    async { wait().await }.await;
+    drop(g);
+    let f = async {
+        let g = make(m); //~ clippy::await_holding_lock
+        wait().await;
+    };
+    f.await;
+}
+
+async fn allowed_let(m: &Mutex<u8>) {
+    #[allow(clippy::await_holding_lock)]
+    let g = make(m); //~ clippy::await_holding_lock
+    wait().await;
+}
+
+async fn allowed_block(m: &Mutex<u8>) {
+    #[allow(clippy::await_holding_lock)]
+    async {
+        let g = make(m);
+        wait().await;
+    }
+    .await;
+    #[allow(clippy::await_holding_lock)]
+    {
+        async {
+            let g = make(m);
+            wait().await;
+        }
+        .await
+    }
+}
+
+#[allow(clippy::await_holding_lock)]
+async fn allowed(m: &Mutex<u8>) {
+    let g = make(m);
+    wait().await;
+}

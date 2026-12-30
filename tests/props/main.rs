@@ -24,6 +24,7 @@ macro_rules! tuned {
     }};
 }
 
+mod configured;
 mod model;
 mod no_clippy;
 mod snippets;

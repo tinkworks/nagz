@@ -20,7 +20,7 @@ const JOINED: [&str; 25] = [
 
 /// What a call can't be told of: a part of `macro_rules!` that isn't read here, or a text that isn't understood.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Unsure;
+pub(crate) struct Unsure;
 
 /// A token, or a group with what is in it, by its place in its text.
 #[derive(Clone, Debug)]
@@ -371,10 +371,10 @@ fn statement(text: &str, year: u16) -> Option<ast::StmtList> {
 }
 
 /// What is before the text in [`body`].
-pub(super) const BEFORE: &str = "fn f() {";
+pub(crate) const BEFORE: &str = "fn f() {";
 
 /// The statements of a function's body `text`; `None` when they have an error or something is outside of them.
-pub(super) fn body(text: &str, year: u16) -> Option<ast::StmtList> {
+pub(crate) fn body(text: &str, year: u16) -> Option<ast::StmtList> {
     let parse = nesting::parse(&format!("{BEFORE}{text}\n}}"), nesting::edition(year))?;
     if !parse.errors().is_empty() {
         return None;
@@ -541,7 +541,7 @@ impl<'t> Definition<'t> {
 }
 
 /// The arguments of a macro of std's, by their places: expressions with a `,` between them, or one and then a pattern.
-pub(super) fn expressions(group: &SyntaxNode, text: &str, year: u16, pattern: bool) -> Result<Vec<Range<usize>>, Unsure> {
+pub(crate) fn expressions(group: &SyntaxNode, text: &str, year: u16, pattern: bool) -> Result<Vec<Range<usize>>, Unsure> {
     let given = arguments(group, text)?;
     let matcher = Matcher { rule: "", call: text, year };
     let (mut out, mut rest) = (Vec::new(), given.as_slice());

@@ -9,6 +9,15 @@ updates:
     groups:
       cargo:
         patterns: ["*"]
+    # What moves by hand. In the group, one of these keeps every other update from merging.
+    ignore:
+      # The version in the lockfile of the pinned rustc: rustdoc and clippy read docs with it. It moves with rust-toolchain.toml.
+      - dependency-name: pulldown-cmark
+      # All at one version, here and in spike/hir, whose patched copy has to follow: spike/hir/README.md, "Pin and bump".
+      - dependency-name: "ra_ap_*"
+      # The versions that ra_ap_* has: another one would be a second lexer, or a tree that ra_ap_syntax can't take.
+      - dependency-name: ra-ap-rustc_lexer
+      - dependency-name: rowan
   - package-ecosystem: rust-toolchain
     directory: /
     schedule:

@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Predicates with more names than this are too many to try: 2^12 cases.
 const MAX_ATOMS: usize = 12;
@@ -70,8 +71,21 @@ fn settled(atom: &str) -> Option<bool> {
     }
 }
 
+/// The feature that clippy once set in every package, and that nothing does now.
+pub(crate) const OLD_CLIPPY: &str = "cargo-clippy";
+
+/// In a package's features, says that the package has one named `name`, on or off.
+pub(crate) fn declared(name: &str) -> String {
+    format!("cfg:declared={name}")
+}
+
 /// [`settled`] in a package with the features `on`: the name of another tool isn't, where they say that something here may set it.
+/// [`OLD_CLIPPY`] is off in a package that doesn't declare it: no flag of cargo's turns such a feature on.
 fn settled_in(atom: &str, on: &BTreeSet<String>) -> Option<bool> {
+    if key(atom) == "feature" && value_of(atom) == OLD_CLIPPY {
+        let may_be_on = [OLD_CLIPPY.to_string(), declared(OLD_CLIPPY), asked_for(OLD_CLIPPY)].iter().any(|name| on.contains(name));
+        return if may_be_on { None } else { Some(false) };
+    }
     settled(atom).filter(|&is_on| is_on || !on.contains(&of_cfg(atom)))
 }
 
@@ -100,6 +114,15 @@ fn eval(cfg: &Cfg<'_>, value: &dyn Fn(&str) -> Option<bool>) -> Option<bool> {
         Cfg::Not(of) => eval(of, value).map(|v| !v),
         Cfg::Atom(name) => value(name),
     }
+}
+
+/// Whether the predicate holds, where `value` says it of a name and its value, if it has one.
+pub(crate) fn with_names(text: &str, value: &dyn Fn(&str, Option<&str>) -> Option<bool>) -> Option<bool> {
+    eval(&parse(&read(text)), &|atom| match atom {
+        "false" | "true" => Some(atom == "true"),
+        _ if !is_read(atom) => None,
+        _ => value(key(atom), atom.contains('=').then(|| value_of(atom))),
+    })
 }
 
 /// Whether the predicate holds in a build with or without `cfg(test)`, when that is the same for every target and
@@ -156,7 +179,11 @@ pub(crate) fn on_hosts<'a>(texts: impl IntoIterator<Item = &'a str>, on: &BTreeS
     let mut hosts = table.targets.iter().filter(|(name, _)| HOSTS.contains(name)).map(|(_, names)| {
         let value = |atom: &str| match atom.split_once('=') {
             _ if of_the_profile(atom).is_some() => of_the_profile(atom),
-            Some(("feature", name)) => Some(on.contains(name.trim_matches('"'))),
+            Some(("feature", name)) => {
+                let name = name.trim_matches('"');
+                let unsure = || on.contains(&unsure_of("*")) || on.contains(&unsure_of(name));
+                if on.contains(name) { Some(true) } else { (!unsure()).then_some(false) }
+            }
             _ if table.keys.contains(key(atom)) => Some(names.contains(atom)),
             Some(_) => None,
             None if !is_read(atom) => None,
@@ -199,6 +226,12 @@ pub(crate) fn asked_for(name: &str) -> String {
     format!("cfg:asked={name}")
 }
 
+/// Whether `name` is one of [`asked_for`]'s.
+#[cfg(feature = "types")]
+pub(crate) fn is_asked_for(name: &str) -> bool {
+    name.starts_with("cfg:asked=")
+}
+
 /// In a package's features, says that cargo's configuration has clippy build for the target `name`.
 pub(crate) fn built_for(name: &str) -> String {
     format!("{TARGET}{name}")
@@ -228,6 +261,9 @@ const OF_THE_TARGET: &[&str] = &[
 /// The target is this machine's. Where a configuration (in `on`) or `target`, the caller's, names one, a build script and a proc
 /// macro are still built for this machine, so a predicate is known only when both say the same.
 pub(crate) fn holds_here(text: &str, test: bool, on: &BTreeSet<String>, target: Option<&str>) -> Option<bool> {
+    if on.contains(EXACT) {
+        return Some(exactly(text, test, on, target));
+    }
     let any = on.contains(ANY_NAME);
     let value = |atom: &str| match atom.split_once('=') {
         Some(("feature", name)) => {
@@ -260,6 +296,9 @@ pub(crate) fn holds_here(text: &str, test: bool, on: &BTreeSet<String>, target: 
 /// outside of the tree may ask for ([`crate::builds::enabled`]). What [`holds`] says whatever the build, such as that `loom` is off,
 /// is no more than likely.
 pub(crate) fn surely_here(text: &str, test: bool, on: &BTreeSet<String>, target: Option<&str>) -> Option<bool> {
+    if on.contains(EXACT) {
+        return Some(exactly(text, test, on, target));
+    }
     let any = on.contains(ANY_NAME);
     let value = |atom: &str| match atom {
         "true" | "clippy" => Some(true),
@@ -275,6 +314,103 @@ pub(crate) fn surely_here(text: &str, test: bool, on: &BTreeSet<String>, target:
         _ => holds_here(atom, test, on, target),
     };
     eval(&parse(&read(text)), &value)
+}
+
+/// In a package's features, says that they are those of a run with flags of cargo's ([`crate::units`]): the target is the one that is
+/// given and no other, and a feature that isn't among them is off.
+pub(crate) const EXACT: &str = "cfg:exact";
+
+/// In a package's features, says that a predicate which isn't known holds, where [`EXACT`] alone says that it doesn't. What a run
+/// finds with one of the two and not with the other hangs on such a predicate.
+pub(crate) const UNKNOWN_IS_ON: &str = "cfg:exact=unknown";
+
+/// In a package's features, says that the profile has no `debug_assertions`.
+pub(crate) const NO_DEBUG_ASSERTIONS: &str = "cfg:no-debug-assertions";
+
+/// In a package's features, says that a profile may set `panic`. Cargo leaves that out of a test's build; what a flag of rustc's sets, which
+/// is [`of_cfg`], it doesn't.
+pub(crate) const PANIC_OF_PROFILE: &str = "cfg:profile-panic";
+
+/// How often [`exactly`] was asked for a predicate that isn't known, in this process.
+static UNKNOWN: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn unknown_so_far() -> usize {
+    UNKNOWN.load(Ordering::Relaxed)
+}
+
+/// Whether the predicate holds in a crate that a run with flags of cargo's compiles for `target`, or for this machine, with `cfg(test)`
+/// or not and with the features `on`.
+fn exactly(text: &str, test: bool, on: &BTreeSet<String>, target: Option<&str>) -> bool {
+    let may_be_set = |name: &str| on.contains(&of_cfg(name));
+    let value = |atom: &str| match key(atom) {
+        "true" | "clippy" => Some(true),
+        "false" => Some(false),
+        "test" if atom == "test" => Some(test),
+        "feature" if atom != "feature" => {
+            let name = value_of(atom);
+            let asked = [name, "*"].iter().any(|name| on.contains(&asked_for(name)));
+            if on.contains(name) { Some(true) } else { (!asked).then_some(false) }
+        }
+        // rustc's `overflow_checks` are its `debug_assertions` where nothing says otherwise.
+        "debug_assertions" | "overflow_checks" if atom == key(atom) => {
+            (!may_be_set(atom) && !may_be_set("debug_assertions")).then(|| !on.contains(NO_DEBUG_ASSERTIONS))
+        }
+        "panic" if !test && on.contains(PANIC_OF_PROFILE) => None,
+        name @ ("panic" | "target_feature") if may_be_set(name) => None,
+        // This machine runs rustc, which needs a target that unwinds. The table has others that a machine like it may be.
+        "panic" if target.is_none() => Some(value_of(atom) == "unwind"),
+        name if name == "panic" || name.starts_with("target_") || matches!(name, "unix" | "windows") => of_target(atom, target),
+        name if !is_read(atom) || may_be_set(name) || OF_THE_COMPILER.contains(&name) || name == "ub_checks" => None,
+        _ if OF_TOOLS.contains(&atom) => Some(false),
+        _ => settled(atom).or(if on.contains(ANY_NAME) { None } else { Some(false) }),
+    };
+    eval(&parse(&read(text)), &value).unwrap_or_else(|| {
+        UNKNOWN.fetch_add(1, Ordering::Relaxed);
+        on.contains(UNKNOWN_IS_ON)
+    })
+}
+
+/// What the target `triple` says of `atom`, or this machine.
+fn of_target(atom: &str, triple: Option<&str>) -> Option<bool> {
+    // A nightly compiler has more names than the table.
+    if !table().keys.contains(key(atom)) {
+        return None;
+    }
+    match triple {
+        Some(triple) => line_of(triple).map(|line| line.split(' ').skip(1).any(|name| name == atom)),
+        None => here(atom, &[]),
+    }
+}
+
+/// Whether the predicate, that of a table of dependencies, holds for the target `triple` or for this machine.
+pub(crate) fn on_target(text: &str, triple: Option<&str>) -> Option<bool> {
+    eval(&parse(&read(text)), &|atom| match atom {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ if table().keys.contains(key(atom)) => of_target(atom, triple),
+        // Cargo asks rustc for the target's names alone.
+        _ => Some(atom == "debug_assertions"),
+    })
+}
+
+/// Whether rustc has the target `triple` built in.
+pub(crate) fn is_a_target(triple: &str) -> bool {
+    line_of(triple).is_some()
+}
+
+/// Whether this machine may be the target `triple`.
+pub(crate) fn may_be_here(triple: &str) -> bool {
+    line_of(triple).is_some_and(is_here)
+}
+
+/// Whether `name`, one of a package's features, is [`built_for`].
+pub(crate) fn names_a_target(name: &str) -> bool {
+    name.starts_with(TARGET)
+}
+
+/// The targets that `on` says [`built_for`] of.
+pub(crate) fn targets_named(on: &BTreeSet<String>) -> Vec<String> {
+    on.iter().filter_map(|name| name.strip_prefix(TARGET)).map(String::from).collect()
 }
 
 /// Names that a nightly compiler sets by itself.
@@ -306,6 +442,22 @@ fn is_here(line: &str) -> bool {
         && has(&format!("target_arch=\"{ARCH}\""))
         && has(&format!("target_pointer_width=\"{}\"", usize::BITS))
         && has(&format!("target_endian=\"{endian}\""))
+}
+
+/// Is a `not` around a `test` in the predicate, as `contains_not_test` in clippy's `cfg_not_test.rs` has it? A second `not` takes the first away.
+pub(crate) fn excludes_tests(text: &str) -> bool {
+    // A walk with a list and not a recursion: how deep a predicate is, its text decides.
+    let text = read(text);
+    let mut left = vec![(parse(&text), false)];
+    while let Some((cfg, not)) = left.pop() {
+        match cfg {
+            Cfg::All(of) | Cfg::Any(of) => left.extend(of.into_iter().map(|c| (c, not))),
+            Cfg::Not(of) => left.push((*of, !not)),
+            Cfg::Atom("test") if not => return true,
+            Cfg::Atom(_) => {}
+        }
+    }
+    false
 }
 
 /// Whether a build with the features `on`, for tests or not, has what is under all of `predicates`, whatever its target is.
@@ -785,6 +937,25 @@ mod tests {
         assert_eq!(known("any()"), Some(false));
         assert_eq!(known("all(unix,clippy)"), None);
         assert_eq!(known("feature=\"a,b(\""), None);
+    }
+
+    /// Clippy 1.100.1 sets no feature: `cargo-clippy` is one like any other, and off for good in a package that has none of the name.
+    #[test]
+    fn the_feature_that_clippy_once_set_is_off_where_no_package_declares_it() {
+        let none = BTreeSet::new();
+        for (text, want) in [
+            ("feature=\"cargo-clippy\"", Some(false)),
+            ("feature=r\"cargo-clippy\"", Some(false)),
+            ("not(feature=\"cargo-clippy\")", Some(true)),
+            ("any(clippy,feature=\"cargo-clippy\")", Some(true)),
+            ("feature=\"cargo-clippy-x\"", None),
+            ("foo=\"cargo-clippy\"", None),
+        ] {
+            assert_eq!((holds_in(text, false, &none), known_in(text, &none)), (want, want), "{text}");
+        }
+        for name in [OLD_CLIPPY.to_string(), declared(OLD_CLIPPY), asked_for(OLD_CLIPPY)] {
+            assert_eq!(known_in("feature=\"cargo-clippy\"", &BTreeSet::from([name])), None);
+        }
     }
 
     #[test]

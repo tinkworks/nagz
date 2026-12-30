@@ -1,0 +1,47 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::decimal_literal_representation)]
+
+const LITTLE: u32 = 4096;
+const POWER: u32 = 16384; //~ clippy::decimal_literal_representation
+const BELOW: u32 = 32767; //~ clippy::decimal_literal_representation
+const GROUPED: u32 = 65_535; //~ clippy::decimal_literal_representation
+const SUFFIX: u64 = 65536u64; //~ clippy::decimal_literal_representation
+const SEPARATED: u64 = 65536_u64; //~ clippy::decimal_literal_representation
+const NEAR: u32 = 32783; //~ clippy::decimal_literal_representation
+const NOT_NEAR: u32 = 32784;
+const HIGH: u32 = 65280; //~ clippy::decimal_literal_representation
+const SEVEN: u32 = 28672; //~ clippy::decimal_literal_representation
+const NINE: u32 = 49152;
+const ROUND: u32 = 100_000;
+const BIG: u64 = 4_294_967_295; //~ clippy::decimal_literal_representation
+const HEX: u32 = 0x1_0000;
+const BINARY: u32 = 0b100_0000_0000_0000;
+const OCTAL: u32 = 0o40000;
+const FLOAT: f32 = 65536.0;
+const FLOATS: f32 = 65536f32;
+const HUGE: u128 = 340_282_366_920_938_463_463_374_607_431_768_211_455; //~ clippy::decimal_literal_representation
+
+#[repr(align(16384))]
+struct Aligned;
+
+fn uses(x: i64) {
+    let a = -65536; //~ clippy::decimal_literal_representation
+    match x {
+        65535 => {} //~ clippy::decimal_literal_representation
+        1..=32768 => {} //~ clippy::decimal_literal_representation
+        _ => {}
+    }
+}
+
+fn in_macros(x: i64) {
+    println!("{}", 65535); //~ clippy::decimal_literal_representation
+    let b = vec![0u8; 65536]; //~ clippy::decimal_literal_representation
+    assert_eq!(x, 65535); //~ clippy::decimal_literal_representation
+}
+
+#[allow(clippy::decimal_literal_representation)]
+const ALLOWED: u32 = 65535;
+
+#[cfg(any())]
+const GONE: u32 = 65535;

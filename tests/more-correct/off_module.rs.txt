@@ -1,0 +1,8 @@
+#[cfg(all())]
+pub fn non_minimal_cfg() {}
+
+#[cfg_attr(feature = "cargo-clippy", allow(dead_code))]
+pub fn deprecated_clippy_cfg_attr() {}
+
+#[cfg_attr(clippy, allow(clippy::todo))]
+pub fn unnecessary_clippy_cfg() {}

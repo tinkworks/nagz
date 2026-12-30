@@ -1,0 +1,90 @@
+#![allow(dead_code)]
+use m::nap as doze;
+pub fn by_path() {
+    m::nap!();
+}
+pub fn by_alias() {
+    doze!();
+}
+pub fn by_reexport() {
+    dep::rest!();
+}
+pub fn by_alias_here() {
+    use m::nap as snooze;
+    fn inner() {
+        snooze!();
+    }
+    inner();
+}
+macro_rules! own {
+    () => {
+        m::nap!()
+    };
+}
+pub fn by_a_macro() {
+    own!();
+}
+pub fn by_a_macro_of_another() {
+    dep::through!();
+}
+pub fn by_an_attribute() {
+    #[m::wrap]
+    fn f() {}
+    f();
+}
+pub fn by_a_derive() {
+    #[derive(m::Zz)]
+    struct S;
+}
+#[m::wrap]
+pub fn item() {}
+#[derive(m::Zz)]
+pub struct T;
+m::define!();
+pub fn by_a_defined_one() {
+    defined!();
+}
+#[allow(clippy::disallowed_methods)]
+pub fn allowed() {
+    m::nap!();
+}
+pub fn none() {
+    println!();
+}
+macro_rules! with {
+    ($e:expr, $($t:tt)*) => {
+        drop($e);
+        m::nap!($e);
+        $($t)*
+    };
+}
+pub fn by_arguments() {
+    with!(1, m::nap!(););
+}
+macro_rules! items {
+    ($a:ident) => {
+        #[derive(m::Zz)]
+        pub struct $a;
+        #[m::wrap]
+        pub fn wrapped() {}
+    };
+}
+pub mod items {
+    items!(U);
+}
+pub mod by_cfg_attr {
+    #[cfg_attr(all(), m::wrap)]
+    pub fn f() {}
+}
+#[derive(Clone, m::Zz, Debug)]
+pub struct Among;
+#[m::same]
+#[derive(m::Zz)]
+pub struct Kept;
+#[m::same]
+pub fn nested() {
+    m::nap!();
+}
+pub fn by_one_in_another() {
+    m::outer!();
+}

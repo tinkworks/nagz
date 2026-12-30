@@ -1,0 +1,26 @@
+pub use std::thread::sleep as nap;
+pub use std::time::Instant as Clock;
+pub struct Wrap(pub u8);
+pub enum E {
+    V(u8),
+    U,
+}
+pub trait T {
+    fn t(&self) {}
+}
+#[macro_export]
+macro_rules! since {
+    ($x:expr) => {
+        $x.elapsed()
+    };
+}
+#[macro_export]
+macro_rules! call {
+    ($x:expr, $m:ident) => {
+        $x.$m()
+    };
+}
+pub mod priv_ {
+    pub fn listed() {}
+}
+pub use priv_::*;

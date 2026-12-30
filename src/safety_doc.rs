@@ -237,10 +237,16 @@ fn frame(lines: &[&str], block: bool) -> Option<String> {
     Some(lines.first()?[..column].to_string())
 }
 
+/// Whether `text` has a word that a safety section's heading has: `Safety`, `SAFETY` or `Implementation safety`.
+pub(crate) fn names_safety(text: &str) -> bool {
+    text.contains("SAFETY")
+        || text.match_indices("afety").any(|(at, _)| text[..at].ends_with('S') || text[..at].ends_with("Implementation s"))
+}
+
 /// Clippy's `check_doc`, for the one header: a heading with a text that is `Safety`.
-fn has_safety_heading(doc: &str) -> bool {
+pub(crate) fn has_safety_heading(doc: &str) -> bool {
     // Nearly every item has no such word, and the parse costs more.
-    if !["Safety", "SAFETY", "Implementation safety"].iter().any(|w| doc.contains(w)) {
+    if !names_safety(doc) {
         return false;
     }
     let options = Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
@@ -315,7 +321,7 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> 
             crate::work::found(Lint::MissingSafetyDoc);
             let found = !levels.is_empty() && looked_at() && u.docs.missing(module.file, read);
             let At { line, column } = u.at;
-            let finding = |level| Finding { lint: Lint::MissingSafetyDoc, level, line, column, message: message.into() };
+            let finding = |level| Finding { lint: Lint::MissingSafetyDoc, level, line, column, message: message.into(), suggestion: None };
             let findings = levels.into_iter().filter(|_| found).map(finding).collect();
             out.push(Site { file: module.file.to_path_buf(), at: u.at, has: having.any(), findings });
         };

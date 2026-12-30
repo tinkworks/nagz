@@ -92,31 +92,61 @@ fn every_lint_is_in_the_fixture() {
     // no Rust to be in.
     let named: BTreeSet<_> = fixtures().iter().flat_map(|(_, text)| marks_in(text, "//~")).map(|(_, l)| l).chain(seeded_lints()).collect();
     // A file that a crate loads twice takes more than the fixture's one file: fixtures/seeded/duplicate_mod.rs.txt. One
-    // that is about the edition (fixtures/seeded/edition-2021/) or an option of clippy.toml needs a crate of its own.
+    // that is about the edition (fixtures/seeded/edition-2021/ and edition-2018/) or an option of clippy.toml needs a crate of its own.
+    // The marks of `definition_in_module_root` and `mod_module_files` are in the files that their fixtures load.
     // `macro_use_imports` needs the macros of another crate, and nagz says nothing without them.
-    let own_crate = [Lint::BlockScrutinee, Lint::MacroUseImports];
+    let own_crate = [
+        Lint::BlockScrutinee,
+        Lint::DefinitionInModuleRoot,
+        Lint::EllipsisInclusiveRangePatterns,
+        Lint::MacroUseImports,
+        Lint::ModModuleFiles,
+    ];
     let one_file = Lint::ALL.iter().filter(|l| !own_crate.contains(l));
     let all: BTreeSet<_> = one_file.map(|l| l.name().to_string()).collect();
     assert_eq!(named, all);
 }
 
 /// The lints of the attribute, doc and literal families, those that keep code from panicking and those of
-/// `src/syntax/restrictions.rs`, each with its seeded fixture, whose marks real clippy agrees with.
+/// `src/syntax/restrictions.rs`, `src/syntax/usages.rs`, `src/syntax/constructs.rs`, `src/syntax/calls.rs`, `src/syntax/shadowing.rs` and `src/syntax/naming.rs`, and those of rustc's in `src/syntax/cases.rs` and `src/syntax/leftovers.rs`, each with its seeded fixture, whose marks real clippy agrees with.
 const SEEDED: &[(Lint, &str)] = &[
+    (Lint::AsConversions, include_str!("../fixtures/seeded/as_conversions.rs.txt")),
+    (Lint::AsPointerUnderscore, include_str!("../fixtures/seeded/as_pointer_underscore.rs.txt")),
+    (Lint::AsUnderscore, include_str!("../fixtures/seeded/as_underscore.rs.txt")),
+    (Lint::BigEndianBytes, include_str!("../fixtures/seeded/big_endian_bytes.rs.txt")),
     (Lint::BlanketClippyRestrictionLints, include_str!("../fixtures/seeded/blanket_clippy_restriction_lints.rs.txt")),
+    (Lint::CfgNotTest, include_str!("../fixtures/seeded/cfg_not_test.rs.txt")),
+    (Lint::CreateDir, include_str!("../fixtures/seeded/create_dir.rs.txt")),
+    (Lint::DecimalLiteralRepresentation, include_str!("../fixtures/seeded/decimal_literal_representation.rs.txt")),
     (Lint::DeprecatedCfgAttr, include_str!("../fixtures/seeded/deprecated_cfg_attr.rs.txt")),
     (Lint::DeprecatedClippyCfgAttr, include_str!("../fixtures/seeded/deprecated_clippy_cfg_attr.rs.txt")),
     (Lint::DeprecatedSemver, include_str!("../fixtures/seeded/deprecated_semver.rs.txt")),
+    (Lint::DocIncludeWithoutCfg, include_str!("../fixtures/seeded/doc_include_without_cfg.rs.txt")),
+    (Lint::DocLinkCode, include_str!("../fixtures/seeded/doc_link_code.rs.txt")),
+    (Lint::DocParagraphsMissingPunctuation, include_str!("../fixtures/seeded/doc_paragraphs_missing_punctuation.rs.txt")),
     (Lint::DocSuspiciousFootnotes, include_str!("../fixtures/seeded/doc_suspicious_footnotes.rs.txt")),
     (Lint::DuplicatedAttributes, include_str!("../fixtures/seeded/duplicated_attributes.rs.txt")),
     (Lint::ElseIfWithoutElse, include_str!("../fixtures/seeded/else_if_without_else.rs.txt")),
+    (Lint::EmptyDrop, include_str!("../fixtures/seeded/empty_drop.rs.txt")),
+    (Lint::EmptyEnums, include_str!("../fixtures/seeded/empty_enums.rs.txt")),
+    (Lint::EmptyStructsWithBrackets, include_str!("../fixtures/seeded/empty_structs_with_brackets.rs.txt")),
     (Lint::ExpectUsed, include_str!("../fixtures/seeded/expect_used.rs.txt")),
     (Lint::ExpectUsed, include_str!("../fixtures/seeded/expect_used_own.rs.txt")),
     (Lint::FieldScopedVisibilityModifiers, include_str!("../fixtures/seeded/field_scoped_visibility_modifiers.rs.txt")),
     (Lint::FourForwardSlashes, include_str!("../fixtures/seeded/four_forward_slashes.rs.txt")),
+    (Lint::HostEndianBytes, include_str!("../fixtures/seeded/host_endian_bytes.rs.txt")),
+    (Lint::ImplTraitInParams, include_str!("../fixtures/seeded/impl_trait_in_params.rs.txt")),
     (Lint::IndexingSlicing, include_str!("../fixtures/seeded/indexing_slicing.rs.txt")),
     (Lint::InlineFnWithoutBody, include_str!("../fixtures/seeded/inline_fn_without_body.rs.txt")),
+    (Lint::InlineModules, include_str!("../fixtures/seeded/inline_modules.rs.txt")),
+    (Lint::InlineTraitBounds, include_str!("../fixtures/seeded/inline_trait_bounds.rs.txt")),
     (Lint::InvisibleCharacters, include_str!("../fixtures/seeded/invisible_characters.rs.txt")),
+    (Lint::LetUnderscoreUntyped, include_str!("../fixtures/seeded/let_underscore_untyped.rs.txt")),
+    (Lint::LittleEndianBytes, include_str!("../fixtures/seeded/little_endian_bytes.rs.txt")),
+    (Lint::MapErrIgnore, include_str!("../fixtures/seeded/map_err_ignore.rs.txt")),
+    (Lint::MapWithUnusedArgumentOverRanges, include_str!("../fixtures/seeded/map_with_unused_argument_over_ranges.rs.txt")),
+    (Lint::MinIdentChars, include_str!("../fixtures/seeded/min_ident_chars.rs.txt")),
+    (Lint::MissingAssertMessage, include_str!("../fixtures/seeded/missing_assert_message.rs.txt")),
     (Lint::MixedAttributesStyle, include_str!("../fixtures/seeded/mixed_attributes_style.rs.txt")),
     (Lint::NeedlessDoctestMain, include_str!("../fixtures/seeded/needless_doctest_main.rs.txt")),
     (Lint::NonMinimalCfg, include_str!("../fixtures/seeded/non_minimal_cfg.rs.txt")),
@@ -127,25 +157,59 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::PubUse, include_str!("../fixtures/seeded/pub_use.rs.txt")),
     (Lint::PubWithShorthand, include_str!("../fixtures/seeded/pub_with_shorthand.rs.txt")),
     (Lint::PubWithoutShorthand, include_str!("../fixtures/seeded/pub_without_shorthand.rs.txt")),
+    (Lint::QuestionMarkUsed, include_str!("../fixtures/seeded/question_mark_used.rs.txt")),
+    (Lint::RcBuffer, include_str!("../fixtures/seeded/rc_buffer.rs.txt")),
+    (Lint::RcMutex, include_str!("../fixtures/seeded/rc_mutex.rs.txt")),
+    (Lint::RedundantTestPrefix, include_str!("../fixtures/seeded/redundant_test_prefix.rs.txt")),
+    (Lint::RefPatterns, include_str!("../fixtures/seeded/ref_patterns.rs.txt")),
     (Lint::ReprPackedWithoutAbi, include_str!("../fixtures/seeded/repr_packed_without_abi.rs.txt")),
+    (Lint::SemicolonInsideBlock, include_str!("../fixtures/seeded/semicolon_inside_block.rs.txt")),
+    (Lint::SemicolonOutsideBlock, include_str!("../fixtures/seeded/semicolon_outside_block.rs.txt")),
     (Lint::SeparatedLiteralSuffix, include_str!("../fixtures/seeded/separated_literal_suffix.rs.txt")),
+    (Lint::ShadowReuse, include_str!("../fixtures/seeded/shadow_reuse.rs.txt")),
+    (Lint::ShadowSame, include_str!("../fixtures/seeded/shadow_same.rs.txt")),
+    (Lint::ShadowUnrelated, include_str!("../fixtures/seeded/shadow_unrelated.rs.txt")),
     (Lint::SingleCharLifetimeNames, include_str!("../fixtures/seeded/single_char_lifetime_names.rs.txt")),
+    (Lint::StringLitAsBytes, include_str!("../fixtures/seeded/string_lit_as_bytes.rs.txt")),
+    (Lint::StringLitCharsAny, include_str!("../fixtures/seeded/string_lit_chars_any.rs.txt")),
     (Lint::StringSlice, include_str!("../fixtures/seeded/string_slice.rs.txt")),
     (Lint::SuspiciousDocComments, include_str!("../fixtures/seeded/suspicious_doc_comments.rs.txt")),
+    (Lint::SuspiciousXorUsedAsPow, include_str!("../fixtures/seeded/suspicious_xor_used_as_pow.rs.txt")),
     (Lint::TestAttrInDoctest, include_str!("../fixtures/seeded/test_attr_in_doctest.rs.txt")),
+    (Lint::TestsOutsideTestModule, include_str!("../fixtures/seeded/tests_outside_test_module.rs.txt")),
+    (Lint::TooLongFirstDocParagraph, include_str!("../fixtures/seeded/too_long_first_doc_paragraph.rs.txt")),
+    (Lint::TryErr, include_str!("../fixtures/seeded/try_err.rs.txt")),
     (Lint::Unimplemented, include_str!("../fixtures/seeded/unimplemented.rs.txt")),
     (Lint::UnnecessaryClippyCfg, include_str!("../fixtures/seeded/unnecessary_clippy_cfg.rs.txt")),
+    (Lint::UnnecessarySafetyDoc, include_str!("../fixtures/seeded/unnecessary_safety_doc.rs.txt")),
     (Lint::UnnecessarySelfImports, include_str!("../fixtures/seeded/unnecessary_self_imports.rs.txt")),
     (Lint::UnneededFieldPattern, include_str!("../fixtures/seeded/unneeded_field_pattern.rs.txt")),
     (Lint::Unreachable, include_str!("../fixtures/seeded/unreachable.rs.txt")),
     (Lint::UnseparatedLiteralSuffix, include_str!("../fixtures/seeded/unseparated_literal_suffix.rs.txt")),
+    (Lint::UnusedRounding, include_str!("../fixtures/seeded/unused_rounding.rs.txt")),
+    (Lint::UseDebug, include_str!("../fixtures/seeded/use_debug.rs.txt")),
     (Lint::UselessAttribute, include_str!("../fixtures/seeded/useless_attribute.rs.txt")),
+    (Lint::Deprecated, include_str!("../fixtures/seeded/deprecated.rs.txt")),
+    (Lint::NonCamelCaseTypes, include_str!("../fixtures/seeded/non_camel_case_types.rs.txt")),
+    (Lint::NonSnakeCase, include_str!("../fixtures/seeded/non_snake_case.rs.txt")),
+    (Lint::NonUpperCaseGlobals, include_str!("../fixtures/seeded/non_upper_case_globals.rs.txt")),
+    (Lint::PathStatements, include_str!("../fixtures/seeded/path_statements.rs.txt")),
+    (Lint::RedundantSemicolons, include_str!("../fixtures/seeded/redundant_semicolons.rs.txt")),
+    (Lint::UnusedAttributes, include_str!("../fixtures/seeded/unused_attributes.rs.txt")),
+    (Lint::UnusedBraces, include_str!("../fixtures/seeded/unused_braces.rs.txt")),
+    (Lint::UnusedDocComments, include_str!("../fixtures/seeded/unused_doc_comments.rs.txt")),
+    (Lint::UnusedLabels, include_str!("../fixtures/seeded/unused_labels.rs.txt")),
+    (Lint::UnexpectedCfgs, include_str!("../fixtures/seeded/unexpected_cfgs.rs.txt")),
+    (Lint::UnusedParens, include_str!("../fixtures/seeded/unused_parens.rs.txt")),
+    (Lint::WhileTrue, include_str!("../fixtures/seeded/while_true.rs.txt")),
 ];
 
 #[test]
 fn a_seeded_fixture_is_what_nagz_finds() {
     for (lint, text) in SEEDED {
         let mut config = Config::default();
+        // As in the crate that the scoreboard puts them in, for the names that a `cfg` may have.
+        config.apply_manifest("[package]\nname = \"fixture\"\n", false).expect("a valid manifest");
         config.set(*lint, Level::Warn);
         let found: BTreeSet<_> =
             lint_source(text, &config).into_iter().filter(|f| f.lint == *lint).map(|f| (f.line, f.lint.name().to_string())).collect();
@@ -226,4 +290,43 @@ fn the_lints_on_panics_are_found_together() {
     config.apply_clippy_toml(include_str!("../fixtures/seeded/panic_free.clippy.toml")).expect("the fixture's clippy.toml is valid");
     let found: BTreeSet<_> = lint_source(text, &config).into_iter().map(|f| (f.line, f.lint.name().to_string())).collect();
     assert_eq!(found, marks_in(text, "//~"));
+}
+
+/// The options that four of the lints of `src/syntax/usages.rs` read, each with another value than its default.
+#[test]
+fn the_options_of_the_forbidden_usages_are_read() {
+    let text = include_str!("../fixtures/seeded/forbidden_usages_options.rs.txt");
+    let mut config = Config::default();
+    let options = include_str!("../fixtures/seeded/forbidden_usages_options.clippy.toml");
+    config.apply_clippy_toml(options).expect("the fixture's clippy.toml is valid");
+    let found: BTreeSet<_> = lint_source(text, &config).into_iter().map(|f| (f.line, f.lint.name().to_string())).collect();
+    assert_eq!(found, marks_in(text, "//~"));
+}
+
+/// The README's table of what rustc warns of by default is rustc's list, and says of nagz's lints that they are.
+#[test]
+fn the_readme_says_who_answers_each_lint_that_rustc_warns_of() {
+    let help = std::process::Command::new("rustc").args(["-W", "help"]).output().expect("rustc runs");
+    let help = String::from_utf8(help.stdout).expect("rustc's help is text");
+    let warned = help.lines().filter_map(|l| {
+        let mut words = l.split_whitespace();
+        let name = words.next()?.replace('-', "_");
+        // `warnings` is what is at warn, and no lint.
+        (words.next()? == "warn" && name != "warnings").then_some(name)
+    });
+    let readme = include_str!("../README.md");
+    let table = readme.split("| rustc's lints | who | why |").nth(1).and_then(|rest| rest.split("\n\n").next()).expect("the table");
+    let (mut said, mut ours) = (Vec::new(), BTreeSet::new());
+    for row in table.lines().skip(2) {
+        let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+        let lints = cells[1].split(", ").map(|name| name.trim_matches('`').to_string());
+        if cells[2].starts_with("nagz") {
+            ours.extend(lints.clone());
+        }
+        said.extend(lints);
+    }
+    said.sort();
+    assert_eq!(said, warned.collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+    let ported = Lint::ALL.iter().map(|l| l.name()).filter(|n| !n.starts_with("clippy::") && *n != Lint::UnsafeCode.name());
+    assert_eq!(ours, ported.map(str::to_string).collect::<BTreeSet<_>>());
 }

@@ -79,6 +79,42 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_of_a_line_may_be_in_a_rename() {
+        assert_eq!(at(&both(), "use std::println // c\n  as p;\nfn f() { p!(); }"), [(Lint::PrintStdout, 10)]);
+    }
+
+    /// What is found is what clippy 1.100.1 finds (2026-12-25).
+    #[test]
+    fn a_macro_of_std_under_another_name_is_still_std_s() {
+        let lints = |text: &str| at(&both(), text).into_iter().map(|(lint, _)| lint).collect::<Vec<_>>();
+        for uses in ["use std as s;", "use ::std as s;", "use core as s;", "use std::{self as s, fmt};", "use {std as s, core::fmt as q};"]
+        {
+            assert_eq!(at(&both(), &format!("{uses}\nfn f() {{ s::println!(); }}")), [(Lint::PrintStdout, 10)], "{uses}");
+        }
+        assert_eq!(lints("fn f() { use std as s; { s::eprint!(); } }"), [Lint::PrintStderr]);
+        assert_eq!(lints("use std as s;\nmod m { use super::*; fn f() { s::print!(); } }"), [Lint::PrintStdout]);
+        // Another module or crate, a module of std's, and a nearer name: most of these don't compile, and none is taken for std's.
+        for text in [
+            "mod m { use std as s; }\nfn f() { s::println!(); }",
+            "use std as s;\nmod m { fn f() { s::println!(); } }",
+            "use mine as s;\nfn f() { s::println!(); }",
+            "use mine::{self as s};\nfn f() { s::println!(); }",
+            "use mine::std as s;\nfn f() { s::println!(); }",
+            "use std::fmt as s;\nfn f() { s::println!(); }",
+            "use std as s;\nfn f() { s::io::println!(); }",
+            "use std as s;\nfn f() { use mine as s; s::println!(); }",
+            // One of the two is there, which isn't looked at.
+            "#[cfg(a)]\nuse std as s;\n#[cfg(b)]\nuse mine as s;\nfn f() { s::println!(); }",
+        ] {
+            assert_eq!(lints(text), [], "{text}");
+        }
+        let mut config = Config::default();
+        config.set(Lint::DbgMacro, Level::Warn);
+        config.set(Lint::Todo, Level::Warn);
+        assert_eq!(at(&config, "use std as s;\nfn f() { s::dbg!(); s::todo!(); }"), [(Lint::DbgMacro, 10), (Lint::Todo, 21)]);
+    }
+
+    #[test]
     fn each_macro_is_its_lint_s() {
         let text = "fn f() { print!(); println!(); eprint!(); eprintln!(); }";
         assert_eq!(at(&both(), text), [(Lint::PrintStdout, 10), (Lint::PrintStdout, 20), (Lint::PrintStderr, 32), (Lint::PrintStderr, 43)]);

@@ -1,0 +1,91 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::doc_link_code)]
+
+/// [`Vec`]`<u8>` is a list.
+//~^ clippy::doc_link_code
+pub struct LinkFirst;
+
+/// A list is `Vec<`[`u8`](u8)`>`, and [`String`]`s` are too.
+//~^ clippy::doc_link_code
+pub struct LinkInside;
+
+/// `Vec<`[u8]`>`, `a` `b`, [`u8`] `c`, [`u8`], [a `b`](u8)`c`.
+pub struct Apart;
+
+/// [`u8`][`u16`]
+pub struct TwoLinks;
+
+/// - a
+/// - [`u8`]`s`
+///
+/// # `a`[`b`]
+///
+/// | [`u8`]`s` |
+/// |---|
+/// | `a`[`u8`] |
+//~^^^^^^^ clippy::doc_link_code
+//~^^^^^^ clippy::doc_link_code
+//~^^^^^ clippy::doc_link_code
+//~^^^^ clippy::doc_link_code
+pub enum Elsewhere {
+    /// `a`[`u8`]
+    //~^ clippy::doc_link_code
+    A,
+}
+
+/// ```text
+/// `a`[`u8`]
+/// ```
+/// <code>a[u8]</code> \`a\`[`u8`]
+pub struct Code;
+
+/// `a`[`a link
+/// on two lines`](u8)
+//~^^ clippy::doc_link_code
+pub struct TwoLines;
+
+/** `a`[`u8`] */
+//~^ clippy::doc_link_code
+pub struct Block;
+
+/**
+ * a
+ * é `a`[`u8`]`b`
+ */
+ //~^^ clippy::doc_link_code
+pub struct Starred;
+
+#[doc = "`a`[`u8`]"]
+//~^ clippy::doc_link_code
+pub struct Attribute;
+
+/// a
+#[doc = " `a`[`u16`]"]
+//~^ clippy::doc_link_code
+pub struct Mixed;
+
+#[doc(hidden)]
+/// `a`[`u8`]
+pub struct Hidden;
+
+#[allow(clippy::doc_link_code)]
+/// `a`[`u8`]
+pub struct Allowed;
+
+#[cfg(any())]
+/// `a`[`u8`]
+pub struct Off;
+
+pub mod inner {
+    //! `a`[`u8`]
+    //~^ clippy::doc_link_code
+
+    /// `a`[`u8`]
+    //~^ clippy::doc_link_code
+    fn private() {
+        /// `a`[`u8`]
+        //~^ clippy::doc_link_code
+        struct InABody;
+    }
+}
