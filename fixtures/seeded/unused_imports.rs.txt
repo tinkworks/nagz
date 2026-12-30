@@ -251,3 +251,43 @@ mod path {
         pub fn f(_: &Path, _: &std::path::PathBuf) {}
     }
 }
+
+/// A `pub use` that nothing exports is unused like any other, and a glob is when all that it gives is.
+mod by_export {
+    mod hidden {
+        mod items {
+            pub fn first_item() {}
+            pub fn second_item() {}
+        }
+        pub use self::items::first_item; //~ unused_imports
+        pub use self::items::*; //~ unused_imports
+    }
+    mod named {
+        mod items {
+            pub fn third_item() {}
+        }
+        pub use self::items::third_item;
+    }
+    mod globbed {
+        mod items {
+            pub fn fourth_item() {}
+            pub fn fifth_item() {}
+        }
+        use self::items::*;
+        pub fn f() {
+            fifth_item();
+        }
+    }
+    pub fn f() {
+        named::third_item();
+    }
+}
+
+pub mod exported {
+    mod items {
+        pub fn sixth_item() {}
+        pub fn seventh_item() {}
+    }
+    pub use self::items::sixth_item;
+    pub use self::items::*;
+}

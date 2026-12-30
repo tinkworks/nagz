@@ -18,7 +18,7 @@ use crate::macros::Macros;
 use crate::modtree::squeeze;
 use crate::names::Names;
 use crate::outline::{At, Attrs, Item, Mod, Use, Vis, attrs_of, metas, segments, vis};
-use crate::source::LineIndex;
+use crate::source::{LineIndex, cfg_attr};
 use crate::syntax::impls::{has_a_macro, may_be_rewritten};
 use crate::syntax::walk::nodes;
 use crate::texts::{Texts, Wanted};
@@ -33,7 +33,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-pub(crate) const GAP: &str = "a trait, or what may be one: a type of another crate or one that is named by an import, a name of std's that isn't one of its types; a glob, an `as _`, a `crate as name` and a `pub use`; an import whose name the \
+pub(crate) const GAP: &str = "a trait, or what may be one: a type of another crate or one that is named by an import, a name of std's that isn't one of its types; a glob, but for one of a module in braces in the same file with nothing in it that may have a name that isn't seen (a trait, a macro's call, a `use` that isn't private, an attribute that may be a macro) and no more than 64 names; \
+     an `as _`, a `crate as name` and a `pub use` that the crate exports, or may; a `pub` glob that gives nothing `pub`, where something uses it or the crate exports its module; an import whose name the \
      module has for something else too, such as a variable or a second import, or in a macro's arguments; one that only a macro of the crate, or of a package that it depends on by a path, \
      may name; one in a file with an `include!`, or under an attribute that may be a macro; one that only code under another `cfg` than `test` uses; and an import that a macro of a \
      crate outside of the tree uses by its bare name, or one that the package's library has for the package's other crates, is taken for unused";
@@ -175,6 +176,9 @@ pub(crate) struct Leaf {
     /// `use std::path::Path;` of a module `path`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub if_alike: bool,
+    /// It is a name that a glob gives: the glob has one for each, with the same place and text, and is unused when all are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub glob: bool,
     /// A path from the crate's root names it, as every `use` and `::name` in edition 2015, if it is there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub if_root: bool,
@@ -699,6 +703,11 @@ impl Code {
         }
     }
 
+    /// Whether a `use` in `range` has a glob.
+    fn has_a_glob_in(&self, range: TextRange) -> bool {
+        self.globs.get(self.globs.partition_point(|at| *at < range.start())).is_some_and(|at| *at < range.end())
+    }
+
     /// Whether what is at `at` is in a macro's definition.
     fn defines_at(&self, at: usize) -> bool {
         let next = self.macros.partition_point(|range| usize::from(range.start()) <= at);
@@ -858,6 +867,75 @@ pub(crate) fn leaves(tree: &ast::UseTree) -> Vec<(ast::UseTree, Vec<String>, Opt
     out
 }
 
+/// The most names of a glob that are asked for.
+const MOST_OF_A_GLOB: usize = 64;
+
+/// Each glob of `tree`, a `use` in `scope`, that is of a module in braces in the same file, with its path and the names that it gives; none
+/// where one of them can't be seen, or may be a trait's.
+fn globs(tree: &ast::UseTree, scope: &Scope) -> Vec<(ast::UseTree, Vec<String>, Vec<String>)> {
+    let stars = tree.syntax().descendants().filter_map(ast::UseTree::cast).filter(|tree| tree.star_token().is_some());
+    let read = |glob: ast::UseTree| {
+        let mut path = Vec::new();
+        for of in glob.syntax().ancestors().take_while(|a| a.kind() != SyntaxKind::USE).filter_map(ast::UseTree::cast) {
+            let Some(own) = of.path() else { continue };
+            let mut all = segments(&own)?;
+            all.append(&mut path);
+            path = all;
+        }
+        let (first, rest) = path.split_first()?;
+        let (mut list, rest) = match first.as_str() {
+            "self" => (scope.module.clone()?, rest),
+            // What a body has itself may have the name too.
+            _ if scope.list.kind() == SyntaxKind::STMT_LIST => return None,
+            _ => (scope.list.clone(), path.as_slice()),
+        };
+        if rest.is_empty() {
+            return None;
+        }
+        for name in rest {
+            let has_it = |m: &ast::Module| m.name().is_some_and(|n| n.text().trim_start_matches("r#") == name.as_str());
+            let mut all = list.children().filter_map(ast::Module::cast).filter(has_it);
+            let one = all.next().filter(|m| all.next().is_none() && !has_a_macro(m.syntax()))?;
+            list = one.item_list()?.syntax().clone();
+        }
+        let given = given_by(&list)?;
+        Some((glob, path, given))
+    };
+    stars.filter_map(read).collect()
+}
+
+/// The names that a glob gives of the items in `list`, a module that it isn't in. `None` where that can't be told,
+/// or one may be a trait.
+fn given_by(list: &SyntaxNode) -> Option<Vec<String>> {
+    let mut names = BTreeSet::new();
+    for item in list.children() {
+        match item.kind() {
+            SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT | SyntaxKind::MACRO_RULES => continue,
+            SyntaxKind::IMPL if !has_a_macro(&item) => continue,
+            _ if !is_plain(&item) => return None,
+            _ => {}
+        }
+        let vis = vis(&ast::AnyHasVisibility::cast(item.clone())?);
+        match item.kind() {
+            _ if vis == Vis::Private && !matches!(item.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::EXTERN_BLOCK) => continue,
+            SyntaxKind::FN
+            | SyntaxKind::CONST
+            | SyntaxKind::STATIC
+            | SyntaxKind::STRUCT
+            | SyntaxKind::ENUM
+            | SyntaxKind::UNION
+            | SyntaxKind::TYPE_ALIAS
+            | SyntaxKind::MODULE => {}
+            _ => return None,
+        }
+        names.insert(ast::AnyHasName::cast(item)?.name()?.text().trim_start_matches("r#").to_string());
+        if names.len() > MOST_OF_A_GLOB {
+            return None;
+        }
+    }
+    Some(names.into_iter().collect())
+}
+
 /// The attributes that leave what they are on as dead as it is: any other may be a macro, or have the linker or the compiler ask for it.
 const SAYS_NOTHING_OF_USES: &[&str] = &[
     "allow",
@@ -882,14 +960,19 @@ const DERIVES: &[&str] = &["Clone", "Copy", "Debug", "Default", "Eq", "Hash", "O
 
 /// Whether each attribute of `item` is known to ask for nothing.
 fn is_plain(item: &SyntaxNode) -> bool {
-    item.children().filter_map(ast::Attr::cast).filter_map(|a| a.meta()).all(|meta| {
-        let text = squeeze(meta.syntax());
-        let name = text.split(['(', '=']).next().unwrap_or_default();
-        match text.strip_prefix("derive(") {
-            Some(list) => list.trim_end_matches(')').split(',').all(|of| of.is_empty() || DERIVES.contains(&of)),
-            None => SAYS_NOTHING_OF_USES.contains(&name) || ["clippy::", "rustfmt::"].iter().any(|tool| name.starts_with(tool)),
-        }
-    })
+    item.children().filter_map(ast::Attr::cast).filter_map(|a| a.meta()).all(|meta| asks_for_nothing(&squeeze(meta.syntax())))
+}
+
+/// [`is_plain`] of one attribute, `text`: a `cfg_attr` is what it gives.
+fn asks_for_nothing(text: &str) -> bool {
+    if let Some((_, given)) = cfg_attr(text) {
+        return given.into_iter().all(asks_for_nothing);
+    }
+    let name = text.split(['(', '=']).next().unwrap_or_default();
+    match text.strip_prefix("derive(") {
+        Some(list) => list.trim_end_matches(')').split(',').all(|of| of.is_empty() || DERIVES.contains(&of)),
+        None => SAYS_NOTHING_OF_USES.contains(&name) || ["clippy::", "rustfmt::"].iter().any(|tool| name.starts_with(tool)),
+    }
 }
 
 /// The items in `list` that only its module sees, and the macros that aren't exported, each with the places that are its own; those of the
@@ -1004,6 +1087,8 @@ struct Candidate {
     path: Vec<String>,
     name: Option<String>,
     named: Named,
+    /// [`Leaf::glob`].
+    glob: bool,
     /// [`Leaf::if_alike`] and [`Leaf::if_root`].
     if_alike: bool,
     if_root: bool,
@@ -1018,7 +1103,7 @@ fn candidates(text: &str, tree: &SyntaxNode, code: &Code) -> Vec<Candidate> {
         Rc::new(Scope { is_rewritten: may_be_rewritten(&list), is_for_tests: code.is_for_tests(&list), list, module })
     };
     for item in &code.uses {
-        let list = item.syntax().parent().filter(|_| vis(item) != Vis::Public);
+        let list = item.syntax().parent();
         let (Some(list), Some(tree)) = (list, item.use_tree()) else { continue };
         let is_a_body = list.kind() == SyntaxKind::STMT_LIST;
         if !is_a_body && !matches!(list.kind(), SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE) {
@@ -1039,7 +1124,7 @@ fn candidates(text: &str, tree: &SyntaxNode, code: &Code) -> Vec<Candidate> {
         };
         let shared = vis(item) != Vis::Private;
         let leaves = leaves(&tree).into_iter().filter(|(_, path, name)| name.as_ref().is_none_or(|name| may_be_told(path, name)));
-        found.extend(leaves.map(|(tree, path, name)| Candidate {
+        let candidate = |tree: &ast::UseTree, path: Vec<String>, name: Option<String>, glob: bool| Candidate {
             of: item.syntax().clone(),
             kind: Kind::Use,
             spaces: ALL,
@@ -1050,9 +1135,20 @@ fn candidates(text: &str, tree: &SyntaxNode, code: &Code) -> Vec<Candidate> {
             path,
             name,
             named: Named::No,
+            glob,
             if_alike: false,
             if_root: false,
-        }));
+        };
+        found.extend(leaves.map(|(tree, path, name)| candidate(&tree, path, name, false)));
+        if code.has_a_glob_in(item.syntax().text_range()) {
+            for (tree, path, names) in globs(&tree, scope) {
+                if names.is_empty() {
+                    found.push(candidate(&tree, path.clone(), None, true));
+                }
+                let of = |name: String| (path.iter().cloned().chain([name.clone()]).collect(), name);
+                found.extend(names.into_iter().map(of).map(|(path, name)| candidate(&tree, path, Some(name), true)));
+            }
+        }
     }
     let mut items = Vec::new();
     items_of(tree, text, &mut items);
@@ -1072,6 +1168,7 @@ fn candidates(text: &str, tree: &SyntaxNode, code: &Code) -> Vec<Candidate> {
             path: Vec::new(),
             name: Some(name),
             named: Named::No,
+            glob: false,
             if_alike: false,
             if_root: false,
         });
@@ -1151,7 +1248,10 @@ fn by_use(found: Vec<Candidate>, text: &str, tree: &SyntaxNode, lines: &LineInde
         Kind::Macro => is_plain(&c.of),
         _ => is_plain(&c.of) && !has_a_live_part(c, text, tree),
     };
-    for c in found.into_iter().filter(|c| c.named != Named::Yes && is_left(c)) {
+    // One name of a glob is a use of it.
+    let used: HashSet<TextRange> = found.iter().filter(|c| c.glob && c.named == Named::Yes).map(|c| c.tree.text_range()).collect();
+    let is_unused = |c: &Candidate| c.named != Named::Yes && !(c.glob && used.contains(&c.tree.text_range()));
+    for c in found.into_iter().filter(|c| is_unused(c) && is_left(c)) {
         if out.last().is_none_or(|(of, _)| *of != c.of) {
             let block = c.scope.list.kind() == SyntaxKind::STMT_LIST;
             let vis = ast::Use::cast(c.of.clone()).map_or(Vis::Private, |item| vis(&item));
@@ -1164,6 +1264,7 @@ fn by_use(found: Vec<Candidate>, text: &str, tree: &SyntaxNode, lines: &LineInde
             path: c.path,
             name: c.name,
             tests: c.named == Named::Tests,
+            glob: c.glob,
             if_alike: c.if_alike,
             if_root: c.if_root,
         };
@@ -1207,6 +1308,8 @@ struct Asker<'c, 'k, 't, 'f> {
     texts: &'c Texts<'t>,
     tree: &'c Tree<'f>,
     names: OnceCell<Names<'c, 'k>>,
+    /// The modules whose `pub` names other crates may have.
+    open: OnceCell<Vec<bool>>,
     macros: OnceCell<Option<Macros>>,
     hidden: OnceCell<Option<Vec<PathBuf>>>,
     /// The crate's files.
@@ -1230,13 +1333,25 @@ const LINTS: [Lint; 3] = [Lint::DeadCode, Lint::UnusedImports, Lint::UnusedMacro
 /// leaves out most of a file of tests: its names are searched for in no file.
 fn asked<'k>(krate: &Crate<'k>, config: &Config) -> Vec<(usize, &'k Unused, bool)> {
     let mut out = Vec::new();
+    // The modules that a `pub mod` at each step leads to, which export every `pub use`: no name is looked up for those. One without a
+    // name exports nothing.
+    let mut is_public = vec![false; krate.modules.len()];
     for (m, module) in krate.modules.iter().enumerate() {
+        is_public[m] |= m == 0;
+        for (i, of) in &module.children {
+            if is_public[m] && matches!(&module.items[*i], Item::Mod(found) if found.vis == Vis::Public) {
+                for child in of {
+                    is_public[*child] = true;
+                }
+            }
+        }
         // It is the same for all without attributes in a module.
         let mut of_module: BTreeMap<Lint, bool> = BTreeMap::new();
         for item in module.items {
             let Item::Unused(found) = item else { continue };
             let lint = found.kind.lint();
-            if !config.on.has(lint) {
+            let is_exported = found.vis == Vis::Public && !found.block && is_public[m];
+            if !config.on.has(lint) || (is_exported && found.leaves.iter().all(|leaf| leaf.name.is_some())) {
                 continue;
             }
             let ask = || levels_in(krate, config, lint, module, &found.attrs, &|test| !test).is_empty();
@@ -1268,6 +1383,7 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree:
         texts,
         tree,
         names: OnceCell::new(),
+        open: OnceCell::new(),
         macros: OnceCell::new(),
         hidden: OnceCell::new(),
         own: krate.modules.iter().map(|module| module.file).collect(),
@@ -1283,7 +1399,15 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree:
             Named::Tests if only_tests => Named::Yes,
             named => named,
         };
-        let leaves: Vec<(&Leaf, Named)> = found.leaves.iter().map(|leaf| (leaf, named(leaf))).collect();
+        let mut leaves: Vec<(&Leaf, Named)> = Vec::new();
+        for leaf in &found.leaves {
+            match leaves.last_mut().filter(|(last, _)| leaf.glob && last.at == leaf.at) {
+                // Another name of the same glob.
+                Some((_, all)) if *all == Named::Yes => {}
+                Some((_, all)) => *all = named(leaf).max(*all),
+                None => leaves.push((leaf, named(leaf))),
+            }
+        }
         let mut last = None;
         // A build without `cfg(test)` may have more of them than the one with it: rustc has a warning in each.
         for test in [false, true] {
@@ -1344,7 +1468,15 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         if leaf.tests && only_tests {
             return Named::Yes;
         }
-        if found.kind.is_use() && may_be_a_trait(&leaf.path) == Trait::Ask && !self.is_no_trait(m, &leaf.path) {
+        if found.vis == Vis::Public && !found.block && self.may_be_exported(m) {
+            return Named::Yes;
+        }
+        // In edition 2015 a path starts at the crate's root, and the glob's module was looked for beside it.
+        if leaf.glob && self.krate.edition_2015 && m != 0 && leaf.path[0] != "self" {
+            return Named::Yes;
+        }
+        // What a glob gives was seen to be no trait.
+        if found.kind.is_use() && !leaf.glob && may_be_a_trait(&leaf.path) == Trait::Ask && !self.is_no_trait(m, &leaf.path) {
             return Named::Yes;
         }
         let own = self.krate.modules[m].file;
@@ -1393,6 +1525,15 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         if self.macros().is_some_and(|macros| macros.may_use(name, self.texts)) { Named::Yes } else { all }
     }
 
+    fn names(&self) -> &Names<'_, 'k> {
+        self.names.get_or_init(|| Names::new(self.krate))
+    }
+
+    /// Whether other crates may have the `pub` names of the module `m`.
+    fn may_be_exported(&self, m: usize) -> bool {
+        self.open.get_or_init(|| self.names().open_modules())[m]
+    }
+
     /// Whether `path`, of a `use` in the module `m`, is seen to name an item of the crate that isn't a trait.
     fn is_no_trait(&self, m: usize, path: &[String]) -> bool {
         let from = if self.krate.edition_2015 { 0 } else { m };
@@ -1406,7 +1547,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         if !is_relative(path) && !is_block && !self.krate.modules[from].items.iter().any(is_here) {
             return false;
         }
-        let names = self.names.get_or_init(|| Names::new(self.krate));
+        let names = self.names();
         let item = names.only(m, path, false, true).or_else(|| {
             // What a macro, another crate or a `cfg` may make a type of the name too is a trait for all that is known.
             names.types(m, path).is_empty().then(|| names.only(m, path, true, true))?
@@ -1674,6 +1815,83 @@ mod tests {
     }
 
     #[test]
+    fn a_pub_use_that_the_crate_exports_is_no_finding() {
+        let of = |text: &str| unused(&[("src/lib.rs", text)]).len();
+        let inner = "mod b { pub fn name() {} } pub use self::b::name;";
+        assert_eq!(of(&format!("mod a {{ {inner} }}")), 1);
+        for exported in [
+            inner.to_string(),
+            format!("pub mod a {{ {inner} }}"),
+            format!("mod a {{ {inner} }} pub use a::*;"),
+            format!("mod a {{ {inner} }} mod c {{ pub use crate::a::*; }} pub use c::*;"),
+            format!("mod a {{ pub mod d {{ {inner} }} }} pub use a::d as e;"),
+            format!("mod a {{ {inner} }} other::export! {{ pub use a::*; }}"),
+        ] {
+            assert_eq!(of(&exported), 0, "{exported}");
+        }
+        // A glob in what nothing exports hands nothing on.
+        assert_eq!(of(&format!("mod a {{ {inner} }} mod c {{ pub use crate::a::*; }}")), 1);
+        // One in a body is the body's.
+        assert_eq!(of("pub fn f() { pub use std::fmt; }"), 1);
+        // A module in another file, which one of them exports and the other doesn't.
+        let a = ("src/a.rs", "pub use std::fmt;\n");
+        assert_eq!(unused(&[("src/lib.rs", "mod a;\n"), a]).len(), 1);
+        assert_eq!(unused(&[("src/lib.rs", "pub mod a;\n"), a]).len(), 0);
+        assert_eq!(
+            unused(&[("src/lib.rs", "mod a;\n#[path = \"b.rs\"]\nmod c;\n"), a, ("src/b.rs", "pub use crate::a::fmt as g;\n")]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_glob_is_unused_when_all_that_it_gives_is() {
+        let of = |text: &str| messages(&format!("mod a {{ {text} }}"));
+        let glob = ["unused import: `b::*`"];
+        assert_eq!(of("mod b { pub fn one() {} pub struct Two; fn three() {} } use b::*;"), glob);
+        assert_eq!(of("mod b { pub fn one() {} pub struct Two; } pub use b::*;"), glob);
+        assert_eq!(of("mod b { fn one() {} } use b::*;"), glob);
+        assert_eq!(of("pub mod b { pub mod c { pub fn one() {} } } use self::b::c::*;"), ["unused import: `self::b::c::*`"]);
+        assert_eq!(of("mod b { pub fn one() {} pub mod c { pub fn two() {} } } use b::{one, c::*};"), ["unused imports: `c::*` and `one`"]);
+        for used in [
+            "mod b { pub fn one() {} pub fn two() {} } use b::*; pub fn f() { two() }",
+            "mod b { pub fn one() {} } pub use b::*; mod c { use super::*; pub fn f() { one() } }",
+            // What isn't seen, or may be used without its name.
+            "mod b { pub trait Of { fn of(&self) {} } } use b::*;",
+            "mod b { other::items!(); } use b::*;",
+            "mod b { pub use other::Name; } use b::*;",
+            "mod b { #[other::attribute] pub fn one() {} } use b::*;",
+            "mod b { #[derive(other::Derive)] pub struct One; } use b::*;",
+            "#[other::attribute] mod b { pub fn one() {} } use b::*;",
+            "#[cfg(a)] mod b {} #[cfg(not(a))] mod b { pub trait Of {} } use b::*;",
+            "mod b { pub fn one() {} } pub fn f() { mod b { pub trait Of {} } use b::*; }",
+            "use other::*;",
+        ] {
+            assert_eq!(of(used).len(), 0, "{used}");
+        }
+        // No more names than are asked for.
+        let many =
+            |n: usize| of(&format!("mod b {{ {} }} use b::*;", (0..n).map(|i| format!("pub fn f{i}() {{}}")).collect::<String>())).len();
+        assert_eq!((many(super::MOST_OF_A_GLOB), many(super::MOST_OF_A_GLOB + 1)), (1, 0));
+        // rustc exports a glob by what it gives.
+        assert_eq!(messages("pub mod a { mod b {} pub use self::b::*; }"), ["unused import: `self::b::*`"]);
+        assert_eq!(messages("pub mod a { mod b { pub fn one() {} } pub use self::b::*; }").len(), 0);
+        // What only tests use.
+        assert_eq!(of("mod b { pub fn one() {} pub fn two() {} } use b::*; #[cfg(test)] mod t { fn t() { super::one() } }"), glob);
+    }
+
+    /// In edition 2015 `use b::*;` is of the root's `b`, whatever the module has.
+    #[test]
+    fn a_glob_of_edition_2015_starts_at_the_root() {
+        let of = |edition: &str, path: &str| {
+            let manifest = format!("[package]\nname = \"a\"\nedition = \"{edition}\"\n");
+            let lib =
+                format!("mod b {{ pub fn one() {{}} }}\nmod a {{ mod b {{ pub fn two() {{}} }} use {path}::*; pub fn f() {{ one() }} }}\n");
+            unused(&[("Cargo.toml", &manifest), ("src/lib.rs", &lib)]).len()
+        };
+        assert_eq!((of("2015", "b"), of("2015", "self::b"), of("2021", "b")), (0, 1, 1));
+    }
+
+    #[test]
     fn a_glob_in_a_macros_arguments_may_give_it() {
         let own = |call: &str| messages(&format!("use std::path::Path;\nmod m {{\n    {call}\n}}")).len();
         let below = |call: &str| unused(&[("src/lib.rs", "mod m;\nuse std::path::Path;\n"), ("src/m.rs", call)]).len();
@@ -1878,6 +2096,20 @@ mod tests {
     }
 
     // What rustc says in each of these is from real rustc 1.100.1 (2026-12-30).
+
+    #[test]
+    fn a_cfg_attr_asks_for_what_it_gives() {
+        let of = |attribute: &str, item: &str, lint: Lint| said(lint, &format!("#[{attribute}]\n{item}")).len();
+        let (rules, f) = ("macro_rules! m { () => {}; }", "fn f() {}");
+        assert_eq!(of("cfg_attr(unix, warn(clippy::todo))", rules, Lint::UnusedMacros), 1);
+        assert_eq!(of("cfg_attr(unix, macro_export)", rules, Lint::UnusedMacros), 0);
+        assert_eq!(of("cfg_attr(unix, cfg_attr(all(), inline), cold)", f, Lint::DeadCode), 1);
+        assert_eq!(of("cfg_attr(all(), derive(Debug, Clone))", "struct S;", Lint::DeadCode), 1);
+        for asks in ["unsafe(no_mangle)", "other::entry", "cfg_attr(all(), other::entry)", "inline, other::entry"] {
+            assert_eq!(of(&format!("cfg_attr(unix, {asks})"), f, Lint::DeadCode), 0, "{asks}");
+        }
+        assert_eq!(of("cfg_attr(all(), derive(other::Register))", "struct S;", Lint::DeadCode), 0);
+    }
 
     #[test]
     fn an_item_that_nothing_names_is_dead() {

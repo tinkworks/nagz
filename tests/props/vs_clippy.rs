@@ -968,6 +968,110 @@ asyncs!(async as1);
 asyncs!(const as2);
 "#;
 
+/// Imports that nothing uses, by whether the crate exports them, and globs of a module in the same file.
+const EXPORTED_IMPORTS: &str = "#![allow(dead_code, unused_macros, clippy::all)]
+mod a01 { mod b { pub fn f01() {} } pub use self::b::f01; }
+mod a02 { pub mod b { pub fn f02() {} } pub use self::b::*; }
+pub mod a03 { mod b { pub fn f03() {} } pub use self::b::f03; }
+pub mod a04 { mod b { pub fn f04() {} } pub use self::b::*; }
+pub mod a05 { pub mod b { } pub use self::b::*; }
+mod a06 { mod b { pub fn f06() {} } pub use self::b::f06; } pub use a06::*;
+mod a07 { mod b { pub fn f07() {} } pub use self::b::*; } pub use a07::*;
+mod a08 { mod b { pub fn f08() {} } pub use self::b::*; } pub mod c08 { pub fn g() { crate::a08::f08(); } }
+mod a09 { mod b { pub fn f09() {} } pub use self::b::*; }
+mod a10 { pub mod b { pub use std::fmt as f10; } } pub use a10::b as b10;
+mod a11 { mod b { fn f11() {} } pub use self::b::*; }
+mod a12 { mod b { pub enum E12 { A } } use b::*; }
+mod a13 { mod b { pub(super) fn f13() {} } use b::*; pub fn g() { f13() } }
+pub fn a14() { pub use std::fmt as f14; }
+mod a15 { mod b { pub fn f15() {} pub mod c { pub fn h15() {} } } use b::{f15, c::*}; }
+mod a16 { mod b { pub fn f16() {} } pub(crate) use b::*; }
+mod a17 { mod b { pub fn f17() {} } pub use b::f17 as g17; } use a17::g17 as h17;
+mod a18 { mod b { pub fn f18() {} } pub use b::*; #[cfg(test)] mod t { #[test] fn t() { super::f18(); } } }
+mod a19 { mod b { pub fn f19() {} } pub use b::*; } mod c19 { pub use crate::a19::*; } pub use c19::*;
+mod a20 { mod b { pub fn f20() {} } pub use b::*; } pub fn d20() { use crate::a20::*; f20() }
+mod a21 { mod b { pub fn f21() {} } pub use b::*; mod t { use super::*; pub fn g() { f21() } } }
+mod a22 { mod b { #[derive(Debug, Clone)] pub enum E22 { A } } use b::*; pub fn g() { let _ = format!(\"{:?}\", E22::A); } }
+mod a23 { mod b { pub const F23: u8 = 1; } use b::*; pub fn g() { println!(\"{F23}\"); } }
+mod a24 { mod b { pub const F24: u8 = 1; } use b::*; macro_rules! m { () => { F24 } } pub fn g() -> u8 { m!() } }
+mod a25 { mod b { pub mod f25 { pub fn q() {} } } pub use b::*; } pub fn d25() { a25::f25::q() }
+mod a26 { pub mod b { mod i { pub fn f26() {} } pub use self::i::*; } } pub use a26::b as b26;
+mod a27 { mod b { pub fn f27() {} } mod c { pub fn g27() {} } use {b::*, c::*}; pub fn g() { f27() } }
+mod a28 { mod b { pub fn f28() {} } pub use b::*; } mod e28 { pub use crate::a28::f28 as m28; } pub fn d28() { e28::m28() }
+mod a29 { mod b { pub fn f29() {} } #[allow(unused_imports)] pub use b::*; }
+mod a30 { mod b { pub fn f30() {} } #[cfg(any())] use b::*; #[cfg(test)] use b::*; }
+mod a31 { mod b { pub type F31 = u8; } use b::*; pub fn g<T: Into<F31>>(_: T) {} }
+mod a32 { mod b { pub(crate) mod k { pub(crate) fn f32() {} } } pub(crate) use b::k::*; } pub fn d32() { a32::f32() }
+mod a33 { pub use std::{}; }
+pub mod a34 { pub use std::{}; }
+mod a35 { pub use std::fmt as f35; pub mod inner { pub fn g(_: super::f35::Error) {} } }
+mod a36 { mod b { pub fn f36() {} pub fn g36() { f36() } } use b::*; }
+";
+
+/// #42: seeds 910042 and 77123. rustc says nothing of an import that other crates can name, and whether it is `pub` isn't the question.
+#[test]
+fn an_import_is_unused_unless_the_crate_exports_it() {
+    let files = [("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", EXPORTED_IMPORTS.to_string())];
+    let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let lines: Vec<u32> = theirs.iter().filter(|f| f.2 == "unused_imports").map(|f| f.1).collect();
+    assert_eq!(lines, [2, 3, 6, 10, 12, 13, 15, 16, 17, 18, 19, 28, 31, 34, 35, 37]);
+}
+
+/// The levels on a call aren't those of what it writes, and those around it are.
+const LEVELS_ON_CALLS: &str = "#![allow(dead_code)]
+macro_rules! a { () => {
+    pub fn a1() {}
+}; }
+#[warn(clippy::missing_inline_in_public_items)]
+a!();
+#[warn(clippy::missing_inline_in_public_items)]
+mod x {
+    macro_rules! b { () => {
+        pub fn b1() {}
+    }; }
+    #[allow(clippy::missing_inline_in_public_items)]
+    b!();
+    pub struct S;
+    macro_rules! c { () => {
+        pub fn c1() {}
+    }; }
+    impl S { #[allow(clippy::missing_inline_in_public_items)] c!(); }
+    macro_rules! d { () => {
+        pub fn d1() {}
+    }; }
+    #[cfg_attr(all(), allow(clippy::missing_inline_in_public_items))]
+    d!();
+    macro_rules! outer { () => { #[allow(clippy::missing_inline_in_public_items)] inner!(); } }
+    macro_rules! inner { () => {
+        pub fn e1() {}
+    }; }
+    outer!();
+    macro_rules! f { () => {
+        pub fn f1() {}
+    }; }
+    #[cfg(any())]
+    f!();
+}
+pub use x::*;
+macro_rules! s { () => { pub struct St { pub a: u8 } } }
+#[warn(clippy::exhaustive_structs)]
+s!();
+";
+
+/// #42: seed 4242, which had a finding of nagz alone.
+#[test]
+fn a_level_on_a_call_is_not_one_of_what_it_writes() {
+    let files = [("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", LEVELS_ON_CALLS.to_string())];
+    let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    let of = |found: BTreeSet<Found>| -> Vec<u32> { found.into_iter().filter(|f| f.2.starts_with("clippy::")).map(|f| f.1).collect() };
+    let (theirs, ours) = (of(theirs), of(ours));
+    assert_eq!(ours, theirs);
+    assert_eq!(theirs, [10, 16, 20, 26]);
+}
+
 /// #42: seeds 5150 and 910042. What a macro of the file writes is exported like any other item.
 #[test]
 fn what_a_macro_writes_is_exported_as_clippy_has_it() {

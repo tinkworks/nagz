@@ -491,6 +491,21 @@ impl<'c, 'a> Names<'c, 'a> {
         }
     }
 
+    /// The modules whose `pub` names other crates may have: those that are exported, or may be, and what a `pub` glob of one of them is of.
+    pub(crate) fn open_modules(&self) -> Vec<bool> {
+        let mut open = vec![false; self.krate.modules.len()];
+        let items = self.krate.modules.iter().enumerate().flat_map(|(m, module)| module.children.iter().map(move |(i, of)| (m, *i, of)));
+        let mut todo: Vec<usize> =
+            items.filter(|(m, i, _)| self.reach(*m, *i) != Reach::Private).flat_map(|(.., of)| of).copied().collect();
+        todo.extend((!open.is_empty()).then_some(0));
+        while let Some(m) = todo.pop() {
+            if !std::mem::replace(&mut open[m], true) {
+                todo.extend(self.globs[m].targets.iter().filter(|(_, vis)| **vis == Vis::Public).map(|(target, _)| *target));
+            }
+        }
+        open
+    }
+
     /// What the build that `known` is of exports.
     fn in_build(&self, known: Known<'_>) -> Here {
         let (mut gone, mut unsure) = (HashSet::new(), HashSet::new());

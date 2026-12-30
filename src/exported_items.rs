@@ -359,6 +359,14 @@ mod tests {
         let one = "macro_rules! m { () => {\n pub fn a() {}\n}; }\n";
         assert_eq!(of(&format!("{one}#[cfg(any())]\nm!();\n")), at(&[]));
         assert_eq!(of(&format!("{one}#[allow(clippy::missing_inline_in_public_items)]\nmod x {{ m!(); }}\npub use x::*;\n")), at(&[]));
+        // What sets a level on the call says nothing of what it writes (real clippy 1.100.1, 2026-12-30).
+        let quiet = "#[allow(clippy::missing_inline_in_public_items)]";
+        assert_eq!(of(&format!("{one}{quiet}\nm!();\n")), at(&[2]));
+        assert_eq!(of(&format!("{one}#[cfg_attr(all(), allow(clippy::missing_inline_in_public_items))]\nm!();\n")), at(&[2]));
+        assert_eq!(of(&format!("{one}pub struct A;\nimpl A {{ {quiet} m!(); }}\n")), at(&[2]));
+        assert_eq!(of(&format!("{one}macro_rules! o {{ () => {{ {quiet} m!(); }}; }}\no!();\n")), at(&[2]));
+        let loud = format!("{one}#[warn(clippy::missing_inline_in_public_items)]\nm!();\n");
+        assert_eq!(found(&[("src/lib.rs", &loud)], lint), at(&[]));
         assert_eq!(of("macro_rules! m { () => { pub mod x {\n pub fn a() {}\n} }; }\nm!();\n"), at(&[2]));
         assert_eq!(of("macro_rules! m { () => { mod x {\n pub fn a() {}\n} }; }\nm!();\n"), at(&[]));
         // In an `impl` and a trait, and by a call that another writes.

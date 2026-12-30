@@ -1635,7 +1635,7 @@
     "clippy_only": 0
   },
   "unused_imports": {
-    "both": 35,
+    "both": 37,
     "nagz_only": 0,
     "clippy_only": 0
   },
