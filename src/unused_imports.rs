@@ -38,11 +38,11 @@ pub(crate) const GAP: &str = "a trait, or what may be one: a type of another cra
      an `as _`, a `crate as name` and a `pub use` that the crate exports, or may; a `pub` glob that gives nothing `pub`, where something uses it or the crate exports its module; an import whose name the \
      module has for something else too, such as a variable or a second import, or in a macro's arguments; one that only a macro of the crate, or of a package that it depends on by a path, \
      may name; one in a file with an `include!`, or under an attribute that may be a macro; one that only code under another `cfg` than `test` uses; and an import that a macro of a \
-     crate outside of the tree uses by its bare name, or one that the package's library has for the package's other crates, is taken for unused";
+     crate outside of the tree uses by its bare name, one that is named through a module with a capital or one imported as `alloc`, `core` or `std` (`use super as M; M::name`), or one that the package's library has for the package's other crates, is taken for unused";
 
 pub(crate) const GAP_OF_ITEMS: &str = "a `pub` or `pub(crate)` item, a method, a variant and a field; an item in a body or in an `extern` block; one that only dead code names, or that \
      something else shares its name with, such as a variable or what another module has (`other::name`); one under an attribute that may be a macro or ask for it, or a derive that isn't std's; one with an `allow` or an `expect` of `dead_code` inside it or on an `impl` of it; a function `main`; one in a file with an `include!`; \
-     one that only code under another `cfg` than `test` uses; and an item that is named through a module with a capital or one called `alloc`, `core` or `std` (`use super as M; M::f()`), or that a macro of a crate outside of the tree uses by its bare name, is taken for dead";
+     one that only code under another `cfg` than `test` uses; and an item that is named through a module with a capital or one imported as `alloc`, `core` or `std` (`use super as M; M::f()`), or that a macro of a crate outside of the tree uses by its bare name, is taken for dead";
 
 pub(crate) const GAP_OF_MACROS: &str = "a macro that only another unused macro calls, or that an import nothing uses names; one in a body, or under an attribute that may be a macro; one in a file with an \
      `include!`; one that only code under another `cfg` than `test` calls; and a macro that one of a crate outside of the tree calls by its bare name is taken for unused";
@@ -183,6 +183,9 @@ pub(crate) struct Leaf {
     /// A path from the crate's root names it, as every `use` and `::name` in edition 2015, if it is there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub if_root: bool,
+    /// The names of std's crates that something in the file has it after: a use of it where its module or one around it is called so.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub if_std: u8,
 }
 
 /// Whether an import of `path` may bring in a trait.
@@ -199,7 +202,22 @@ fn is_capital(name: &str) -> bool {
 }
 
 fn is_std(path: &[String]) -> bool {
-    matches!(path.iter().find(|name| !name.is_empty()).map(String::as_str), Some("alloc" | "core" | "std"))
+    path.iter().find(|name| !name.is_empty()).is_some_and(|first| std_crate(first) != 0)
+}
+
+/// The crate of std's called `name`, as a bit: none for any other name.
+fn std_crate(name: &str) -> u8 {
+    match name {
+        "alloc" => 1,
+        "core" => 2,
+        "std" => 4,
+        _ => 0,
+    }
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde calls it so")]
+fn is_zero(bits: &u8) -> bool {
+    *bits == 0
 }
 
 /// Does `path` start in the crate, whatever is imported?
@@ -418,6 +436,8 @@ struct Import<'a> {
     shared: bool,
     /// Its module is called as the one that it comes from: `use std::path::Path;` in a `mod path`.
     is_alike: bool,
+    /// The names of std's crates ([`std_crate`]) that its module has, or one around it: `alloc::name` may be it in a `mod alloc`.
+    std_around: u8,
     /// It is in the root of a crate of edition 2015, where every `use` and each `::name` starts.
     is_root: bool,
     /// It is a `macro_rules!`, which all that comes after it sees by its bare name, in whatever module or file.
@@ -434,12 +454,17 @@ impl Import<'_> {
         // The name where the import has it from isn't the import: `use std::fmt;` and `std::fmt::Error`. But its own module may have the same
         // name, and more of the crate may have such a module when it sees the import.
         let from = self.path.split_last().map_or(&[][..], |(_, from)| from);
-        let is_its_own = from == names || (!self.shared && !self.is_alike && from.last() == Some(of));
+        // The same path is the same module only from where the import is: `parser::Parser` in the root goes through `mod parser`, whose
+        // `pub use parser::Parser;` is of the `parser` inside it. One from `crate` is the same everywhere.
+        let is_same_path = from == names && (is_direct || !self.is_alike || names[0] == "crate");
+        let is_its_own = is_same_path || (!self.shared && !self.is_alike && from.last() == Some(of));
+        let first = names.iter().find(|name| !name.is_empty()).map_or(0, |first| std_crate(first));
+        let is_of_std = first & !self.std_around != 0;
         match of.as_str() {
             "self" => true,
             // From the import's own module that is what is above it.
             "super" => !is_direct,
-            _ => !(is_its_own || is_capital(of) || is_std(names)),
+            _ => !(is_its_own || is_capital(of) || is_of_std),
         }
     }
 }
@@ -1090,9 +1115,10 @@ struct Candidate {
     named: Named,
     /// [`Leaf::glob`].
     glob: bool,
-    /// [`Leaf::if_alike`] and [`Leaf::if_root`].
+    /// [`Leaf::if_alike`], [`Leaf::if_root`] and [`Leaf::if_std`].
     if_alike: bool,
     if_root: bool,
+    if_std: u8,
 }
 
 /// Each name of a `use` of the file and each item of it that may be a finding, in the order of the file.
@@ -1139,6 +1165,7 @@ fn candidates(text: &str, tree: &SyntaxNode, code: &Code) -> Vec<Candidate> {
             glob,
             if_alike: false,
             if_root: false,
+            if_std: 0,
         };
         found.extend(leaves.map(|(tree, path, name)| candidate(&tree, path, name, false)));
         if code.has_a_glob_in(item.syntax().text_range()) {
@@ -1172,6 +1199,7 @@ fn candidates(text: &str, tree: &SyntaxNode, code: &Code) -> Vec<Candidate> {
             glob: false,
             if_alike: false,
             if_root: false,
+            if_std: 0,
         });
     }
     // In the order of the file, as the outline takes them.
@@ -1215,19 +1243,35 @@ pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(S
             let c = &found[i];
             let seen = Seen::Own(&c.scope, &c.own);
             let is_a_macro = c.kind == Kind::Macro;
-            let import =
-                Import { name: word, path: &c.path, shared: c.shared, is_alike: false, is_root: false, is_a_macro, spaces: c.spaces, seen };
+            let import = Import {
+                name: word,
+                path: &c.path,
+                shared: c.shared,
+                is_alike: false,
+                std_around: 0,
+                is_root: false,
+                is_a_macro,
+                spaces: c.spaces,
+                seen,
+            };
             let named = code.names(&spot, &import);
-            // What only the crate can say: its module's name, and whether that is the root of one of edition 2015.
-            let (if_alike, if_root) = if named == Named::No {
+            // What only the crate can say: its module's name and those around it, and whether it is the root of one of edition 2015.
+            let (if_alike, if_root, if_std) = if named == Named::No {
                 let is_of_a_file = c.scope.list.kind() == SyntaxKind::SOURCE_FILE;
                 let alike = Import { is_alike: true, ..import };
-                (code.may_mean(&spot, &alike), is_of_a_file && code.may_mean(&spot, &Import { is_root: true, ..import }))
+                let first = match &spot.how {
+                    Written::After(names) => names.iter().find(|name| !name.is_empty()).map_or(0, |first| std_crate(first)),
+                    _ => 0,
+                };
+                let is_of_std = first != 0 && code.may_mean(&spot, &Import { std_around: first, ..alike });
+                let is_root = is_of_a_file && code.may_mean(&spot, &Import { is_root: true, ..import });
+                (code.may_mean(&spot, &alike), is_root, if is_of_std { first } else { 0 })
             } else {
-                (false, false)
+                (false, false, 0)
             };
             found[i].if_alike |= if_alike;
             found[i].if_root |= if_root;
+            found[i].if_std |= if_std;
             let c = &found[i];
             found[i].named = if named == Named::Tests && c.scope.is_for_tests { Named::Yes } else { c.named.max(named) };
             let is_open = found[i].named != Named::Yes;
@@ -1268,6 +1312,7 @@ fn by_use(found: Vec<Candidate>, text: &str, tree: &SyntaxNode, lines: &LineInde
             glob: c.glob,
             if_alike: c.if_alike,
             if_root: c.if_root,
+            if_std: c.if_std,
         };
         if let Some((_, unused)) = out.last_mut() {
             unused.leaves.push(leaf);
@@ -1624,15 +1669,15 @@ impl<'k> Asker<'_, 'k, '_, '_> {
 
     /// Whether something names `leaf`, of a `use` in the module `m`, or may, as far as the crate says.
     fn named(&self, m: usize, found: &Unused, leaf: &Leaf, only_tests: bool) -> Named {
+        // In edition 2015 a path starts at the crate's root, and the glob's module was looked for beside it.
+        if leaf.glob && self.krate.edition_2015 && m != 0 && leaf.path[0] != "self" {
+            return Named::Yes;
+        }
         let Some(name) = &leaf.name else { return Named::No };
         if leaf.tests && only_tests {
             return Named::Yes;
         }
         if found.vis == Vis::Public && !found.block && self.may_be_exported(m) {
-            return Named::Yes;
-        }
-        // In edition 2015 a path starts at the crate's root, and the glob's module was looked for beside it.
-        if leaf.glob && self.krate.edition_2015 && m != 0 && leaf.path[0] != "self" {
             return Named::Yes;
         }
         // What a glob gives was seen to be no trait.
@@ -1642,7 +1687,9 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         let own = self.krate.modules[m].file;
         let is_alike = leaf.path.iter().nth_back(1).is_some_and(|from| from == self.krate.modules[m].name);
         let is_root = m == 0 && !found.block && self.krate.edition_2015;
-        if (leaf.if_alike && is_alike) || (leaf.if_root && is_root) {
+        let around = std::iter::successors(Some(m), |m| self.krate.modules[*m].parent);
+        let std_around = around.fold(0, |all, m| all | std_crate(self.krate.modules[m].name));
+        if (leaf.if_alike && is_alike) || (leaf.if_root && is_root) || leaf.if_std & std_around != 0 {
             return Named::Yes;
         }
         // The modules that see the import, by their files.
@@ -1654,7 +1701,8 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         let seers = if is_a_macro { 0..self.krate.modules.len() } else { seers };
         let spaces = found.kind.spaces();
         let below = self.files_of(seers.clone());
-        let below_it = Import { name, path: &leaf.path, shared: is_shared, is_alike, is_root, is_a_macro, spaces, seen: Seen::Below };
+        let below_it =
+            Import { name, path: &leaf.path, shared: is_shared, is_alike, std_around, is_root, is_a_macro, spaces, seen: Seen::Below };
         // Where only tests have it, one of them that names it is all there is to know: the macros are read for no more.
         let is_told = |all: Named| all == Named::Yes || (only_tests && all == Named::Tests);
         let mut all = if leaf.tests { Named::Tests } else { Named::No };
@@ -2086,6 +2134,73 @@ mod tests {
             unused(&[("Cargo.toml", &manifest), ("src/lib.rs", &lib)]).len()
         };
         assert_eq!((of("2015", "b"), of("2015", "self::b"), of("2021", "b")), (0, 1, 1));
+        // One of an empty module has no name to ask for.
+        let of_an_empty_one = |edition: &str| {
+            let manifest = format!("[package]\nname = \"a\"\nedition = \"{edition}\"\n");
+            let lib = "mod b { pub fn one() {} }\nmod a { mod b {} use b::*; pub fn f() { one() } }\n";
+            unused(&[("Cargo.toml", &manifest), ("src/lib.rs", lib)]).len()
+        };
+        assert_eq!((of_an_empty_one("2015"), of_an_empty_one("2021")), (0, 1));
+    }
+
+    #[test]
+    fn a_module_may_be_called_as_the_one_that_it_imports_from() {
+        // In a file of its own, and in braces.
+        let of = |name: &str, inner: &str, call: &str| {
+            let root = format!("fn main() {{ {call}; }}\n");
+            let in_files = unused(&[("src/main.rs", &format!("mod {name};\n{root}")), (&format!("src/{name}.rs"), inner)]).len();
+            assert_eq!(unused(&[("src/main.rs", &format!("mod {name} {{ {inner} }}\n{root}"))]).len(), in_files, "{inner} {call}");
+            in_files
+        };
+        let import = "mod fs { pub fn open() {} } pub use fs::open;";
+        let glob = "mod fs { pub fn open() {} } pub use fs::*;";
+        for (inner, call) in [
+            (import, "fs::open()"),
+            (import, "self::fs::open()"),
+            (import, "crate::fs::open()"),
+            (glob, "fs::open()"),
+            ("mod fs { pub fn open() {} } pub(crate) use fs::open;", "fs::open()"),
+            ("mod fs { pub fn open() {} } pub use self::fs::open;", "self::fs::open()"),
+        ] {
+            assert_eq!((of("fs", inner, call), of("fs", inner, "other()")), (0, 1), "{inner} {call}");
+        }
+        // A path from the module itself is the import's own.
+        assert_eq!(of("fs", &format!("{import} pub fn f() {{ fs::open() }}"), "fs::f()"), 1);
+        // One from the crate's root is the same everywhere.
+        let files = [("src/main.rs", "mod a;\nmod fs;\nfn main() { crate::fs::open(); }\n"), ("src/fs.rs", "pub fn open() {}\n")];
+        assert_eq!(unused(&[files[0], files[1], ("src/a.rs", "pub mod fs { pub use crate::fs::open; }\n")]).len(), 1);
+        // The one that the root imports, as a module of the name hands it on.
+        let parser = [("src/parser/mod.rs", "mod parser;\npub use parser::Parser;\n"), ("src/parser/parser.rs", "pub struct Parser;\n")];
+        let root = "mod parser;\nuse parser::Parser;\nfn main() { drop(Parser); }\n";
+        assert_eq!(unused(&[("src/main.rs", root), parser[0], parser[1]]).len(), 0);
+    }
+
+    #[test]
+    fn a_module_may_be_called_as_a_crate_of_stds() {
+        for name in ["alloc", "core", "std"] {
+            let of = |inner: &str, call: &str| {
+                let root = format!("fn main() {{ {call}; }}\n");
+                let in_files = unused(&[("src/main.rs", &format!("mod {name};\n{root}")), (&format!("src/{name}.rs"), inner)]).len();
+                assert_eq!(unused(&[("src/main.rs", &format!("mod {name} {{ {inner} }}\n{root}"))]).len(), in_files, "{inner} {call}");
+                in_files
+            };
+            let import = "mod imp { pub fn grab() {} } pub use imp::grab;";
+            assert_eq!((of(import, &format!("{name}::grab()")), of(import, "other()")), (0, 1));
+            // Another crate of std's isn't it.
+            let another = if name == "std" { "core" } else { "std" };
+            assert_eq!(of(import, &format!("{another}::grab()")), 1);
+            // The module around its own.
+            let below = format!("pub mod b {{ {import} }}");
+            assert_eq!((of(&below, &format!("{name}::b::grab()")), of(&below, "other()")), (0, 1));
+            // Both at once.
+            let alike = format!("mod {name} {{ pub fn grab() {{}} }} pub use {name}::grab;");
+            assert_eq!((of(&alike, &format!("{name}::grab()")), of(&alike, "other()")), (0, 1));
+        }
+        // A module of any other name says nothing of std's.
+        assert_eq!(
+            unused(&[("src/main.rs", "mod a;\nfn main() { std::fmt::format(); }\n"), ("src/a.rs", "pub use std::fmt::format;\n")]).len(),
+            1
+        );
     }
 
     #[test]
