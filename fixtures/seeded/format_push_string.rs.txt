@@ -1,0 +1,74 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::format_push_string)]
+
+struct Holds {
+    a: String,
+}
+
+impl Holds {
+    fn a(&mut self) {
+        self.a.push_str(&format!("a")); //~ clippy::format_push_string
+        self.a += &format!("a"); //~ clippy::format_push_string
+    }
+}
+
+fn found(x: &mut String, y: u8, z: bool) {
+    let mut a = String::new();
+    a += &format!("{y}"); //~ clippy::format_push_string
+    a.push_str(&format!("{y}")); //~ clippy::format_push_string
+    a.push_str(format!("{y}").as_str());
+    x.push_str(&std::format!("{y}")); //~ clippy::format_push_string
+    *x += &format!("{y}"); //~ clippy::format_push_string
+    a.push_str(&{ format!("{y}") }); //~ clippy::format_push_string
+    a.push_str(&{ { format!("{y}") } }); //~ clippy::format_push_string
+    a.push_str(&if z { format!("a") } else { format!("b") }); //~ clippy::format_push_string
+    a.push_str(&if z { String::new() } else { format!("b") }); //~ clippy::format_push_string
+    a.push_str(&match y { //~ clippy::format_push_string
+        1 => format!("a"),
+        _ => String::new(),
+    });
+    a += &match y { //~ clippy::format_push_string
+        1 => String::new(),
+        2 if z => format!("b"),
+        _ => {
+            format!("c")
+        }
+    };
+    a.push_str(&(format!("{y}"))); //~ clippy::format_push_string
+    a.push_str(&if z { String::new() } else if y == 1 { "b".into() } else { format!("b") }); //~ clippy::format_push_string
+    a.push_str(&&format!("{y}")); //~ clippy::format_push_string
+    let b = || a.push_str(&format!("{y}")); //~ clippy::format_push_string
+}
+
+fn others(x: &mut String, y: u8, z: bool) {
+    x.push_str("a");
+    *x += "a";
+    x.push_str(&y.to_string());
+    x.push_str(&format!("{y}").trim());
+    x.push_str(&{ //~ clippy::format_push_string
+        let a = 1;
+        format!("{a}")
+    });
+    x.push_str(&unsafe { format!("{y}") }); //~ clippy::format_push_string
+    x.push_str(&g(format!("{y}")));
+    x.insert_str(0, &format!("{y}"));
+    let a = String::new() + &format!("{y}");
+    let mut b = std::path::PathBuf::new();
+    b.push(&format!("{y}"));
+}
+
+fn pointers(a: &mut std::borrow::Cow<'static, str>, b: &mut Box<String>) {
+    *a.to_mut() += &format!("a"); //~ clippy::format_push_string
+    b.push_str(&format!("a")); //~ clippy::format_push_string
+    **b += &format!("a"); //~ clippy::format_push_string
+}
+
+fn g(a: String) -> String {
+    a
+}
+
+#[allow(clippy::format_push_string)]
+fn allowed(x: &mut String) {
+    x.push_str(&format!("a"));
+}
