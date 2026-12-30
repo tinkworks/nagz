@@ -2412,12 +2412,13 @@ that #113 gives to syntax or to names is ported, some in part; the table above h
 - **`unused_macros`** is said of a `macro_rules!` without `#[macro_export]` that nothing calls or imports, in any file of the crate. Its own body is no use.
 - **What only tests use** is unused in the build without them, as rustc says.
 - **Never under an attribute that may ask for it**: `#[no_mangle]`, `#[used]`, `#[test]`, a macro, or a derive that isn't std's.
+- **Never of an item with a part that is allowed to be dead**: under an `allow` or an `expect` of `dead_code`, `unused` or `warnings`, a function in its body, a method or an `impl` of it is live to rustc, with what it names.
 
 Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-30, Linux, 4 vCPU, toolchain 1.100.1), against the rustc in clippy's driver, with every lint on in each:
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) |
 |---|--:|--:|--:|
-| `dead_code` | 25 | 0 | 0 |
+| `dead_code` | 27 | 0 | 0 |
 | `unused_macros` | 6 | 0 | 0 |
 
 The property tests drop a `dead_code` that clippy alone gives, as most of what they generate is `pub` in private modules; one that nagz alone gives still fails them.

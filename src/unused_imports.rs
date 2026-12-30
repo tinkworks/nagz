@@ -39,8 +39,8 @@ pub(crate) const GAP: &str = "a trait, or what may be one: a type of another cra
      crate outside of the tree uses by its bare name, or one that the package's library has for the package's other crates, is taken for unused";
 
 pub(crate) const GAP_OF_ITEMS: &str = "a `pub` or `pub(crate)` item, a method, a variant and a field; an item in a body or in an `extern` block; one that only dead code names, or that \
-     something else shares its name with, such as a variable or what another module has (`other::name`); one under an attribute that may be a macro or ask for it, or a derive that isn't std's; a function `main`; one in a file with an `include!`; \
-     one that only code under another `cfg` than `test` uses; and an item that a macro of a crate outside of the tree uses by its bare name is taken for dead";
+     something else shares its name with, such as a variable or what another module has (`other::name`); one under an attribute that may be a macro or ask for it, or a derive that isn't std's; one with an `allow` or an `expect` of `dead_code` inside it or on an `impl` of it; a function `main`; one in a file with an `include!`; \
+     one that only code under another `cfg` than `test` uses; and an item that is named through a module with a capital or one called `alloc`, `core` or `std` (`use super as M; M::f()`), or that a macro of a crate outside of the tree uses by its bare name, is taken for dead";
 
 pub(crate) const GAP_OF_MACROS: &str = "a macro that only another unused macro calls, or that an import nothing uses names; one in a body, or under an attribute that may be a macro; one in a file with an \
      `include!`; one that only code under another `cfg` than `test` calls; and a macro that one of a crate outside of the tree calls by its bare name is taken for unused";
@@ -938,10 +938,38 @@ fn items_of(list: &SyntaxNode, text: &str, out: &mut Vec<(SyntaxNode, Kind, Stri
     }
 }
 
-/// Whether the text says by itself that the word at `at` is no use of a name: it is a field's or a method's, or in a comment.
-fn is_plainly_no_use(text: &str, at: usize) -> bool {
+/// Whether the text says by itself that the word `name` at `at` is no use of it: it is a field's or a method's, or in a comment.
+fn is_plainly_no_use(text: &str, at: usize, name: &str) -> bool {
+    // A format may read it: `{:.N$}`.
+    if text[at + name.len()..].starts_with('$') {
+        return false;
+    }
     let line = text[text[..at].rfind('\n').map_or(0, |end| end + 1)..at].trim_start();
-    line.starts_with("//") || (line.ends_with('.') && !line.ends_with(".."))
+    // A line of a string or of a block comment may start with `//` too: a format reads what is after a `{`, and code is after the end.
+    let is_in_a_comment = line.starts_with("//") && !line.trim_end().ends_with('{') && !line.contains('"') && !line.contains("*/");
+    is_in_a_comment || (line.ends_with('.') && !line.ends_with(".."))
+}
+
+/// Whether an `allow` or an `expect` in what is an item's own has rustc take a part of it as live, and so what that names: the item too.
+/// One on the item itself is its level, and one on a field, a variant or a parameter is about that alone.
+fn has_a_live_part(c: &Candidate, text: &str, tree: &SyntaxNode) -> bool {
+    let is_live = |at: usize, word: &str| {
+        let Some(token) = token_at(tree, at, word).filter(|t| t.kind() == SyntaxKind::IDENT) else { return false };
+        let Some(attribute) = token.parent_ancestors().find(|a| a.kind() == SyntaxKind::ATTR) else {
+            // A macro's arguments may have an attribute.
+            return token.parent_ancestors().any(|a| a.kind() == SyntaxKind::TOKEN_TREE);
+        };
+        let is_of_a_part = |on: SyntaxNode| {
+            let about_itself = [SyntaxKind::RECORD_FIELD, SyntaxKind::TUPLE_FIELD, SyntaxKind::VARIANT, SyntaxKind::PARAM];
+            on != c.of && !about_itself.contains(&on.kind())
+        };
+        let said = squeeze(&attribute);
+        ["allow(", "expect("].iter().any(|level| said.contains(level)) && attribute.parent().is_some_and(is_of_a_part)
+    };
+    c.own.iter().any(|own| {
+        let from = usize::from(own.start());
+        words(&text[*own], |word| matches!(word, "dead_code" | "unused" | "warnings")).any(|(at, word)| is_live(from + at, word))
+    })
 }
 
 /// A name of a `use` of the file, or of an item, while its words are read.
@@ -1064,7 +1092,7 @@ pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(S
         if matches!(open.as_slice(), [one] if found[*one].own.iter().any(|own| own.contains(place(at)))) {
             continue;
         }
-        if is_plainly_no_use(text, at) {
+        if is_plainly_no_use(text, at, word) {
             continue;
         }
         let Some(spot) = code.spot(at, word) else { continue };
@@ -1095,13 +1123,18 @@ pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(S
             break;
         }
     }
-    by_use(found, text, lines)
+    by_use(found, text, tree, lines)
 }
 
 /// What is left of `found`, by its `use`s and items, the last first.
-fn by_use(found: Vec<Candidate>, text: &str, lines: &LineIndex) -> Vec<(SyntaxNode, Unused)> {
+fn by_use(found: Vec<Candidate>, text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(SyntaxNode, Unused)> {
     let mut out: Vec<(SyntaxNode, Unused)> = Vec::new();
-    for c in found.into_iter().filter(|c| c.named != Named::Yes && (c.kind.is_use() || is_plain(&c.of))) {
+    let is_left = |c: &Candidate| match c.kind {
+        Kind::Use => true,
+        Kind::Macro => is_plain(&c.of),
+        _ => is_plain(&c.of) && !has_a_live_part(c, text, tree),
+    };
+    for c in found.into_iter().filter(|c| c.named != Named::Yes && is_left(c)) {
         if out.last().is_none_or(|(of, _)| *of != c.of) {
             let block = c.scope.list.kind() == SyntaxKind::STMT_LIST;
             let vis = ast::Use::cast(c.of.clone()).map_or(Vis::Private, |item| vis(&item));
@@ -1416,7 +1449,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         let places = [import.name, "include"].map(|name| (name, known.places.get(name)));
         let mut out = Vec::new();
         for (name, places) in places {
-            for &at in places.into_iter().flatten().filter(|at| **at > first && !is_plainly_no_use(&text, **at)) {
+            for &at in places.into_iter().flatten().filter(|at| **at > first && !is_plainly_no_use(&text, **at, name)) {
                 let code = self.code(file, &known)?;
                 if !code.defines_at(at) {
                     continue;
@@ -1779,12 +1812,20 @@ mod tests {
             "use std::fmt;\n#[serde(with = \"fmt::x\")]\npub struct S;",
             "use a::MAX_LEN;\npub fn f() { println!(\"{MAX_LEN}\"); }",
             "use a::MAX_LEN;\npub fn f() { println!(\"{:>MAX_LEN$}\", 1); }",
+            "use a::MAX_LEN;\npub fn f() { println!(\"{:.MAX_LEN$}\", 1.0); }",
+            "use a::MAX_LEN;\npub fn f() { println!(\"{0:.MAX_LEN$}\", 1.0); }",
+            "use a::MAX_LEN;\npub fn f() { println!(\"a\n// {MAX_LEN}\"); }",
+            "use a::MAX_LEN;\npub fn f() { println!(\"a\n// {:>MAX_LEN$}\", 1); }",
+            "use a::MAX_LEN;\npub fn f() { g(\"a\n// b\", MAX_LEN); }",
+            "use a::name;\npub fn f() { /*\n// */ name(); }",
             "use a::name;\n#[name]\npub fn f() {}",
             "#[name]\nmod m { use std::fmt; }",
         ] {
             assert_eq!(messages(text), [""; 0], "{text}");
         }
-        assert_eq!(messages("use std::fmt;\n#[doc = \"fmt\"]\npub struct S;").len(), 1);
+        for text in ["use std::fmt;\n#[doc = \"fmt\"]\npub struct S;", "use a::name;\n// name() \npub fn f(a: S) { a.name(); }"] {
+            assert_eq!(messages(text).len(), 1, "{text}");
+        }
     }
 
     #[test]
@@ -1821,6 +1862,17 @@ mod tests {
         ] {
             assert_eq!(said(Lint::DeadCode, text), [message], "{text}");
         }
+        // What an `allow` says of a field, a variant or a parameter, or of another lint, leaves the item as dead as it is.
+        for text in [
+            "struct S { #[allow(dead_code)] a: Option<Box<S>> }",
+            "enum E { #[allow(dead_code)] A(Box<E>) }",
+            "fn f(#[allow(unused)] a: u8) { f(a) }",
+            "struct S; impl S { #[allow(unused_variables)] fn new() -> S { S } }",
+            "struct S; impl S { #[deny(dead_code)] fn new() -> S { S } }",
+            "struct S; impl S { /* allow(dead_code) */ fn new() -> S { S } }",
+        ] {
+            assert_eq!(said(Lint::DeadCode, text).len(), 1, "{text}");
+        }
         // A macro has the name.
         assert_eq!(said(Lint::DeadCode, "fn f() {} pub fn g() { println!(\"{}\", f!()); }").len(), 1);
         assert_eq!(said(Lint::UnusedMacros, "macro_rules! m { () => { m!() }; }"), ["unused macro definition: `m`"]);
@@ -1848,6 +1900,19 @@ mod tests {
             "fn f() {} other::call!(f);",
             "fn f() {} include!(\"a.rs\");",
             "macro_rules! m { () => { f() }; } fn f() {} pub fn g() { m!() }",
+            "const N: usize = 2; pub fn f(a: f64) -> String { format!(\"{:.N$}\", a) }",
+            "struct S; impl S { #[allow(dead_code)] fn new() -> S { S } }",
+            "struct S; impl S { #[allow(unused)] fn new() -> S { S } }",
+            "struct S; impl S { #[allow(warnings)] fn new() -> S { S } }",
+            "struct S; impl S { #[expect(dead_code)] fn new() -> S { S } }",
+            "struct S; impl S { #![allow(dead_code)] fn new() -> S { S } }",
+            "struct S; impl S { #[cfg_attr(all(), allow(dead_code))] fn new() -> S { S } }",
+            "struct S; #[allow(dead_code)] impl S { fn new() -> S { S } }",
+            "struct S; #[allow(dead_code)] impl Default for S { fn default() -> S { S } }",
+            "enum E { A } impl E { #[allow(dead_code)] fn n() -> E { E::A } }",
+            "trait T { #[allow(dead_code)] fn a(&self); }",
+            "fn f() { #[allow(dead_code)] fn g() { f() } }",
+            "fn f() { other::same! { #[allow(dead_code)] fn g() { f() } } }",
         ] {
             assert_eq!(said(Lint::DeadCode, text), [""; 0], "{text}");
         }
@@ -1884,6 +1949,8 @@ mod tests {
         let lib = "#[macro_use]\nmod a;\nfn f() {}\npub fn g() { m!(); }\n";
         assert_eq!(of(Lint::DeadCode, lib, "macro_rules! m { () => { f() }; }\n"), 0);
         assert_eq!(of(Lint::DeadCode, lib, "macro_rules! m { () => { h() }; }\n"), 1);
+        let lib = "#[macro_use]\nmod a;\nconst DIGITS: usize = 2;\npub fn g() -> String { m!(1.0) }\n";
+        assert_eq!(of(Lint::DeadCode, lib, "macro_rules! m { ($x:expr) => { format!(\"{:.DIGITS$}\", $x) }; }\n"), 0);
     }
 
     #[test]

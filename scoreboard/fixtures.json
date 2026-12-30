@@ -1530,7 +1530,7 @@
     "clippy_only": 0
   },
   "dead_code": {
-    "both": 25,
+    "both": 27,
     "nagz_only": 0,
     "clippy_only": 0
   },

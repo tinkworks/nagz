@@ -80,6 +80,42 @@ pub mod by_itself {
     }
 }
 
+/// A part that is allowed to be dead is live to rustc, with what it names; a field or a parameter names nothing.
+pub mod allowed_inside {
+    struct ByFunction;
+    impl ByFunction {
+        #[allow(dead_code)]
+        fn new() -> ByFunction {
+            ByFunction
+        }
+    }
+    struct ByImpl;
+    #[allow(unused)]
+    impl Default for ByImpl {
+        fn default() -> ByImpl {
+            ByImpl
+        }
+    }
+    trait ByMethod {
+        #[expect(dead_code)]
+        fn a(&self);
+    }
+    fn by_body() {
+        #[allow(dead_code)]
+        fn inner() {
+            by_body()
+        }
+    }
+    struct ByField { //~ dead_code
+        #[allow(dead_code)]
+        next: Option<Box<ByField>>,
+    }
+    enum ByVariant { //~ dead_code
+        #[allow(dead_code)]
+        One(Box<ByVariant>),
+    }
+}
+
 /// What has the name and doesn't ask for the item: [`measured`] in docs, "measured" in a string, a field and a method.
 pub mod other_names {
     fn measured() {} //~ dead_code
@@ -145,6 +181,8 @@ pub mod parents {
 pub mod used {
     const LENGTH: usize = 3;
     const SHOWN: u8 = 1;
+    const DIGITS: usize = 2;
+    const IN_LINES: u8 = 1;
     const MATCHED: u8 = 1;
     const OF_A_TYPE: usize = 1;
     static mut COUNT: u8 = 1;
@@ -186,6 +224,11 @@ pub mod used {
         println!("{:?} {}", in_tokens(), with_arguments::<u8>());
         let g: fn() = as_a_value;
         g();
+        println!("{:.DIGITS$}", 1.5);
+        println!(
+            "a
+            // {IN_LINES}"
+        );
         format!("{SHOWN}")
     }
 }
