@@ -848,6 +848,10 @@ fn a_return_that_ends_a_closure_or_uses_a_guard() {
         ("Option<u8>", "b.peek_mut().map(|x| *x)"),
         ("bool", "b.peek_mut().is_some()"),
         ("u8", "*b.peek_mut().unwrap()"),
+        ("Result<u8, u8>", "b.peek_mut().ok_or(1).map(std::collections::binary_heap::PeekMut::pop)"),
+        ("Result<u8, u8>", "b.peek_mut().ok_or_else(|| 1).map(std::collections::binary_heap::PeekMut::pop)"),
+        ("Option<u8>", "b.peek_mut().filter(|x| **x > 1).map(std::collections::binary_heap::PeekMut::pop)"),
+        ("bool", "b.peek_mut().filter(|x| **x > 1).is_some()"),
     ]
     .iter()
     .enumerate()
@@ -862,7 +866,7 @@ fn a_return_that_ends_a_closure_or_uses_a_guard() {
     assert_eq!(ours, theirs);
     let of = |lines: std::ops::Range<u32>| theirs.iter().filter(|f| lines.contains(&f.1)).count();
     // By line: the closures, then the values.
-    assert_eq!((of(5..16), of(16..45)), (8, 15), "{theirs:?}");
+    assert_eq!((of(5..16), of(16..49)), (8, 18), "{theirs:?}");
 }
 
 /// #42: whether a `pub` method of a `pub` type is exported is for the crate to say, from all of its files.

@@ -213,7 +213,7 @@ fn then(guard: Guard, method: &str) -> Then {
     match guard {
         Guard::Held => Then::Borrows,
         Guard::Wrapped => match method {
-            "err" | "inspect" | "inspect_err" | "map_err" | "ok" | "or" | "or_else" => Then::Has(guard),
+            "err" | "filter" | "inspect" | "inspect_err" | "map_err" | "ok" | "ok_or" | "ok_or_else" | "or" | "or_else" => Then::Has(guard),
             "expect" | "unwrap" | "unwrap_or" | "unwrap_or_else" => Then::Has(Guard::Held),
             // `lines` is of the lock of stdin, which no `Result` is around.
             "and" | "and_then" | "is_err_and" | "is_none_or" | "is_ok_and" | "is_some_and" | "lines" | "map" | "map_or"
@@ -321,6 +321,7 @@ mod tests {
             "match m.lock() { Ok(g) => g.len(), _ => 0 }",
             "h.peek_mut().is_some()",
             "*h.peek_mut().unwrap()",
+            "h.peek_mut().filter(g).is_some()",
             "matches!(*m.lock().unwrap(), Some(1))",
             "{ m.borrow().len() }",
         ] {
@@ -345,6 +346,9 @@ mod tests {
             "m.lock().map(|g| g.len()).unwrap_or(0)",
             "h.peek_mut().map(PeekMut::pop)",
             "h.peek_mut().map(|x| *x)",
+            "h.peek_mut().ok_or(e).map(PeekMut::pop)",
+            "h.peek_mut().ok_or_else(e).map(PeekMut::pop)",
+            "h.peek_mut().filter(g).map(PeekMut::pop)",
             "matches!(x, Some(1))",
             "match c { 1 => m.lock().unwrap().len(), _ => 0 }",
         ] {
