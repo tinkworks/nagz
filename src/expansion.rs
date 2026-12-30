@@ -1,0 +1,472 @@
+//! What a file's own `macro_rules!` write, as trees that the lints of one file are run on, with the place in the file that each part
+//! comes from. clippy looks at the code after expansion: what a macro of the crate writes is linted where its definition has it, and
+//! what it is given where the call has it.
+//!
+//! Only a call that this can be sure of is expanded: one by its name alone, of a `macro_rules!` that is before it in a scope around
+//! it, where the file gives that name to nothing else ([`OwnMacros::are_all`]), and that [`rules`] can match and write out as code
+//! without an error. What another file or another crate defines isn't known here. What has a finding there is said by
+//! [`Lint::within`](crate::Lint::within).
+
+pub(crate) mod rules;
+
+use crate::Lint;
+use crate::lints::Within;
+use crate::nesting;
+use crate::source::{attrs_within, head_start, own_attrs};
+use crate::syntax::arguments::OwnMacros;
+use crate::syntax::walk;
+use ra_ap_syntax::ast::{self, HasName};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use rules::Definition;
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::rc::Rc;
+
+/// How many calls may be in each other: a macro that calls itself for each of its tokens is as deep as they are many.
+const DEEPEST: usize = 16;
+
+/// The most bytes that the calls of one file may write. What is past them isn't looked into, so a file's work has a bound.
+const MOST_WRITTEN: usize = 1 << 18;
+
+/// The most that they may write for each byte of the file, and beside that: the work grows with the file.
+const FOR_EACH_BYTE: usize = 4;
+const FOR_A_FILE: usize = 1 << 14;
+
+/// The most calls that are expanded for one file, those in what others write among them.
+const MOST_CALLS: usize = 1 << 12;
+
+/// The lints that have a finding on a visibility: the others that are on an item start at the `$vis` of the definition.
+const ON_VISIBILITIES: [Lint; 5] = [
+    Lint::FieldScopedVisibilityModifiers,
+    Lint::NeedlessPubSelf,
+    Lint::PartialPubFields,
+    Lint::PubWithShorthand,
+    Lint::PubWithoutShorthand,
+];
+
+/// A part of what a call writes.
+#[derive(Clone, Debug)]
+struct Piece {
+    at: Range<usize>,
+    /// Where the file has its first byte.
+    file: usize,
+    /// The expansion whose definition wrote it, or 0 for what the file has as an argument.
+    by: usize,
+    /// Whether it is an argument for a name, a type or the like.
+    is_name: bool,
+}
+
+/// What one call writes.
+pub(crate) struct Expanded {
+    /// A file with the code, and with what it needs around it to be parsed where the call is.
+    pub(crate) root: SyntaxNode,
+    pub(crate) text: String,
+    /// The call in the file, which has the levels.
+    pub(crate) call: SyntaxNode,
+    /// The attributes around this one in what other calls write, outermost first.
+    pub(crate) attrs: Rc<Vec<String>>,
+    /// Whether the call is where a constant is computed.
+    pub(crate) constant: bool,
+    pieces: Vec<Piece>,
+    /// Where a `$vis` is put that is nothing: rustc has the item or the field after it start in the definition, at the `$vis`.
+    unseen: Vec<usize>,
+    /// What of the text the call writes, which the rest is around.
+    written: Range<usize>,
+    /// Whether it is written by a call that another writes: where rustc has what is of more than one definition isn't worked out.
+    nested: bool,
+}
+
+impl Expanded {
+    fn piece(&self, at: usize) -> Option<&Piece> {
+        let i = self.pieces.partition_point(|p| p.at.end <= at);
+        self.pieces.get(i).filter(|p| p.at.contains(&at))
+    }
+
+    /// Who wrote each part of `node`, which this wrote ([`Piece::by`]).
+    fn writers(&self, node: &SyntaxNode) -> impl Iterator<Item = usize> {
+        let (from, to) = (usize::from(node.text_range().start()), usize::from(node.text_range().end()));
+        let first = self.pieces.partition_point(|p| p.at.end <= from);
+        self.pieces[first..].iter().take_while(move |p| p.at.start < to).map(|p| p.by)
+    }
+
+    fn is_of_one(&self, node: &SyntaxNode) -> bool {
+        let mut by = self.writers(node);
+        by.next().is_some_and(|one| by.all(|other| other == one))
+    }
+
+    /// Whether the call writes all of `node`: not what is around that to parse it.
+    fn writes(&self, node: &SyntaxNode) -> bool {
+        let range = node.text_range();
+        self.written.start <= range.start().into() && usize::from(range.end()) <= self.written.end
+    }
+
+    fn is_given(&self, node: &SyntaxNode) -> bool {
+        self.writers(node).all(|by| by == 0)
+    }
+
+    /// Who wrote both ends of `node`, without its attributes: rustc has a node where these are. `None` when they aren't of one, or
+    /// when it starts with a `$vis`.
+    fn ends(&self, node: &SyntaxNode) -> Option<usize> {
+        let first = self.piece(head_start(node).into()).filter(|p| !p.is_name && !self.unseen.contains(&head_start(node).into()))?;
+        let last = self.piece(usize::from(node.text_range().end()).checked_sub(1)?)?;
+        (last.by == first.by).then_some(first.by)
+    }
+
+    /// Is the item `node` of the same as the block it is in, and is each item of the block before it? clippy's `items_after_statements`
+    /// looks at no more of a block from the first that isn't.
+    fn is_of_its_block(&self, node: &SyntaxNode) -> bool {
+        let Some(list) = node.parent().filter(|n| n.kind() == SyntaxKind::STMT_LIST) else { return false };
+        // The block that is put around the call stands for the one that the call is in.
+        let block = if self.writes(&list) { self.ends(&list) } else { (!self.nested).then_some(0) };
+        let is_item =
+            |n: &SyntaxNode| ast::Item::can_cast(n.kind()) && !matches!(n.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_CALL);
+        let mut before = list.children().take_while(|n| n.text_range().start() <= node.text_range().start()).filter(is_item);
+        block.is_some() && before.all(|item| self.ends(&item) == block)
+    }
+
+    /// `node` without the parentheses around it that the call didn't give, when it gave what is in them: rustc has the `$e` of a
+    /// `($e)` where that is written.
+    fn peeled(&self, node: &SyntaxNode) -> SyntaxNode {
+        let inside = |n: &SyntaxNode| if n.kind() == SyntaxKind::PAREN_EXPR { n.first_child() } else { None };
+        let peeled = std::iter::successors(Some(node.clone()), inside).last().unwrap_or_else(|| node.clone());
+        if !self.is_given(node) && self.is_given(&peeled) { peeled } else { node.clone() }
+    }
+
+    /// Whether `node` is of the part `within` of what the call writes.
+    pub(crate) fn has(&self, node: &SyntaxNode, within: Within) -> bool {
+        use SyntaxKind as K;
+        let node = &self.peeled(node);
+        if !self.writes(node) {
+            return false;
+        }
+        match within {
+            Within::Written => true,
+            Within::OneOf => self.is_of_one(node),
+            Within::Given => self.is_given(node),
+            Within::GivenWhole => node.parent().is_some_and(|whole| self.writes(&whole) && self.is_given(&whole)),
+            Within::InFunction => {
+                let is_function = |n: &SyntaxNode| n.kind() == K::FN || crate::returns::is_a_body(n);
+                self.is_given(node) && node.ancestors().skip(1).find(is_function).is_some_and(|n| self.writes(&n) && self.is_given(&n))
+            }
+            Within::InBlock => self.is_of_its_block(node),
+            Within::Kept => {
+                let is_itself = |n: &SyntaxNode| matches!(n.kind(), K::MACRO_CALL | K::MACRO_EXPR | K::PAREN_EXPR | K::EXPR_STMT);
+                let around = node.ancestors().skip(1).find(|n| !is_itself(n));
+                // `$name!($e)` is the definition's call, whatever gave it the name.
+                let is_named = self.piece(node.text_range().start().into()).is_some_and(|p| p.is_name);
+                self.is_given(node) && !is_named && around.is_none_or(|n| !self.writes(&n) || self.is_given(&n))
+            }
+            Within::Nothing => false,
+        }
+    }
+
+    /// Where the file has a finding on `node` that starts at `start`. What a definition begins is there, whatever `$name` it has in
+    /// it. `None` for what an argument begins and the definition goes on with, as in `$a == $b`: clippy says nothing of some of it,
+    /// and rustc has the rest at the `$a` or after it.
+    pub(crate) fn place(&self, node: &SyntaxNode, start: TextSize, lint: Lint) -> Option<TextSize> {
+        let node = &self.peeled(node);
+        let own = node.text_range().start();
+        // What the call didn't give before what it gave is the parentheses around it.
+        let is_put_around = self.piece(start.into()).is_none_or(|p| p.by != 0);
+        let start = if start < own && is_put_around && self.is_given(node) { own } else { start };
+        let at = usize::from(start);
+        // A parenthesis of the definition's before what the call gave isn't where that starts.
+        let first = self.piece(at).filter(|first| {
+            first.by == 0 || !matches!(lint.within(), Within::Given | Within::GivenWhole | Within::InFunction | Within::Kept)
+        })?;
+        // What starts there: the node, or a part of it such as a field. Where a lint is about the visibility that one starts with,
+        // only that is meant.
+        let is_inside = node.text_range().contains(start);
+        let token: Option<SyntaxToken> = is_inside.then(|| node.token_at_offset(start).right_biased()).flatten();
+        let of_node = token.iter().flat_map(SyntaxToken::parent_ancestors).take_while(|n| n.text_range().len() < node.text_range().len());
+        let starts = |n: &SyntaxNode| start == n.text_range().start() || start == head_start(n);
+        let whole = of_node.chain([node.clone()]).filter(starts).last();
+        let is_visibility = |n: &SyntaxNode| n.children().any(|c| c.kind() == SyntaxKind::VISIBILITY && c.text_range().start() == start);
+        // A field without a visibility starts with its name or its type, and rustc has it at the `$name` when that is of an argument.
+        let is_field = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::RECORD_FIELD | SyntaxKind::TUPLE_FIELD) && !is_visibility(n);
+        if self.unseen.contains(&at) || first.is_name && whole.as_ref().is_some_and(is_field) {
+            return None;
+        }
+        let is_known = whole
+            .is_none_or(|n| ON_VISIBILITIES.contains(&lint) && is_visibility(&n) || first.by != 0 && !self.nested || self.is_of_one(&n));
+        TextSize::try_from(first.file + at - first.at.start).ok().filter(|_| is_known)
+    }
+}
+
+/// A `macro_rules!` of the file, and where it can be called by its name.
+struct Known<'a> {
+    name: String,
+    scope: Range<TextSize>,
+    group: SyntaxNode,
+    definition: OnceCell<Definition<'a>>,
+}
+
+/// A `mod` whose macros can be called after it, because of its `#[macro_use]`, and where.
+struct Open {
+    scope: Range<TextSize>,
+    module: SyntaxNode,
+    /// [`Open::names`], read when a call asks.
+    names: OnceCell<Option<HashSet<String>>>,
+}
+
+impl Open {
+    fn of(module: SyntaxNode) -> Option<Open> {
+        if !is_macro_use(&module) {
+            return None;
+        }
+        // To the end of the `mod` around it, or further when that has the attribute too.
+        let out = |m: &SyntaxNode| m.ancestors().skip(1).find(|n| n.kind() == SyntaxKind::MODULE).filter(is_macro_use);
+        let last = std::iter::successors(Some(module.clone()), out).last()?;
+        Some(Open { scope: module.text_range().end()..last.parent()?.text_range().end(), module, names: OnceCell::new() })
+    }
+
+    /// May this give the macro `name` another definition?
+    fn may_define(&self, name: &str) -> bool {
+        self.names.get_or_init(|| Open::names(&self.module)).as_ref().is_none_or(|names| names.contains(name))
+    }
+
+    /// The macros that `module` defines. `None` when it may define any: in another file, or by a call that may write a `macro_rules!`.
+    fn names(module: &SyntaxNode) -> Option<HashSet<String>> {
+        let mut names = HashSet::new();
+        let kinds = |kind| matches!(kind, SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_CALL | SyntaxKind::MODULE);
+        for node in walk::nodes(module, kinds) {
+            let is_open = match node.kind() {
+                SyntaxKind::MODULE => is_macro_use(&node) && !node.children().any(|c| c.kind() == SyntaxKind::ITEM_LIST),
+                SyntaxKind::MACRO_CALL => node.parent().is_some_and(|p| p.kind() == SyntaxKind::ITEM_LIST),
+                _ => false,
+            };
+            if is_open {
+                return None;
+            }
+            let name = ast::MacroRules::cast(node).and_then(|rules| rules.name());
+            names.extend(name.map(|n| n.text().trim_start_matches("r#").to_string()));
+        }
+        Some(names)
+    }
+}
+
+/// Whether the `mod` has a `#[macro_use]`, in a `cfg_attr` or in its braces too.
+fn is_macro_use(module: &SyntaxNode) -> bool {
+    let inner = module.children().filter(|n| n.kind() == SyntaxKind::ITEM_LIST).flat_map(|list| list.children().collect::<Vec<_>>());
+    let inner = inner.filter(|n| n.kind() == SyntaxKind::ATTR).map(|n| n.text().to_string());
+    own_attrs(module).chain(inner).any(|a| a.contains("macro_use"))
+}
+
+/// What a call's place takes, as the text around it.
+fn around(call: &SyntaxNode) -> Option<(String, &'static str)> {
+    use SyntaxKind as K;
+    let parent = call.parent()?;
+    Some(match parent.kind() {
+        K::SOURCE_FILE | K::ITEM_LIST | K::MACRO_ITEMS => (String::new(), ""),
+        K::ASSOC_ITEM_LIST => {
+            // The head of the `impl` or the `trait`, which says what its functions are.
+            let of = parent.parent()?;
+            let from = crate::source::head_start(&of);
+            let to = parent.text_range().start();
+            let head = of.text().slice(from - of.text_range().start()..to - of.text_range().start()).to_string();
+            (format!("{head} {{ "), "\n}")
+        }
+        K::MACRO_EXPR => match parent.parent()?.kind() {
+            K::EXPR_STMT | K::STMT_LIST => ("fn f() { ".to_string(), "\n}"),
+            _ => ("fn f() { let _ = ".to_string(), "\n; }"),
+        },
+        _ => return None,
+    })
+}
+
+struct Expander<'a> {
+    file: &'a str,
+    known: Rc<Vec<Known<'a>>>,
+    open: Vec<Open>,
+    /// Whether one of the macros asks for a type of numbers by its name ([`Definition::tells_number_types`]).
+    tells_types: OnceCell<bool>,
+    year: u16,
+    written: usize,
+    /// How much may be.
+    most: usize,
+    /// The calls that others are the same as but for types of numbers, by the macro, what is around them and what they are given.
+    of_types: HashSet<(TextSize, Option<SyntaxNode>, Vec<String>, String)>,
+    /// How many calls were looked at.
+    count: usize,
+    out: Vec<Expanded>,
+}
+
+/// A call, and what it is in.
+struct Call<'c> {
+    node: &'c SyntaxNode,
+    /// The text it is in, and the pieces of that when it isn't the file's.
+    text: &'c str,
+    pieces: Option<&'c [Piece]>,
+    /// [`Expanded::unseen`] of that text.
+    unseen: &'c [usize],
+    /// The call in the file.
+    root: &'c SyntaxNode,
+    attrs: Rc<Vec<String>>,
+    constant: bool,
+    depth: usize,
+}
+
+impl<'a> Expander<'a> {
+    /// The definition that `call` is of, by where the call in the file is: a `macro_rules!` has the names of its scope.
+    fn definition<'k>(&self, known: &'k [Known<'a>], call: &ast::MacroCall, root: &SyntaxNode) -> Option<&'k Definition<'a>> {
+        let path = call.path().filter(|p| p.qualifier().is_none())?;
+        let name = path.segment()?.name_ref()?;
+        let name = name.text().trim_start_matches("r#");
+        let at = root.text_range().start();
+        // The last one before it is the one that the name has there.
+        let known = known.iter().rfind(|k| k.name == name && k.scope.contains(&at))?;
+        // But for one of a `#[macro_use] mod` after it.
+        let is_after = |o: &&Open| o.scope.start > known.scope.start && o.scope.contains(&at);
+        if self.open.iter().filter(is_after).any(|o| o.may_define(name)) {
+            return None;
+        }
+        Some(known.definition.get_or_init(|| Definition::new(&known.group, self.file)))
+    }
+
+    /// Expand `call` and the calls in what it writes.
+    fn expand(&mut self, call: &Call<'_>) -> Option<()> {
+        let made = ast::MacroCall::cast(call.node.clone())?;
+        let known = Rc::clone(&self.known);
+        let definition = self.definition(&known, &made, call.root)?;
+        self.count += 1;
+        if self.count > MOST_CALLS || self.written > self.most {
+            return None;
+        }
+        let given = made.token_tree()?;
+        let written = given.syntax().text().to_string();
+        // Of the same scope and under the same attributes, one is enough.
+        let tells_types = || known.iter().any(|k| k.definition.get_or_init(|| Definition::new(&k.group, self.file)).tells_number_types());
+        let alike = !*self.tells_types.get_or_init(tells_types);
+        if let Some(key) = rules::but_for_number_types(&written).filter(|_| alike) {
+            let is_call = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR | SyntaxKind::EXPR_STMT);
+            let around = call.root.ancestors().find(|n| !is_call(n));
+            let attrs = own_attrs(call.root).chain(call.attrs.iter().cloned()).chain(own_attrs(call.node)).collect();
+            if !self.of_types.insert((definition.at(), around, attrs, key)) {
+                return None;
+            }
+        }
+        let given = rules::arguments(given.syntax(), call.text).ok()?;
+        let expansion = definition.expand(&given, call.text, self.year, true, alike).ok()?;
+        self.written += expansion.text.len();
+        if self.written > self.most || expansion.segments.is_empty() {
+            return None;
+        }
+        let (before, after) = around(call.node)?;
+        let text = format!("{before}{}{after}", expansion.text);
+        let parse = nesting::parse(&text, nesting::edition(self.year)).filter(|p| p.errors().is_empty())?;
+        let mut pieces = Vec::new();
+        let mut unseen = expansion.unseen;
+        for segment in &expansion.segments {
+            if segment.from == rules::From::Rule {
+                pieces.push(Piece { at: segment.at.clone(), file: segment.of.start, by: self.count, is_name: false });
+                continue;
+            }
+            // Without the parentheses that are put around an expression, which nobody wrote.
+            let put = (segment.at.len() - segment.of.len()) / 2;
+            let start = segment.at.start + put;
+            let is_name = segment.from == rules::From::Other;
+            let Some(outer) = call.pieces else {
+                pieces.push(Piece { at: start..segment.at.end - put, file: segment.of.start, by: 0, is_name });
+                continue;
+            };
+            let inside = call.unseen.iter().filter(|at| segment.of.contains(at));
+            unseen.extend(inside.map(|at| start + at - segment.of.start));
+            let first = outer.partition_point(|p| p.at.end <= segment.of.start);
+            for piece in outer[first..].iter().take_while(|p| p.at.start < segment.of.end) {
+                let (from, to) = (piece.at.start.max(segment.of.start), piece.at.end.min(segment.of.end));
+                pieces.push(Piece {
+                    at: start + from - segment.of.start..start + to - segment.of.start,
+                    file: piece.file + from - piece.at.start,
+                    by: piece.by,
+                    is_name: is_name || piece.is_name,
+                });
+            }
+        }
+        let unseen = unseen.into_iter().map(|at| at + before.len()).collect();
+        for piece in &mut pieces {
+            piece.at = piece.at.start + before.len()..piece.at.end + before.len();
+        }
+        let made = Expanded {
+            root: parse.tree().syntax().clone(),
+            text,
+            call: call.root.clone(),
+            attrs: Rc::clone(&call.attrs),
+            constant: call.constant,
+            pieces,
+            unseen,
+            written: before.len()..before.len() + expansion.text.len(),
+            nested: call.depth > 0,
+        };
+        if call.depth < DEEPEST {
+            for node in walk::nodes(&made.root, |kind| kind == SyntaxKind::MACRO_CALL) {
+                let attrs = made.attrs.iter().cloned().chain(attrs_within(&node)).collect();
+                self.expand(&Call {
+                    node: &node,
+                    text: &made.text,
+                    pieces: Some(&made.pieces),
+                    unseen: &made.unseen,
+                    root: call.root,
+                    attrs: Rc::new(attrs),
+                    constant: call.constant || crate::tokens::in_const_context(&node),
+                    depth: call.depth + 1,
+                });
+            }
+        }
+        self.out.push(made);
+        Some(())
+    }
+}
+
+/// What the calls in `file`, whose text is `text`, of its own macros write.
+pub(crate) fn of_file(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>) -> Vec<Expanded> {
+    // What a `clippy::msrv` in the file is on isn't followed into what a macro writes.
+    if !text.contains("macro_rules") || text.contains("msrv") {
+        return Vec::new();
+    }
+    let mut known: Vec<Known<'_>> = Vec::new();
+    // Those that some build doesn't have, or that aren't read.
+    let mut unsure: HashSet<String> = HashSet::new();
+    for node in walk::nodes(file, |kind| kind == SyntaxKind::MACRO_RULES) {
+        let Some(rules) = ast::MacroRules::cast(node.clone()) else { continue };
+        let Some(name) = rules.name().map(|n| n.text().trim_start_matches("r#").to_string()) else { continue };
+        let (Some(around), Some(group)) = (node.parent(), rules.token_tree()) else { continue };
+        if own_attrs(&node).any(|a| a.starts_with("cfg")) {
+            unsure.insert(name.clone());
+        }
+        let scope = node.text_range().end()..around.text_range().end();
+        known.push(Known { name, scope, group: group.syntax().clone(), definition: OnceCell::new() });
+    }
+    let mut times: HashMap<String, usize> = HashMap::new();
+    for one in &known {
+        *times.entry(one.name.clone()).or_default() += 1;
+    }
+    known.retain(|k| !unsure.contains(&k.name) && own.are_all(&k.name, times[&k.name]));
+    if known.is_empty() {
+        return Vec::new();
+    }
+    let most = MOST_WRITTEN.min(FOR_A_FILE + FOR_EACH_BYTE * text.len());
+    let mut expander = Expander {
+        file: text,
+        known: Rc::new(known),
+        open: walk::nodes(file, |kind| kind == SyntaxKind::MODULE).filter_map(Open::of).collect(),
+        tells_types: OnceCell::new(),
+        year: own.year,
+        written: 0,
+        most,
+        of_types: HashSet::new(),
+        count: 0,
+        out: Vec::new(),
+    };
+    // One that nests too deep is no reason to refuse the file.
+    nesting::watch(|| {
+        for node in walk::nodes(file, |kind| kind == SyntaxKind::MACRO_CALL) {
+            let constant = crate::tokens::in_const_context(&node);
+            expander.expand(&Call { node: &node, text, pieces: None, unseen: &[], root: &node, attrs: Rc::default(), constant, depth: 0 });
+        }
+    });
+    expander.out
+}
+
+#[cfg(test)]
+mod tests;

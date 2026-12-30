@@ -8,9 +8,9 @@
 //!
 //! An item in a deprecated one is deprecated too, but not for what is in the same one.
 
+use crate::expansion::rules::{BEFORE, body, expressions};
 use crate::gated::{in_modules, levels_of};
 use crate::krate::Crate;
-use crate::metavars::rules::{BEFORE, body, expressions};
 use crate::metavars::walk::{IN_PLACE, called};
 use crate::names::Names;
 use crate::outline::{At, Item, Meta, after_lines, attrs_between, attrs_of, metas};

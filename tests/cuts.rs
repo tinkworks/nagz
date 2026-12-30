@@ -66,8 +66,9 @@ fn pieces() -> Vec<String> {
 /// The one of `deprecated` (#113), whose items stand together in modules, left the thinnest piece 49 cuts: 1% more.
 /// The one of `unused_imports` (#113), a longer one of modules with many imports, left it 49 cuts: 0.7% more.
 /// The eight of the lints on paths, assembly and exports (#112), once beside those of rustc's own, left the thinnest piece 49 cuts: 1.4% more.
+/// The one of what macros write (#109), of 260 lines, took 5% more.
 /// The eight of the lints on values and the names of traits (#112), a few long functions among them, left the thinnest piece 48 cuts: 3% more.
-const BUDGET: u64 = 31_200_000;
+const BUDGET: u64 = 32_700_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a
