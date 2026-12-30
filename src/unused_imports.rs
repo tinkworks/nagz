@@ -950,6 +950,23 @@ fn is_plainly_no_use(text: &str, at: usize, name: &str) -> bool {
     is_in_a_comment || (line.ends_with('.') && !line.ends_with(".."))
 }
 
+/// Whether the text says by itself that the word `name` at `at` is the function that is called there: `f(a)` and `m::f(a)`, but no `.f(a)`.
+fn is_plainly_a_call(text: &str, at: usize, name: &str) -> bool {
+    let line = text[text[..at].rfind('\n').map_or(0, |end| end + 1)..at].trim_start();
+    text[at + name.len()..].starts_with('(')
+        && !line.contains("//")
+        && !line.contains('"')
+        && !line.starts_with('*')
+        && !text[..at].trim_end().ends_with('.')
+}
+
+/// Whether the word at `at` may be what an item is called: `fn name`.
+fn may_be_defined(text: &str, at: usize) -> bool {
+    let before = text[..at].trim_end();
+    let from = before.len() - before.bytes().rev().take_while(|b| is_word(*b)).count();
+    matches!(&before[from..], "as" | "const" | "crate" | "enum" | "fn" | "mod" | "mut" | "static" | "struct" | "trait" | "type" | "union")
+}
+
 /// Whether an `allow` or an `expect` in what is an item's own has rustc take a part of it as live, and so what that names: the item too.
 /// One on the item itself is its level, and one on a field, a variant or a parameter is about that alone.
 fn has_a_live_part(c: &Candidate, text: &str, tree: &SyntaxNode) -> bool {
@@ -1345,20 +1362,18 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         let seers = if is_a_macro { 0..self.krate.modules.len() } else { seers };
         let spaces = found.kind.spaces();
         let below = self.files_of(seers.clone());
-        let ask = |file: &Path, seen: Seen<'_>| {
-            self.in_file(file, &Import { name, path: &leaf.path, shared: is_shared, is_alike, is_root, is_a_macro, spaces, seen })
-        };
+        let below_it = Import { name, path: &leaf.path, shared: is_shared, is_alike, is_root, is_a_macro, spaces, seen: Seen::Below };
         // Where only tests have it, one of them that names it is all there is to know: the macros are read for no more.
         let is_told = |all: Named| all == Named::Yes || (only_tests && all == Named::Tests);
         let mut all = if leaf.tests { Named::Tests } else { Named::No };
         for (&file, &test) in below.iter().filter(|(file, _)| **file != own) {
-            let named = ask(file, Seen::Below);
+            let named = self.in_file(file, &below_it, test);
             all = all.max(if test { named.min(Named::Tests) } else { named });
             if is_told(all) {
                 return Named::Yes;
             }
         }
-        let of_macros = Import { name, path: &leaf.path, shared: is_shared, is_alike, is_root, is_a_macro, spaces, seen: Seen::Macros };
+        let of_macros = Import { seen: Seen::Macros, ..below_it };
         let mut naming: BTreeSet<String> = BTreeSet::new();
         for file in self.definers().iter().filter(|file| **file != own && !below.contains_key(*file)) {
             let Some(more) = self.macros_naming(file, &of_macros) else { return Named::Yes };
@@ -1370,7 +1385,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         // A module that a macro loads.
         if self.loads[seers].contains(&true) {
             let Some(hidden) = self.hidden() else { return Named::Yes };
-            all = hidden.iter().map(|file| ask(file, Seen::Below)).fold(all, Named::max);
+            all = hidden.iter().map(|file| self.in_file(file, &below_it, false)).fold(all, Named::max);
         }
         if is_told(all) {
             return Named::Yes;
@@ -1494,14 +1509,23 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         known.code.get_or_init(parse).as_ref()
     }
 
-    /// Whether something in `file` may name `import`: yes too where that can't be told.
-    fn in_file(&self, file: &Path, import: &Import<'_>) -> Named {
+    /// Whether something in `file` may name `import`: yes too where that can't be told. Of a file that `is_for_tests`, which only they have,
+    /// whether that is in tests alone isn't asked.
+    fn in_file(&self, file: &Path, import: &Import<'_>, is_for_tests: bool) -> Named {
         let Some(known) = self.known(file).filter(|known| !known.includes) else { return Named::Yes };
         // Most files have no such word, and none is parsed for that.
         let Some(places) = known.places.get(import.name) else { return Named::No };
         // Most are in a `use` or after a path, and what those say is in the text: a file is parsed for the others.
         let mut rest = Vec::new();
         let Some(text) = self.texts.read(file) else { return Named::Yes };
+        // A call in a file of tests is told by its text, as nothing is left to ask of where it is.
+        let may_be_called = is_for_tests && import.spaces & VALUES != 0;
+        // One that stands alone is what a glob gives, in a file that is one module and has nothing of that name itself.
+        let is_of_a_glob = OnceCell::new();
+        let is_from_a_glob = || {
+            let is_other = |at: usize| may_be_defined(&text, at) || known.uses.iter().any(|(from, to)| (*from..*to).contains(&at));
+            known.has_a_glob && !places.iter().any(|at| is_other(*at)) && words(&text, |word| word == "mod").next().is_none()
+        };
         for &at in places {
             let next = known.uses.partition_point(|(from, _)| *from <= at);
             let of = next.checked_sub(1).map(|i| known.uses[i]).filter(|(_, to)| at < *to);
@@ -1523,6 +1547,9 @@ impl<'k> Asker<'_, 'k, '_, '_> {
                     if is_called && !line.contains("//") && !text[..at].contains("test") {
                         return Named::Yes;
                     }
+                    if may_be_called && is_plainly_a_call(&text, at, import.name) && *is_of_a_glob.get_or_init(is_from_a_glob) {
+                        return Named::Yes;
+                    }
                     // Without a glob a name that stands alone is the file's own, but for one that a macro has.
                     if import.is_a_macro || of.is_some() || known.has_a_glob || known.defines {
                         rest.push(at);
@@ -1531,6 +1558,11 @@ impl<'k> Asker<'_, 'k, '_, '_> {
                 Some(Written::After(names)) if !known.defines && !import.is_given_by(&names, false) => {}
                 // The word `test` is before what only tests have.
                 Some(Written::After(names)) if import.is_given_by(&names, false) && !text[..at].contains("test") => return Named::Yes,
+                Some(Written::After(names))
+                    if may_be_called && import.is_given_by(&names, false) && is_plainly_a_call(&text, at, import.name) =>
+                {
+                    return Named::Yes;
+                }
                 _ => rest.push(at),
             }
         }
@@ -1958,6 +1990,37 @@ mod tests {
         let text =
             "fn a() {}\n#[cfg(test)]\nfn b() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { super::a(); super::b(); }\n}\n";
         assert_eq!(said(Lint::DeadCode, text), ["function `a` is never used"]);
+    }
+
+    #[test]
+    fn a_file_of_tests_uses_what_it_calls() {
+        let lib = "#[cfg(test)]\nmod a;\n#[cfg(test)]\nfn f() {}\n";
+        let dead = |a: &str| found(&[("src/lib.rs", lib), ("src/a.rs", a)], Lint::DeadCode).len();
+        for a in [
+            "#[test]\nfn t() { super::f(); }",
+            "#[test]\nfn t() { assert_eq!(super::f(), ()); }",
+            "use super::*;\n#[test]\nfn t() { f(); }",
+            "use super::*;\n#[test]\nfn t() { assert_eq!(f(), ()); }",
+            "mod b { use super::super::*;\n#[test]\nfn t() { f(); } }",
+        ] {
+            assert_eq!(dead(a), 0, "{a}");
+        }
+        // It has its own, or a method, a field, a word or a module of that name.
+        for a in [
+            "use super::*;\nfn f() {}\n#[test]\nfn t() { f(); }",
+            "use super::*;\n#[test]\nfn t() { b.f(); }",
+            "use super::*;\n#[test]\nfn t() { b\n    .f(); }",
+            "use super::*;\n#[test]\nfn t() { b(); } // f()",
+            "use super::*;\n#[test]\nfn t() { b(\"f()\"); }",
+            "use super::*;\n/* as\n * f() */\n#[test]\nfn t() {}",
+            "#[test]\nfn t() { b(); } // super::f()",
+            "#[test]\nfn t() { b(\"super::f()\"); }",
+            "#[test]\nfn t() { std::f(); }",
+            "#[test]\nfn t() { super::f::g(); }",
+            "#[test]\nfn t() { f(); }",
+        ] {
+            assert_eq!(dead(a), 1, "{a}");
+        }
     }
 
     #[test]
