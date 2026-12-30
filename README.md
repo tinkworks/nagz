@@ -2123,10 +2123,12 @@ turns one on, and in preview.
 
 - `exhaustive_enums`, `exhaustive_structs` and `missing_inline_in_public_items` are about nearly every `pub` item, so no run keeps candidates for them: a crate in which something turns one
   on has its files outlined once more, with those (`src/exported_items.rs`). A method of a trait is exported where the trait and the type are. A proc macro's functions are, to clippy, in its test build alone.
+  A `non_exhaustive` or an `inline` in a `cfg_attr` counts in the builds where its predicate holds, and where that isn't known.
 - `absolute_paths` (`src/syntax/absolute_paths.rs`) counts the names up to the first that is written as a type's. Clippy says nothing of a path to a type that has a lifetime which isn't written
   (`std::fmt::Formatter`). Std's types of that kind are listed, those of the crate are asked for in that second outline, and a path to a type of another crate without its parameters is left alone.
   `absolute-paths-max-segments` and `absolute-paths-allowed-crates` are read.
 - `missing_errors_doc` is beside the other lints on docs of what is exported. A name that ends with `Result` is followed through the crate's aliases, and one that leads out of the crate counts as std's when it is `Result`.
+  The `main` of a program is a finding by its test build, where the harness's own is the entry point.
 - `suspicious_operation_groupings` (`src/syntax/groupings.rs`) compares the names on both sides of each operation in a sequence, as clippy does. One with a macro's call in it is left alone.
 - The two on assembly (`src/syntax/asm.rs`) have findings on x86 alone, as clippy's have, so their fixtures have none on another machine.
 
