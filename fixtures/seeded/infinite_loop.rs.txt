@@ -151,3 +151,19 @@ mod of_the_file_in_a_macro {
     mod inner { pub mod process { pub fn abort() {} } }
     fn returns() { loop { println!("{:?}", process::abort()); } } //~ clippy::infinite_loop
 }
+
+mod of_std_or_of_the_file_by_a_cfg {
+    #[cfg(not(windows))]
+    use std::process::abort;
+    #[cfg(windows)]
+    fn abort() {}
+    fn ends() { loop { abort(); } }
+}
+
+mod of_std_beside_a_macro_with_its_name {
+    use std::process::abort as quit;
+    thread_local! { static COUNT: u8 = { let std = 1; std }; }
+    struct S;
+    impl S { fn quit(&self) {} }
+    fn ends() { loop { quit(); } }
+}

@@ -565,7 +565,7 @@
     "clippy_only": 0
   },
   "clippy::inline_modules": {
-    "both": 425,
+    "both": 427,
     "nagz_only": 0,
     "clippy_only": 9
   },
@@ -755,7 +755,7 @@
     "clippy_only": 0
   },
   "clippy::min_ident_chars": {
-    "both": 3863,
+    "both": 3864,
     "nagz_only": 0,
     "clippy_only": 50
   },
@@ -1480,7 +1480,7 @@
     "clippy_only": 0
   },
   "clippy::unused_self": {
-    "both": 113,
+    "both": 114,
     "nagz_only": 0,
     "clippy_only": 0
   },

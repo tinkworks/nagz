@@ -557,12 +557,20 @@ fn never_returns(name: &str, path: impl FnOnce() -> Option<Vec<String>>, at: &Sy
     };
     let import = path.first().and_then(|first| import_of(first, in_file));
     if let Some(near) = &near
-        && import.as_ref().is_none_or(|(by, _)| by == near || !by.ancestors().any(|n| n == *near))
+        // One scope has both only under `cfg`s that exclude each other, and then the import may be the one that is built.
+        && import.as_ref().is_none_or(|(by, _)| !by.ancestors().any(|n| n == *near))
     {
         return false;
     }
     let meant = match import {
-        Some((by, to)) => in_scope(&to.into_iter().chain(path.iter().skip(1).cloned()).collect::<Vec<_>>(), &by),
+        Some((by, to)) => {
+            let to: Vec<String> = to.into_iter().chain(path.iter().skip(1).cloned()).collect();
+            match in_scope(&to, &by) {
+                // A macro call beside the import has the word `std` in it, which doesn't make it another crate.
+                Name::Unknown if matches!(to.first().map(String::as_str), Some("alloc" | "core" | "std")) => Name::Foreign(to),
+                meant => meant,
+            }
+        }
         None => in_scope(&path, in_file),
     };
     let path = if let Name::Foreign(meant) = meant { meant } else { path };
@@ -707,7 +715,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::InfiniteLoop => {
             "a loop that calls a function of another file or crate that returns `!`, which is reported unless the function has the name of one of std's, and one of std's that a `use` in \
-             a body gives another name, or that has one by a glob of the module with that `use` where the file has a function of the name; one that calls a function with \
+             a body gives another name, or that has one by a glob of the module with that `use` where the file has a function of the name; one that calls \
+             a function that has its name from a `use` of one of std's too, each under a `cfg`, which is left alone; one that calls a function with \
              such a name of another module of the file, by the name alone, which is left alone; a loop that calls a macro \
              that is neither std's nor one that logs, which is left alone, as the macro may end the loop; code under a `cfg` in its file that is off or that the target \
              decides, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
@@ -975,6 +984,28 @@ mod tests {
         ] {
             assert_eq!(count(text), 1, "{text}");
         }
+    }
+
+    #[test]
+    fn an_import_of_std_s_beside_a_function_of_the_name_under_a_cfg_may_be_meant() {
+        let count = |text: &str| places(Lint::InfiniteLoop, text).len();
+        let both = |import: &str, name: &str| {
+            format!("#[cfg(not(windows))]\nuse {import};\n#[cfg(windows)]\nfn {name}(_: i32) {{}}\npub fn f() {{ loop {{ {name}(1); }} }}")
+        };
+        assert_eq!(count(&both("std::process::exit", "exit")), 0);
+        assert_eq!(count(&both("std::process::exit as quit", "quit")), 0);
+        assert_eq!(count(&both("std::mem::drop as exit", "exit")), 1);
+    }
+
+    #[test]
+    fn an_import_is_followed_beside_a_macro_call_with_the_word_std() {
+        let count = |text: &str| {
+            let local = "thread_local! { static A: std::cell::Cell<u8> = const { std::cell::Cell::new(0) } }";
+            places(Lint::InfiniteLoop, &format!("{local}\n{text}\nmod q {{ fn process() {{}} fn exit() {{}} fn quit() {{}} }}")).len()
+        };
+        assert_eq!(count("use std::process::exit as quit; fn f() { loop { quit(1); } }"), 0);
+        assert_eq!(count("use std::process; fn f() { loop { println!(\"{:?}\", process::exit(1)); } }"), 0);
+        assert_eq!(count("use std::mem::drop as exit; fn f() { loop { exit(1); } }"), 1);
     }
 
     #[test]
