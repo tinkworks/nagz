@@ -10,6 +10,13 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+/// A name that a `use` gives, as the path that it is of.
+pub(super) struct Import {
+    /// What the `use` is an item of: the file, a module's items or a body.
+    pub(super) scope: SyntaxNode,
+    pub(super) path: Vec<String>,
+}
+
 #[derive(Default)]
 pub(super) struct Facts {
     /// The names that something may use as a value (see `is_value_use`).
@@ -26,6 +33,10 @@ pub(super) struct Facts {
     /// The words of the `pub use`s, and of those among them that have a `*`.
     pub(super) pub_use_words: HashSet<String>,
     pub(super) glob_use_words: HashSet<String>,
+    /// The `use`s, for [`Facts::imports`].
+    uses: Vec<ast::Use>,
+    /// See [`Facts::imports`].
+    imports: OnceCell<HashMap<String, Vec<Import>>>,
     /// The bindings (at most two of each) by the start of the outermost function that has them, and name.
     pub(super) bindings: HashMap<(TextSize, String), Vec<ast::IdentPat>>,
     /// See [`Facts::indirect`].
@@ -35,6 +46,23 @@ pub(super) struct Facts {
 }
 
 impl Facts {
+    /// What the `use`s of the file give the name `name`, but for globs: read when a lint first asks for one.
+    pub(super) fn imports(&self, name: &str) -> &[Import] {
+        let read = || {
+            let mut imports: HashMap<String, Vec<Import>> = HashMap::new();
+            for u in &self.uses {
+                let (Some(scope), Some(tree)) = (u.syntax().parent(), u.use_tree()) else { continue };
+                for (_, path, name) in crate::unused_imports::leaves(&tree) {
+                    if let Some(name) = name {
+                        imports.entry(name).or_default().push(Import { scope: scope.clone(), path });
+                    }
+                }
+            }
+            imports
+        };
+        self.imports.get_or_init(read).get(name).map_or(&[], Vec::as_slice)
+    }
+
     /// Whether something in the file of `node`, whose facts these are, may use `name` as a value in every build: not only what a `cfg`
     /// or a `#[test]` may leave out. Asked only for a function that the file does name so.
     pub(super) fn is_always_a_value(&self, name: &str, node: &SyntaxNode) -> bool {
@@ -155,6 +183,7 @@ fn read(root: &SyntaxNode) -> Facts {
                 }
                 SyntaxKind::STRUCT | SyntaxKind::UNION | SyntaxKind::TYPE_ALIAS => declare(&mut facts, &n),
                 SyntaxKind::USE => {
+                    facts.uses.extend(ast::Use::cast(n.clone()));
                     if let Some(u) =
                         ast::Use::cast(n.clone()).filter(|u| u.visibility().is_some_and(|v| v.syntax().children().next().is_none()))
                     {

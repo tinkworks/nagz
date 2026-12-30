@@ -1,6 +1,7 @@
 //! `unused_self`: a method of an `impl` that doesn't use its `self`.
 
 use super::super::{Sink, bare};
+use super::facts::{Facts, Import};
 use super::is_stub;
 use crate::gated::{Candidate, Via, When, exportable_method, in_modules};
 use crate::outline::type_path;
@@ -103,6 +104,9 @@ fn may_be_exported(function: &ast::Fn, imp: &ast::Impl) -> bool {
     let scopes = imp.syntax().ancestors().skip(1).take(if in_a_body { usize::MAX } else { 1 });
     let mut near = scopes.map(|s| all.iter().copied().filter(|n| n.parent().as_ref() == Some(&s)).collect::<Vec<_>>());
     let declared = near.find(|found| !found.is_empty()).unwrap_or(if in_a_body { all.clone() } else { Vec::new() });
+    if declared.is_empty() && !in_a_body && imports_a_private_type(imp.syntax(), &name, &facts) {
+        return false;
+    }
     // An alias is the type that it names, which isn't read here.
     if declared.is_empty() || declared.iter().any(|n| n.kind() == SyntaxKind::TYPE_ALIAS) {
         return true;
@@ -122,6 +126,41 @@ fn may_be_exported(function: &ast::Fn, imp: &ast::Impl) -> bool {
     })
 }
 
+/// Does a `use` beside `imp`, an `impl` in a module that declares no `name`, give that name to a type of the file with no plain `pub`,
+/// which no `pub use` can hand on? Only a path that starts in `self` or `super` is followed, through the modules written in the file: in
+/// the 2015 edition another starts at the crate's root. Every `use` of the name there has to say so, as a `cfg` may choose between them.
+fn imports_a_private_type(imp: &SyntaxNode, name: &str, facts: &Facts) -> bool {
+    let Some(here) = imp.parent() else { return false };
+    let mut beside = facts.imports(name).iter().filter(|i| i.scope == here).peekable();
+    beside.peek().is_some() && beside.all(|import| names_a_private_type(import, facts))
+}
+
+/// Is what `import` names a type of the file with no plain `pub`, in each place where the file declares it?
+fn names_a_private_type(import: &Import, facts: &Facts) -> bool {
+    let Some((name, modules)) = import.path.split_last() else { return false };
+    let ups = modules.iter().take_while(|m| matches!(m.as_str(), "self" | "super")).count();
+    let (start, modules) = modules.split_at(ups);
+    let outer = |scope: SyntaxNode| scope.parent().filter(|m| m.kind() == SyntaxKind::MODULE)?.parent();
+    let start = start.iter().filter(|m| *m == "super").try_fold(import.scope.clone(), |scope, _| outer(scope));
+    // A module of the path may be a file too, under another `cfg`.
+    let Some(start) = start.filter(|_| ups > 0 && (modules.is_empty() || !facts.any_out_of_line)) else { return false };
+    let is_there = |ty: &&SyntaxNode| {
+        let scope = modules.iter().rev().try_fold(ty.parent()?, |scope, module| {
+            let named = ast::Module::cast(scope.parent()?)?.name()?;
+            (bare(named.text()) == module).then(|| outer(scope)).flatten()
+        });
+        (scope? == start).then_some(())
+    };
+    let mut types = facts.declared.get(name).into_iter().flatten().filter(|ty| is_there(ty).is_some()).peekable();
+    types.peek().is_some()
+        && types.all(|ty| {
+            let public = ast::AnyHasVisibility::cast(ty.clone()).is_some_and(|d| is_pub(d.visibility()));
+            // A `use` beside the type may give its name under another `cfg`, and an alias is the type that it names.
+            let or_another = facts.imports(name).iter().any(|i| Some(&i.scope) == ty.parent().as_ref());
+            !public && !or_another && ty.kind() != SyntaxKind::TYPE_ALIAS
+        })
+}
+
 /// Is `visibility` a plain `pub`?
 fn is_pub(visibility: Option<ast::Visibility>) -> bool {
     visibility.is_some_and(|v| v.syntax().children().next().is_none())
@@ -131,6 +170,7 @@ fn is_pub(visibility: Option<ast::Visibility>) -> bool {
 mod tests {
     use super::super::super::tests::places;
     use crate::{Config, Level, Lint, lint_source};
+    use ra_ap_syntax::{Edition, SourceFile, SyntaxKind};
 
     fn unused(text: &str) -> Vec<(u32, u32)> {
         places(Lint::UnusedSelf, text)
@@ -208,6 +248,42 @@ mod tests {
         // The type is not `pub`.
         assert_eq!(unused("struct S;\nimpl S { pub fn f(&self) {} }\n").len(), 1);
         assert_eq!(unused("pub(crate) struct S;\nimpl S { pub fn f(&self) {} }\n").len(), 1);
+    }
+
+    #[test]
+    fn a_private_type_that_a_use_beside_the_impl_names_is_not_exported() {
+        // What the file alone says: the crate's pass finds the most of the others, but where a macro may write a `pub use`.
+        let there = |ty: &str, import: &str| {
+            let text = format!("{ty}\nmod z {{ {import} impl Q {{ pub fn f(&self) {{}} }} }}\n");
+            let file = SourceFile::parse(&text, Edition::Edition2021);
+            assert_eq!(file.errors(), [], "{text}");
+            let method = file.syntax_node().descendants().find(|n| n.kind() == SyntaxKind::FN).expect("a method");
+            let (function, imp, _) = super::without_self(&method).expect("a finding");
+            usize::from(!super::may_be_exported(&function, &imp))
+        };
+        assert_eq!(there("struct Q;", "use super::Q;"), 1);
+        assert_eq!(there("pub(crate) enum Q {}", "use super::{Q, R};"), 1);
+        assert_eq!(there("struct P;", "use super::P as Q;"), 1);
+        assert_eq!(there("mod a { pub(super) struct Q; }", "use super::a::Q;"), 1);
+        assert_eq!(there("", "use self::a::Q; mod a { pub(super) struct Q; }"), 1);
+        assert_eq!(there("struct Q;", "mod y { use super::super::Q; impl Q { pub fn f(&self) {} } } use x::Q;"), 1);
+        // One of the same name that the `use` doesn't name says nothing of it.
+        assert_eq!(there("struct Q;", ""), 0);
+        assert_eq!(there("struct Q;", "use super::super::Q;"), 0);
+        assert_eq!(there("struct Q;", "use crate::a::Q;"), 0);
+        assert_eq!(there("struct Q;", "use super::a::Q;"), 0);
+        assert_eq!(there("struct Q; mod a { pub struct Q; }", "use super::a::Q;"), 0);
+        assert_eq!(there("pub struct Q; mod a { struct Q; }", "use super::Q;"), 0);
+        assert_eq!(there("struct Q; pub struct P;", "use super::P as Q;"), 0);
+        // In the 2015 edition this one is at the crate's root.
+        assert_eq!(there("", "use a::Q; mod a { pub(super) struct Q; }"), 0);
+        // Under another `cfg` it may be another type.
+        assert_eq!(there("#[cfg(a)] struct Q; #[cfg(b)] pub struct Q;", "use super::Q;"), 0);
+        assert_eq!(there("#[cfg(a)] struct Q; #[cfg(b)] pub use b::Q;", "use super::Q;"), 0);
+        assert_eq!(there("struct Q;", "#[cfg(a)] use super::Q; #[cfg(b)] use b::Q;"), 0);
+        assert_eq!(there("#[cfg(a)] mod a { pub(super) struct Q; } #[cfg(b)] mod a;", "use super::a::Q;"), 0);
+        // An alias is another type.
+        assert_eq!(there("pub struct T; type Q = T;", "use super::Q;"), 0);
     }
 
     #[test]
