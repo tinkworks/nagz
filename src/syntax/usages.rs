@@ -10,7 +10,7 @@ use super::literals::{decimal, float, is_expression};
 use super::restrictions::{is_built, is_kept};
 use super::scan::{Demand, wanted};
 use super::{Place, Sink};
-use crate::source::{head_start, own_attr_nodes, own_attrs, predicate};
+use crate::source::{head_start, may_have, own_attr_nodes, predicate};
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasGenericParams, HasTypeBounds};
@@ -185,7 +185,7 @@ fn bounds(node: &SyntaxNode, function: &ast::Fn, config: &Config, sink: &mut Sin
     };
     if !counted(generics.generic_params()).any(|p| has_bounds(&p))
         || node.parent().is_some_and(|p| p.kind() == SyntaxKind::EXTERN_ITEM_LIST)
-        || node.ancestors().any(|a| own_attrs(&a).any(|a| a == "automatically_derived"))
+        || node.ancestors().any(|a| may_have(&a, "automatically_derived", &config.features))
     {
         return;
     }
@@ -318,8 +318,9 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              one that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         Lint::ImplTraitInParams | Lint::InlineTraitBounds => {
-            "a function under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, and a parameter under one of \
-             those or under one that `test` decides, which are left alone; a function in a file whose `mod` has a `cfg` that nagz can't tell to be \
+            "a function under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, a parameter under one of \
+             those or under one that `test` decides, and bounds in what a `cfg_attr` for a feature or a target may give `automatically_derived`, which \
+             are left alone; a function in a file whose `mod` has a `cfg` that nagz can't tell to be \
              off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an attribute \
              macro rewrites, which is reported as it is written"
         }
@@ -413,6 +414,11 @@ mod tests {
         let text = "fn f<'a, 'b: 'a>() {}\nfn g<T:, U>() where T: A {}\nimpl<T: A> S<T> { fn h<const N: u8, U: ?Sized>() {} }\n";
         assert_eq!(places(Lint::InlineTraitBounds, text), [(1, 5), (3, 23)]);
         assert_eq!(places(Lint::InlineTraitBounds, "#[automatically_derived]\nimpl S { fn f<T: A>() {} }"), []);
+        // From a `cfg_attr` too, unless it is off in one of the two builds.
+        for (when, found) in [("all()", 0), ("unix", 0), ("any()", 1), ("test", 1), ("all(test, unix)", 1)] {
+            let text = format!("#[cfg_attr({when}, automatically_derived)]\nimpl S {{ fn f<T: A>() {{}} }}");
+            assert_eq!(places(Lint::InlineTraitBounds, &text).len(), found, "{when}");
+        }
     }
 
     #[test]

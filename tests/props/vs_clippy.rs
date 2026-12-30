@@ -826,6 +826,52 @@ fn a_level_on_a_mod_and_in_its_file_is_a_duplicated_attribute() {
     assert!(!has("outer/nested"));
 }
 
+/// #42: an attribute that silences a lint does so from a `cfg_attr` too, and one that may be there leaves nothing sure to report.
+#[test]
+fn an_attribute_that_a_cfg_attr_may_give_silences_what_it_would() {
+    // The predicate, and whether clippy and nagz report what is under it. nagz says less where a feature or a target decides.
+    let cases = [
+        ("all()", false, false),
+        ("any()", true, true),
+        ("test", true, true),
+        ("not(test)", true, true),
+        ("any(unix, windows)", false, false),
+        ("all(unix, windows)", true, false),
+        ("feature = \"on\"", false, false),
+        ("feature = \"off\"", true, false),
+        ("all(test, any(unix, windows))", true, true),
+        ("any(test, unix, windows)", false, false),
+    ];
+    let lints =
+        ["clippy::inline_trait_bounds", "clippy::partialeq_ne_impl", "clippy::repr_packed_without_abi", "clippy::useless_attribute"];
+    let (mut lib, mut lines) = (String::from("#![allow(unused_imports)]\n"), Vec::new());
+    for (n, (when, _, _)) in cases.iter().enumerate() {
+        let from = lib.lines().count();
+        lib += &format!(
+            "#[cfg_attr({when}, allow(clippy::enum_glob_use))]\n#[allow(clippy::todo)]\nuse std::fmt as u{n};\n\
+             #[repr(packed)]\n#[cfg_attr({when}, repr(C))]\npub struct S{n}(u8);\n\
+             #[cfg_attr({when}, automatically_derived)]\nimpl PartialEq for S{n} {{\n    fn eq(&self, _: &Self) -> bool {{\n        true\n    }}\n    \
+             fn ne(&self, _: &Self) -> bool {{\n        false\n    }}\n}}\n\
+             #[cfg_attr({when}, automatically_derived)]\nimpl S{n} {{\n    pub fn f<T: Copy>(_: T) {{}}\n}}\n"
+        );
+        lines.push(from + 1..=lib.lines().count());
+    }
+    let manifest = format!(
+        "{MANIFEST_2021}[features]\ndefault = [\"on\"]\non = []\noff = []\n[lints.clippy]\ninline_trait_bounds = \"warn\"\n\
+         partialeq_ne_impl = \"warn\"\nrepr_packed_without_abi = \"warn\"\n[workspace]\n"
+    );
+    let files = [("Cargo.toml".to_string(), manifest), ("src/lib.rs".to_string(), lib)].into();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    for ((when, clippy, nagz), at) in cases.into_iter().zip(lines) {
+        let of = |found: &BTreeSet<Found>| -> Vec<String> {
+            let found = found.iter().filter(|(_, line, _)| at.contains(&(*line as usize))).map(|(_, _, lint)| lint.clone());
+            found.filter(|lint| lints.contains(&lint.as_str())).collect::<BTreeSet<_>>().into_iter().collect()
+        };
+        let want = |is_found: bool| if is_found { lints.map(str::to_string).to_vec() } else { Vec::new() };
+        assert_eq!((of(&theirs), of(&ours)), (want(clippy), want(nagz)), "{when}");
+    }
+}
+
 /// #42: a `return` ends a closure and an `async` block as it does a function. One that keeps a guard from outliving the locals it
 /// borrows from is left alone.
 #[test]
