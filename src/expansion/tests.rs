@@ -216,3 +216,110 @@ fn nothing_is_suggested_for_what_a_macro_writes() {
     assert!(lint_source(&written, &config).len() >= 3);
     assert_eq!(suggested(&written), 0);
 }
+
+/// Whether `lint` has `count` findings in each text: what clippy 1.100.1 has there.
+fn counts(lint: Lint, cases: &[(&str, usize)]) {
+    for (text, count) in cases {
+        assert_eq!(found(&[lint], text).len(), *count, "{text}");
+    }
+}
+
+/// What comes after the call isn't in what it writes, so only the last statement of a function that is given whole is one.
+#[test]
+fn a_return_is_needless_only_in_a_function_that_the_call_gives() {
+    counts(
+        Lint::NeedlessReturn,
+        &[
+            ("macro_rules! a { ($($t:tt)*) => { $($t)* }; }\nfn f(c: bool) -> u8 { if c { a!{ return 1; } } 2 }\n", 0),
+            ("macro_rules! a { ($($t:tt)*) => { $($t)* }; }\nfn f() -> u8 { loop { a!(return 1;); } }\n", 0),
+            ("macro_rules! a { ($b:block) => { $b }; }\nfn f() -> u8 { loop { a!({ return 1; }); } }\n", 0),
+            ("macro_rules! a { ($($t:tt)*) => { fn f() -> u8 { $($t)* } }; }\na!(return 1;);\n", 0),
+            ("macro_rules! a { ($b:block) => { fn f() -> u8 $b }; }\na!({ return 1; });\n", 0),
+            ("macro_rules! a { ($($t:tt)*) => { $($t)* }; }\na!{ fn f() -> u8 { return 1; } }\n", 1),
+        ],
+    );
+}
+
+#[test]
+fn an_item_after_statements_is_found_in_a_block_of_the_same_writer() {
+    counts(
+        Lint::ItemsAfterStatements,
+        &[
+            ("macro_rules! a { ($x:ident) => { let $x = 1; use std::fmt::Write as _; let _ = $x; }; }\nfn f() { a!(q); }\n", 0),
+            ("macro_rules! a { ($($t:tt)*) => { { $($t)* } }; }\nfn f() { a!{ let _x = 1; fn g() {} g(); } }\n", 0),
+            ("macro_rules! a { ($i:item) => { { let _x = 1; $i } }; }\nfn f() { a!(fn g() {}); }\n", 0),
+            ("macro_rules! a { ($i:item) => { fn f() { let _x = 1; $i fn h() {} } }; }\na!(fn g() {});\n", 0),
+            ("macro_rules! a { ($i:item) => { fn f() { let _x = 1; fn h() {} $i } }; }\na!(fn g() {});\n", 1),
+            ("macro_rules! a { ($($t:tt)*) => { $($t)* }; }\nfn f() { a!{ let _x = 1; fn g() {} g(); } }\n", 1),
+            ("macro_rules! a { ($n:ident) => { fn f() { let _x = 1; fn $n() {} } }; }\na!(g);\n", 1),
+            // clippy has these at the `$v`, which isn't followed.
+            ("macro_rules! a { ($v:vis $n:ident) => { fn f() { let _x = 1; $v fn $n() {} } }; }\na!(g);\n", 0),
+            ("macro_rules! a { ($v:vis $n:ident) => { fn f() { let _x = 1; $v fn $n() {} } }; }\na!(pub g);\n", 0),
+        ],
+    );
+}
+
+/// A `#[macro_use] mod` after a definition may give its name to another one.
+#[test]
+fn a_call_after_a_macro_use_module_that_may_define_it_is_left_alone() {
+    let rules = "macro_rules! m { () => { const A: u8 = 01; }; }\n";
+    let other = "macro_rules! m { () => { const A: u8 = 2; }; }";
+    for (between, lines) in [
+        (format!("#[macro_use] mod a {{ {other} }}"), &[][..]),
+        (format!("#[macro_use] mod a {{ #[macro_use] mod c {{ {other} }} }}"), &[]),
+        (format!("mod a {{ #![macro_use] {other} }}"), &[]),
+        ("#[macro_use] mod b;".to_string(), &[]),
+        ("#[cfg_attr(unix, macro_use)] mod b;".to_string(), &[]),
+        ("#[macro_use] mod a { wrap!(); }".to_string(), &[]),
+        // These give it none, or not here.
+        ("#[macro_use] mod a { macro_rules! n { () => {}; } fn f() { n!(); } }".to_string(), &[1]),
+        (format!("mod a {{ #[macro_use] mod c {{ {other} }} }}"), &[1]),
+        ("mod b;".to_string(), &[1]),
+    ] {
+        let text = format!("{rules}{between}\nm!();\n");
+        assert_eq!(zeros(&text), lines, "{text}");
+    }
+}
+
+/// Of an item or a field that a `$v` or a `$name` begins, rustc's place is in the definition, and that isn't followed.
+#[test]
+fn what_a_name_or_a_visibility_begins_is_not_placed_in_the_call() {
+    counts(
+        Lint::PartialPubFields,
+        &[
+            ("macro_rules! a { ($(pub $n:ident),*; $($m:ident),*) => { struct S { $(pub $n: u8,)* $($m: u8,)* } }; }\na!(pub q; w);\n", 0),
+            ("macro_rules! a { ($t:ty) => { struct S(pub $t, $t); }; }\na!(u8);\n", 0),
+            ("macro_rules! a { ($($t:tt)*) => { struct S { $($t)* } }; }\na!(pub q: u8, w: u8);\n", 1),
+            ("macro_rules! a { ($n:ident) => { struct S { $n: u8, pub q: u8 } }; }\na!(w);\n", 1),
+        ],
+    );
+    let through =
+        "macro_rules! b { ($($t:tt)*) => { $($t)* }; }\nmacro_rules! a { ($v:vis fn) => { b!{ $v unsafe trait T {} } }; }\na!(fn);\n";
+    counts(
+        Lint::UnsafeCode,
+        &[
+            ("macro_rules! a { ($v:vis fn) => { $v unsafe trait T {} }; }\na!(pub fn);\n", 0),
+            ("macro_rules! a { ($v:vis fn) => { $v unsafe trait T {} }; }\na!(fn);\n", 0),
+            (through, 0),
+            ("macro_rules! a { () => { pub unsafe trait T {} }; }\na!();\n", 1),
+        ],
+    );
+    let of = |params: &str| format!("fn f({params}) {{}}");
+    let all = of("a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8");
+    let named = format!("macro_rules! a {{ ($n:ident) => {{ {} }}; }}\na!(x);\n", all.replacen("fn f", "fn $n", 1));
+    let given = format!("macro_rules! a {{ ($i:item) => {{ $i }}; }}\na!({all});\n");
+    counts(Lint::TooManyArguments, &[(&named, 0), (&given, 1)]);
+}
+
+/// Where a rule asks for a type by its name, two calls or rounds that differ in it aren't the same.
+#[test]
+fn types_of_numbers_are_told_apart_where_a_rule_does() {
+    let rules = "macro_rules! b {\n    (u8) => {};\n    (u16) => { const _: u16 = 02; };\n}\n";
+    for more in [
+        "b!(u8); b!(u16);",
+        "macro_rules! a { ($t:tt) => { b!($t); }; } a!(u8); a!(u16);",
+        "macro_rules! a { ($($t:tt)*) => { $(b!{$t} const _: () = {};)* }; } a!(u8 u16);",
+    ] {
+        assert_eq!(zeros(&format!("{rules}{more}\n")), [3], "{more}");
+    }
+}

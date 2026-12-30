@@ -283,7 +283,7 @@ fn found(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>) -> Found {
                 continue;
             }
             let text = call.text.as_deref().unwrap_or(&from.text);
-            let expansion = rules::arguments(given.syntax(), text).and_then(|g| definition.expand(&g, text, config.edition, false));
+            let expansion = rules::arguments(given.syntax(), text).and_then(|g| definition.expand(&g, text, config.edition, false, false));
             let Ok(expansion) = expansion else { continue };
             let at_each = call.depths.iter().map(|&d| walk::Walk::blocks(&expansion, d, config.edition, &own).unwrap_or_default());
             let blocks = at_each.reduce(|a, b| &a & &b).unwrap_or_default();

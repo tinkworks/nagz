@@ -104,7 +104,8 @@ fn is_number_type(token: &str) -> bool {
 const TELLING: [&str; 3] = ["baz", "foo", "quux"];
 
 /// `text`, which a macro is given, with one sign for every type of numbers; `None` when a lint may find something in it. A macro that
-/// is given two texts that are the same then writes the same but for those types, and no lint that looks there
+/// is given two texts that are the same then writes the same but for those types, unless a rule asks for one of them
+/// ([`Definition::tells_number_types`]), and no lint that looks there
 /// ([`crate::Lint::within`]) tells one of them from another: what one of the two writes is enough.
 pub(crate) fn but_for_number_types(text: &str) -> Option<String> {
     let mut out = String::new();
@@ -550,8 +551,12 @@ pub(crate) struct Expansion {
     pub(crate) text: String,
     /// In order, without a gap but for spaces.
     pub(crate) segments: Vec<Segment>,
+    /// Where a `$vis` is put that the call gave nothing for.
+    pub(crate) unseen: Vec<usize>,
     /// See [`Matcher::wide`]. A number or a name has no parentheses around it then: the length of an array may be one.
     wide: bool,
+    /// Whether one round is written for all that differ only in types of numbers.
+    alike: bool,
 }
 
 /// Whether `text` is a name, a number or a field of a name.
@@ -599,6 +604,9 @@ impl Expansion {
                 Part::Variable(name, _) => {
                     let Some((_, Bound::One(fragment, of))) = bound.iter().find(|(n, _)| n == name) else { return Err(Unsure) };
                     let text = &call[of.clone()];
+                    if text.is_empty() {
+                        self.unseen.push(self.text.len());
+                    }
                     let from = match fragment {
                         Fragment::Expr | Fragment::Literal | Fragment::Block => From::Whole,
                         Fragment::Tt | Fragment::Stmt | Fragment::Item => From::Tokens,
@@ -641,7 +649,7 @@ impl Expansion {
                     let key = |b: &Bound| if let Bound::One(_, at) = b { but_for_number_types(&call[at.clone()]) } else { None };
                     let mut seen: Vec<Vec<String>> = Vec::new();
                     for round in 0..count {
-                        let all = bound.iter().filter(|(n, _)| self.wide && is_whole && names.contains(n));
+                        let all = bound.iter().filter(|(n, _)| self.alike && is_whole && names.contains(n));
                         let given = all.filter_map(|(_, b)| if let Bound::Many(all) = b { all.get(round) } else { None });
                         if let Some(keys) = given.map(key).collect::<Option<Vec<String>>>().filter(|keys| !keys.is_empty()) {
                             if seen.contains(&keys) {
@@ -682,14 +690,23 @@ impl<'t> Definition<'t> {
         self.at
     }
 
-    /// What a call with the arguments `given`, in the text `call`, writes in the edition `year`.
-    pub(crate) fn expand(&self, given: &[Tree], call: &str, year: u16, wide: bool) -> Result<Expansion, Unsure> {
+    /// Whether a rule asks for a type of numbers by its name: calls that differ only in those may be of different rules then.
+    pub(crate) fn tells_number_types(&self) -> bool {
+        fn has_one(tree: &Tree, text: &str) -> bool {
+            tree.inner.as_ref().map_or_else(|| is_number_type(tree.text(text)), |inner| inner.iter().any(|t| has_one(t, text)))
+        }
+        rules(&self.trees, self.text).is_ok_and(|rules| rules.iter().any(|rule| has_one(rule.matches, self.text)))
+    }
+
+    /// What a call with the arguments `given`, in the text `call`, writes in the edition `year`. With `alike`, rounds that differ only in
+    /// types of numbers are written once.
+    pub(crate) fn expand(&self, given: &[Tree], call: &str, year: u16, wide: bool, alike: bool) -> Result<Expansion, Unsure> {
         let matcher = Matcher { rule: self.text, call, year, wide };
         for rule in rules(&self.trees, self.text)? {
             let inner = |t: &Tree, matcher| parts(t.inner.as_deref().unwrap_or_default(), self.text, matcher);
             let mut bound = Bindings::new();
             if matcher.all(&inner(rule.matches, true)?, given, &mut bound)? {
-                let mut out = Expansion { wide, ..Expansion::default() };
+                let mut out = Expansion { wide, alike, ..Expansion::default() };
                 out.write(&inner(rule.writes, false)?, &bound, self.text, call)?;
                 return Ok(out);
             }

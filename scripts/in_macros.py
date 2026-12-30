@@ -88,12 +88,13 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         crates = []
         for f in sorted((sb.REPO / "fixtures").rglob("*.rs.txt")):
+            name = str(f.relative_to(sb.REPO / "fixtures")).removesuffix(".rs.txt")
             for way in WAYS:
                 if (text := wrapped(f.read_text(), way)) is not None:
-                    crate = pathlib.Path(d) / f"{f.name.removesuffix('.rs.txt')}-{way}"
+                    crate = pathlib.Path(d) / f"{name.replace('/', '-')}-{way}"
                     (crate / "src").mkdir(parents=True)
                     (crate / "src/lib.rs").write_text(text)
-                    crates.append((f.name, way, crate, text.split("\n")))
+                    crates.append((name, way, crate, text.split("\n")))
         # nagz is asked last: clippy-driver reads the levels of no `Cargo.toml`, and shouldn't find one that differs.
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             theirs = list(pool.map(lambda c: clippy(c[2], ported), crates))

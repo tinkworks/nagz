@@ -1,6 +1,6 @@
 // What the macros of a file write (src/expansion.rs): the code of a definition, which some lints look at, and what a call gives.
 #![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::restriction, unsafe_code)] //~ clippy::allow_attributes_without_reason
-#![warn(clippy::allow_attributes, clippy::allow_attributes_without_reason, clippy::disallowed_names, clippy::double_comparisons, clippy::else_if_without_else, clippy::empty_loop, clippy::ignore_without_reason, clippy::manual_range_patterns, clippy::mixed_case_hex_literals, clippy::needless_bool, clippy::needless_pub_self, clippy::needless_return, clippy::print_stdout, clippy::pub_with_shorthand, clippy::single_char_lifetime_names, clippy::unreadable_literal, clippy::unseparated_literal_suffix, clippy::unwrap_used, clippy::zero_prefixed_literal, unsafe_code)]
+#![warn(clippy::allow_attributes, clippy::allow_attributes_without_reason, clippy::disallowed_names, clippy::double_comparisons, clippy::else_if_without_else, clippy::empty_loop, clippy::ignore_without_reason, clippy::items_after_statements, clippy::manual_range_patterns, clippy::mixed_case_hex_literals, clippy::needless_bool, clippy::needless_pub_self, clippy::needless_return, clippy::partial_pub_fields, clippy::print_stdout, clippy::pub_with_shorthand, clippy::single_char_lifetime_names, clippy::unreadable_literal, clippy::unseparated_literal_suffix, clippy::unwrap_used, clippy::zero_prefixed_literal, unsafe_code)]
 
 // A definition that is called, twice: each finding is there once.
 macro_rules! constants {
@@ -204,3 +204,58 @@ macro_rules! more_numbers {
     };
 }
 more_numbers!(C, D);
+
+// A `return` that is given isn't the last of a function because it is the last that the call writes.
+macro_rules! returned {
+    ($b:block) => { $b };
+}
+fn returns(c: bool) -> u8 {
+    if c {
+        same! { return 1; }
+    }
+    loop {
+        returned!({ return 2; });
+    }
+}
+
+// An item after a statement, in a block that isn't written by who wrote the item, and in one that is.
+macro_rules! in_a_block {
+    ($($t:tt)*) => { { $($t)* } };
+}
+macro_rules! an_item {
+    ($x:ident) => { let $x = 1; use std::fmt::Write as _; let _ = $x; };
+}
+macro_rules! a_function {
+    ($name:ident) => {
+        fn $name() {
+            let _x = 1;
+            fn after() {} //~ clippy::items_after_statements
+        }
+    };
+}
+a_function!(with_an_item);
+fn items() {
+    in_a_block! { let _x = 1; fn given() {} given(); }
+    an_item!(x);
+}
+fn more_items() {
+    same! { let _x = 1; fn given() {} given(); } //~ clippy::items_after_statements
+}
+
+// A `#[macro_use] mod` between a definition and a call has the name from there on.
+macro_rules! taken {
+    () => { const TAKEN: u8 = 01; };
+}
+#[macro_use]
+mod taking {
+    macro_rules! taken {
+        () => { const TAKEN: u8 = 2; };
+    }
+}
+taken!();
+
+// Fields that are given whole.
+macro_rules! fields {
+    ($($t:tt)*) => { struct Fields { $($t)* } };
+}
+fields!(pub one: u8, two: u8); //~ clippy::partial_pub_fields

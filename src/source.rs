@@ -848,7 +848,7 @@ fn lint_expansions(
             if !made.has(node, lint.within()) || constant && is_allowed_in_consts(lint, config) {
                 return;
             }
-            let Some(start) = made.place(node, start, lint.within()) else { return };
+            let Some(start) = made.place(node, start, lint) else { return };
             let around = made.attrs.iter().cloned().chain(attrs_within(node)).chain(inner.attrs.iter().cloned());
             let scope = tokens::Scope { attrs: Rc::new(around.collect()), constant, ..inner.clone() };
             let levels = levels(lint, &made.call, &attrs.of(&made.call), &scope, (crates, at), &macros);

@@ -329,7 +329,13 @@ pub(crate) enum Within {
     OneOf,
     /// What the call gave and the macro kept in one piece: clippy says nothing of code that has a macro's definition for its place.
     Given,
-    /// The same, where what is right around it is of the call too, or of the code around the call: clippy says nothing of a `print!` that is
+    /// The same for a finding on a name, where all that has the name is given.
+    GivenWhole,
+    /// The same, in a function or a closure that is given whole too: what comes after the call isn't in the expansion.
+    InFunction,
+    /// All of it, where the block around it is of the same as it: clippy stops at an item that is of another.
+    InBlock,
+    /// As `Given`, where what is right around it is of the call too, or of the code around the call: clippy says nothing of a `print!` that is
     /// a definition's `drop($e)` or `{ $e }`.
     Kept,
     /// Not looked at.
@@ -1631,7 +1637,6 @@ impl Lint {
             | Lint::IgnoreWithoutReason
             | Lint::InlineFnWithoutBody
             | Lint::IntPlusOne
-            | Lint::ItemsAfterStatements
             | Lint::ManualRangePatterns
             | Lint::MisrefactoredAssignOp
             | Lint::MistypedLiteralSuffixes
@@ -1683,11 +1688,9 @@ impl Lint {
             | Lint::NeedlessBool
             | Lint::NeedlessBoolAssign
             | Lint::NeedlessBorrowedReference
-            | Lint::NeedlessReturn
             | Lint::NoMangleWithRustAbi
             | Lint::RedundantFieldNames
             | Lint::SimilarNames
-            | Lint::TooManyArguments
             | Lint::TypeComplexity
             | Lint::UnreadableLiteral
             | Lint::UnusualByteGroupings
@@ -1702,6 +1705,9 @@ impl Lint {
             | Lint::Unreachable
             | Lint::WriteWithNewline
             | Lint::WritelnEmptyString => Within::Kept,
+            Lint::ItemsAfterStatements => Within::InBlock,
+            Lint::NeedlessReturn => Within::InFunction,
+            Lint::TooManyArguments => Within::GivenWhole,
             _ => Within::Nothing,
         }
     }
