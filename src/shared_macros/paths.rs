@@ -53,6 +53,8 @@ enum Entry<'a> {
 #[derive(Default)]
 struct Module<'a> {
     names: HashMap<&'a str, Vec<Entry<'a>>>,
+    /// Those that a `use` without a visibility gives: what they are isn't known, and not what a `*` has by the name.
+    hidden: HashSet<&'a str>,
     globs: Vec<&'a [String]>,
 }
 
@@ -235,6 +237,9 @@ fn modules<'a>(root: Node<'a>, read: &Read<'_, 'a>) -> Option<(Modules<'a>, Vec<
                     };
                     module.names.entry(name).or_default().push(entry);
                 }
+                Scoped::Hidden { name } => {
+                    out.entry(here.0.clone()).or_default().hidden.insert(name);
+                }
                 Scoped::File { module, sure, .. } => {
                     let files = read.below.get(&node).map_or(&[][..], |below| &below[*module]);
                     let sure = *sure && here.1 && files.len() == 1;
@@ -269,6 +274,8 @@ fn look<'m, 'a>(modules: &'m Modules<'a>, module: &'m str, name: &'m str, within
         // Of two that differ, a `cfg` has one, or one is no macro.
         let first = all.next().unwrap_or(Found::Unknown);
         if first != Found::Nothing && all.all(|other| other == first) { first } else { Found::Unknown }
+    } else if of.hidden.contains(name) {
+        Found::Unknown
     } else {
         let mut found = Found::Nothing;
         for path in &of.globs {
@@ -413,5 +420,21 @@ mod tests {
         }
         let two = "#[cfg(windows)]\n#[path = \"d.rs\"]\nmod f;\n#[cfg(not(windows))]\n#[path = \"e.rs\"]\nmod f;\n";
         assert_eq!(zeros(two, "crate::f::m!();\n", &loud, &quiet), [""; 0]);
+        // A `use` by name comes before a `*`, for the modules below too, whatever its visibility.
+        for given in ["use e::m;\n", "use other::m;\n", "use other::n as m;\n", "#[cfg(windows)]\nuse e::m;\n"] {
+            for lib in [format!("pub(crate) use d::*;\n{given}"), format!("{given}pub(crate) use d::*;\n")] {
+                for a in ["super::m!();\n", "crate::m!();\n", "use super::*;\nm!();\n", "use crate::m;\nm!();\n"] {
+                    assert_eq!(zeros(&lib, a, &loud, &quiet), [""; 0], "{lib}{a}");
+                }
+                assert_eq!(zeros(&format!("{lib}mod i {{ use super::*; m!(); }}\n"), "", &loud, &quiet), [""; 0], "{lib}");
+            }
+        }
+        // The other way round, the `use` of the module around is followed where the file has it.
+        let below = "pub(crate) use e::*;\nuse d::m;\nmod i { use super::*; m!(); }\n";
+        assert_eq!(zeros(below, "", &loud, &quiet), ["src/d.rs:1"]);
+        // One of another name hides nothing, nor does a module.
+        for given in ["use e::n;\n", "use e::m::{self};\n"] {
+            assert_eq!(zeros(&format!("pub(crate) use d::*;\n{given}"), "super::m!();\n", &loud, ""), ["src/d.rs:1"], "{given}");
+        }
     }
 }

@@ -1326,7 +1326,8 @@ one on, under another name or by a `*` too (`src/shared_macros/paths.rs`), so it
 
 Left alone, without a word:
 
-- a call by a name that the calling file's own `use` gives the macro (`use crate::m as n;`), or by what a module above it has from a `use` without a visibility;
+- a call by a name that the calling file's own `use` gives the macro (`use crate::m as n;`), or by what a module above it has from a `use` without a visibility,
+  which comes before what a `*` there has by the name;
 - by a path, a macro whose name starts with a capital;
 - what a file hands on that has no `mod name;` and no `macro_rules!` itself, such as a `prelude.rs` of `use`s;
 - a name after a `*` of something that nagz doesn't know, in a scope nearer to the call;

@@ -244,6 +244,7 @@ impl<'a> Walk<'a, '_> {
                         each(Passed::Use(place, own), &names);
                     }
                 }
+                Scoped::Hidden { .. } => {}
                 Scoped::File { module, end, macro_use, sure } => {
                     each(Passed::File(*module), &names);
                     let files = &below[*module];

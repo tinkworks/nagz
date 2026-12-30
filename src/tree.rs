@@ -1961,6 +1961,8 @@ impl<'a> Shared<'a> {
             let known: HashSet<&str> = names.iter().map(|one| one.name).collect();
             let mut called: HashSet<&str> = HashSet::new();
             let mut by_path: BTreeMap<&str, _> = BTreeMap::new();
+            // Each name is looked for once in a text, however often it is called.
+            let mut asked: HashSet<(&str, *const str)> = HashSet::new();
             let mut todo = vec![file];
             while let Some(text) = todo.pop() {
                 for name in shared_macros::called(text) {
@@ -1971,7 +1973,10 @@ impl<'a> Shared<'a> {
                     let having = paths.having(path, name);
                     // An exported one of another file has its name alone in the root.
                     let in_root = |(module, of): &(String, Defined<'_>)| module == here && of.file != path;
-                    let is_named = || [text, file].iter().any(|text| shared_macros::may_name_by_path(text, name));
+                    let mut is_named = || {
+                        let mut texts = [text, file].into_iter().filter(|text| asked.insert((name, std::ptr::from_ref(*text))));
+                        texts.any(|text| shared_macros::may_name_by_path(text, name))
+                    };
                     if having.iter().any(in_root) || !having.is_empty() && is_named() {
                         todo.extend(having.iter().filter_map(|(_, of)| text_of(of)));
                         by_path.insert(name, having);

@@ -529,6 +529,11 @@ pub enum Scoped {
         name: Option<String>,
         sure: bool,
     },
+    /// What a `use` without a visibility gives a name to, in a module where a `*` with one is: the name comes before what the `*` has, here
+    /// and in the modules below.
+    Hidden {
+        name: String,
+    },
     /// The `mod name;` at this place in [`Summary::mods`].
     File {
         module: usize,
@@ -686,6 +691,8 @@ fn collect(
 ) {
     let items: Vec<ast::Item> = items.collect();
     let handed_on = reexported(&items);
+    // The `use`s without a visibility, and whether one that has it ends in a `*`.
+    let (mut private, mut has_star) = (Vec::new(), false);
     for item in items {
         let module = match item {
             ast::Item::Module(module) => module,
@@ -705,15 +712,13 @@ fn collect(
                 }
                 continue;
             }
-            // Without a visibility only the modules below have it, which isn't followed.
-            ast::Item::Use(of) if of.visibility().is_some() => {
-                let sure = !of.attrs().any(|a| attr_text(&a).starts_with("cfg"));
-                let given = of
-                    .use_tree()
-                    .map_or_default(|tree| imports(&tree))
-                    .into_iter()
-                    .filter(|given| !given.name.as_deref().is_some_and(is_capital));
-                out.scopes.items.extend(given.map(|Import { path, name }| Scoped::Use { path, name, sure }));
+            // Only the modules below have it, which isn't followed.
+            ast::Item::Use(of) if of.visibility().is_none() => {
+                private.push(of);
+                continue;
+            }
+            ast::Item::Use(of) => {
+                has_star |= hand_on(&of, &mut out.scopes.items);
                 continue;
             }
             _ => continue,
@@ -779,6 +784,26 @@ fn collect(
             });
         }
     }
+    if has_star {
+        hide(&private, &mut out.scopes.items);
+    }
+}
+
+/// Adds what `of`, which has a visibility, gives a name to. Whether a `*` is among it.
+fn hand_on(of: &ast::Use, out: &mut Vec<Scoped>) -> bool {
+    let sure = !of.attrs().any(|a| attr_text(&a).starts_with("cfg"));
+    let mut given = of.use_tree().map_or_default(|tree| imports(&tree));
+    given.retain(|given| !given.name.as_deref().is_some_and(is_capital));
+    let has_star = given.iter().any(|given| given.name.is_none());
+    out.extend(given.into_iter().map(|Import { path, name }| Scoped::Use { path, name, sure }));
+    has_star
+}
+
+/// Adds the names that the `use`s `private`, without a visibility, give. A `{self}` is a module.
+fn hide(private: &[ast::Use], out: &mut Vec<Scoped>) {
+    let given = private.iter().filter_map(ast::Use::use_tree).flat_map(|tree| imports(&tree));
+    let names = given.filter(|given| given.path.last().is_some_and(|last| last != "self")).filter_map(|given| given.name);
+    out.extend(names.filter(|name| !is_capital(name)).map(|name| Scoped::Hidden { name }));
 }
 
 /// The [`Summary::made`] of `call`, in the modules `inline` that hand down `above` and are under `cfgs`.
