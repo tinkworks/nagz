@@ -2,11 +2,12 @@
 //! `module_style.rs` at its `rust-1.100.0` tag, `definition_in_module_root`, from its `definition_in_module_root.rs`, and `too_long_first_doc_paragraph` on the docs in a module's file;
 //! and rustc's `non_snake_case` on the name of a module that is in a file.
 //!
-//! They need what a crate's `mod`s load ([`Crate`]). An inline module of tests is left alone, and so is what a `#[path]` puts elsewhere.
+//! They need what a crate's `mod`s load ([`Crate`]). An inline module of tests is left alone, and so is what a `#[path]` puts elsewhere. But clippy
+//! passes over a module where all three are allowed, and what is in it is then as if that one weren't there ([`is_seen`]).
 
 use crate::cfg;
 use crate::gated::{builds_of, levels_in, levels_of};
-use crate::krate::{Crate, Load};
+use crate::krate::{Crate, Load, Module};
 use crate::names::Names;
 use crate::nesting;
 use crate::outline::{At, Attrs, Item, attrs_of, metas};
@@ -22,7 +23,7 @@ use std::path::{Component, Path, PathBuf};
 /// What takes a finding: its file, the lint, where, what it says and its levels.
 type Add<'a> = dyn FnMut(&Path, Lint, At, &str, BTreeSet<Level>) + 'a;
 
-/// What is around a module.
+/// What is around a module in one build, of the modules that clippy sees there ([`is_seen`]).
 #[derive(Clone, Copy, Default)]
 struct Around {
     /// The innermost inline module, over files too, is one of tests.
@@ -31,6 +32,16 @@ struct Around {
     by_path: bool,
     /// That file's module.
     file: Option<usize>,
+}
+
+/// The lints of clippy's `ModStyle`.
+const OF_STYLE: [Lint; 3] = [Lint::InlineModules, Lint::ModModuleFiles, Lint::SelfNamedModuleFiles];
+
+/// Does clippy keep `module` in mind, in the build that `test` says, for what is in it? Not where each of the three is allowed, which its pass
+/// asks first (`check_item`): checked by nagz or not.
+fn is_seen(config: &Config, module: &Module<'_>, test: bool) -> bool {
+    let cfgs: Vec<&str> = module.attrs.cfg.iter().map(String::as_str).collect();
+    OF_STYLE.iter().any(|&lint| !config.allows_lint(lint, test, &cfgs, module.attrs.levels.iter().map(String::as_str)))
 }
 
 /// Every finding in a crate, with its file. `root` is the tree's, which a message's path leaves out.
@@ -56,10 +67,11 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, root:
         out.extend(levels.into_iter().map(|level| (file.to_path_buf(), finding(level))));
     };
     let loads: HashMap<usize, &Load> = krate.loads.iter().map(|load| (load.module, load)).collect();
-    // A module is after what it is in.
-    let mut around = vec![Around::default(); krate.modules.len()];
-    // The files that load one by its name, with the modules they load.
-    let mut holders: HashMap<usize, Vec<usize>> = HashMap::new();
+    // A module is after what it is in. Each in the build without `cfg(test)`, and in the one with it.
+    let mut around = vec![[Around::default(); 2]; krate.modules.len()];
+    // The files that load one by its name, with the modules they load, and in which of the two builds.
+    let mut holders: HashMap<usize, Vec<(usize, bool)>> = HashMap::new();
+    let of_style = OF_STYLE.into_iter().any(on);
     for (i, module) in krate.modules.iter().enumerate() {
         let outer = module.parent.map_or_default(|parent| around[parent]);
         let found = module.parent.and_then(|parent| {
@@ -71,21 +83,29 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, root:
             continue;
         };
         let Item::Mod(m) = &krate.modules[parent].items[item] else { continue };
+        let seen = [false, true].map(|test| of_style && is_seen(config, module, test));
+        around[i] = outer;
         if let Some(load) = loads.get(&i) {
-            if let (Some(file), false) = (outer.file, load.by_path) {
-                holders.entry(file).or_default().push(i);
+            for test in [false, true].into_iter().filter(|&test| seen[usize::from(test)]) {
+                let outer = outer[usize::from(test)];
+                if let (Some(file), false) = (outer.file, load.by_path) {
+                    holders.entry(file).or_default().push((i, test));
+                }
+                around[i][usize::from(test)] = Around { tests: outer.tests, by_path: load.by_path, file: Some(i) };
             }
             if let Some(at) = m.odd_name.filter(|_| on(Lint::NonSnakeCase)) {
                 let levels = levels_of(krate, config, Lint::NonSnakeCase, module, &Attrs::default());
                 let message = format!("module `{}` should have a snake case name", m.name);
                 add(krate.modules[parent].file, Lint::NonSnakeCase, at, &message, levels);
             }
-            around[i] = Around { tests: outer.tests, by_path: load.by_path, file: Some(i) };
         } else {
-            let tests = outer.tests || m.attrs.cfg.iter().any(|cfg| asks_for_tests(cfg));
-            around[i] = Around { tests, ..outer };
-            if on(Lint::InlineModules) && !tests && !outer.by_path {
-                let levels = levels_of(krate, config, Lint::InlineModules, module, &Attrs::default());
+            let of_tests = m.attrs.cfg.iter().any(|cfg| asks_for_tests(cfg));
+            for (inner, _) in around[i].iter_mut().zip(seen).filter(|(_, seen)| *seen) {
+                inner.tests |= of_tests;
+            }
+            if on(Lint::InlineModules) && !of_tests {
+                let is_found = |test: bool| !outer[usize::from(test)].tests && !outer[usize::from(test)].by_path;
+                let levels = levels_in(krate, config, Lint::InlineModules, module, &Attrs::default(), &is_found);
                 add(module.file, Lint::InlineModules, m.head, "inline module found", levels);
             }
         }
@@ -104,7 +124,8 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, root:
             && let Some(inside) = holders.get(&load.module)
         {
             // A build that has none of the files in it has nothing to move.
-            let builds: HashSet<bool> = inside.iter().flat_map(|&m| builds_of(krate, config, &krate.modules[m], &own)).collect();
+            let has = |&(m, test): &(usize, bool)| builds_of(krate, config, &krate.modules[m], &own).contains(&test);
+            let builds: HashSet<bool> = inside.iter().filter(|held| has(held)).map(|(_, test)| *test).collect();
             let levels = levels_in(krate, config, Lint::SelfNamedModuleFiles, module, &own, &|test| builds.contains(&test));
             let message = format!("`mod.rs` files are required, found `{}`", shown.display());
             add(&load.file, Lint::SelfNamedModuleFiles, top, &message, levels);
@@ -257,6 +278,32 @@ mod tests {
         // Only an inline module of tests counts.
         assert_eq!(of("#[cfg(test)]\nmod a;"), ["src/a.rs:1"]);
         assert_eq!(of("#[cfg(test)]\nmod t {\n#[path = \"../a.rs\"]\nmod a;\n}"), NONE);
+    }
+
+    /// The weekly run's, on the way to #275.
+    #[test]
+    fn a_module_where_the_three_are_allowed_is_passed_over() {
+        let of = |lib: &str, a: &str| found_in(&[("src/lib.rs", lib), ("src/a.rs", a)], Lint::InlineModules);
+        let on = "#[warn(clippy::inline_modules)]\nmod b {}";
+        let by_path = "#[path = \"a.rs\"]\nmod c;";
+        assert_eq!(of(by_path, on), ["src/a.rs:2"]);
+        assert_eq!(of(by_path, &format!("mod x {{\n{on}\n}}")), ["src/a.rs:3"]);
+        // Any of the three has clippy see it.
+        for lint in ["inline_modules", "mod_module_files", "self_named_module_files"] {
+            assert_eq!(of(&format!("#[warn(clippy::{lint})]\n{by_path}"), on), NONE, "{lint}");
+            assert_eq!(of(by_path, &format!("#![expect(clippy::{lint})]\n{on}")), NONE, "{lint}");
+        }
+        assert_eq!(of(&format!("#[cfg(test)]\nmod t {{\n{on}\n}}"), ""), ["src/lib.rs:4"]);
+        assert_eq!(of(&format!("#[cfg(test)]\n#[warn(clippy::mod_module_files)]\nmod t {{\n{on}\n}}"), ""), NONE);
+        // In one of the two builds alone.
+        assert_eq!(of(&format!("#[cfg_attr(test, warn(clippy::mod_module_files))]\n{by_path}"), on), ["src/a.rs:2"]);
+        // A file that is loaded where all are allowed is none that has to move.
+        let held = |b: &str| {
+            let files = [("src/lib.rs", "#[warn(clippy::self_named_module_files)]\nmod a;"), ("src/a.rs", b), ("src/a/b.rs", "")];
+            found_in_here(&files, Lint::SelfNamedModuleFiles)
+        };
+        assert_eq!(held("mod b;"), ["src/a.rs:1"]);
+        assert_eq!(held("#[allow(clippy::self_named_module_files)]\nmod b;"), NONE);
     }
 
     #[test]
