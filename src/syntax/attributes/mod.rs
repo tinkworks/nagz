@@ -217,6 +217,28 @@ mod tests {
         assert_eq!(useless("#[cfg_attr(test, allow(unused))]\n#[cfg_attr(not(test), allow(unused))]\n#[allow(foo)]"), []);
     }
 
+    /// #42: what clippy 1.100.1 reports where the predicate holds is nothing (2026-12-30).
+    #[test]
+    fn an_attribute_that_may_be_there_leaves_nothing_sure() {
+        let useless = |attrs: &str| places(Lint::UselessAttribute, &format!("{attrs}\nuse std::io;\n"));
+        assert_eq!(useless("#[cfg_attr(unix, deny(dead_code))]\n#[allow(foo)]"), []);
+        assert_eq!(useless("#[cfg_attr(unix, cfg_attr(windows, inline, expect(unused)))]\n#[allow(foo)]"), []);
+        // Only what comes after it, and only if it may be there and ends the check.
+        assert_eq!(useless("#[allow(foo)]\n#[cfg_attr(unix, deny(dead_code))]"), [(1, 1)]);
+        assert_eq!(useless("#[cfg_attr(unix, deny(bar))]\n#[allow(foo)]"), [(2, 1)]);
+        assert_eq!(useless("#[cfg_attr(unix, cfg_attr(any(), allow(unused)))]\n#[allow(foo)]"), [(2, 1)]);
+        assert_eq!(useless("#[cfg_attr(all(test, unix), allow(unused))]\n#[allow(foo)]"), [(2, 1)]);
+        let crate_ = |attrs: &str| places(Lint::UselessAttribute, &format!("{attrs}\nextern crate alloc;\n")).len();
+        assert_eq!(crate_("#[allow(unused_imports)]\n#[cfg_attr(unix, macro_use)]"), 0);
+        assert_eq!(crate_("#[cfg_attr(unix, allow(unused_extern_crates))]\n#[allow(foo)]"), 0);
+        let packed = |attrs: &str| places(Lint::ReprPackedWithoutAbi, &format!("{attrs}\nstruct S(u8);\n")).len();
+        assert_eq!(packed("#[repr(packed)]\n#[cfg_attr(unix, repr(C))]"), 0);
+        assert_eq!(packed("#[cfg_attr(unix, repr(Rust))]\n#[repr(packed)]"), 0);
+        assert_eq!(packed("#[repr(packed)]\n#[cfg_attr(unix, derive(Debug))]"), 1);
+        assert_eq!(packed("#[repr(packed)]\n#[cfg_attr(all(test, unix), repr(C))]"), 1);
+        assert_eq!(packed("#[cfg_attr(unix, repr(packed))]"), 0);
+    }
+
     #[test]
     fn a_meta_item_is_read_however_deep_it_is() {
         let deep = |n: usize| format!("#[cfg({}unix{})]\nfn f() {{}}\n", "all(".repeat(n), ")".repeat(n));
