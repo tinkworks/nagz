@@ -1288,7 +1288,7 @@ file's own `macro_rules!` (`src/expansion.rs`) and of those of the crate's other
 - The others say nothing there: they ask what a name means, which type something has, or what is written between the tokens (a
   comment, a space), and an expansion doesn't have those; or they haven't been compared with clippy there.
 
-The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-30, 4 vCPU on Linux, clippy 1.100.1): 224 of the fixtures, each with all its
+The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-30, 4 vCPU on Linux, clippy 1.100.1): 223 of the fixtures, each with all its
 code in a macro's definition, in the arguments of one that takes `$($t:tt)*` and in those of one that takes `$($i:item)*`, with the macro in the file of its call and in another one. nagz gives no finding there that clippy doesn't, by
 line and column; the script says so of a lint before it is named in `Lint::within`.
 `fixtures/seeded/expansions.rs.txt` has the cases where a definition and a call write something together, `shared_macros.rs.txt` those of several files.

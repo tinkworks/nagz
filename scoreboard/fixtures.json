@@ -900,7 +900,7 @@
     "clippy_only": 0
   },
   "clippy::needless_return": {
-    "both": 23,
+    "both": 30,
     "nagz_only": 0,
     "clippy_only": 0
   },
