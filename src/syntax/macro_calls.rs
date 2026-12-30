@@ -170,6 +170,7 @@ mod tests {
     #[test]
     fn clippy_toml_names_more_macros_and_other_braces() {
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         config.set(Lint::NonstandardMacroBraces, Level::Warn);
         let toml = "standard-macro-braces = [{ name = \"quote\", brace = \"{\" }, { name = \"vec\", brace = \"(\" }]";
         config.apply_clippy_toml(toml).expect("valid");

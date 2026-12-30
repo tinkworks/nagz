@@ -38,6 +38,7 @@ pub enum Lint {
     CrateInMacroDef,
     CreateDir,
     DbgMacro,
+    DeadCode,
     DecimalBitwiseOperands,
     DecimalLiteralRepresentation,
     DefaultInsteadOfIterEmpty,
@@ -313,6 +314,7 @@ pub enum Lint {
     UnusedDocComments,
     UnusedImports,
     UnusedLabels,
+    UnusedMacros,
     UnusedParens,
     UnusedResultOk,
     UnusedRounding,
@@ -402,6 +404,7 @@ impl Lint {
         Lint::CrateInMacroDef,
         Lint::CreateDir,
         Lint::DbgMacro,
+        Lint::DeadCode,
         Lint::DecimalBitwiseOperands,
         Lint::DecimalLiteralRepresentation,
         Lint::DefaultInsteadOfIterEmpty,
@@ -677,6 +680,7 @@ impl Lint {
         Lint::UnusedDocComments,
         Lint::UnusedImports,
         Lint::UnusedLabels,
+        Lint::UnusedMacros,
         Lint::UnusedParens,
         Lint::UnusedResultOk,
         Lint::UnusedRounding,
@@ -738,6 +742,7 @@ impl Lint {
             Lint::CrateInMacroDef => "clippy::crate_in_macro_def",
             Lint::CreateDir => "clippy::create_dir",
             Lint::DbgMacro => "clippy::dbg_macro",
+            Lint::DeadCode => "dead_code",
             Lint::DecimalBitwiseOperands => "clippy::decimal_bitwise_operands",
             Lint::DecimalLiteralRepresentation => "clippy::decimal_literal_representation",
             Lint::DefaultInsteadOfIterEmpty => "clippy::default_instead_of_iter_empty",
@@ -1006,6 +1011,7 @@ impl Lint {
             Lint::UnusedDocComments => "unused_doc_comments",
             Lint::UnusedImports => "unused_imports",
             Lint::UnusedLabels => "unused_labels",
+            Lint::UnusedMacros => "unused_macros",
             Lint::UnusedParens => "unused_parens",
             Lint::UnusedResultOk => "clippy::unused_result_ok",
             Lint::UnusedRounding => "clippy::unused_rounding",
@@ -1397,8 +1403,10 @@ impl Lint {
             | Lint::UnusedAttributes
             | Lint::UnusedBraces
             | Lint::UnusedDocComments
+            | Lint::DeadCode
             | Lint::UnusedImports
             | Lint::UnusedLabels
+            | Lint::UnusedMacros
             | Lint::UnusedParens
             | Lint::UnusedUnit
             | Lint::UnusualByteGroupings
@@ -1739,8 +1747,10 @@ impl Lint {
             | Lint::UnusedAttributes
             | Lint::UnusedBraces
             | Lint::UnusedDocComments
+            | Lint::DeadCode
             | Lint::UnusedImports
             | Lint::UnusedLabels
+            | Lint::UnusedMacros
             | Lint::UnusedParens => &["unused"],
         }
     }
@@ -2232,7 +2242,9 @@ impl Lint {
             Lint::Deprecated => crate::deprecated::GAP,
             Lint::UnexpectedCfgs => crate::syntax::unexpected_cfgs::GAP,
             Lint::UnusedAttributes => crate::syntax::unused_attributes::GAP,
+            Lint::DeadCode => crate::unused_imports::GAP_OF_ITEMS,
             Lint::UnusedImports => crate::unused_imports::GAP,
+            Lint::UnusedMacros => crate::unused_imports::GAP_OF_MACROS,
             Lint::BigEndianBytes
             | Lint::CreateDir
             | Lint::EmptyEnums

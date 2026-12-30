@@ -58,7 +58,9 @@ mod tests {
         let mut config = Config::default();
         config.set(Lint::PrintStdout, Level::Warn);
         config.set(Lint::PrintStderr, Level::Warn);
-        config.set(Lint::UnusedImports, Level::Allow);
+        for lint in [Lint::DeadCode, Lint::UnusedImports, Lint::UnusedMacros] {
+            config.set(lint, Level::Allow);
+        }
         config
     }
 
@@ -110,6 +112,7 @@ mod tests {
             assert_eq!(lints(text), [], "{text}");
         }
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         config.set(Lint::DbgMacro, Level::Warn);
         config.set(Lint::Todo, Level::Warn);
         assert_eq!(at(&config, "use std as s;\nfn f() { s::dbg!(); s::todo!(); }"), [(Lint::DbgMacro, 10), (Lint::Todo, 21)]);

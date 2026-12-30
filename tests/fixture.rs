@@ -212,6 +212,7 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::UnwrapInResult, include_str!("../fixtures/seeded/unwrap_in_result.rs.txt")),
     (Lint::UseDebug, include_str!("../fixtures/seeded/use_debug.rs.txt")),
     (Lint::UselessAttribute, include_str!("../fixtures/seeded/useless_attribute.rs.txt")),
+    (Lint::DeadCode, include_str!("../fixtures/seeded/dead_code.rs.txt")),
     (Lint::Deprecated, include_str!("../fixtures/seeded/deprecated.rs.txt")),
     (Lint::NonCamelCaseTypes, include_str!("../fixtures/seeded/non_camel_case_types.rs.txt")),
     (Lint::NonSnakeCase, include_str!("../fixtures/seeded/non_snake_case.rs.txt")),
@@ -223,6 +224,7 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::UnusedDocComments, include_str!("../fixtures/seeded/unused_doc_comments.rs.txt")),
     (Lint::UnusedImports, include_str!("../fixtures/seeded/unused_imports.rs.txt")),
     (Lint::UnusedLabels, include_str!("../fixtures/seeded/unused_labels.rs.txt")),
+    (Lint::UnusedMacros, include_str!("../fixtures/seeded/unused_macros.rs.txt")),
     (Lint::UnexpectedCfgs, include_str!("../fixtures/seeded/unexpected_cfgs.rs.txt")),
     (Lint::UnusedParens, include_str!("../fixtures/seeded/unused_parens.rs.txt")),
     (Lint::UselessLetIfSeq, include_str!("../fixtures/seeded/useless_let_if_seq.rs.txt")),
@@ -288,7 +290,7 @@ fn forbid_is_not_lowered_by_an_attribute() {
     let mut c = Config::default();
     c.set(Lint::UnsafeCode, Level::Forbid);
     // Spelled in parts so scripts/check-unsafe.sh, which greps for these, passes.
-    let src = format!("#[allow({})]\nfn f() {{ {} }}\n", ["unsafe", "_code"].concat(), ["unsafe", " {}"].concat());
+    let src = format!("#[allow({})]\npub fn f() {{ {} }}\n", ["unsafe", "_code"].concat(), ["unsafe", " {}"].concat());
     assert_eq!(lint_source(&src, &c).len(), 1);
     c.set(Lint::UnsafeCode, Level::Deny);
     assert_eq!(lint_source(&src, &c).len(), 0);

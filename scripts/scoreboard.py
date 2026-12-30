@@ -63,6 +63,7 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 TOOLCHAIN = tomllib.loads((REPO / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
 # rustc lints beside clippy's that nagz ports.
 RUSTC_LINTS = {
+    "dead_code",
     "deprecated",
     "ellipsis_inclusive_range_patterns",
     "non_camel_case_types",
@@ -77,6 +78,7 @@ RUSTC_LINTS = {
     "unused_doc_comments",
     "unused_imports",
     "unused_labels",
+    "unused_macros",
     "unused_parens",
     "while_true",
 }

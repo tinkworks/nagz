@@ -1252,6 +1252,7 @@ mod tests {
             let own = "macro_rules! try { ($e:expr) => { match $e { Ok(v) => v, Err(e) => return Err(e) } } }";
             for rules in ["", own] {
                 let mut config = Config::default();
+                config.set(Lint::DeadCode, Level::Allow);
                 config.edition = edition;
                 config.set(Lint::NeedlessRawStrings, Level::Warn);
                 let rules = rules.replace("try", name);

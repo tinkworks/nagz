@@ -159,7 +159,7 @@ pub(crate) enum Item {
     Gated(Pending),
     /// An `impl` of a trait that a finding may wait to hear isn't there ([`Gate::Lacks`]).
     Implements(Implemented),
-    /// A `use` with names that nothing in the file asks for ([`crate::unused_imports`]).
+    /// A `use` or an item with a name that nothing in the file asks for ([`crate::unused_imports`]).
     Unused(Unused),
 }
 
@@ -605,8 +605,8 @@ struct Reader<'a> {
     keys: Vec<TextSize>,
     /// Where it may have a `for` over one element, which `single_element_loop` may leave to the crate.
     loops: Vec<TextSize>,
-    /// Its `use`s with names that nothing in it asks for, the last first, until the items that have them are read.
-    imports: RefCell<Vec<(ast::Use, Unused)>>,
+    /// Its `use`s and items with names that nothing in it asks for, the last first, until the items that have them are read.
+    imports: RefCell<Vec<(SyntaxNode, Unused)>>,
 }
 
 /// Those of `places`, which are in order, that are in `node`.
@@ -723,16 +723,16 @@ impl Reader<'_> {
         }
     }
 
-    /// The `use`s in `node`, an item with the attributes `attrs`, or itself, that no item in it took.
+    /// The `use`s and items in `node`, an item with the attributes `attrs`, or itself, that no item in it took.
     fn imports_in(&self, node: &SyntaxNode, attrs: &Attrs, out: &mut Vec<Item>) {
         let range = node.text_range();
         // The last in the file is the first here, and the items are read in order.
         let mut imports = self.imports.borrow_mut();
-        let from_on = |at: TextSize| move |(u, _): &(ast::Use, Unused)| u.syntax().text_range().start() >= at;
+        let from_on = |at: TextSize| move |(u, _): &(SyntaxNode, Unused)| u.text_range().start() >= at;
         let (from, to) = (imports.partition_point(from_on(range.end())), imports.partition_point(from_on(range.start())));
         let mut said: HashMap<SyntaxNode, Option<Attrs>> = HashMap::new();
         for (u, unused) in imports.drain(from..to).rev() {
-            let mut between: Vec<SyntaxNode> = u.syntax().ancestors().take_while(|a| a != node).collect();
+            let mut between: Vec<SyntaxNode> = u.ancestors().take_while(|a| a != node).collect();
             between.reverse();
             let own = between.into_iter().try_fold(attrs.clone(), |all, around| {
                 let more = said.entry(around).or_insert_with_key(|around| attrs_of(metas(around)));

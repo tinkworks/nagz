@@ -1942,7 +1942,7 @@ const HELPER: &str = "fn helper(o: Option<u8>) -> u8 {\n    println!(\"x\");\n  
 /// order of the two attributes, and one whose `cfg_attr` never holds is not built at all.
 #[test]
 fn a_cfg_test_module_with_a_cfg_attr_path_is_test_code() {
-    let manifest = format!("{PACKAGE}{LINTS}");
+    let manifest = format!("{PACKAGE}{LINTS}[lints.rust]\ndead_code = \"allow\"\n");
     for lib in [
         "#[cfg(test)]\n#[cfg_attr(unix, path = \"t.rs\")]\nmod tests;\n",
         "#[cfg_attr(unix, path = \"t.rs\")]\n#[cfg(test)]\nmod tests;\n",
@@ -1962,7 +1962,7 @@ fn a_cfg_test_module_with_a_cfg_attr_path_is_test_code() {
 
 #[test]
 fn a_module_with_a_cfg_attr_path_and_no_cfg_test_is_not_test_code() {
-    let manifest = format!("{PACKAGE}{LINTS}");
+    let manifest = format!("{PACKAGE}{LINTS}[lints.rust]\ndead_code = \"allow\"\n");
     let lib = "#[cfg_attr(unix, path = \"t.rs\")]\nmod tests;\n";
     let files = [("Cargo.toml", manifest.as_str()), ("clippy.toml", ALLOW_IN_TESTS), ("src/lib.rs", lib), ("src/t.rs", HELPER)];
     let want = ["error dbg_macro src/t.rs:3", "error print_stdout src/t.rs:2", "error unwrap_used src/t.rs:4"];
@@ -2430,7 +2430,8 @@ fn a_renamed_std_macro_is_left_alone_where_another_file_may_have_the_name() {
 fn restriction_on_the_command_line_is_a_finding_that_a_later_allow_keeps() {
     // clippy 1.100.1 (2026-12-21): `-W clippy::restriction` warns of itself, and a later `-A clippy::restriction` doesn't
     // take that back.
-    let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", "fn named() {}\n")];
+    let manifest = format!("{PACKAGE}[lints.rust]\ndead_code = \"allow\"\n");
+    let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", "fn named() {}\n")];
     let want = ["warning blanket_clippy_restriction_lints src/lib.rs:1"];
     same_as_clippy(&files, &["-W", "clippy::restriction"], &want, false);
     same_as_clippy(&files, &["-Wclippy::restriction", "-A", "clippy::restriction"], &want, false);
@@ -3452,6 +3453,23 @@ fn a_change_that_drops_the_last_use_of_an_import_has_it() {
     d.write("src/a.rs", "pub fn f() {}\n");
     for args in [&[][..], &["--base", "main"]] {
         assert_eq!(read(&d.nagz(args)).0, ["error unused_imports src/lib.rs:2"], "{args:?}");
+    }
+}
+
+/// What a change takes the last use of is a finding where it is defined, changed or not.
+#[test]
+fn a_change_that_drops_the_last_use_of_an_item_has_it() {
+    let d = Dir::new();
+    d.write("Cargo.toml", &format!("{PACKAGE}[lints.rust]\ndead_code = \"deny\"\nunused_macros = \"deny\"\n"));
+    d.write("src/lib.rs", "macro_rules! m { () => {}; }\nmod a;\nfn f() {}\n");
+    d.write("src/a.rs", "m!();\npub fn g() { super::f(); }\n");
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["add", "-A"]);
+    d.git(&["commit", "-q", "-m", "base"]);
+    assert_eq!(read(&d.nagz(&[])).0, Vec::<String>::new());
+    d.write("src/a.rs", "pub fn g() {}\n");
+    for args in [&[][..], &["--base", "main"]] {
+        assert_eq!(read(&d.nagz(args)).0, ["error dead_code src/lib.rs:3", "error unused_macros src/lib.rs:1"], "{args:?}");
     }
 }
 

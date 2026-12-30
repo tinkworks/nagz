@@ -295,6 +295,7 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
     ("clippy::writeln_empty_string", "pub fn f_N(s: &mut String) {\n    use std::fmt::Write;\n    let _ = writeln!(s, \"\");\n}"),
     ("clippy::zero_prefixed_literal", "pub fn f_N() -> u8 {\n    012\n}"),
     ("clippy::zero_ptr", "pub fn f_N() -> *const u8 {\n    0 as *const u8\n}"),
+    ("dead_code", "fn f_N() {}"),
     ("deprecated", "#[deprecated]\npub fn old_N() {}\n---\npub fn f_N() {\n    old_N();\n}"),
     ("non_camel_case_types", "pub struct s_N;"),
     ("non_snake_case", "pub fn oneName_N() {}"),
@@ -307,6 +308,7 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
     ("unused_doc_comments", "pub fn f_N() -> u8 {\n    /// Docs.\n    let x = 1;\n    x\n}"),
     ("unused_imports", "pub fn f_N() {\n    use std::rc::Weak;\n}"),
     ("unused_labels", "pub fn f_N(b: bool) {\n    'a: while b {}\n}"),
+    ("unused_macros", "macro_rules! m_N {\n    () => {};\n}"),
     ("unused_parens", "pub fn f_N() -> u8 {\n    (1)\n}"),
     ("while_true", "pub fn f_N() {\n    while true {}\n}"),
 ];

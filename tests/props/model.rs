@@ -330,6 +330,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::writeln_empty_string",
     "clippy::zero_prefixed_literal",
     "clippy::zero_ptr",
+    "dead_code",
     "deprecated",
     "non_camel_case_types",
     "non_snake_case",
@@ -343,6 +344,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "unused_doc_comments",
     "unused_imports",
     "unused_labels",
+    "unused_macros",
     "unused_parens",
     "while_true",
 ];

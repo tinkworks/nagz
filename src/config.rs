@@ -1056,7 +1056,7 @@ mod tests {
     fn a_cfg_attr_sets_a_level_in_the_builds_that_have_it() {
         use Level::{Deny, Warn};
         let all = |attrs: &str| {
-            let text = format!("{attrs}\nfn f(c: bool) -> bool {{ if c {{ true }} else {{ false }} }}\n");
+            let text = format!("{attrs}\npub fn f(c: bool) -> bool {{ if c {{ true }} else {{ false }} }}\n");
             lint_source(&text, &Config::default()).iter().map(|f| f.level).collect::<Vec<_>>()
         };
         for (attrs, want) in [

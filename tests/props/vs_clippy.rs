@@ -217,8 +217,12 @@ pub(crate) fn compare(files: &std::collections::BTreeMap<String, String>) -> Res
     let toolchain =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("rust-toolchain.toml")).expect("rust-toolchain.toml");
     std::fs::write(dir.0.join("rust-toolchain.toml"), toolchain).expect("a file");
-    let theirs = clippy(&dir.0, &["--all-targets"], &[])?;
-    Ok((theirs, nagz(&dir.0)))
+    let mut theirs = clippy(&dir.0, &["--all-targets"], &[])?;
+    let ours = nagz(&dir.0);
+    // The generated crates are dead for the most part: `pub` items in private modules, methods and fields, which `Lint::gap` leaves to
+    // `cargo check`. What nagz alone finds still fails, and `each_snippet_breaks_its_lint_for_both` wants a finding of both.
+    theirs.retain(|found| found.2 != "dead_code" || ours.contains(found));
+    Ok((theirs, ours))
 }
 
 /// What clippy reports in the crate at `root` for the lints nagz ports; an error that isn't a lint's means the
@@ -1196,6 +1200,7 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
                 "clippy::missing_inline_in_public_items",
                 "deprecated",
                 "unused_imports",
+                "unused_macros",
             ]
         } else {
             &[]

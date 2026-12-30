@@ -681,7 +681,7 @@ fn with_macros(files: &[(&str, &str)]) -> BTreeMap<PathBuf, String> {
     let mut all: BTreeMap<PathBuf, String> = [
         (
             "a/Cargo.toml",
-            package("a", "[dependencies]\next.path = \"../ext\"\npm.path = \"../pm\"\n[lints.clippy]\nunused_async = \"warn\"\n"),
+            package("a", "[dependencies]\next.path = \"../ext\"\npm.path = \"../pm\"\n[lints.clippy]\nunused_async = \"warn\"\n[lints.rust]\ndead_code = \"allow\"\n"),
         ),
         ("ext/Cargo.toml", package("ext", "[dependencies]\ninner.path = \"../inner\"\n")),
         ("inner/Cargo.toml", package("inner", "")),

@@ -567,6 +567,7 @@ mod tests {
         assert_eq!(short_with("allowed-idents-below-min-chars = [\"..\", \"a\"]", "fn a(b: u8, x: u8) {}"), [(1, 6)]);
         assert_eq!(short_with("min-ident-chars-lint-trait-impl = true", "impl Other for S1 { fn c(&self, d: u8) {} }"), [(1, 24), (1, 33)]);
         let mut config = Config::default();
+        config.set(Lint::DeadCode, crate::Level::Allow);
         config.apply_clippy_toml("min-ident-chars-threshold = 3").expect("a valid file");
         config.set(Lint::MinIdentChars, crate::Level::Warn);
         let said: Vec<_> = crate::lint_source("fn a() {} fn abc() {} fn abcd() {}", &config).into_iter().map(|f| f.message).collect();
