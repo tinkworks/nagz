@@ -184,6 +184,24 @@ pub(super) fn own(name: &str, at: &SyntaxNode) -> Own {
     })
 }
 
+/// The import of the name `name` that the code at `at` sees, where no glob gives it: its scope and its path as written. Unlike [`in_scope`] this takes
+/// no macro call for one that may write an item with the name, so it answers for a name in a macro's arguments too.
+pub(super) fn import_of(name: &str, at: &SyntaxNode) -> Option<(SyntaxNode, Vec<String>)> {
+    with_memo(at, |memo| {
+        for scope in at.ancestors() {
+            if !matches!(scope.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE) {
+                continue;
+            }
+            match table_of(memo, &scope).types.get(name).map(Vec::as_slice) {
+                Some([Entry::Use(path)]) => return Some((scope, path.clone())),
+                None if scope.kind() == SyntaxKind::STMT_LIST => {}
+                _ => return None,
+            }
+        }
+        None
+    })
+}
+
 /// How many `impl`s of one trait for one type are kept: more than code has.
 const MOST_IMPLS: usize = 16;
 
