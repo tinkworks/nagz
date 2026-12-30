@@ -243,6 +243,11 @@ impl Walk<'_, '_> {
     fn scoped(&mut self, f: impl FnOnce(&mut Self)) {
         let before = self.names.order.len();
         f(self);
+        self.forget(before);
+    }
+
+    /// Forget the names that came into scope after the first `before`.
+    fn forget(&mut self, before: usize) {
         for name in self.names.order.split_off(before) {
             if let Some(same) = self.names.of.get_mut(&name) {
                 same.pop();
@@ -262,6 +267,8 @@ impl Walk<'_, '_> {
         }
     }
 
+    /// This recurses for each level that code nests, and a debug build keeps room in it for what every arm has: so an arm with much of its own has a
+    /// function (`crate::nesting` says how much of the stack a level may take).
     fn visit(&mut self, node: &SyntaxNode) {
         use SyntaxKind as K;
         let kind = node.kind();
@@ -283,14 +290,7 @@ impl Walk<'_, '_> {
         match kind {
             K::PATH_EXPR => self.mention(node),
             K::LET_STMT => self.local(node),
-            K::LET_EXPR => {
-                let Some(e) = ast::LetExpr::cast(node.clone()) else { return };
-                self.visit_expr(e.expr());
-                if let (Some(pat), Some(expr)) = (e.pat(), e.expr()) {
-                    let value = self.value(&expr);
-                    self.bind(&pat, Some(&value));
-                }
-            }
+            K::LET_EXPR => self.let_expr(node),
             K::BLOCK_EXPR => {
                 if ast::BlockExpr::cast(node.clone()).is_some_and(|b| b.const_token().is_some()) {
                     self.apart(|this| this.walk(node));
@@ -298,60 +298,77 @@ impl Walk<'_, '_> {
                     self.scoped(|this| this.walk(node));
                 }
             }
-            K::IF_EXPR => {
-                let Some(e) = ast::IfExpr::cast(node.clone()) else { return };
-                self.scoped(|this| {
-                    this.visit_expr(e.condition());
-                    this.visit_expr(e.then_branch().map(ast::Expr::BlockExpr));
-                });
-                match e.else_branch() {
-                    Some(ast::ElseBranch::Block(b)) => self.visit(b.syntax()),
-                    Some(ast::ElseBranch::IfExpr(i)) => self.visit(i.syntax()),
-                    None => {}
-                }
-            }
+            K::IF_EXPR => self.if_expr(node),
             K::WHILE_EXPR | K::MATCH_GUARD => self.scoped_unless_a_guard(node),
-            K::FOR_EXPR => {
-                let Some(e) = ast::ForExpr::cast(node.clone()) else { return };
-                self.visit_expr(e.iterable());
-                self.scoped(|this| {
-                    if let Some(pat) = e.pat() {
-                        // What it takes apart is what `next` gave.
-                        this.bind(&pat, None);
-                    }
-                    this.visit_expr(e.loop_body().map(ast::Expr::BlockExpr));
-                });
-            }
-            K::MATCH_EXPR => {
-                let Some(e) = ast::MatchExpr::cast(node.clone()) else { return };
-                self.visit_expr(e.expr());
-                let value = e.expr().map(|e| self.value(&e));
-                for arm in e.match_arm_list().into_iter().flat_map(|l| l.arms()) {
-                    if !self.is_there(arm.syntax()) {
-                        continue;
-                    }
-                    self.scoped(|this| {
-                        if let Some(pat) = arm.pat() {
-                            this.bind(&pat, value.as_ref());
-                        }
-                        if let Some(guard) = arm.guard() {
-                            this.visit(guard.syntax());
-                        }
-                        this.visit_expr(arm.expr());
-                    });
-                }
-            }
+            K::FOR_EXPR => self.for_expr(node),
+            K::MATCH_EXPR => self.match_expr(node),
             K::CLOSURE_EXPR => self.closure(node),
-            K::ARRAY_EXPR => {
-                let Some(e) = ast::ArrayExpr::cast(node.clone()) else { return };
-                if let ast::ArrayExprKind::Repeat { initializer, repeat } = e.kind() {
-                    self.visit_expr(initializer);
-                    self.apart(|this| this.visit_expr(repeat));
-                } else {
-                    self.walk(node);
-                }
-            }
+            K::ARRAY_EXPR => self.array(node),
             _ => self.walk(node),
+        }
+    }
+
+    fn let_expr(&mut self, node: &SyntaxNode) {
+        let Some(e) = ast::LetExpr::cast(node.clone()) else { return };
+        self.visit_expr(e.expr());
+        if let (Some(pat), Some(expr)) = (e.pat(), e.expr()) {
+            let value = self.value(&expr);
+            self.bind(&pat, Some(&value));
+        }
+    }
+
+    fn if_expr(&mut self, node: &SyntaxNode) {
+        let Some(e) = ast::IfExpr::cast(node.clone()) else { return };
+        self.scoped(|this| {
+            this.visit_expr(e.condition());
+            this.visit_expr(e.then_branch().map(ast::Expr::BlockExpr));
+        });
+        match e.else_branch() {
+            Some(ast::ElseBranch::Block(b)) => self.visit(b.syntax()),
+            Some(ast::ElseBranch::IfExpr(i)) => self.visit(i.syntax()),
+            None => {}
+        }
+    }
+
+    fn for_expr(&mut self, node: &SyntaxNode) {
+        let Some(e) = ast::ForExpr::cast(node.clone()) else { return };
+        self.visit_expr(e.iterable());
+        self.scoped(|this| {
+            if let Some(pat) = e.pat() {
+                // What it takes apart is what `next` gave.
+                this.bind(&pat, None);
+            }
+            this.visit_expr(e.loop_body().map(ast::Expr::BlockExpr));
+        });
+    }
+
+    fn match_expr(&mut self, node: &SyntaxNode) {
+        let Some(e) = ast::MatchExpr::cast(node.clone()) else { return };
+        self.visit_expr(e.expr());
+        let value = e.expr().map(|e| self.value(&e));
+        for arm in e.match_arm_list().into_iter().flat_map(|l| l.arms()) {
+            if !self.is_there(arm.syntax()) {
+                continue;
+            }
+            self.scoped(|this| {
+                if let Some(pat) = arm.pat() {
+                    this.bind(&pat, value.as_ref());
+                }
+                if let Some(guard) = arm.guard() {
+                    this.visit(guard.syntax());
+                }
+                this.visit_expr(arm.expr());
+            });
+        }
+    }
+
+    fn array(&mut self, node: &SyntaxNode) {
+        let Some(e) = ast::ArrayExpr::cast(node.clone()) else { return };
+        if let ast::ArrayExprKind::Repeat { initializer, repeat } = e.kind() {
+            self.visit_expr(initializer);
+            self.apart(|this| this.visit_expr(repeat));
+        } else {
+            self.walk(node);
         }
     }
 
@@ -386,12 +403,12 @@ impl Walk<'_, '_> {
     fn closure(&mut self, node: &SyntaxNode) {
         let Some(closure) = ast::ClosureExpr::cast(node.clone()) else { return };
         let value = self.given_to(node);
-        self.scoped(|this| {
-            for pat in closure.param_list().into_iter().flat_map(|l| l.params()).filter_map(|p| p.pat()) {
-                this.bind(&pat, value.as_ref());
-            }
-            this.visit_expr(closure.body());
-        });
+        let before = self.names.order.len();
+        for pat in closure.param_list().into_iter().flat_map(|l| l.params()).filter_map(|p| p.pat()) {
+            self.bind(&pat, value.as_ref());
+        }
+        self.visit_expr(closure.body());
+        self.forget(before);
     }
 
     /// The call that `closure` is an argument, the receiver or the function of.

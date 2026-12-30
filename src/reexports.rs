@@ -8,7 +8,7 @@
 
 use crate::builds::Features;
 use crate::cfg;
-use crate::files::{Files, lexical};
+use crate::files::{Files, named_in};
 use crate::krate::Crate;
 use crate::manifest::{self, dependency_tables};
 use crate::modtree::inside;
@@ -372,7 +372,7 @@ impl<'a> Manifests<'a> {
         for (_, key, own) in dependency_tables(self.of(dir)) {
             let inherits = own.get("workspace").and_then(Value::as_bool) == Some(true);
             let (from, says) = if inherits { (root, shared.as_ref().and_then(|s| s.get(key))) } else { (dir, Some(own)) };
-            let to = text(says, "path").map(|path| lexical(&from.join(path))).filter(|to| inside(root, to));
+            let to = text(says, "path").map(|path| named_in(from, path)).filter(|to| inside(root, to));
             let renamed = text(says, "package").is_some_and(|package| package != key);
             named.extend(to.map(|to| (key.replace('-', "_"), renamed, to)));
         }

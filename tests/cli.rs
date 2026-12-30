@@ -110,6 +110,37 @@ fn base_prints_only_what_the_change_adds() {
     assert!(stderr.contains("changed=3 ") && stderr.contains("added=2 "), "{stderr}");
 }
 
+/// A tree at a base has `""` for its root, so a path that a manifest begins with `.` must name what one without it does.
+#[test]
+fn base_takes_a_leading_dot_in_a_manifests_paths_for_the_root() {
+    let d = Dir::new();
+    let manifest = |name: &str, rest: &str| format!("[package]\nname = \"{name}\"\nedition = \"2021\"\n{rest}");
+    let workspace = "[lib]\npath = \"./src/lib.rs\"\n[dependencies]\nc = { path = \"./c\" }\n\
+        [lints]\nworkspace = true\n[workspace]\nmembers = [\".\", \"./b\"]\n[workspace.lints.clippy]\ndbg_macro = \"deny\"\n";
+    d.write("Cargo.toml", &manifest("a", workspace));
+    for name in ["b", "c"] {
+        d.write(&format!("{name}/Cargo.toml"), &manifest(name, "[lints]\nworkspace = true\n"));
+    }
+    for dir in ["", "b/", "c/"] {
+        d.write(&format!("{dir}src/lib.rs"), "");
+    }
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["add", "-A"]);
+    d.git(&["commit", "-q", "-m", "base"]);
+    // A manifest that the change touches is one that the run says it couldn't check.
+    d.write("Cargo.toml", &manifest("a", &format!("{workspace}# changed\n")));
+    for dir in ["", "b/", "c/"] {
+        d.write(&format!("{dir}src/lib.rs"), "pub fn f(x: u8) -> u8 {\n    dbg!(x)\n}\n");
+    }
+    let out = d.nagz(&["--base", "main"]);
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
+    for at in ["--> src/lib.rs:2:5", "--> b/src/lib.rs:2:5", "--> c/src/lib.rs:2:5"] {
+        assert!(stdout.contains(at), "{at}: {stdout}{stderr}");
+    }
+    assert!(!stderr.contains("wasn't checked: it"), "{stderr}");
+}
+
 #[test]
 fn base_fails_on_an_added_finding_at_deny() {
     let d = repo();

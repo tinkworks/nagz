@@ -36,7 +36,7 @@
 
 use crate::cfg::{self, ANY_NAME, OLD_CLIPPY, asked_for, built_for, of_cfg, unsure_of};
 use crate::conf::CARGO;
-use crate::files::{Files, lexical, normalize};
+use crate::files::{Files, named_in, normalize};
 use crate::manifest;
 use crate::modtree::inside;
 use crate::needed::{Members, Whole, listed};
@@ -385,7 +385,7 @@ fn patches(files: &Whole<'_>, docs: &BTreeMap<&Path, Table>) -> Vec<PathBuf> {
         // `[patch.crates-io]` has a table for each registry, and `[replace]` is one.
         let of_registries = doc.get("patch").and_then(Value::as_table).into_iter().flat_map(Table::values);
         let all = of_registries.chain(doc.get("replace")).filter_map(Value::as_table).flat_map(Table::values);
-        all.filter_map(|with| with.get("path")?.as_str()).map(|path| lexical(&dir.join(path)))
+        all.filter_map(|with| with.get("path")?.as_str()).map(|path| named_in(dir, path))
     });
     patches.collect()
 }
@@ -397,7 +397,7 @@ pub(crate) fn asked_by_patches(files: &Whole<'_>, docs: &BTreeMap<&Path, Table>)
         let Some(doc) = docs.get(dir.as_path()).filter(|_| !out.contains(&dir)) else { continue };
         let (root, of_root) = workspace(docs, &dir).unwrap_or((&dir, &empty));
         let paths = manifest::path_dependencies(doc, of_root).into_iter();
-        todo.extend(paths.map(|(path, from_root)| lexical(&if from_root { root } else { &dir }.join(path))));
+        todo.extend(paths.map(|(path, from_root)| named_in(if from_root { root } else { &dir }, path)));
         out.insert(dir);
     }
     out
@@ -422,7 +422,7 @@ fn asked_from_outside<'a>(files: &Whole<'_>, docs: &'a BTreeMap<&Path, Table>, i
         let Some(doc) = docs.get(dir) else { return Vec::new() };
         let (root, of_root) = workspace(docs, dir).unwrap_or((dir, &empty));
         let paths = manifest::path_dependencies(doc, of_root).into_iter();
-        paths.map(|(path, from_root)| lexical(&if from_root { root } else { dir }.join(path))).collect()
+        paths.map(|(path, from_root)| named_in(if from_root { root } else { dir }, path)).collect()
     };
     let mut todo = patches(files, docs);
     let mut leads = todo.iter().cloned().chain(in_run.iter().flat_map(|dir| by_path(dir)));
@@ -461,7 +461,7 @@ fn in_run(docs: &BTreeMap<&Path, Table>, members: &Members) -> BTreeSet<PathBuf>
         }
         let (root, of_root) = workspace(docs, &dir).unwrap_or((&dir, &empty));
         let paths = manifest::path_dependencies(doc, of_root).into_iter();
-        todo.extend(paths.map(|(path, from_root)| lexical(&if from_root { root } else { &dir }.join(path))));
+        todo.extend(paths.map(|(path, from_root)| named_in(if from_root { root } else { &dir }, path)));
     }
     out
 }
