@@ -4,8 +4,8 @@
 //!
 //! Only a call that this can be sure of is expanded: one by its name alone, of a `macro_rules!` that is before it in a scope around
 //! it, where the file gives that name to nothing else ([`OwnMacros::are_all`]), and that [`rules`] can match and write out as code
-//! without an error. What another file or another crate defines isn't known here. What has a finding there is said by
-//! [`Lint::within`](crate::Lint::within).
+//! without an error. What the crate's other files define comes as [`Given`] ([`of_given`]); what another crate does isn't known here. What
+//! has a finding there is said by [`Lint::within`](crate::Lint::within).
 
 pub(crate) mod rules;
 
@@ -45,12 +45,27 @@ const ON_VISIBILITIES: [Lint; 5] = [
     Lint::PubWithoutShorthand,
 ];
 
+/// Which text something is in: 0 for the file, or the place of a [`Given`] among those of the file, from 1.
+pub(crate) type Source = usize;
+
+/// A `macro_rules!` of another file of the crate that this one may call by the name alone.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Given<'a> {
+    pub(crate) name: &'a str,
+    /// Where the name has it here, in bytes.
+    pub(crate) scope: Range<u32>,
+    /// The definition, without its attributes. `None` when it isn't known which macro the name has there.
+    pub(crate) text: Option<&'a str>,
+}
+
 /// A part of what a call writes.
 #[derive(Clone, Debug)]
 struct Piece {
     at: Range<usize>,
-    /// Where the file has its first byte.
+    /// Where its text has its first byte.
     file: usize,
+    /// The text: the file, or a definition of another one.
+    text: Source,
     /// The expansion whose definition wrote it, or 0 for what the file has as an argument.
     by: usize,
     /// Whether it is an argument for a name, a type or the like.
@@ -143,7 +158,16 @@ impl Expanded {
         match within {
             Within::Written => true,
             Within::OneOf => self.is_of_one(node),
-            Within::Given => self.is_given(node),
+            Within::Given => {
+                // clippy looks at no type of a field that a definition has a part in, or that is a `$t` alone.
+                let is_field = |n: &SyntaxNode| matches!(n.kind(), K::RECORD_FIELD | K::TUPLE_FIELD);
+                let field = node.parent().filter(|n| is_field(n) && ast::Type::can_cast(node.kind()));
+                let is_whole = |field: SyntaxNode| {
+                    let first = self.piece(field.text_range().start().into());
+                    self.is_given(&field) && first.is_some_and(|p| !p.is_name)
+                };
+                self.is_given(node) && field.is_none_or(is_whole)
+            }
             Within::GivenWhole => node.parent().is_some_and(|whole| self.writes(&whole) && self.is_given(&whole)),
             Within::InFunction => {
                 let is_function = |n: &SyntaxNode| n.kind() == K::FN || crate::returns::is_a_body(n);
@@ -161,10 +185,10 @@ impl Expanded {
         }
     }
 
-    /// Where the file has a finding on `node` that starts at `start`. What a definition begins is there, whatever `$name` it has in
+    /// Where the file, or the definition of another one, has a finding on `node` that starts at `start`. What a definition begins is there, whatever `$name` it has in
     /// it. `None` for what an argument begins and the definition goes on with, as in `$a == $b`: clippy says nothing of some of it,
     /// and rustc has the rest at the `$a` or after it.
-    pub(crate) fn place(&self, node: &SyntaxNode, start: TextSize, lint: Lint) -> Option<TextSize> {
+    pub(crate) fn place(&self, node: &SyntaxNode, start: TextSize, lint: Lint) -> Option<(Source, TextSize)> {
         let node = &self.peeled(node);
         let own = node.text_range().start();
         // What the call didn't give before what it gave is the parentheses around it.
@@ -190,16 +214,42 @@ impl Expanded {
         }
         let is_known = whole
             .is_none_or(|n| ON_VISIBILITIES.contains(&lint) && is_visibility(&n) || first.by != 0 && !self.nested || self.is_of_one(&n));
-        TextSize::try_from(first.file + at - first.at.start).ok().filter(|_| is_known)
+        TextSize::try_from(first.file + at - first.at.start).ok().filter(|_| is_known).map(|at| (first.text, at))
     }
 }
 
-/// A `macro_rules!` of the file, and where it can be called by its name.
+/// A `macro_rules!`, and where in the file it can be called by its name.
 struct Known<'a> {
     name: String,
     scope: Range<TextSize>,
-    group: SyntaxNode,
-    definition: OnceCell<Definition<'a>>,
+    /// Its rules, with the text that they are in. `None` for one that isn't expanded.
+    group: Option<(Source, &'a str, SyntaxNode)>,
+    definition: OnceCell<Option<Definition<'a>>>,
+}
+
+impl<'a> Known<'a> {
+    fn new(name: String, scope: Range<TextSize>, group: Option<(Source, &'a str, SyntaxNode)>) -> Known<'a> {
+        Known { name, scope, group, definition: OnceCell::new() }
+    }
+
+    /// Of another file.
+    fn given(at: usize, given: &Given<'a>, year: u16) -> Known<'a> {
+        let group = |text: &'a str| {
+            let file = nesting::parse(text, nesting::edition(year))?.tree();
+            Some((at + 1, text, file.syntax().children().find_map(ast::MacroRules::cast)?.token_tree()?.syntax().clone()))
+        };
+        let scope = TextSize::from(given.scope.start)..TextSize::from(given.scope.end);
+        Known::new(given.name.to_string(), scope, given.text.and_then(group))
+    }
+
+    fn definition(&self) -> Option<&Definition<'a>> {
+        self.definition.get_or_init(|| self.group.as_ref().map(|(_, text, group)| Definition::new(group, text))).as_ref()
+    }
+
+    /// The text that the definition is in.
+    fn source(&self) -> Source {
+        self.group.as_ref().map_or(0, |(source, ..)| *source)
+    }
 }
 
 /// A `mod` whose macros can be called after it, because of its `#[macro_use]`, and where.
@@ -246,6 +296,11 @@ impl Open {
     }
 }
 
+/// `mod name;`: what that hands on is in the [`Given`]s of a file that has any.
+fn is_in_a_file(module: &SyntaxNode) -> bool {
+    !module.children().any(|c| c.kind() == SyntaxKind::ITEM_LIST)
+}
+
 /// Whether the `mod` has a `#[macro_use]`, in a `cfg_attr` or in its braces too.
 fn is_macro_use(module: &SyntaxNode) -> bool {
     let inner = module.children().filter(|n| n.kind() == SyntaxKind::ITEM_LIST).flat_map(|list| list.children().collect::<Vec<_>>());
@@ -275,10 +330,14 @@ fn around(call: &SyntaxNode) -> Option<(String, &'static str)> {
     })
 }
 
+/// A macro by its text and its place there, what is around a call of it, the attributes there and what it is given but for types of numbers.
+type ButForTypes = (Source, TextSize, Option<SyntaxNode>, Vec<String>, String);
+
 struct Expander<'a> {
-    file: &'a str,
     known: Rc<Vec<Known<'a>>>,
     open: Vec<Open>,
+    /// Whether only what a macro of another file has a part in is asked for: the calls of one, and those in what it writes.
+    of_others: bool,
     /// Whether one of the macros asks for a type of numbers by its name ([`Definition::tells_number_types`]).
     tells_types: OnceCell<bool>,
     year: u16,
@@ -286,7 +345,7 @@ struct Expander<'a> {
     /// How much may be.
     most: usize,
     /// The calls that others are the same as but for types of numbers, by the macro, what is around them and what they are given.
-    of_types: HashSet<(TextSize, Option<SyntaxNode>, Vec<String>, String)>,
+    of_types: HashSet<ButForTypes>,
     /// How many calls were looked at.
     count: usize,
     out: Vec<Expanded>,
@@ -305,11 +364,13 @@ struct Call<'c> {
     attrs: Rc<Vec<String>>,
     constant: bool,
     depth: usize,
+    /// Whether a macro of another file wrote it.
+    of_others: bool,
 }
 
 impl<'a> Expander<'a> {
     /// The definition that `call` is of, by where the call in the file is: a `macro_rules!` has the names of its scope.
-    fn definition<'k>(&self, known: &'k [Known<'a>], call: &ast::MacroCall, root: &SyntaxNode) -> Option<&'k Definition<'a>> {
+    fn definition<'k>(&self, known: &'k [Known<'a>], call: &ast::MacroCall, root: &SyntaxNode) -> Option<&'k Known<'a>> {
         let path = call.path().filter(|p| p.qualifier().is_none())?;
         let name = path.segment()?.name_ref()?;
         let name = name.text().trim_start_matches("r#");
@@ -321,14 +382,16 @@ impl<'a> Expander<'a> {
         if self.open.iter().filter(is_after).any(|o| o.may_define(name)) {
             return None;
         }
-        Some(known.definition.get_or_init(|| Definition::new(&known.group, self.file)))
+        Some(known)
     }
 
     /// Expand `call` and the calls in what it writes.
     fn expand(&mut self, call: &Call<'_>) -> Option<()> {
         let made = ast::MacroCall::cast(call.node.clone())?;
         let known = Rc::clone(&self.known);
-        let definition = self.definition(&known, &made, call.root)?;
+        let known_as = self.definition(&known, &made, call.root)?;
+        let (definition, source) = (known_as.definition()?, known_as.source());
+        let of_others = call.of_others || source != 0;
         self.count += 1;
         if self.count > MOST_CALLS || self.written > self.most {
             return None;
@@ -336,13 +399,13 @@ impl<'a> Expander<'a> {
         let given = made.token_tree()?;
         let written = given.syntax().text().to_string();
         // Of the same scope and under the same attributes, one is enough.
-        let tells_types = || known.iter().any(|k| k.definition.get_or_init(|| Definition::new(&k.group, self.file)).tells_number_types());
+        let tells_types = || known.iter().filter_map(Known::definition).any(Definition::tells_number_types);
         let alike = !*self.tells_types.get_or_init(tells_types);
         if let Some(key) = rules::but_for_number_types(&written).filter(|_| alike) {
             let is_call = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR | SyntaxKind::EXPR_STMT);
             let around = call.root.ancestors().find(|n| !is_call(n));
             let attrs = own_attrs(call.root).chain(call.attrs.iter().cloned()).chain(own_attrs(call.node)).collect();
-            if !self.of_types.insert((definition.at(), around, attrs, key)) {
+            if !self.of_types.insert((source, definition.at(), around, attrs, key)) {
                 return None;
             }
         }
@@ -359,7 +422,7 @@ impl<'a> Expander<'a> {
         let mut unseen = expansion.unseen;
         for segment in &expansion.segments {
             if segment.from == rules::From::Rule {
-                pieces.push(Piece { at: segment.at.clone(), file: segment.of.start, by: self.count, is_name: false });
+                pieces.push(Piece { at: segment.at.clone(), file: segment.of.start, text: source, by: self.count, is_name: false });
                 continue;
             }
             // Without the parentheses that are put around an expression, which nobody wrote.
@@ -367,7 +430,7 @@ impl<'a> Expander<'a> {
             let start = segment.at.start + put;
             let is_name = segment.from == rules::From::Other;
             let Some(outer) = call.pieces else {
-                pieces.push(Piece { at: start..segment.at.end - put, file: segment.of.start, by: 0, is_name });
+                pieces.push(Piece { at: start..segment.at.end - put, file: segment.of.start, text: 0, by: 0, is_name });
                 continue;
             };
             let inside = call.unseen.iter().filter(|at| segment.of.contains(at));
@@ -378,6 +441,7 @@ impl<'a> Expander<'a> {
                 pieces.push(Piece {
                     at: start + from - segment.of.start..start + to - segment.of.start,
                     file: piece.file + from - piece.at.start,
+                    text: piece.text,
                     by: piece.by,
                     is_name: is_name || piece.is_name,
                 });
@@ -410,18 +474,30 @@ impl<'a> Expander<'a> {
                     attrs: Rc::new(attrs),
                     constant: call.constant || crate::tokens::in_const_context(&node),
                     depth: call.depth + 1,
+                    of_others,
                 });
             }
         }
-        self.out.push(made);
+        if of_others || !self.of_others {
+            self.out.push(made);
+        }
         Some(())
     }
 }
 
 /// What the calls in `file`, whose text is `text`, of its own macros write.
 pub(crate) fn of_file(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>) -> Vec<Expanded> {
+    if text.contains("macro_rules") { written(text, file, own, &[]) } else { Vec::new() }
+}
+
+/// What the calls in `file` of the macros `given` write, and the calls in that: not what [`of_file`] has.
+pub(crate) fn of_given(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_>]) -> Vec<Expanded> {
+    if given.iter().any(|g| g.text.is_some()) { written(text, file, own, given) } else { Vec::new() }
+}
+
+fn written(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_>]) -> Vec<Expanded> {
     // What a `clippy::msrv` in the file is on isn't followed into what a macro writes.
-    if !text.contains("macro_rules") || text.contains("msrv") {
+    if text.contains("msrv") {
         return Vec::new();
     }
     let mut known: Vec<Known<'_>> = Vec::new();
@@ -435,21 +511,31 @@ pub(crate) fn of_file(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>) -> Vec
             unsure.insert(name.clone());
         }
         let scope = node.text_range().end()..around.text_range().end();
-        known.push(Known { name, scope, group: group.syntax().clone(), definition: OnceCell::new() });
+        known.push(Known::new(name, scope, Some((0, text, group.syntax().clone()))));
     }
     let mut times: HashMap<String, usize> = HashMap::new();
     for one in &known {
         *times.entry(one.name.clone()).or_default() += 1;
     }
-    known.retain(|k| !unsure.contains(&k.name) && own.are_all(&k.name, times[&k.name]));
-    if known.is_empty() {
+    for one in &mut known {
+        if unsure.contains(&one.name) || !own.are_all(&one.name, times[&one.name]) {
+            one.group = None;
+        }
+    }
+    if known.iter().all(|k| k.group.is_none()) && given.is_empty() {
         return Vec::new();
     }
+    known.extend(given.iter().enumerate().map(|(at, given)| Known::given(at, given, own.year)));
+    // The last one that is before a call is its macro. What another file hands on is there from the end of the `mod`.
+    known.sort_by_key(|k| k.scope.start);
     let most = MOST_WRITTEN.min(FOR_A_FILE + FOR_EACH_BYTE * text.len());
     let mut expander = Expander {
-        file: text,
         known: Rc::new(known),
-        open: walk::nodes(file, |kind| kind == SyntaxKind::MODULE).filter_map(Open::of).collect(),
+        open: walk::nodes(file, |kind| kind == SyntaxKind::MODULE)
+            .filter(|m| given.is_empty() || !is_in_a_file(m))
+            .filter_map(Open::of)
+            .collect(),
+        of_others: !given.is_empty(),
         tells_types: OnceCell::new(),
         year: own.year,
         written: 0,
@@ -462,7 +548,17 @@ pub(crate) fn of_file(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>) -> Vec
     nesting::watch(|| {
         for node in walk::nodes(file, |kind| kind == SyntaxKind::MACRO_CALL) {
             let constant = crate::tokens::in_const_context(&node);
-            expander.expand(&Call { node: &node, text, pieces: None, unseen: &[], root: &node, attrs: Rc::default(), constant, depth: 0 });
+            expander.expand(&Call {
+                node: &node,
+                text,
+                pieces: None,
+                unseen: &[],
+                root: &node,
+                attrs: Rc::default(),
+                constant,
+                depth: 0,
+                of_others: false,
+            });
         }
     });
     expander.out

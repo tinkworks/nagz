@@ -1,0 +1,21 @@
+// Calls of what the files above this one define.
+sm_before!(BEFORE);
+sm_const!(CONST);
+sm_again!();
+sm_outer!(OUTER);
+
+sm_keep! {
+    pub fn sm_given(a: Option<u32>) -> u32 {
+        let _ = 1234567; //~ clippy::unreadable_literal
+        return a.unwrap(); //~ clippy::needless_return
+        //~^ clippy::unwrap_used
+    }
+}
+
+pub fn sm_in_a_body(a: Option<u32>) -> u32 {
+    if a.is_some() {
+        // What comes after the call isn't in what it writes: this one is needed.
+        sm_keep!(return a.unwrap();); //~ clippy::unwrap_used
+    }
+    2
+}

@@ -9,8 +9,10 @@
 //! (seconds since 1970) and its length; its JSON follows. The sets of another nagz are never parsed, only carried or dropped.
 //! Sets are dropped ([`Limits`]) as the bytes are made, so nothing goes that the run at hand still asks for.
 
+use crate::expansion::Given;
 use crate::modtree::Summary;
 use crate::outline::Outline;
+use crate::source::ByShared;
 use crate::syntax::uses::mentions::Scan;
 use crate::{Config, Finding, nesting};
 use ra_ap_syntax::{AstNode, GreenNode, SourceFile, SyntaxNode};
@@ -189,6 +191,8 @@ impl<T> DerefMut for Kept<T> {
 #[derive(Clone, Debug, Default)]
 pub struct Cache {
     entries: BTreeMap<String, Kept<Vec<Finding>>>,
+    /// What files have by the macros of others, by their keys with those macros.
+    shared: BTreeMap<String, Kept<Vec<ByShared>>>,
     /// Module-tree summaries, by the hash of the file's bytes alone.
     modules: BTreeMap<String, Kept<Summary>>,
     /// File outlines, by the hash of the file's bytes alone.
@@ -210,8 +214,8 @@ type Trees = HashMap<(String, u16), GreenNode>;
 
 impl PartialEq for Cache {
     fn eq(&self, other: &Cache) -> bool {
-        (&self.entries, &self.modules, &self.outlines, &self.scans, &self.others)
-            == (&other.entries, &other.modules, &other.outlines, &other.scans, &other.others)
+        (&self.entries, &self.shared, &self.modules, &self.outlines, &self.scans, &self.others)
+            == (&other.entries, &other.shared, &other.modules, &other.outlines, &other.scans, &other.others)
     }
 }
 
@@ -230,6 +234,7 @@ struct Other {
 #[serde(default, deny_unknown_fields)]
 struct Set {
     entries: BTreeMap<String, Vec<Finding>>,
+    shared: BTreeMap<String, Vec<ByShared>>,
     modules: BTreeMap<String, Summary>,
     outlines: BTreeMap<String, Outline>,
     scans: BTreeMap<String, BTreeMap<String, Scan>>,
@@ -240,6 +245,8 @@ struct Set {
 struct SetOf<'a> {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     entries: BTreeMap<&'a str, &'a Vec<Finding>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    shared: BTreeMap<&'a str, &'a Vec<ByShared>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     modules: BTreeMap<&'a str, &'a Summary>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -361,6 +368,23 @@ impl Cache {
         self.entries.insert(key, Kept::new(findings));
     }
 
+    /// What the file under `key` has by the macros of others, which the key names too.
+    pub(crate) fn shared(&self, key: &str) -> Option<&[ByShared]> {
+        self.shared.get(key).map(|kept| kept.touch().as_slice())
+    }
+
+    /// Keep what [`Cache::shared`] gives.
+    pub(crate) fn insert_shared(&mut self, key: String, found: Vec<ByShared>) {
+        self.added = true;
+        self.shared.insert(key, Kept::new(found));
+    }
+
+    /// `key`, a file's, with a hash of the macros of others that it may call.
+    pub(crate) fn key_with(key: &str, given: &[Given<'_>]) -> String {
+        let levels = key.get(..LEVELS).unwrap_or_default().to_owned();
+        levels + &hex(format!("{key}\n{given:?}").as_bytes(), &[])
+    }
+
     /// The key of `bytes` alone, for what doesn't depend on the levels: a module summary.
     #[must_use]
     pub fn bytes_key(bytes: &[u8]) -> String {
@@ -469,6 +493,7 @@ impl Cache {
                 cache.others.push(Other { key: key.to_owned(), used, json: json.to_vec() });
             } else if let Ok(set) = serde_json::from_slice::<Set>(json) {
                 put(&mut cache.entries, set.entries, used);
+                put(&mut cache.shared, set.shared, used);
                 put(&mut cache.modules, set.modules, used);
                 put(&mut cache.outlines, set.outlines, used);
                 put(&mut cache.scans, set.scans, used);
@@ -497,6 +522,9 @@ impl Cache {
         let mut mine: BTreeMap<(&str, u64), SetOf<'_>> = BTreeMap::new();
         for (key, kept) in &self.entries {
             mine.entry((levels_of(key), kept.used_at(now))).or_default().entries.insert(key, kept);
+        }
+        for (key, kept) in &self.shared {
+            mine.entry((levels_of(key), kept.used_at(now))).or_default().shared.insert(key, kept);
         }
         for (key, kept) in &self.modules {
             mine.entry(("files", kept.used_at(now))).or_default().modules.insert(key, kept);
@@ -539,6 +567,7 @@ impl Cache {
         let mut lines: Vec<SetLine<'_>> = self.lines.iter().map(|(key, used, len)| SetLine { key, used: *used, len: *len }).collect();
         if self.added
             || stale(&self.entries, before, now)
+            || stale(&self.shared, before, now)
             || stale(&self.modules, before, now)
             || stale(&self.outlines, before, now)
             || stale(&self.scans, before, now)
@@ -551,6 +580,7 @@ impl Cache {
         // Perhaps only what this run used, which stays: a run that is over the limit by itself would write the file every time.
         let (own, mut used) = (own(), HashSet::new());
         mark(&self.entries, levels_of, &mut used);
+        mark(&self.shared, levels_of, &mut used);
         mark(&self.modules, |_| "files", &mut used);
         mark(&self.outlines, |_| "files", &mut used);
         mark(&self.scans, |_| "files", &mut used);
@@ -568,6 +598,7 @@ impl Cache {
             all.extend(run.into_iter().filter(|(_, kept)| kept.is_touched()));
         }
         put(&mut self.entries, run.entries);
+        put(&mut self.shared, run.shared);
         put(&mut self.modules, run.modules);
         put(&mut self.outlines, run.outlines);
         for (key, mut kept) in run.scans.into_iter().filter(|(_, kept)| kept.is_touched()) {
@@ -866,7 +897,9 @@ mod tests {
     const PINNED: &str = concat!(
         r#"{"inner":{"attrs":["cfg(unix)"],"test":false,"test_code":false,"cfg_test":false},"cfgs":["unix"],"mods":[{"inline":["a"],"inline_paths":["v"],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true,"test_code":true,"cfg_test":true},"own":0,"public":false,"macro_use":false,"cfgs":["unix","test"],"open":false,"hidden":false},"#,
         r#"{"inline":["a"],"inline_paths":[],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true,"test_code":true,"cfg_test":true},"own":0,"public":false,"macro_use":false,"cfgs":["not(unix)","test"],"open":false,"hidden":false},"#,
-        r#"{"inline":[],"inline_paths":[],"name":"c","path":"c.rs","cfg_paths":[],"above":{"attrs":[],"test":false,"test_code":false,"cfg_test":false},"own":0,"public":true,"macro_use":false,"cfgs":[],"open":true,"hidden":false}],"in_macros":[],"made":[],"macros":{"open":[],"by_attribute":[],"exported":false,"others":false},"loaders":{"paths":[],"names":[],"made":false,"any":false},"has_rules":false}"#,
+        r#"{"inline":[],"inline_paths":[],"name":"c","path":"c.rs","cfg_paths":[],"above":{"attrs":[],"test":false,"test_code":false,"cfg_test":false},"own":0,"public":true,"macro_use":false,"cfgs":[],"open":true,"hidden":false}],"in_macros":[],"made":[],"macros":{"open":[],"by_attribute":[],"exported":false,"others":false},"loaders":{"paths":[],"names":[],"made":false,"any":false},"has_rules":false,"#,
+        r#""scopes":{"macro_use":false,"items":[{"Open":{"macro_use":false,"sure":false}},{"File":{"module":0,"end":79,"macro_use":false,"sure":false}},{"Close":{"end":81}},"#,
+        r#"{"Open":{"macro_use":false,"sure":false}},{"File":{"module":1,"end":79,"macro_use":false,"sure":false}},{"Close":{"end":81}},{"File":{"module":2,"end":109,"macro_use":false,"sure":true}}]}}"#,
     );
 
     const PINNED_OUTLINE: &str = r#"{"attrs":{"levels":[],"cfg":[],"hidden":false,"test":false},"items":[{"Mod":{"name":"oddName","vis":"Private","attrs":{"levels":[],"cfg":[],"hidden":false,"test":false},"start":{"line":1,"column":1},"head":{"line":1,"column":1},"odd_name":{"line":1,"column":5},"paths":[],"items":null}}]}"#;
