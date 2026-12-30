@@ -538,7 +538,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::needless_range_loop` | preview | gap |
 | `clippy::needless_raw_string_hashes` | preview | gap |
 | `clippy::needless_raw_strings` | preview | gap |
-| `clippy::needless_return` | preview | gap; known: return:in-closure |
+| `clippy::needless_return` | preview | gap |
 | `clippy::new_ret_no_self` | preview | gap; known: cfg-target |
 | `clippy::no_mangle_with_rust_abi` | preview | gap; known: cfg-target |
 | `clippy::non_ascii_literal` | preview | a difference on a corpus; gap |
@@ -657,7 +657,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `unused_labels` | preview | a corpus compared without it; gap |
 | `unused_parens` | preview | a corpus compared without it; gap |
 | `clippy::unused_rounding` | preview | a corpus compared without it; gap; known: cfg-target |
-| `clippy::unused_self` | preview | a difference in the fixtures; a difference on a corpus; gap; known: expect:user-type; known: self:pub-method; nothing generated |
+| `clippy::unused_self` | preview | a difference on a corpus; gap; nothing generated |
 | `clippy::unused_unit` | preview | gap |
 | `clippy::unusual_byte_groupings` | preview | gap |
 | `clippy::unwrap_used` | preview | a difference on a corpus; gap; known: unwrap:user-type |
@@ -1273,7 +1273,7 @@ file's own `macro_rules!` (`src/expansion.rs`), for the lints that `Lint::within
 - **`Written`** and `OneOf` (46 lints, `allow_attributes`, `zero_prefixed_literal` and `unsafe_code` among them): in the definition and in what the call gives.
 - **`InBlock`** (`items_after_statements`): the same, where the item and the block around it are both the definition's or both the call's. clippy stops at the first item of a block that isn't.
 - **`Given`** (26 lints, `unreadable_literal` and `unwrap_used` among them): only in what the call gives and the macro keeps in one piece.
-- **`InFunction`** (`needless_return`) and `GivenWhole` (`too_many_arguments`): the same, where the call gives the function too. What comes after a call isn't in what it writes,
+- **`InFunction`** (`needless_return`) and `GivenWhole` (`too_many_arguments`): the same, where the call gives the function (or the closure or `async` block) too. What comes after a call isn't in what it writes,
   so a `return` at the end of that may be needed.
 - **`Kept`** (10 lints on the calls of std's macros, `print_stdout` and `panic` among them): the same, where the definition doesn't put it right in an
   expression or a block of its own, such as `drop($e)`.
@@ -2392,7 +2392,7 @@ merge with batch 12, `python3 -I scripts/scoreboard.py fixtures --check` (the 23
 The four misses: `undocumented_unsafe_blocks` in three `unsafe` blocks in the arguments of `format!` and `write!`
 (`fixtures/seeded/excessive_nesting.rs.txt:198` and `:199`, `fixtures/seeded/manual_c_str_literals.rs.txt:125`),
 and `unused_self` on a `pub` method of a `pub` type in a private module that nothing re-exports
-(`fixtures/seeded/missing_safety_doc.rs.txt:159`: clippy knows it isn't exported).
+(`fixtures/seeded/missing_safety_doc.rs.txt:159`: clippy knows it isn't exported), which nagz has reported since it asks the crate (#42).
 
 **On the 252 crates of crates.io's most downloaded that build** (the newest release of the 260 most downloaded on 2026-12-20; 8 don't
 build with clippy: `http`, `num-traits`, `subtle`, `want`, `try-lock`, `mime`, `bumpalo`, `schemars`), each lint forced on at every site

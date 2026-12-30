@@ -236,6 +236,12 @@ fn a_return_is_needless_only_in_a_function_that_the_call_gives() {
             ("macro_rules! a { ($($t:tt)*) => { fn f() -> u8 { $($t)* } }; }\na!(return 1;);\n", 0),
             ("macro_rules! a { ($b:block) => { fn f() -> u8 $b }; }\na!({ return 1; });\n", 0),
             ("macro_rules! a { ($($t:tt)*) => { $($t)* }; }\na!{ fn f() -> u8 { return 1; } }\n", 1),
+            // A closure and an `async` block are bodies too.
+            ("macro_rules! a { ($e:expr) => { $e }; }\nfn f() { let _x = a!(|| { return 1; }); }\n", 1),
+            ("macro_rules! a { ($e:expr) => { $e }; }\nfn f() { let _x = a!(async { return 1; }); }\n", 1),
+            ("macro_rules! a { ($($t:tt)*) => { || { $($t)* } }; }\nfn f() { let _x = a!(return 1;); }\n", 0),
+            ("macro_rules! a { ($($t:tt)*) => { async { $($t)* } }; }\nfn f() { let _x = a!(return 1;); }\n", 0),
+            ("macro_rules! a { ($b:block) => { async move $b }; }\nfn f() { let _x = a!({ return 1; }); }\n", 0),
         ],
     );
 }

@@ -146,7 +146,7 @@ impl Expanded {
             Within::Given => self.is_given(node),
             Within::GivenWhole => node.parent().is_some_and(|whole| self.writes(&whole) && self.is_given(&whole)),
             Within::InFunction => {
-                let is_function = |n: &SyntaxNode| matches!(n.kind(), K::FN | K::CLOSURE_EXPR);
+                let is_function = |n: &SyntaxNode| n.kind() == K::FN || crate::returns::is_a_body(n);
                 self.is_given(node) && node.ancestors().skip(1).find(is_function).is_some_and(|n| self.writes(&n) && self.is_given(&n))
             }
             Within::InBlock => self.is_of_its_block(node),

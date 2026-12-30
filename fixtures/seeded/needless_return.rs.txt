@@ -1,0 +1,65 @@
+// A `return` that ends a function, a closure or an `async` block, and those that clippy leaves alone.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::restriction, clippy::nursery)]
+#![warn(clippy::needless_return)]
+use std::cell::RefCell;
+use std::sync::Mutex;
+
+fn in_a_closure() {
+    let _ = || {
+        return 1; //~ clippy::needless_return
+    };
+    let _ = || return 1; //~ clippy::needless_return
+    let _ = |x: u8| match x {
+        1 => return 2, //~ clippy::needless_return
+        _ => 3,
+    };
+    let _ = |x: u8| {
+        if x == 1 {
+            return 1;
+        }
+        2
+    };
+    let _ = || {
+        #[allow(clippy::needless_return)]
+        return 1;
+    };
+}
+
+fn in_an_async_block() {
+    let _ = async {
+        return 1; //~ clippy::needless_return
+    };
+    let _ = || async move {
+        return 1; //~ clippy::needless_return
+    };
+}
+
+fn in_other_blocks(x: u8) -> u8 {
+    match x {
+        1 => unsafe { return 1 }, //~ clippy::needless_return
+        2 => 'a: {
+            return 2; //~ clippy::needless_return
+        }
+        _ => (return 3), //~ clippy::needless_return
+    }
+}
+
+fn of_a_guard(m: &Mutex<Vec<u8>>) -> usize {
+    return m.lock().unwrap().len();
+}
+
+fn of_a_cell(m: &RefCell<Vec<u8>>) -> Vec<u8> {
+    return m.borrow().clone();
+}
+
+fn of_a_drain(v: &mut Vec<u8>) -> Option<u8> {
+    return v.drain(..).next();
+}
+
+fn of_a_guard_that_is_taken(m: &Mutex<Vec<u8>>) -> usize {
+    return m.lock().map(|g| g.len()).unwrap_or(0); //~ clippy::needless_return
+}
+
+fn of_a_drain_that_is_taken(v: &mut Vec<u8>) -> Vec<u8> {
+    return v.drain(..).collect(); //~ clippy::needless_return
+}
