@@ -470,6 +470,12 @@ impl<'c, 'a> Names<'c, 'a> {
         }
     }
 
+    /// Whether [`Names::reach`] isn't [`Reach::Private`], without the plain reading that tells its other two answers apart: that one
+    /// costs as much as all the names of the crate.
+    fn may_be_exported(&self, m: usize, i: usize) -> bool {
+        self.exported.contains(&(m, i)) || self.macro_names(m, i)
+    }
+
     /// [`Names::reach`] in the build here with `cfg(test)`, or without, as `test` says, where `known` says which predicates hold: a name
     /// under a `cfg` that is off hides nothing, and one under a `cfg` that is on hides as any other. An item that this build
     /// lacks is [`Reach::Unknown`].
@@ -495,8 +501,7 @@ impl<'c, 'a> Names<'c, 'a> {
     pub(crate) fn open_modules(&self) -> Vec<bool> {
         let mut open = vec![false; self.krate.modules.len()];
         let items = self.krate.modules.iter().enumerate().flat_map(|(m, module)| module.children.iter().map(move |(i, of)| (m, *i, of)));
-        let mut todo: Vec<usize> =
-            items.filter(|(m, i, _)| self.reach(*m, *i) != Reach::Private).flat_map(|(.., of)| of).copied().collect();
+        let mut todo: Vec<usize> = items.filter(|(m, i, _)| self.may_be_exported(*m, *i)).flat_map(|(.., of)| of).copied().collect();
         todo.extend((!open.is_empty()).then_some(0));
         while let Some(m) = todo.pop() {
             if !std::mem::replace(&mut open[m], true) {

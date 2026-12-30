@@ -23,6 +23,7 @@ use crate::syntax::impls::{has_a_macro, may_be_rewritten};
 use crate::syntax::walk::nodes;
 use crate::texts::{Texts, Wanted};
 use crate::{Config, Finding, Lint, nesting};
+use ra_ap_parser::LexedStr;
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, Edition, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use serde::{Deserialize, Serialize};
@@ -1287,16 +1288,167 @@ fn includes(text: &str) -> bool {
 struct Known {
     /// Whether it has an `include!`, whose file may name anything.
     includes: bool,
+    /// Where it has each of the names.
+    places: HashMap<String, Vec<usize>>,
+    /// Read for a file that has a name that is asked for: most have none.
+    uses: OnceCell<Uses>,
+    /// Read for a file with a name that is told but for the word `test` before it.
+    covered: OnceCell<Covered>,
+    /// Its parse, once one of them is asked for; none for one that nests too deep.
+    code: OnceCell<Option<Code>>,
+}
+
+impl Known {
+    /// Its `use`s: `text` is its own.
+    fn uses(&self, text: &str) -> &Uses {
+        self.uses.get_or_init(|| Uses::new(text))
+    }
+}
+
+/// What the text of a file says of what brings names into it.
+struct Uses {
     /// Whether it may define a macro.
     defines: bool,
     /// Whether it may have a glob.
     has_a_glob: bool,
     /// From each of its `use`s to its `;`.
-    uses: Vec<(usize, usize)>,
-    /// Where it has each of the names.
-    places: HashMap<String, Vec<usize>>,
-    /// Its parse, once one of them is asked for; none for one that nests too deep.
-    code: OnceCell<Option<Code>>,
+    all: Vec<(usize, usize)>,
+}
+
+impl Uses {
+    fn new(text: &str) -> Uses {
+        let all: Vec<(usize, usize)> = use_places(text).map(|at| (at, text[at..].find(';').map_or(text.len(), |end| at + end))).collect();
+        let in_brackets = |at: usize| text[at..].split(';').next().is_some_and(|of| of.contains('*'));
+        let has_a_glob = all.iter().any(|(from, to)| text[*from..*to].contains('*')) || uses_in_brackets(text).any(in_brackets);
+        Uses { defines: may_define(text), has_a_glob, all }
+    }
+}
+
+/// The parts of a file that its tokens don't say are code in every build that has the file: comments, literals, attributes, and what an
+/// attribute with the word `test` may be on. Reading them costs a small part of what a parse does.
+struct Covered(Vec<Range<usize>>);
+
+impl Covered {
+    fn new(text: &str, edition: Edition) -> Covered {
+        use SyntaxKind as K;
+        let lexed = LexedStr::new(edition, text);
+        let after = |i: usize| (i + 1..lexed.len()).find(|i| !lexed.kind(*i).is_trivia());
+        let mut out = Vec::new();
+        // For each bracket that is open, whether such an attribute may be on what is read now, and whether it is on all of it. The first
+        // is the file.
+        let mut open = vec![(false, false)];
+        let mut from = None;
+        let mut i = 0;
+        while i < lexed.len() {
+            let start = i;
+            let kind = lexed.kind(i);
+            match kind {
+                K::POUND => {
+                    let bang = after(i).filter(|i| lexed.kind(*i) == K::BANG);
+                    if let Some(bracket) = after(bang.unwrap_or(i)).filter(|i| lexed.kind(*i) == K::L_BRACK) {
+                        let (mut depth, mut has_test) = (0_usize, false);
+                        for at in bracket..lexed.len() {
+                            i = at;
+                            match lexed.kind(at) {
+                                K::L_BRACK => depth += 1,
+                                K::R_BRACK => depth -= 1,
+                                _ => has_test |= lexed.text(at) == "test",
+                            }
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        if depth != 0 {
+                            return Covered::all(text);
+                        }
+                        if let Some((next, all)) = open.last_mut() {
+                            *(if bang.is_some() { all } else { next }) |= has_test;
+                        }
+                        out.push(lexed.text_start(start)..lexed.text_range(i).end);
+                    }
+                }
+                K::L_CURLY | K::L_PAREN | K::L_BRACK => open.push((false, false)),
+                K::R_CURLY | K::R_PAREN | K::R_BRACK => {
+                    open.pop();
+                    // Only what can't go on with what the attribute is on says that this ended: not the `if` of `A { a } if b => c`.
+                    let is_over = kind == K::R_CURLY && after(i).is_none_or(|i| starts_another(lexed.kind(i)));
+                    match open.last_mut() {
+                        Some((next, _)) => *next &= !is_over,
+                        None => return Covered::all(text),
+                    }
+                }
+                K::SEMICOLON => open.last_mut().into_iter().for_each(|(next, _)| *next = false),
+                _ if kind == K::COMMENT || kind.is_literal() => out.push(lexed.text_range(i)),
+                _ => {}
+            }
+            let is_for_tests = open.iter().any(|(next, all)| *next || *all);
+            if is_for_tests {
+                from.get_or_insert(lexed.text_start(start));
+            } else if let Some(from) = from.take() {
+                out.push(from..lexed.text_range(i).end);
+            }
+            i += 1;
+        }
+        if open.len() != 1 || lexed.errors().next().is_some() {
+            return Covered::all(text);
+        }
+        out.extend(from.map(|from| from..text.len()));
+        out.sort_unstable_by_key(|range| (range.start, range.end));
+        // Those in another go, so that the last one that starts before a place is the one that may have it.
+        let mut end = 0;
+        out.retain(|range| {
+            let is_more = range.end > end;
+            end = end.max(range.end);
+            is_more
+        });
+        Covered(out)
+    }
+
+    fn all(text: &str) -> Covered {
+        Covered(std::iter::once(0..text.len()).collect())
+    }
+
+    fn has(&self, at: usize) -> bool {
+        let next = self.0.partition_point(|range| range.start <= at);
+        next.checked_sub(1).is_some_and(|i| self.0[i].end > at)
+    }
+}
+
+/// Whether a token after a `}` is of another item, statement or arm than the one that the `}` is of.
+fn starts_another(kind: SyntaxKind) -> bool {
+    use SyntaxKind as K;
+    let is_word = matches!(
+        kind,
+        K::IDENT
+            | K::CONST_KW
+            | K::ENUM_KW
+            | K::FN_KW
+            | K::IMPL_KW
+            | K::LET_KW
+            | K::MOD_KW
+            | K::PUB_KW
+            | K::RETURN_KW
+            | K::SELF_KW
+            | K::STATIC_KW
+            | K::STRUCT_KW
+            | K::TRAIT_KW
+            | K::TYPE_KW
+            | K::USE_KW
+    );
+    is_word || matches!(kind, K::POUND | K::R_CURLY)
+}
+
+/// What the text of a file says of a name.
+enum Told {
+    Named(Named),
+    /// Its parse says what these places are.
+    Asks(Asks),
+}
+
+/// The places of a name that the parse of a file is asked of.
+struct Asks {
+    known: Rc<Known>,
+    places: Vec<usize>,
 }
 
 /// See [`Asker::files_of`].
@@ -1371,7 +1523,15 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree:
     if !LINTS.iter().any(|lint| config.on.has(*lint)) {
         return;
     }
-    let asked = asked(krate, config);
+    let mut asked = asked(krate, config);
+    let names = OnceCell::new();
+    // What the crate exports is used, and no file is searched for its name.
+    let open: OnceCell<Vec<bool>> = OnceCell::new();
+    let is_open = |m: usize| open.get_or_init(|| names.get_or_init(|| Names::new(krate)).open_modules())[m];
+    asked.retain(|(m, found, _)| {
+        let may_be_exported = found.vis == Vis::Public && !found.block && found.leaves.iter().all(|leaf| leaf.name.is_some());
+        !(may_be_exported && is_open(*m))
+    });
     if asked.is_empty() {
         return;
     }
@@ -1382,8 +1542,8 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree:
         config,
         texts,
         tree,
-        names: OnceCell::new(),
-        open: OnceCell::new(),
+        names,
+        open,
         macros: OnceCell::new(),
         hidden: OnceCell::new(),
         own: krate.modules.iter().map(|module| module.file).collect(),
@@ -1498,9 +1658,25 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         // Where only tests have it, one of them that names it is all there is to know: the macros are read for no more.
         let is_told = |all: Named| all == Named::Yes || (only_tests && all == Named::Tests);
         let mut all = if leaf.tests { Named::Tests } else { Named::No };
+        // The answer is the same in any order, and a parse costs the most: every file's text is asked first, then the files that are
+        // parsed already.
+        let most = |test: bool| if test { Named::Tests } else { Named::Yes };
+        let mut asks = Vec::new();
         for (&file, &test) in below.iter().filter(|(file, _)| **file != own) {
-            let named = self.in_file(file, &below_it, test);
-            all = all.max(if test { named.min(Named::Tests) } else { named });
+            match self.by_text(file, &below_it, test) {
+                Told::Named(named) => all = all.max(named.min(most(test))),
+                Told::Asks(of) => asks.push((file, test, of)),
+            }
+            if is_told(all) {
+                return Named::Yes;
+            }
+        }
+        asks.sort_by_key(|(_, _, of)| of.known.code.get().is_none());
+        for (file, test, of) in asks {
+            // One that can't say more isn't parsed.
+            if all < most(test) {
+                all = all.max(self.by_parse(file, &below_it, of).min(most(test)));
+            }
             if is_told(all) {
                 return Named::Yes;
             }
@@ -1631,12 +1807,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
             for (at, word) in words(&text, |word| self.wanted.has(word)) {
                 places.entry(word.to_string()).or_default().push(at);
             }
-            let defines = may_define(&text);
-            let starts = use_places(&text);
-            let uses: Vec<(usize, usize)> = starts.map(|at| (at, text[at..].find(';').map_or(text.len(), |end| at + end))).collect();
-            let in_brackets = |at: usize| text[at..].split(';').next().is_some_and(|of| of.contains('*'));
-            let has_a_glob = uses.iter().any(|(from, to)| text[*from..*to].contains('*')) || uses_in_brackets(&text).any(in_brackets);
-            Rc::new(Known { includes: includes(&text), defines, has_a_glob, uses, places, code: OnceCell::new() })
+            Rc::new(Known { includes: includes(&text), places, uses: OnceCell::new(), covered: OnceCell::new(), code: OnceCell::new() })
         });
         self.files.borrow_mut().insert(file.to_path_buf(), known.clone());
         known
@@ -1653,23 +1824,32 @@ impl<'k> Asker<'_, 'k, '_, '_> {
     /// Whether something in `file` may name `import`: yes too where that can't be told. Of a file that `is_for_tests`, which only they have,
     /// whether that is in tests alone isn't asked.
     fn in_file(&self, file: &Path, import: &Import<'_>, is_for_tests: bool) -> Named {
-        let Some(known) = self.known(file).filter(|known| !known.includes) else { return Named::Yes };
+        match self.by_text(file, import, is_for_tests) {
+            Told::Named(named) => named,
+            Told::Asks(of) => self.by_parse(file, import, of),
+        }
+    }
+
+    /// [`Asker::in_file`], as far as its text says.
+    fn by_text(&self, file: &Path, import: &Import<'_>, is_for_tests: bool) -> Told {
+        let Some(known) = self.known(file).filter(|known| !known.includes) else { return Told::Named(Named::Yes) };
         // Most files have no such word, and none is parsed for that.
-        let Some(places) = known.places.get(import.name) else { return Named::No };
+        let Some(places) = known.places.get(import.name) else { return Told::Named(Named::No) };
         // Most are in a `use` or after a path, and what those say is in the text: a file is parsed for the others.
-        let mut rest = Vec::new();
-        let Some(text) = self.texts.read(file) else { return Named::Yes };
+        let (mut rest, mut given) = (Vec::new(), Vec::new());
+        let Some(text) = self.texts.read(file) else { return Told::Named(Named::Yes) };
+        let uses = known.uses(&text);
         // A call in a file of tests is told by its text, as nothing is left to ask of where it is.
         let may_be_called = is_for_tests && import.spaces & VALUES != 0;
         // One that stands alone is what a glob gives, in a file that is one module and has nothing of that name itself.
         let is_of_a_glob = OnceCell::new();
         let is_from_a_glob = || {
-            let is_other = |at: usize| may_be_defined(&text, at) || known.uses.iter().any(|(from, to)| (*from..*to).contains(&at));
-            known.has_a_glob && !places.iter().any(|at| is_other(*at)) && words(&text, |word| word == "mod").next().is_none()
+            let is_other = |at: usize| may_be_defined(&text, at) || uses.all.iter().any(|(from, to)| (*from..*to).contains(&at));
+            uses.has_a_glob && !places.iter().any(|at| is_other(*at)) && words(&text, |word| word == "mod").next().is_none()
         };
         for &at in places {
-            let next = known.uses.partition_point(|(from, _)| *from <= at);
-            let of = next.checked_sub(1).map(|i| known.uses[i]).filter(|(_, to)| at < *to);
+            let next = uses.all.partition_point(|(from, _)| *from <= at);
+            let of = next.checked_sub(1).map(|i| uses.all[i]).filter(|(_, to)| at < *to);
             let how = match of {
                 Some((from, _)) => written_in_a_use(&text[from + "use".len()..at]),
                 None => written_after(&text[..at]),
@@ -1686,33 +1866,50 @@ impl<'k> Asker<'_, 'k, '_, '_> {
                     let is_called = import.is_a_macro && text[at + import.name.len()..].starts_with('!');
                     // The word `test` is before what only tests have.
                     if is_called && !line.contains("//") && !text[..at].contains("test") {
-                        return Named::Yes;
+                        return Told::Named(Named::Yes);
                     }
                     if may_be_called && is_plainly_a_call(&text, at, import.name) && *is_of_a_glob.get_or_init(is_from_a_glob) {
-                        return Named::Yes;
+                        return Told::Named(Named::Yes);
                     }
                     // Without a glob a name that stands alone is the file's own, but for one that a macro has.
-                    if import.is_a_macro || of.is_some() || known.has_a_glob || known.defines {
+                    if import.is_a_macro || of.is_some() || uses.has_a_glob || uses.defines {
                         rest.push(at);
                     }
                 }
-                Some(Written::After(names)) if !known.defines && !import.is_given_by(&names, false) => {}
+                Some(Written::After(names)) if !uses.defines && !import.is_given_by(&names, false) => {}
                 // The word `test` is before what only tests have.
-                Some(Written::After(names)) if import.is_given_by(&names, false) && !text[..at].contains("test") => return Named::Yes,
+                Some(Written::After(names)) if import.is_given_by(&names, false) && !text[..at].contains("test") => {
+                    return Told::Named(Named::Yes);
+                }
                 Some(Written::After(names))
                     if may_be_called && import.is_given_by(&names, false) && is_plainly_a_call(&text, at, import.name) =>
                 {
-                    return Named::Yes;
+                    return Told::Named(Named::Yes);
                 }
-                _ => rest.push(at),
+                how => {
+                    if matches!(how, Some(Written::After(names)) if import.is_given_by(&names, false)) {
+                        given.push(at);
+                    }
+                    rest.push(at);
+                }
             }
         }
-        if rest.is_empty() {
-            return Named::No;
+        // What isn't in tests, although the word is before it. An import takes its name in every space, so that the path is all there is to ask.
+        if import.spaces == ALL && known.code.get().is_none() && !given.is_empty() {
+            let covered = known.covered.get_or_init(|| Covered::new(&text, nesting::edition(self.config.edition)));
+            if given.iter().any(|at| !covered.has(*at)) {
+                return Told::Named(Named::Yes);
+            }
         }
+        rest.retain(|at| !is_plainly_no_use(&text, *at, import.name));
+        if rest.is_empty() { Told::Named(Named::No) } else { Told::Asks(Asks { places: rest, known: known.clone() }) }
+    }
+
+    /// [`Asker::in_file`], of the places that its text doesn't tell of.
+    fn by_parse(&self, file: &Path, import: &Import<'_>, Asks { known, places }: Asks) -> Named {
         let Some(code) = self.code(file, &known) else { return Named::Yes };
         let mut all = Named::No;
-        for spot in rest.into_iter().filter_map(|at| code.spot(at, import.name)) {
+        for spot in places.into_iter().filter_map(|at| code.spot(at, import.name)) {
             all = all.max(code.names(&spot, import));
             if all == Named::Yes {
                 break;
@@ -1733,7 +1930,7 @@ fn loads_more(module: &crate::krate::Module<'_>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Written, is_a_type_of_std, words, written_after, written_in_a_use};
+    use super::{Code, Covered, Written, is_a_type_of_std, words, written_after, written_in_a_use};
     use crate::crate_lints::tests::found;
     use crate::{Config, Level, Lint, lint_source};
 
@@ -2222,6 +2419,100 @@ mod tests {
         let text =
             "fn a() {}\n#[cfg(test)]\nfn b() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { super::a(); super::b(); }\n}\n";
         assert_eq!(said(Lint::DeadCode, text), ["function `a` is never used"]);
+    }
+
+    /// Whether the tokens of `text` leave open that its word `x` is in tests alone.
+    fn is_covered(text: &str) -> bool {
+        let at = words(text, |word| word == "x").next().expect("a place").0;
+        Covered::new(text, ra_ap_syntax::Edition::LATEST).has(at)
+    }
+
+    #[test]
+    fn the_tokens_say_what_no_attribute_with_test_is_on() {
+        for open in [
+            "#[cfg(test)] mod t; use a::x;",
+            "#[cfg(all(test, unix))]\nmod t;\n// test\nfn f() { a::x() }",
+            "#[cfg(test)] mod t { fn f() {} } fn f() { a::x() }",
+            "#[test] fn t() -> [u8; 2] { [0; 2] } fn f() { a::x() }",
+            "fn f() { #[cfg(test)] g(); a::x() }",
+            "fn f() { #[cfg(test)] if g() { h(); } a::x() }",
+            "struct S { #[cfg(test)] a: u8 } fn f() { a::x() }",
+            "mod t { #![cfg(test)] } fn f() { a::x() }",
+            "#[derive(Debug)] struct S(a::x);",
+        ] {
+            assert!(!is_covered(open), "{open}");
+        }
+        for covered in [
+            "#[cfg(test)] use a::x;",
+            "#[cfg(test)] #[allow(b)] pub(crate) use a::{b, x};",
+            "#[test] fn t(a: [u8; 2]) { a::x() }",
+            "#[cfg(test)] mod t { mod u { fn f() {} fn g() { a::x() } } }",
+            "#![cfg(test)] fn f() {} fn g() { a::x() }",
+            "mod t { #![cfg(test)] fn f() {} fn g() { a::x() } }",
+            "fn f() { #[cfg(test)] if g() { h(); } else { a::x() } }",
+            "fn f() { match g() { #[cfg(test)] A { a } if a => a::x(), _ => {} } }",
+            "#[cfg(test)] impl B<{ 2 }> for C { fn f() { a::x() } }",
+            "#[cfg(test)] fn t() where B<{ 2 }>: C { a::x() }",
+            "#[cfg_attr(b, cfg(test))] fn t() { a::x() }",
+            "// a::x",
+            "/* a::x */",
+            "fn f() { g(\"a::x\") }",
+            "#[b(a::x)] fn f() {}",
+            // What isn't read to its end.
+            "fn f() { a::x(",
+            "} fn f() { a::x() }",
+            "#[b fn f() { a::x() }",
+            "fn f() { a::x(); \"",
+        ] {
+            assert!(is_covered(covered), "{covered}");
+        }
+    }
+
+    /// On the code of nagz itself: what the tokens say is in every build is no test's by the parse either.
+    #[test]
+    fn the_tokens_never_say_more_than_the_parse() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut open, mut all) = (0, 0);
+        for name in ["unused_imports.rs", "outline.rs", "tree.rs", "nesting.rs", "cache.rs", "lints.rs", "modtree.rs"] {
+            let text = std::fs::read_to_string(dir.join(name)).expect(name);
+            let covered = Covered::new(&text, ra_ap_syntax::Edition::LATEST);
+            let tree = crate::nesting::tree_in(&text, 2024).expect(name);
+            let code = Code::new(&text, ra_ap_syntax::AstNode::syntax(&tree).clone());
+            let tokens = code.tree.descendants_with_tokens().filter_map(ra_ap_syntax::NodeOrToken::into_token);
+            for token in tokens.filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT) {
+                all += 1;
+                if !covered.has(usize::from(token.text_range().start())) {
+                    open += 1;
+                    assert!(!code.is_for_tests(&token.parent().expect("a node")), "{name}: {:?}", token.text_range());
+                }
+            }
+        }
+        assert!(open * 3 > all, "{open} of {all}");
+    }
+
+    /// The order in which the files are asked, and what their texts say before a parse, change no answer.
+    #[test]
+    fn a_name_after_the_word_test_counts_in_the_builds_that_have_it() {
+        let of = |b: &str| {
+            let lib = "mod a;\nmod b;\nmod c { pub fn name() {} }\n";
+            found(&[("src/lib.rs", lib), ("src/a.rs", "pub use crate::c::name;\n"), ("src/b.rs", b)], Lint::UnusedImports).len()
+        };
+        for used in [
+            "#[cfg(test)]\nmod t {}\npub fn f() { crate::a::name() }",
+            "// A test.\nuse crate::a::name;\npub fn f() { name() }",
+            "pub fn f() { #[cfg(test)] { g() } crate::a::name() }",
+        ] {
+            assert_eq!(of(used), 0, "{used}");
+        }
+        for unused in [
+            "",
+            "#[cfg(test)]\nmod t { fn f() { crate::a::name() } }",
+            "#[cfg(test)]\nuse crate::a::name;\n#[test]\nfn t() { name() }",
+            "// The test of `crate::a::name`.\n",
+            "#[cfg(test)]\nmod t {}\n/* crate::a::name */\npub fn f() { g(\"crate::a::name\") }",
+        ] {
+            assert_eq!(of(unused), 1, "{unused}");
+        }
     }
 
     #[test]
