@@ -385,6 +385,7 @@ mod tests {
     #[test]
     fn clippy_toml_says_whether_a_long_fraction_is_unreadable() {
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         let count = |config: &Config| lint_source("const A: f64 = 1_234.1234567;", config).len();
         assert_eq!(count(&config), 0);
         config.apply_clippy_toml("unreadable-literal-lint-fractions = false").expect("valid");
@@ -394,6 +395,7 @@ mod tests {
     #[test]
     fn a_long_number_is_unreadable_and_a_long_group_is_large() {
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         config.set(Lint::UnreadableLiteral, Level::Warn);
         config.set(Lint::LargeDigitGroups, Level::Warn);
         let at = |text: &str, config: &Config| {

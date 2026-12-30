@@ -423,6 +423,7 @@ mod tests {
         let text = "unsafe fn f() {}\nstruct S;\nimpl S {\n    unsafe fn f() {}\n}\n#[doc(hidden)]\nmod m {\n    pub unsafe fn f() {}\n}\nfn b() {\n    unsafe fn f() {}\n}\n";
         assert_eq!(lines(text), [0; 0]);
         let mut config = Config::default();
+        config.set(Lint::DeadCode, crate::Level::Allow);
         config.apply_clippy_toml("check-private-items = true\n").expect("a valid file");
         assert_eq!(lint_source(text, &config).iter().map(|f| f.line).collect::<Vec<_>>(), [1, 4, 8, 11]);
     }

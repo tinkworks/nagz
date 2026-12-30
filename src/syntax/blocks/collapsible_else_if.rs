@@ -143,6 +143,7 @@ mod tests {
     fn a_comment_is_something_unless_the_configuration_says_it_is_not() {
         let text = "fn f(a: bool, b: bool) {\n    if a { g(); } else {\n        // why\n        if b { h(); }\n    }\n    if a { g(); } else {\n        if b { h(); } /* after */\n    }\n    if a { g(); } else { /* a */ if b { h(); } }\n}\n";
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         config.set(Lint::CollapsibleElseIf, Level::Warn);
         let places = |config: &Config| lint_source(text, config).into_iter().map(|f| (f.line, f.column)).collect::<Vec<_>>();
         assert_eq!(places(&config), [(6, 24)]);

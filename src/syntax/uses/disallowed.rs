@@ -341,6 +341,7 @@ mod tests {
     #[test]
     fn a_path_of_std_names_nothing_in_a_no_std_crate() {
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         config.set(Lint::DisallowedMethods, Level::Warn);
         config.no_std = true;
         config.disallowed_methods = vec![entry("std::mem::forget"), entry("core::mem::swap")];

@@ -94,6 +94,7 @@ mod tests {
     fn allow_one_hash_in_raw_strings_keeps_one() {
         let text = "const A: &str = r#\"a \\ b\"#;\nconst B: &str = r##\"a \\ b\"##;\n";
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         config.set(Lint::NeedlessRawStringHashes, Level::Warn);
         let at = |config: &Config| lint_source(text, config).iter().map(|f| f.line).collect::<Vec<_>>();
         assert_eq!(at(&config), [1, 2]);
@@ -105,6 +106,7 @@ mod tests {
     fn needless_raw_strings_tells_of_the_string_alone() {
         let text = "const A: &str = r#\"abc\"#;\n";
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         config.set(Lint::NeedlessRawStringHashes, Level::Warn);
         let lints = |config: &Config| lint_source(text, config).iter().map(|f| f.lint).collect::<Vec<_>>();
         assert_eq!(lints(&config), [Lint::NeedlessRawStringHashes]);
@@ -125,6 +127,7 @@ mod tests {
     #[test]
     fn an_expect_around_a_macro_hides_the_lint_it_shadows_in_its_arguments() {
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         for lint in [Lint::NeedlessRawStringHashes, Lint::UnicodeNotNfc] {
             config.set(lint, Level::Warn);
         }

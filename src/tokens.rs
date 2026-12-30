@@ -1245,6 +1245,7 @@ mod tests {
     #[test]
     fn a_constant_s_unwrap_counts_when_clippy_toml_says_so() {
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         config.set(Lint::UnwrapUsed, Level::Warn);
         let src = "const A: u8 = O.unwrap();\nid! { const B: u8 = O.unwrap(); }\nstatic C: [u8; O.unwrap()] = [O.unwrap()];\nid! { enum E { A = O.unwrap() } }\n";
         let lines = |config: &Config| lint_source(src, config).iter().map(|f| f.line).collect::<Vec<_>>();

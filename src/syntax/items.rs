@@ -224,6 +224,7 @@ mod tests {
     fn a_crate_for_a_rust_before_1_17_needs_the_lifetime() {
         let text = "const A: &'static str = \"\";\n";
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         config.set(Lint::RedundantStaticLifetimes, Level::Warn);
         assert_eq!(lint_source(text, &config).len(), 1);
         for (version, count) in [("1.16.0", 0), ("1.17", 1), ("1.100", 1)] {
