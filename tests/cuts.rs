@@ -65,7 +65,8 @@ fn pieces() -> Vec<String> {
 /// The one of `unexpected_cfgs` (#113), a longer one with many items, took 1.4% more.
 /// The one of `deprecated` (#113), whose items stand together in modules, left the thinnest piece 49 cuts: 1% more.
 /// The one of `unused_imports` (#113), a longer one of modules with many imports, left it 49 cuts: 0.7% more.
-const BUDGET: u64 = 29_800_000;
+/// The eight of the lints on paths, assembly and exports (#112), once beside those of rustc's own, left the thinnest piece 49 cuts: 1.4% more.
+const BUDGET: u64 = 30_200_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 /// A lint this tool ports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Lint {
+    AbsolutePaths,
     AbsurdExtremeComparisons,
     AllowAttributes,
     AllowAttributesWithoutReason,
@@ -82,6 +83,8 @@ pub enum Lint {
     EnumVariantNames,
     ErasingOp,
     ExcessiveNesting,
+    ExhaustiveEnums,
+    ExhaustiveStructs,
     Exit,
     ExpectUsed,
     ExplicitWrite,
@@ -109,6 +112,8 @@ pub enum Lint {
     InherentToStringShadowDisplay,
     InitNumberedFields,
     InlineAlways,
+    InlineAsmX86AttSyntax,
+    InlineAsmX86IntelSyntax,
     InlineFnWithoutBody,
     InlineModules,
     InlineTraitBounds,
@@ -150,6 +155,8 @@ pub enum Lint {
     MisrefactoredAssignOp,
     MissingAssertMessage,
     MissingEnforcedImportRenames,
+    MissingErrorsDoc,
+    MissingInlineInPublicItems,
     MissingSafetyDoc,
     MistypedLiteralSuffixes,
     MixedAttributesStyle,
@@ -254,6 +261,7 @@ pub enum Lint {
     SuspiciousElseFormatting,
     SuspiciousOpAssignImpl,
     SuspiciousOpenOptions,
+    SuspiciousOperationGroupings,
     SuspiciousSplitn,
     SuspiciousUnaryOpFormatting,
     SuspiciousXorUsedAsPow,
@@ -324,6 +332,7 @@ macro_rules! in_arguments {
 impl Lint {
     /// Every ported lint.
     pub const ALL: &'static [Lint] = &[
+        Lint::AbsolutePaths,
         Lint::AbsurdExtremeComparisons,
         Lint::AllowAttributes,
         Lint::AllowAttributesWithoutReason,
@@ -400,6 +409,8 @@ impl Lint {
         Lint::EnumVariantNames,
         Lint::ErasingOp,
         Lint::ExcessiveNesting,
+        Lint::ExhaustiveEnums,
+        Lint::ExhaustiveStructs,
         Lint::Exit,
         Lint::ExpectUsed,
         Lint::ExplicitWrite,
@@ -427,6 +438,8 @@ impl Lint {
         Lint::InherentToStringShadowDisplay,
         Lint::InitNumberedFields,
         Lint::InlineAlways,
+        Lint::InlineAsmX86AttSyntax,
+        Lint::InlineAsmX86IntelSyntax,
         Lint::InlineFnWithoutBody,
         Lint::InlineModules,
         Lint::InlineTraitBounds,
@@ -468,6 +481,8 @@ impl Lint {
         Lint::MisrefactoredAssignOp,
         Lint::MissingAssertMessage,
         Lint::MissingEnforcedImportRenames,
+        Lint::MissingErrorsDoc,
+        Lint::MissingInlineInPublicItems,
         Lint::MissingSafetyDoc,
         Lint::MistypedLiteralSuffixes,
         Lint::MixedAttributesStyle,
@@ -572,6 +587,7 @@ impl Lint {
         Lint::SuspiciousElseFormatting,
         Lint::SuspiciousOpAssignImpl,
         Lint::SuspiciousOpenOptions,
+        Lint::SuspiciousOperationGroupings,
         Lint::SuspiciousSplitn,
         Lint::SuspiciousUnaryOpFormatting,
         Lint::SuspiciousXorUsedAsPow,
@@ -636,6 +652,7 @@ impl Lint {
     #[expect(clippy::too_many_lines, reason = "one arm for each lint")]
     pub fn name(self) -> &'static str {
         match self {
+            Lint::AbsolutePaths => "clippy::absolute_paths",
             Lint::AbsurdExtremeComparisons => "clippy::absurd_extreme_comparisons",
             Lint::AllowAttributes => "clippy::allow_attributes",
             Lint::AllowAttributesWithoutReason => "clippy::allow_attributes_without_reason",
@@ -712,6 +729,8 @@ impl Lint {
             Lint::EnumVariantNames => "clippy::enum_variant_names",
             Lint::ErasingOp => "clippy::erasing_op",
             Lint::ExcessiveNesting => "clippy::excessive_nesting",
+            Lint::ExhaustiveEnums => "clippy::exhaustive_enums",
+            Lint::ExhaustiveStructs => "clippy::exhaustive_structs",
             Lint::Exit => "clippy::exit",
             Lint::ExpectUsed => "clippy::expect_used",
             Lint::ExplicitWrite => "clippy::explicit_write",
@@ -739,6 +758,8 @@ impl Lint {
             Lint::InherentToStringShadowDisplay => "clippy::inherent_to_string_shadow_display",
             Lint::InitNumberedFields => "clippy::init_numbered_fields",
             Lint::InlineAlways => "clippy::inline_always",
+            Lint::InlineAsmX86AttSyntax => "clippy::inline_asm_x86_att_syntax",
+            Lint::InlineAsmX86IntelSyntax => "clippy::inline_asm_x86_intel_syntax",
             Lint::InlineFnWithoutBody => "clippy::inline_fn_without_body",
             Lint::InlineModules => "clippy::inline_modules",
             Lint::InlineTraitBounds => "clippy::inline_trait_bounds",
@@ -780,6 +801,8 @@ impl Lint {
             Lint::MisrefactoredAssignOp => "clippy::misrefactored_assign_op",
             Lint::MissingAssertMessage => "clippy::missing_assert_message",
             Lint::MissingEnforcedImportRenames => "clippy::missing_enforced_import_renames",
+            Lint::MissingErrorsDoc => "clippy::missing_errors_doc",
+            Lint::MissingInlineInPublicItems => "clippy::missing_inline_in_public_items",
             Lint::MissingSafetyDoc => "clippy::missing_safety_doc",
             Lint::MistypedLiteralSuffixes => "clippy::mistyped_literal_suffixes",
             Lint::MixedAttributesStyle => "clippy::mixed_attributes_style",
@@ -884,6 +907,7 @@ impl Lint {
             Lint::SuspiciousElseFormatting => "clippy::suspicious_else_formatting",
             Lint::SuspiciousOpAssignImpl => "clippy::suspicious_op_assign_impl",
             Lint::SuspiciousOpenOptions => "clippy::suspicious_open_options",
+            Lint::SuspiciousOperationGroupings => "clippy::suspicious_operation_groupings",
             Lint::SuspiciousSplitn => "clippy::suspicious_splitn",
             Lint::SuspiciousUnaryOpFormatting => "clippy::suspicious_unary_op_formatting",
             Lint::SuspiciousXorUsedAsPow => "clippy::suspicious_xor_used_as_pow",
@@ -988,7 +1012,8 @@ impl Lint {
     #[expect(clippy::too_many_lines, reason = "one arm for each lint")]
     pub fn default_level(self) -> Level {
         match self {
-            Lint::AllowAttributes
+            Lint::AbsolutePaths
+            | Lint::AllowAttributes
             | Lint::AllowAttributesWithoutReason
             | Lint::AsConversions
             | Lint::AsPointerUnderscore
@@ -1016,6 +1041,8 @@ impl Lint {
             | Lint::EmptyEnums
             | Lint::EmptyStructsWithBrackets
             | Lint::EnumGlobUse
+            | Lint::ExhaustiveEnums
+            | Lint::ExhaustiveStructs
             | Lint::Exit
             | Lint::ExpectUsed
             | Lint::FieldScopedVisibilityModifiers
@@ -1026,6 +1053,8 @@ impl Lint {
             | Lint::ImplTraitInParams
             | Lint::IndexingSlicing
             | Lint::InlineAlways
+            | Lint::InlineAsmX86AttSyntax
+            | Lint::InlineAsmX86IntelSyntax
             | Lint::InlineModules
             | Lint::InlineTraitBounds
             | Lint::ItemsAfterStatements
@@ -1041,6 +1070,8 @@ impl Lint {
             | Lint::MapWithUnusedArgumentOverRanges
             | Lint::MinIdentChars
             | Lint::MissingAssertMessage
+            | Lint::MissingErrorsDoc
+            | Lint::MissingInlineInPublicItems
             | Lint::ModModuleFiles
             | Lint::NeedlessRawStringHashes
             | Lint::NeedlessRawStrings
@@ -1080,6 +1111,7 @@ impl Lint {
             | Lint::StringSlice
             | Lint::StructExcessiveBools
             | Lint::StructFieldNames
+            | Lint::SuspiciousOperationGroupings
             | Lint::SuspiciousXorUsedAsPow
             | Lint::TestsOutsideTestModule
             | Lint::Todo
@@ -1472,7 +1504,8 @@ impl Lint {
             | Lint::TestAttrInDoctest
             | Lint::UnnecessaryClippyCfg => &["clippy::all", "clippy::suspicious"],
             Lint::BoxCollection => &["clippy::all", "clippy::perf"],
-            Lint::AllowAttributes
+            Lint::AbsolutePaths
+            | Lint::AllowAttributes
             | Lint::AllowAttributesWithoutReason
             | Lint::AsConversions
             | Lint::AsPointerUnderscore
@@ -1489,12 +1522,16 @@ impl Lint {
             | Lint::ElseIfWithoutElse
             | Lint::EmptyDrop
             | Lint::EmptyStructsWithBrackets
+            | Lint::ExhaustiveEnums
+            | Lint::ExhaustiveStructs
             | Lint::Exit
             | Lint::ExpectUsed
             | Lint::FieldScopedVisibilityModifiers
             | Lint::HostEndianBytes
             | Lint::ImplTraitInParams
             | Lint::IndexingSlicing
+            | Lint::InlineAsmX86AttSyntax
+            | Lint::InlineAsmX86IntelSyntax
             | Lint::InlineModules
             | Lint::InlineTraitBounds
             | Lint::LetUnderscoreUntyped
@@ -1503,6 +1540,7 @@ impl Lint {
             | Lint::MapWithUnusedArgumentOverRanges
             | Lint::MinIdentChars
             | Lint::MissingAssertMessage
+            | Lint::MissingInlineInPublicItems
             | Lint::ModModuleFiles
             | Lint::NeedlessRawStrings
             | Lint::NonAsciiLiteral
@@ -1543,9 +1581,12 @@ impl Lint {
             | Lint::UnseparatedLiteralSuffix
             | Lint::UnwrapUsed
             | Lint::UseDebug => &["clippy::restriction"],
-            Lint::DocLinkCode | Lint::EmptyEnums | Lint::StringLitAsBytes | Lint::TooLongFirstDocParagraph | Lint::UnusedRounding => {
-                &["clippy::nursery"]
-            }
+            Lint::DocLinkCode
+            | Lint::EmptyEnums
+            | Lint::StringLitAsBytes
+            | Lint::SuspiciousOperationGroupings
+            | Lint::TooLongFirstDocParagraph
+            | Lint::UnusedRounding => &["clippy::nursery"],
             Lint::CheckedConversions
             | Lint::CollapsibleElseIf
             | Lint::DecimalBitwiseOperands
@@ -1566,6 +1607,7 @@ impl Lint {
             | Lint::ManualAssert
             | Lint::ManySingleCharNames
             | Lint::MapUnwrapOr
+            | Lint::MissingErrorsDoc
             | Lint::NeedlessRawStringHashes
             | Lint::NoMangleWithRustAbi
             | Lint::OptionOption
@@ -2000,6 +2042,12 @@ impl Lint {
             }
             Lint::LetUnderscoreUntyped | Lint::MinIdentChars => crate::syntax::naming::gap(self),
             Lint::ShadowReuse | Lint::ShadowSame | Lint::ShadowUnrelated => crate::syntax::shadowing::GAP,
+            Lint::AbsolutePaths => crate::syntax::absolute_paths::GAP,
+            Lint::InlineAsmX86AttSyntax | Lint::InlineAsmX86IntelSyntax => crate::syntax::asm::GAP,
+            Lint::SuspiciousOperationGroupings => crate::syntax::groupings::GAP,
+            Lint::ExhaustiveEnums | Lint::ExhaustiveStructs | Lint::MissingErrorsDoc | Lint::MissingInlineInPublicItems => {
+                crate::gaps::of_exported(self)
+            }
             Lint::ExpectUsed
             | Lint::IndexingSlicing
             | Lint::Panic

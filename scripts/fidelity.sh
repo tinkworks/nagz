@@ -70,6 +70,7 @@ for line in open(sys.argv[1]):
     found.add((os.path.basename(spans[0]["file_name"]), spans[0]["line_start"], c["code"]))
 # What a mark names is compared, and the lints this list names: clippy's other lints in a fixture are not this script's business.
 wanted = {m[2] for m in marks} | {
+    "clippy::absolute_paths",
     "clippy::allow_attributes",
     "clippy::allow_attributes_without_reason",
     "clippy::almost_complete_range",
@@ -124,6 +125,8 @@ wanted = {m[2] for m in marks} | {
     "clippy::empty_structs_with_brackets",
     "clippy::enum_glob_use",
     "clippy::enum_variant_names",
+    "clippy::exhaustive_enums",
+    "clippy::exhaustive_structs",
     "clippy::expect_used",
     "clippy::explicit_write",
     "clippy::extra_unused_lifetimes",
@@ -143,6 +146,8 @@ wanted = {m[2] for m in marks} | {
     "clippy::inherent_to_string_shadow_display",
     "clippy::init_numbered_fields",
     "clippy::inline_always",
+    "clippy::inline_asm_x86_att_syntax",
+    "clippy::inline_asm_x86_intel_syntax",
     "clippy::inline_modules",
     "clippy::inline_trait_bounds",
     "clippy::int_plus_one",
@@ -168,6 +173,8 @@ wanted = {m[2] for m in marks} | {
     "clippy::min_ident_chars",
     "clippy::misrefactored_assign_op",
     "clippy::missing_assert_message",
+    "clippy::missing_errors_doc",
+    "clippy::missing_inline_in_public_items",
     "clippy::missing_safety_doc",
     "clippy::mistyped_literal_suffixes",
     "clippy::mixed_case_hex_literals",
@@ -251,6 +258,7 @@ wanted = {m[2] for m in marks} | {
     "clippy::suspicious_assignment_formatting",
     "clippy::suspicious_else_formatting",
     "clippy::suspicious_op_assign_impl",
+    "clippy::suspicious_operation_groupings",
     "clippy::suspicious_unary_op_formatting",
     "clippy::suspicious_xor_used_as_pow",
     "clippy::tabs_in_doc_comments",

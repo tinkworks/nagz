@@ -141,6 +141,7 @@ fn enum_variant_names(e: &ast::Enum, out: &mut Vec<Candidate>) {
                 via: Via::Item,
                 traits: Vec::new(),
                 hides: Vec::new(),
+                asks: None,
                 unbuilt: None,
                 spare: true,
             });
@@ -156,6 +157,7 @@ fn enum_variant_names(e: &ast::Enum, out: &mut Vec<Candidate>) {
                 via: Via::Item,
                 traits: Vec::new(),
                 hides: Vec::new(),
+                asks: None,
                 unbuilt: None,
                 spare: true,
             });
@@ -171,6 +173,7 @@ fn enum_variant_names(e: &ast::Enum, out: &mut Vec<Candidate>) {
             via: Via::Item,
             traits: Vec::new(),
             hides: Vec::new(),
+            asks: None,
             unbuilt: None,
             spare: true,
         });
@@ -254,6 +257,7 @@ fn upper_case_name(node: &SyntaxNode, name: &ast::Name, out: &mut Vec<Candidate>
         via: Via::Item,
         traits: Vec::new(),
         hides: Vec::new(),
+        asks: None,
         unbuilt: None,
         spare: true,
     });
@@ -300,6 +304,7 @@ fn manual_non_exhaustive(s: &ast::Struct, out: &mut Vec<Candidate>) {
             via: Via::Item,
             traits: Vec::new(),
             hides: Vec::new(),
+            asks: None,
             unbuilt: None,
             spare: false,
         });
@@ -349,6 +354,7 @@ fn manual_non_exhaustive_enum(e: &ast::Enum, out: &mut Vec<Candidate>) {
         via: Via::Item,
         traits: Vec::new(),
         hides: Vec::new(),
+        asks: None,
         unbuilt: Some((bare(name.text()).to_string(), bare(variant_name.text()).to_string())),
         spare: false,
     });
