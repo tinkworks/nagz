@@ -560,6 +560,7 @@ impl Walk<'_> {
         let unit = self.out.units.last_mut().expect("just added");
         unit.sig = hash([around.attributes.to_le_bytes(), fingerprint(own.iter().cloned()).to_le_bytes()]);
         unit.mentions = names(&own, Word::Path);
+        unit.dotted = names(&own, Word::Dotted);
         unit.through = through(&paths(&own).1);
         let bounds = i.syntax().children().filter(|n| ast::GenericParamList::can_cast(n.kind()) || ast::WhereClause::can_cast(n.kind()));
         let inner = own.iter().filter(|t| t.text_range().start() >= list).cloned();

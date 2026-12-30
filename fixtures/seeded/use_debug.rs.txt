@@ -1,0 +1,69 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::use_debug)]
+
+use std::fmt::{self, Debug, Display, Write as _};
+
+fn printed(a: u8) {
+    println!("{:?}", a); //~ clippy::use_debug
+    print!("a {a:?} {:#?}", a); //~ clippy::use_debug
+    eprintln!("{:x?} {}", a, a); //~ clippy::use_debug
+    eprint!(r"{a:5?}"); //~ clippy::use_debug
+}
+
+fn placed(a: u8) {
+    println!("\u{e9}\n{}{:?}", a, a); //~ clippy::use_debug
+    println!(
+        "a
+{a:?}" //~ clippy::use_debug
+    );
+    println!("{:.*?} {{:?}}", 1, 2.0); //~ clippy::use_debug
+}
+
+fn written(a: u8, w: &mut String) {
+    write!(w, "{:?}", a); //~ clippy::use_debug
+    writeln!(w, "{a:?}").unwrap(); //~ clippy::use_debug
+    writeln!(w);
+}
+
+struct S;
+
+impl Display for S {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", 1) //~ clippy::use_debug
+    }
+}
+
+impl Debug for S {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        struct T;
+        impl Display for T {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{:?}", 1) }
+        }
+        write!(f, "{:?}", 1)
+    }
+}
+
+struct U;
+
+impl fmt::Debug for U {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { writeln!(f, "{:?}", 1) }
+}
+
+fn others(a: u8) {
+    let b = format!("{:?}", a);
+    println!("{} {a} {a:x}", a);
+    assert!(a > 1, "{:?}", a);
+    println!("{}", format_args!("{:?}", a));
+}
+
+fn in_arguments(a: u8) {
+    let b = vec![{ println!("{:?}", a); 1 }]; //~ clippy::use_debug
+    println!(concat!("{:", "?}"), a);
+    dbg!({ print!("{a:?}"); 1 }); //~ clippy::use_debug
+}
+
+#[test]
+fn in_a_test() {
+    println!("{:?}", 1); //~ clippy::use_debug
+}

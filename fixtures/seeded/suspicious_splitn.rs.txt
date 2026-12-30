@@ -1,0 +1,61 @@
+//! What `suspicious_splitn` finds: a `splitn` that splits nothing, by a number that may have a name.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::suspicious_splitn)]
+
+const NONE: usize = 0;
+
+struct Other;
+
+impl Other {
+    fn splitn(&self, _: usize, _: char) {}
+}
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! split {
+    ($a:expr, $b:expr) => {
+        $a.splitn($b, ',')
+    };
+}
+
+fn strings(s: &str, own: String) {
+    let _ = s.splitn(0, ','); //~ clippy::suspicious_splitn
+    let _ = "a,b".rsplitn(1, ','); //~ clippy::suspicious_splitn
+    let _ = own.splitn(1, ","); //~ clippy::suspicious_splitn
+}
+
+fn slices(s: &mut [u8], v: Vec<u8>) {
+    let _ = s.splitn(0, |x| *x == 1); //~ clippy::suspicious_splitn
+    let _ = v.rsplitn(1, |x| *x == 1); //~ clippy::suspicious_splitn
+    let _ = [0, 1].splitn(1, |x| *x == 1); //~ clippy::suspicious_splitn
+}
+
+fn mutable(s: &mut [u8]) {
+    let _ = s.splitn_mut(0, |x| *x == 1); //~ clippy::suspicious_splitn
+    let _ = s.rsplitn_mut(1, |x| *x == 1); //~ clippy::suspicious_splitn
+}
+
+fn names(s: &str) {
+    let _ = s.splitn(NONE, ','); //~ clippy::suspicious_splitn
+    let _ = s.splitn(NONE + 1, ','); //~ clippy::suspicious_splitn
+    let _ = same!(s.splitn(0, ',')); //~ clippy::suspicious_splitn
+}
+
+fn fine(s: &str, n: usize) {
+    let _ = s.splitn(2, ',');
+    let _ = s.splitn(n, ',');
+    let _ = split!(s, 0);
+}
+
+fn fine_2(s: &str) {
+    let _ = "".splitn(0, ',');
+    let _ = [].splitn(0, |x: &u32| *x == 1);
+    Other.splitn(0, ',');
+}
+
+#[allow(clippy::suspicious_splitn)]
+fn allowed(s: &str) {
+    let _ = s.splitn(0, ',');
+}

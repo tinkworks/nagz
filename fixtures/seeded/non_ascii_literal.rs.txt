@@ -59,6 +59,18 @@ fn in_macros(f: &mut String) {
     }
 }
 
+// `dbg!` makes a literal of the text of its arguments, a comment in them too: one more where that has a string.
+fn dbg_in_macros() {
+    assert!(dbg!("é") == "e"); //~ clippy::non_ascii_literal
+    let _ = vec![
+        dbg!(1 /* é */), //~ clippy::non_ascii_literal
+        dbg!(2),
+        3, /* é */
+    ];
+    println!("{}", format!("{}", dbg!('é'))); //~ clippy::non_ascii_literal
+    assert!({ /* é */ dbg!(true) });
+}
+
 // Levels.
 #[allow(clippy::non_ascii_literal, reason = "the function")]
 fn allowed() -> &'static str {

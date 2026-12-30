@@ -9,16 +9,16 @@
 use super::bodies::{Verdict, is_unknown};
 use crate::config::Aside;
 use ra_ap_hir_def::expr_store::path::Path;
-use ra_ap_hir_def::expr_store::{Body, HygieneId, StoreVisitor};
+use ra_ap_hir_def::expr_store::{Body, ExpressionStore, HygieneId, StoreVisitor};
 use ra_ap_hir_def::hir::{Array, BinaryOp, BindingAnnotation, BindingId, Expr, ExprId, LabelId, MatchArm, Pat, PatId, Statement, UnaryOp};
 use ra_ap_hir_def::lang_item::{LangItems, lang_items};
 use ra_ap_hir_def::resolver::{HasResolver, Resolver, ValueNs};
-use ra_ap_hir_def::{AdtId, CallableDefId, DefWithBodyId, EnumVariantId, HasModule, VariantId};
+use ra_ap_hir_def::{AdtId, CallableDefId, DefWithBodyId, EnumVariantId, HasModule, Lookup, VariantId};
 use ra_ap_hir_ty::closure_analysis::{BorrowKind, UpvarCapture};
 use ra_ap_hir_ty::db::HirDatabase;
 use ra_ap_hir_ty::next_solver::infer::{DbInternerInferExt, InferCtxt};
 use ra_ap_hir_ty::next_solver::{DbInterner, Mutability, ParamEnv, Ty, TyKind, TypingMode};
-use ra_ap_hir_ty::{Adjust, AutoBorrow, ByRef, InferenceResult};
+use ra_ap_hir_ty::{Adjust, AutoBorrow, ByRef, InferenceResult, OverloadedDeref};
 use ra_ap_ide_db::RootDatabase;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -36,7 +36,7 @@ pub(super) struct Candidate {
 }
 
 impl Candidate {
-    pub(super) fn of(body: &Body, id: ExprId) -> Option<Candidate> {
+    pub(super) fn of(body: &ExpressionStore, id: ExprId) -> Option<Candidate> {
         match &body[id] {
             Expr::Match { expr, arms } => {
                 let [MatchArm { pat, guard: None, expr: then }, MatchArm { pat: other, guard: None, expr: or }] = **arms else {
@@ -53,7 +53,7 @@ impl Candidate {
     }
 
     /// Whether it looks like one before anything is resolved: one side calls something with one value, the other is a name.
-    pub(super) fn may_fire(&self, body: &Body) -> bool {
+    pub(super) fn may_fire(&self, body: &ExpressionStore) -> bool {
         let calls = |e: ExprId| matches!(&body[inside(body, e, false)], Expr::Call { args, .. } if args.len() == 1);
         let names = |e: ExprId| matches!(body[inside(body, e, true)], Expr::Path(_));
         let (a, b) = (self.then.1, self.other.1);
@@ -62,7 +62,7 @@ impl Candidate {
 }
 
 /// The value of `e` when it is a block of nothing else, however deep; an unsafe one is left when `safe`.
-fn inside(body: &Body, mut e: ExprId, safe: bool) -> ExprId {
+fn inside(body: &ExpressionStore, mut e: ExprId, safe: bool) -> ExprId {
     while let Expr::Block { statements, tail: Some(tail), unsafe_, .. } = &body[e] {
         if !statements.is_empty() || (safe && matches!(unsafe_, ra_ap_hir_def::hir::Unsafe::Yes)) {
             break;
@@ -115,8 +115,8 @@ enum Around {
 pub(super) struct Reader<'db> {
     db: &'db RootDatabase,
     def: DefWithBodyId,
-    body: &'db Body,
-    infer: &'db InferenceResult<'db>,
+    pub(super) body: &'db Body,
+    pub(super) infer: &'db InferenceResult<'db>,
     known: &'db LangItems,
     around: HashMap<ExprId, Around>,
     resolver: RefCell<Resolver<'db>>,
@@ -220,7 +220,7 @@ impl<'db> Reader<'db> {
     }
 
     /// Clippy's `is_none_expr`: what a path names by itself, not through a type.
-    fn is_none(&self, value: Option<ValueNs>) -> bool {
+    pub(super) fn is_none(&self, value: Option<ValueNs>) -> bool {
         matches!(value, Some(ValueNs::EnumVariantId(v)) if Some(v) == self.known.OptionNone)
     }
 
@@ -250,7 +250,7 @@ impl<'db> Reader<'db> {
     }
 
     /// What the path `e` names, unless that is for the types to say.
-    fn value(&self, e: ExprId) -> Option<ValueNs> {
+    pub(super) fn value(&self, e: ExprId) -> Option<ValueNs> {
         let Expr::Path(path) = &self.body[e] else { return None };
         self.named(path, e, self.body.expr_path_hygiene(e))
     }
@@ -264,7 +264,7 @@ impl<'db> Reader<'db> {
         value
     }
 
-    fn local(&self, e: ExprId) -> Option<BindingId> {
+    pub(super) fn local(&self, e: ExprId) -> Option<BindingId> {
         // A longer path names no variable.
         let Expr::Path(Path::BarePath(path)) = &self.body[e] else { return None };
         match self.value(e) {
@@ -273,11 +273,17 @@ impl<'db> Reader<'db> {
         }
     }
 
-    fn is_option(&self, ty: Ty<'db>) -> bool {
+    pub(super) fn is_option(&self, ty: Ty<'db>) -> bool {
         matches!(ty.as_adt(), Some((AdtId::EnumId(e), _)) if Some(e) == self.known.Option)
     }
 
-    fn is_copy(&self, ty: Ty<'db>) -> bool {
+    /// `Result` is no lang item, its variants are.
+    pub(super) fn is_result(&self, ty: Ty<'db>) -> bool {
+        let result = self.known.ResultOk.map(|v| v.lookup(self.db).parent);
+        matches!(ty.as_adt(), Some((AdtId::EnumId(e), _)) if Some(e) == result)
+    }
+
+    pub(super) fn is_copy(&self, ty: Ty<'db>) -> bool {
         self.context.type_is_copy_modulo_regions(self.env, ty)
     }
 
@@ -398,6 +404,70 @@ impl<'db> Reader<'db> {
         if capture == Capture::Value && self.is_copy(self.infer.expr_ty(of)) { Capture::Ref } else { capture }
     }
 
+    /// Gives `found` each variable that `e` assigns to or borrows mutably, as rustc's `ExprUseVisitor` tells it: what a closure does
+    /// counts by how it captures the variable.
+    pub(super) fn for_each_mutated(&self, e: ExprId, found: &mut dyn FnMut(BindingId)) {
+        struct Uses<'a, 'db> {
+            reader: &'a Reader<'db>,
+            found: &'a mut dyn FnMut(BindingId),
+        }
+        impl StoreVisitor for Uses<'_, '_> {
+            fn on_expr(&mut self, e: ExprId) {
+                if let Expr::Closure { .. } = self.reader.body[e] {
+                    let captured = self.reader.infer.closures_data.get(&e).into_iter().flat_map(|data| data.min_captures.iter());
+                    let is_mutable = |kind: UpvarCapture| matches!(kind, UpvarCapture::ByRef(BorrowKind::Mutable));
+                    for (local, _) in captured.filter(|(_, places)| places.iter().any(|p| is_mutable(p.info.capture_kind))) {
+                        (self.found)(*local);
+                    }
+                    return;
+                }
+                if let Some(local) = self.reader.local(e).filter(|_| self.reader.is_mutated(e)) {
+                    (self.found)(local);
+                }
+                self.reader.body.visit_expr_children(e, self);
+            }
+            /// A body of its own.
+            fn on_anon_const_expr(&mut self, _: ExprId) {}
+            fn on_pat(&mut self, pat: PatId) {
+                self.reader.body.visit_pat_children(pat, self);
+            }
+        }
+        Uses { reader: self, found }.on_expr(e);
+    }
+
+    /// Whether the place that the variable `e` is the base of is assigned to or borrowed mutably there.
+    fn is_mutated(&self, e: ExprId) -> bool {
+        let mut at = e;
+        loop {
+            for adjustment in self.infer.expr_adjustment(at).unwrap_or_default() {
+                match adjustment.kind {
+                    // What it gives is another place.
+                    Adjust::Deref(Some(OverloadedDeref(m))) | Adjust::Borrow(AutoBorrow::RawPtr(m)) => return m.is_mut(),
+                    Adjust::Borrow(AutoBorrow::Ref(m)) => return Mutability::from(m).is_mut(),
+                    Adjust::Deref(None) | Adjust::NeverToAny | Adjust::Pointer(_) => {}
+                }
+            }
+            match self.around.get(&at) {
+                Some(Around::Ref(m)) => return m.is_mut(),
+                Some(Around::Target) => return true,
+                Some(Around::Index(next)) if matches!(self.body[*next], Expr::Index { base, .. } if base == at) => at = *next,
+                Some(Around::Deref(next) | Around::Field(next)) => at = *next,
+                Some(Around::Condition(pat) | Around::Init(pat)) => return self.binds_mutably(*pat),
+                Some(Around::Matched(pats)) => return pats.iter().any(|pat| self.binds_mutably(*pat)),
+                Some(Around::Index(_)) | None => return false,
+            }
+        }
+    }
+
+    /// Whether `pat` has a variable that is a mutable reference into what it matches.
+    fn binds_mutably(&self, pat: PatId) -> bool {
+        let mut found = false;
+        self.body.walk_pats(pat, &mut |pat| {
+            found |= matches!(self.infer.binding_mode(pat).map(|mode| mode.0), Some(ByRef::Yes(m)) if m.is_mut());
+        });
+        found
+    }
+
     /// Clippy's `pat_capture_kind`: how `pat` takes from what it matches, or nothing when it takes the value.
     fn of_pattern(&self, pat: PatId) -> Option<Capture> {
         match &self.body[pat] {
@@ -496,7 +566,7 @@ impl StoreVisitor for Moved<'_, '_> {
 }
 
 /// Every expression and pattern in `e`, itself too.
-fn for_each(body: &Body, e: ExprId, expr: &mut dyn FnMut(ExprId), pat: &mut dyn FnMut(PatId)) {
+pub(super) fn for_each(body: &Body, e: ExprId, expr: &mut dyn FnMut(ExprId), pat: &mut dyn FnMut(PatId)) {
     struct All<'a> {
         body: &'a Body,
         expr: &'a mut dyn FnMut(ExprId),

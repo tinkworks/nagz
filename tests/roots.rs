@@ -296,12 +296,7 @@ fn a_file_that_nests_too_deep_is_not_checked_and_the_run_says_so() {
     let d = Dir::new();
     d.write("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n[lints.clippy]\nunwrap_used = \"warn\"\n");
     d.write("src/lib.rs", &format!("mod deep;\n{UNWRAP}"));
-    for text in [
-        format!("fn f() {{ {}x; }}\n", "!".repeat(70_000)),
-        format!("fn f() {{ id!({}x); }}\n", "!".repeat(70_000)),
-        // Modules that the cache couldn't hold.
-        format!("{}pub unsafe fn f() {{}}{}\n", "pub mod a { ".repeat(40), "}".repeat(40)),
-    ] {
+    for text in [format!("fn f() {{ {}x; }}\n", "!".repeat(70_000)), format!("fn f() {{ id!({}x); }}\n", "!".repeat(70_000))] {
         d.write("src/deep.rs", &text);
         // The second run has the cache of the first.
         for _ in 0..2 {
@@ -331,6 +326,35 @@ fn a_file_that_nests_too_deep_is_not_checked_and_the_run_says_so() {
     std::fs::write(d.0.join("src/deep.rs"), b"// \xff\npub fn f() {}\n").expect("a file");
     d.write("src/lib.rs", "#![deny(clippy::unwrap_used)]\nmod deep;\npub fn f(o: Option<u8>) -> u8 { o.unwrap() }\n");
     assert_eq!(d.nagz(".", &["."]).status.code(), Some(1));
+}
+
+/// The cache can't hold the outline of such a file, and each run answers for all of it all the same.
+#[test]
+fn a_file_whose_items_nest_deeper_than_the_cache_holds_is_checked_whole() {
+    let d = Dir::new();
+    d.write(
+        "Cargo.toml",
+        "[package]\nname = \"a\"\nedition = \"2024\"\n[lints.clippy]\nunwrap_used = \"warn\"\nmodule_inception = \"allow\"\n",
+    );
+    d.write("src/lib.rs", "pub mod deep;\npub mod other;\n");
+    d.write("src/other.rs", "pub unsafe fn f() {}\n");
+    let nested = |opens: &str, inside: &str, times: usize| format!("{}\n{inside}\n{}\n", opens.repeat(times), "}".repeat(times));
+    for (text, in_it) in [
+        (nested("pub mod a { ", "pub unsafe fn f() {}", 33), Some("src/deep.rs:2:1")),
+        (nested("pub mod a { ", "pub unsafe fn f() {}", 100), Some("src/deep.rs:2:1")),
+        // Nothing outside of a body can name what is in it.
+        (nested("fn f() { ", "pub unsafe fn g() {}", 17), None),
+        (nested("fn f() { ", "impl crate::deep::S { pub unsafe fn g() {} }", 50), Some("src/deep.rs:2:23")),
+    ] {
+        d.write("src/deep.rs", &format!("{text}pub struct S;\npub unsafe fn h() {{}}\n{UNWRAP}"));
+        let want: Vec<&str> = in_it.into_iter().chain(["src/deep.rs:5:1", "src/deep.rs:6:33", "src/other.rs:1:1"]).collect();
+        // The second run has the cache of the first.
+        for _ in 0..2 {
+            let out = d.nagz(".", &[".", "--cache", "cache"]);
+            assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(places(&out), want, "{}", String::from_utf8_lossy(&out.stdout));
+        }
+    }
 }
 
 #[test]

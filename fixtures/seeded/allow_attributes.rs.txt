@@ -85,6 +85,26 @@ fn nested_cfg_attr() {}
 #[cfg_attr(feature = "not_a_feature", allow(dead_code, reason = "x"))]
 fn cfg_attr_off() {}
 
+// Nothing sets clippy's old feature in a package that doesn't declare it.
+#[cfg_attr(not(feature = "cargo-clippy"), allow(dead_code, reason = "x"))] //~ clippy::allow_attributes
+fn cfg_attr_without_the_old_feature() {}
+
+#[cfg_attr(feature = "cargo-clippy", allow(dead_code, reason = "x"))]
+fn cfg_attr_of_the_old_feature() {}
+
+#[cfg(feature = "cargo-clippy")]
+#[allow(dead_code, reason = "x")]
+fn under_the_old_feature() {}
+
+// An item of one build has no attribute that a `cfg_attr` gives in the other alone.
+#[cfg(not(test))]
+#[cfg_attr(test, allow(dead_code, reason = "x"))]
+fn never_in_tests() {}
+
+#[cfg(test)]
+#[cfg_attr(not(test), allow(dead_code, reason = "x"))]
+fn only_in_tests() {}
+
 macro_rules! unused_macro {
     () => {
         #[allow(dead_code, reason = "x")]

@@ -12,10 +12,10 @@ use crate::modtree::{Inherited, ModDecl};
 use crate::outline::{Attrs, Item, Mod, Outline, Vis, may_have_path, may_need_safety_docs, outline};
 use crate::safety_doc::Site;
 use crate::source::predicate;
-use crate::targets::{Target, targets};
+use crate::targets::{Target, built};
 use crate::texts::{Texts, Wanted};
 use crate::tree::on_threads;
-use crate::{Cache, Config, Finding, duplicate_mod, gated, item_names, metavars, nesting, safety_doc};
+use crate::{Cache, Config, Finding, deprecated, duplicate_mod, gated, item_names, metavars, module_files, nesting, safety_doc};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -101,14 +101,14 @@ pub(crate) fn lint_packages(
         .into_iter()
         .flat_map(|package| {
             let (dir, config) = packages[package];
-            targets(dir, files).into_iter().map(move |target| {
+            built(dir, files).into_iter().map(move |target| {
                 let config = config.for_crate(target.host).without_crate_root();
                 Root { target, config, package }
             })
         })
         .collect();
     // Each round reads the files that the one before found to be loaded, until every crate is whole.
-    let crates = loop {
+    let mut crates = loop {
         let mut crates: Vec<Crate<'_>> = roots.iter().map(|root| root.walk(&outlines, files)).collect();
         for krate in &mut crates {
             krate.elsewhere = krate.modules.iter().map(|m| m.file).filter(|f| by_path.get(f).is_some_and(|s| s.elsewhere)).collect();
@@ -119,6 +119,14 @@ pub(crate) fn lint_packages(
         }
         load(missing.into_iter().collect(), &mut outlines);
     };
+    // A crate may call the macros that its package's library exports.
+    let mut own_macros: HashMap<usize, BTreeSet<&str>> = HashMap::new();
+    for (root, krate) in roots.iter().zip(&crates).filter(|(_, krate)| !krate.own_macros.is_empty()) {
+        own_macros.entry(root.package).or_default().extend(&krate.own_macros);
+    }
+    for (root, krate) in roots.iter().zip(&mut crates) {
+        krate.own_macros.extend(own_macros.get(&root.package).into_iter().flatten());
+    }
     let texts = Texts::new(files, Some((&by_path, &*cache)));
     let tree = Tree::new(files, &texts);
     // The names that each package's files are searched for: one set for all its crates, so that a file is scanned once.
@@ -170,7 +178,7 @@ pub(crate) fn not_in_pub_modules(
     let dirs: HashSet<&Path> = packages.iter().map(|(dir, _)| *dir).collect();
     let of: BTreeSet<&Path> = candidates.iter().filter_map(|f| f.ancestors().skip(1).find(|d| dirs.contains(d))).collect();
     let by_path: HashMap<&Path, &Source<'_>> = sources.iter().map(|s| (s.path, s)).collect();
-    let roots: Vec<Target> = of.into_iter().flat_map(|dir| targets(dir, files)).filter(|t| !t.edition_2015).collect();
+    let roots: Vec<Target> = of.into_iter().flat_map(|dir| built(dir, files)).filter(|t| !t.edition_2015).collect();
     let (mut outlines, mut too_deep) = (HashMap::new(), Vec::new());
     let year_of = |file: &Path| {
         let dir = file.ancestors().skip(1).find(|d| dirs.contains(d));
@@ -213,7 +221,7 @@ fn private_files(krate: &Crate<'_>) -> HashSet<PathBuf> {
 pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &Config, above: &Inherited) -> Vec<Finding> {
     let root = PathBuf::from("lib.rs");
     let one = crate::outline::outline_of(text, file);
-    if !may_need_safety_docs(text) && !waits_for_the_crate(&one.items, false) {
+    if !may_need_safety_docs(text) && !waits_for_the_crate(&one.items) && !one.deprecates {
         return Vec::new();
     }
     let outlines = HashMap::from([(root.clone(), one)]);
@@ -228,14 +236,12 @@ pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &C
     safety_doc::settle(sites).into_iter().chain(duplicates).map(|(_, f)| f).collect()
 }
 
-/// Whether `items` have a finding that waits for what the crate exports, or a module in a module (`module_inception`):
+/// Whether `items` have a finding that waits for what the crate exports, or a module (`module_inception`, `inline_modules`):
 /// without them and without a place for safety docs, a crate of one file has no finding of its own.
-fn waits_for_the_crate(items: &[Item], in_module: bool) -> bool {
+fn waits_for_the_crate(items: &[Item]) -> bool {
     items.iter().any(|item| match item {
-        Item::Gated(_) => true,
-        Item::Mod(Mod { items: Some(items), .. }) => in_module || waits_for_the_crate(items, true),
-        Item::Mod(_) => in_module,
-        Item::Block { items, .. } => waits_for_the_crate(items, in_module),
+        Item::Gated(_) | Item::Mod(_) => true,
+        Item::Block { items, .. } => waits_for_the_crate(items),
         _ => false,
     })
 }
@@ -255,7 +261,9 @@ fn lint_crate<'w>(
         gated::check(krate, config, texts, tree, wanted, &mut duplicates, &mut by_macro);
         item_names::module_inception(krate, config, &mut duplicates);
     });
+    crate::work::metered("module_files", || module_files::check(krate, config, texts, tree.root(), &mut duplicates));
     crate::work::metered("macro_metavars", || metavars::check(krate, config, texts, &mut duplicates));
+    crate::work::metered("deprecated", || deprecated::check(krate, config, texts, &mut duplicates));
     (sites, duplicates, by_macro)
 }
 

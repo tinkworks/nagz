@@ -96,6 +96,20 @@ struct Graph<'a> {
     below: RefCell<HashMap<(&'a str, &'a str), Rc<[usize]>>>,
 }
 
+/// Methods that a trait gives where it is in scope, and where that is: what changes for who calls one there.
+#[derive(Default)]
+struct Brought<'a> {
+    methods: BTreeSet<&'a str>,
+    /// Of a trait outside of the workspace, whose methods aren't known: any call.
+    any: bool,
+    /// The modules that declare or import it: the file and the inline modules.
+    places: Vec<(&'a str, &'a str)>,
+    /// What it is called.
+    names: BTreeSet<&'a str>,
+    /// Who can have it by a glob of one of these packages.
+    packages: BTreeSet<usize>,
+}
+
 /// Where an item can be that a name means: in the file of who mentions it, and in some packages.
 struct Scope {
     file: bool,
@@ -312,6 +326,117 @@ impl<'a> Graph<'a> {
         &self.files[f].units[u]
     }
 
+    /// The names of the methods that traits of these names declare.
+    fn methods_of(&self, traits: &BTreeSet<&str>) -> BTreeSet<&'a str> {
+        let is = |u: &Unit| u.kind == Kind::Assoc && u.self_type.is_empty() && u.owners.iter().any(|o| traits.contains(o.as_str()));
+        if traits.is_empty() { BTreeSet::new() } else { self.all().filter(|(_, u)| is(u)).map(|(_, u)| u.defines[0].as_str()).collect() }
+    }
+
+    /// The own names of what an import in `path` gives, whatever other imports call it: `Debug` for a `use` of `Shown`, where
+    /// one gives `Debug as Shown`. `renames` has those by the names that they give.
+    fn own_names(&self, path: &str, import: &'a Unit, renames: &HashMap<&'a str, Vec<(&'a str, &'a Unit)>>) -> BTreeSet<&'a str> {
+        let from = self.packages_of(path);
+        let last = last_of(import);
+        let (mut todo, mut names) = (vec![last], BTreeSet::from([last]));
+        while let Some(name) = todo.pop() {
+            for &(at, rename) in renames.get(name).into_iter().flatten() {
+                if self.packages_see(&from, &self.packages_of(at)) && names.insert(last_of(rename)) {
+                    todo.push(last_of(rename));
+                }
+            }
+        }
+        names
+    }
+
+    /// Adds the imports of a trait by its names, and those of what they call it.
+    fn import(&self, uses: &HashMap<&'a str, Vec<Id>>, brought: &mut Brought<'a>) {
+        let home = brought.packages.clone();
+        let (mut todo, mut had) = (brought.names.iter().copied().collect::<Vec<_>>(), HashSet::new());
+        while let Some(name) = todo.pop() {
+            for &id in uses.get(name).into_iter().flatten() {
+                if had.insert(id) && self.packages_see(&self.package[id.0], &home) {
+                    self.place(self.paths[id.0], self.unit(id), brought);
+                    todo.extend(self.unit(id).defines.iter().map(String::as_str));
+                }
+            }
+        }
+    }
+
+    /// Adds what one import brings in. A private one is seen where it is and in the modules below, not through a glob.
+    fn place(&self, path: &'a str, import: &'a Unit, brought: &mut Brought<'a>) {
+        brought.places.push((path, &import.inside));
+        if !import.private {
+            brought.names.extend(import.defines.iter().map(String::as_str));
+            brought.packages.extend(self.packages_of(path));
+        }
+    }
+
+    fn packages_of(&self, path: &str) -> BTreeSet<usize> {
+        self.number.get(path).map_or_else(|| package_of(self.packages, path).into_iter().collect(), |&f| self.package[f].clone())
+    }
+
+    /// The units that call a method of one of these where its trait can be in scope. `written` has the calls that a unit's text
+    /// doesn't.
+    fn brought_to<'w>(&self, all: &[Brought<'a>], written: impl Fn(Id) -> &'w [String]) -> Vec<Id> {
+        if all.is_empty() {
+            return Vec::new();
+        }
+        let globs = self.all().filter_map(|((f, _), u)| {
+            // One of the file's own modules has nothing that `places` doesn't.
+            let inline = u.key.ends_with("Glob super") && !u.inside.is_empty();
+            (u.kind == Kind::Glob && !inline).then(|| (f, u.inside.as_str(), self.within(f, path_of(u))))
+        });
+        let globs: Vec<_> = globs.collect();
+        let mut by_method: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (n, brought) in all.iter().enumerate() {
+            brought.methods.iter().for_each(|m| by_method.entry(m).or_default().push(n));
+        }
+        let any: Vec<usize> = (0..all.len()).filter(|&n| all[n].any).collect();
+        // By file, the inline modules in which it is in scope, with those in them.
+        let scopes: Vec<HashMap<usize, Vec<&str>>> = all
+            .iter()
+            .map(|brought| {
+                let mut scopes: HashMap<usize, Vec<&str>> = HashMap::new();
+                for &(path, at) in &brought.places {
+                    self.number.get(path).into_iter().for_each(|&f| scopes.entry(f).or_default().push(at));
+                    self.below((path, at)).iter().for_each(|&f| scopes.entry(f).or_default().push(""));
+                }
+                for (f, at, to) in &globs {
+                    if !to.is_disjoint(&brought.packages) {
+                        scopes.entry(*f).or_default().push(at);
+                    }
+                }
+                scopes
+            })
+            .collect();
+        let in_scope = |by: Id, unit: &Unit, n: usize| {
+            let (brought, own) = (&all[n], &self.package[by.0]);
+            let named = |names: &[String]| names.iter().any(|name| brought.names.contains(name.as_str()));
+            own.is_empty()
+                || scopes[n].get(&by.0).is_some_and(|at| at.iter().any(|at| unit.inside.starts_with(at)))
+                || (unit.loose && self.packages_see(own, &brought.packages))
+                || [&unit.owners, &unit.mentions, &unit.body_mentions].into_iter().any(|names| named(names))
+        };
+        let reached = |by: Id, unit: &Unit| {
+            let said = written(by);
+            let mut calls = unit.dotted.iter().chain(&unit.body_mentions).chain(said);
+            (!(unit.dotted.is_empty() && said.is_empty()) && any.iter().any(|&n| in_scope(by, unit, n)))
+                || calls.any(|name| by_method.get(name.as_str()).into_iter().flatten().any(|&n| in_scope(by, unit, n)))
+        };
+        self.all().filter(|(id, u)| reached(*id, u)).map(|(id, _)| id).collect()
+    }
+
+    /// Whether what a glob's path begins with can be a name that another glob gives. An item or an import beside it goes first.
+    fn by_a_glob(&self, id: Id) -> bool {
+        let (unit, first) = (self.unit(id), root(self.unit(id)));
+        let module = format!("{}{first}::", unit.inside);
+        let beside = |u: &Unit| {
+            let names = matches!(u.kind, Kind::Mod | Kind::Adt | Kind::Use) && u.defines.first().is_some_and(|n| n == first);
+            (names && u.inside == unit.inside) || u.inside.starts_with(&module)
+        };
+        !self.files[id.0].units.iter().any(beside)
+    }
+
     /// Whether an item of the workspace has this name, not only an import.
     fn is_ours(&self, name: &str) -> bool {
         self.defines.get(name).into_iter().flatten().any(|&id| self.unit(id).kind != Kind::Use)
@@ -496,6 +621,12 @@ impl<'a> Graph<'a> {
     }
 }
 
+/// The last name of a `use`'s path: the item that it gives, by its own name.
+fn last_of(import: &Unit) -> &str {
+    let last = import.key.rsplit("Use ").next().unwrap_or_default();
+    last.split(" #").next().unwrap_or_default().trim_end_matches("::self").rsplit("::").next().unwrap_or_default()
+}
+
 /// What the path of a `use` begins with.
 fn root(import: &Unit) -> &str {
     path_of(import).split("::").next().unwrap_or_default()
@@ -527,8 +658,13 @@ struct Edits<'a> {
     names: BTreeMap<&'a str, BTreeSet<(&'a str, bool)>>,
     /// The same, for what a private `use` gives: only where it is in scope. With the last name of its path.
     scoped: Vec<(&'a str, &'a Unit)>,
+    /// Imports that others may have through this one, or whose `cfg` or visibility changed.
+    exported: Vec<(&'a str, &'a Unit)>,
     /// Methods that come or go, by the names of whose they are, the file and the inline modules.
     methods: BTreeMap<(&'a [String], &'a str, &'a str), BTreeSet<&'a str>>,
+    /// Those among them that a trait declares. Who calls one needn't have read the trait: one with an `impl` for every type can
+    /// take part in the choice.
+    declared: Vec<(&'a str, &'a Unit)>,
     /// The headers of `impl`s that come, go or change, or that a `const fn` comes to or goes from.
     impls: Vec<(&'a str, &'a Unit)>,
     /// Macro calls among the items that change: what they write isn't known.
@@ -576,7 +712,11 @@ pub fn red(old: &Index, new: &Files, includes: &BTreeMap<String, u128>) -> Red {
         let kept: HashSet<usize> = found.iter().flatten().copied().collect();
         for (unit, at) in was.units.iter().zip(&found) {
             match at {
-                Some(at) => edits.modified(path, unit, &now.units[*at], (number[path], *at)),
+                Some(at) => {
+                    // The one of two that is there can be the other now.
+                    let twice = unit.key.contains(" #") || keys.contains_key(format!("{} #1", unit.key).as_str());
+                    edits.modified(path, unit, &now.units[*at], (number[path], *at), twice);
+                }
                 None => edits.comes_or_goes(path, unit),
             }
         }
@@ -695,7 +835,7 @@ fn untraceable(old: &Index, new: &Files, changed: &[&str]) -> Option<String> {
 }
 
 impl<'a> Edits<'a> {
-    fn modified(&mut self, path: &'a str, was: &'a Unit, now: &'a Unit, id: Id) {
+    fn modified(&mut self, path: &'a str, was: &'a Unit, now: &'a Unit, id: Id, twice: bool) {
         if (was.sig, was.body) == (now.sig, now.body) {
             return;
         }
@@ -705,6 +845,8 @@ impl<'a> Edits<'a> {
         }
         self.seeds.insert(id, natural(now.kind));
         match now.kind {
+            // Who has a glob of an enum needn't have read it: the names of its variants were something else there.
+            Kind::Adt if twice => self.name(path, now.kind, was.defines.iter().chain(&now.defines)),
             Kind::Adt => {
                 let (a, b): (BTreeSet<_>, BTreeSet<_>) = (was.defines.iter().collect(), now.defines.iter().collect());
                 self.name(path, now.kind, a.symmetric_difference(&b).copied());
@@ -712,11 +854,14 @@ impl<'a> Edits<'a> {
             Kind::Impl => self.impls.extend([(path, was), (path, now)]),
             Kind::Opaque => self.calls.extend([(path, was), (path, now)]),
             // An import whose `cfg` or visibility changed: as if it came.
-            Kind::Use => self.name(path, now.kind, was.defines.iter().chain(&now.defines)),
-            // Another receiver or another `where`: a call can now find it, or not.
-            Kind::Assoc if was.sig != now.sig => {
-                _ = self.methods.entry((&now.owners, path, &now.inside)).or_default().insert(&now.defines[0])
+            Kind::Use => {
+                self.name(path, now.kind, was.defines.iter().chain(&now.defines));
+                self.exported.extend([(path, was), (path, now)]);
             }
+            // A public one whose text changed leaves no fact known (`untraceable`).
+            Kind::Glob if now.private => self.scoped.push((path, now)),
+            // Another receiver or another `where`: a call can now find it, or not.
+            Kind::Assoc if was.sig != now.sig => self.method(path, now),
             _ => {}
         }
     }
@@ -725,10 +870,17 @@ impl<'a> Edits<'a> {
         names.into_iter().for_each(|n| _ = self.names.entry(n).or_default().insert((path, kind == Kind::MacroRules)));
     }
 
+    fn method(&mut self, path: &'a str, unit: &'a Unit) {
+        self.methods.entry((&unit.owners, path, &unit.inside)).or_default().insert(&unit.defines[0]);
+        if unit.self_type.is_empty() {
+            self.declared.push((path, unit));
+        }
+    }
+
     fn comes_or_goes(&mut self, path: &'a str, unit: &'a Unit) {
         match unit.kind {
             Kind::Assoc => {
-                _ = self.methods.entry((&unit.owners, path, &unit.inside)).or_default().insert(&unit.defines[0]);
+                self.method(path, unit);
                 // A length that calls it can have another value, and is no body that calls a method.
                 if unit.constant {
                     self.impls.push((path, unit));
@@ -737,6 +889,10 @@ impl<'a> Edits<'a> {
             Kind::Impl => self.impls.push((path, unit)),
             Kind::Opaque => self.calls.push((path, unit)),
             Kind::Use | Kind::Glob if unit.private => self.scoped.push((path, unit)),
+            Kind::Use => {
+                self.name(path, unit.kind, &unit.defines);
+                self.exported.push((path, unit));
+            }
             _ => self.name(path, unit.kind, &unit.defines),
         }
     }
@@ -779,6 +935,7 @@ fn follow<'a>(
 
     // A method that comes or goes can only be found on its type or trait, by a body that reaches that.
     let written = |id: Id| said.get(&id).copied().unwrap_or_default();
+    let calls_any = |id: Id, unit: &Unit| !(unit.dotted.is_empty() && written(id).is_empty());
     let calls_it = |id: Id, unit: &Unit, names: &BTreeSet<&str>| {
         unit.dotted.iter().chain(&unit.body_mentions).chain(written(id)).any(|n| names.contains(n.as_str()))
     };
@@ -836,27 +993,106 @@ fn follow<'a>(
     };
     found.extend(graph.all().filter(|(id, u)| u.body_mentions.iter().any(|n| named(*id, n))).map(|(id, _)| id));
 
+    // An import can call a trait by the name that another gave it, which can be gone too.
+    let mut renames: HashMap<&str, Vec<(&str, &Unit)>> = HashMap::new();
+    let imports = graph.all().filter(|(_, u)| u.kind == Kind::Use).map(|((f, _), u)| (graph.paths[f], u));
+    for (path, import) in imports.chain(edits.scoped.iter().chain(&edits.exported).copied()) {
+        let others = import.defines.iter().filter(|n| *n != last_of(import));
+        others.for_each(|n| renames.entry(n).or_default().push((path, import)));
+    }
+    let mut of_trait: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+    for (_, unit) in graph.all().filter(|(_, u)| u.kind == Kind::Assoc && u.self_type.is_empty()) {
+        unit.owners.iter().for_each(|o| _ = of_trait.entry(o).or_default().insert(&unit.defines[0]));
+    }
+    // One that the change removed too: the import may have gone with it.
+    for (_, unit) in &edits.declared {
+        unit.owners.iter().for_each(|o| _ = of_trait.entry(o).or_default().insert(&unit.defines[0]));
+    }
+    // The methods that an import brings in if it is one of a trait, and whether that can be one of outside of the workspace.
+    let gives = |path: &str, import: &'a Unit| {
+        let names = graph.own_names(path, import, &renames);
+        let methods: BTreeSet<&str> = names.iter().filter_map(|n| of_trait.get(n)).flatten().copied().collect();
+        (methods, names.iter().any(|n| external.contains(*n)))
+    };
+    // Imports with a path that may lead elsewhere now, by a name that comes or goes. Globs too.
+    let imports = |unit: &Unit| matches!(unit.kind, Kind::Use | Kind::Glob);
+    let mut moved: Vec<Id> =
+        graph.all().filter(|(id, u)| imports(u) && u.mentions.iter().any(|n| named(*id, n))).map(|(id, _)| id).collect();
     for (path, import) in &edits.scoped {
         let name = import.defines.first().map(String::as_str);
         // The trait an import brings in needs no other mention: a method call finds its methods.
-        let last = import.key.rsplit("Use ").next().unwrap_or_default();
-        let last = last.split(" #").next().unwrap_or_default().trim_end_matches("::self").rsplit("::").next().unwrap_or_default();
-        let method = |u: &Unit| u.kind == Kind::Assoc && u.self_type.is_empty() && u.owners.iter().any(|o| o == last);
-        let gives: BTreeSet<&str> = graph.all().filter(|(_, u)| method(u)).map(|(_, u)| u.defines[0].as_str()).collect();
+        let (methods, any) = gives(path, import);
         for (id, unit) in graph.all() {
             if !graph.in_scope((*path, &import.inside), id) {
                 continue;
             }
             let named = |names: &[String]| name.is_none_or(|name| names.iter().any(|n| n == name));
             if named(&unit.mentions) {
+                if unit.kind == Kind::Use || (unit.kind == Kind::Glob && (name.is_some() || graph.by_a_glob(id))) {
+                    moved.push(id);
+                }
                 seed(&mut edits.seeds, id, natural(unit.kind));
             }
-            let method = calls_it(id, unit, &gives) || (external.contains(last) && !(unit.dotted.is_empty() && written(id).is_empty()));
+            let method = calls_it(id, unit, &methods) || (any && calls_any(id, unit));
             if named(&unit.body_mentions) || method {
                 found.push(id);
             }
         }
     }
+    // A trait that has other methods, or that others can have through an import that comes or goes.
+    let mut uses: HashMap<&str, Vec<Id>> = HashMap::new();
+    graph.all().filter(|(_, u)| u.kind == Kind::Use).for_each(|(id, u)| uses.entry(last_of(u)).or_default().push(id));
+    let declared = edits.declared.iter().map(|&(path, unit)| Brought {
+        methods: BTreeSet::from([unit.defines[0].as_str()]),
+        any: false,
+        places: vec![(path, &unit.inside)],
+        names: unit.owners.iter().map(String::as_str).collect(),
+        packages: graph.packages_of(path),
+    });
+    let exported = edits.exported.iter().map(|&(path, import)| {
+        let (methods, any) = gives(path, import);
+        let mut brought = Brought { methods, any, ..Brought::default() };
+        graph.place(path, import, &mut brought);
+        brought
+    });
+    let mut all_moved: BTreeSet<Id> = BTreeSet::new();
+    while let Some(id) = moved.pop() {
+        if !all_moved.insert(id) {
+            continue;
+        }
+        let (path, import) = (graph.paths[id.0], graph.unit(id));
+        if import.kind == Kind::Use {
+            let by = import.defines.iter().flat_map(|n| graph.mentioned(n, id)).filter(|&by| imports(graph.unit(by)));
+            moved.extend(by);
+            continue;
+        }
+        // Any name where the glob is can be another item now. As for one that is written another way, none is known of one that
+        // others see through.
+        if !import.private {
+            return Red::every(format!("{path} exports by `pub use {}::*`, which can lead elsewhere now", path_of(import)));
+        }
+        for (by, unit) in graph.all().filter(|&(by, _)| graph.in_scope((path, &import.inside), by)) {
+            if unit.kind == Kind::Use || (unit.kind == Kind::Glob && graph.by_a_glob(by)) {
+                moved.push(by);
+            }
+            seed(&mut edits.seeds, by, natural(unit.kind));
+            found.push(by);
+        }
+    }
+    // By the trait's name and who can see it. What imports one of these is one of them too.
+    let mut led: BTreeMap<(&str, &BTreeSet<usize>), Brought<'a>> = BTreeMap::new();
+    for id in all_moved.into_iter().filter(|&id| graph.unit(id).kind == Kind::Use) {
+        let (path, import) = (graph.paths[id.0], graph.unit(id));
+        let brought = led.entry((last_of(import), &graph.package[id.0])).or_insert_with(|| {
+            let (methods, any) = gives(path, import);
+            Brought { methods, any, ..Brought::default() }
+        });
+        graph.place(path, import, brought);
+    }
+    let mut brought: Vec<Brought<'a>> = declared.chain(exported).filter(|b| b.any || !b.methods.is_empty()).collect();
+    brought.iter_mut().for_each(|b| graph.import(&uses, b));
+    brought.extend(led.into_values().filter(|b| b.any || !b.methods.is_empty()));
+    found.extend(graph.brought_to(&brought, written));
     for id in found {
         red.insert(id);
         if graph.unit(id).leaks {
@@ -864,7 +1100,35 @@ fn follow<'a>(
         }
     }
 
-    let reached = graph.reach(&edits.seeds);
+    let reached = loop {
+        let reached = graph.reach(&edits.seeds);
+        // A call that found no method, or another's, can find a trait's once what the trait holds for changes.
+        let ours = |unit: &Unit| {
+            let owner = unit.self_type.is_empty().then(|| unit.owners.first()).flatten();
+            let of = owner.into_iter().flat_map(|n| graph.defines.get(n.as_str()).into_iter().flatten());
+            of.into_iter().any(|id| graph.unit(*id).kind == Kind::Trait && reached.contains_key(id))
+        };
+        let of_traits = graph.all().filter(|(_, u)| u.kind == Kind::Assoc && ours(u));
+        let of_traits: BTreeSet<&str> = of_traits.map(|(_, u)| u.defines[0].as_str()).collect();
+        red.extend(graph.all().filter(|(id, u)| calls_it(*id, u, &of_traits)).map(|(id, _)| id));
+        let traits = graph.all().filter(|(id, u)| u.kind == Kind::Trait && reached.contains_key(id));
+        let traits: Vec<Brought<'a>> = traits
+            .map(|(id, u)| {
+                let names = BTreeSet::from([u.defines[0].as_str()]);
+                let (methods, path) = (graph.methods_of(&names), graph.paths[id.0]);
+                let mut of = Brought { methods, any: false, places: vec![(path, &u.inside)], names, packages: graph.packages_of(path) };
+                graph.import(&uses, &mut of);
+                of
+            })
+            .collect();
+        let mut callers = graph.brought_to(&traits, written);
+        // What such a call says can be what others see of the function.
+        callers.retain(|&id| graph.unit(id).leaks && !reached.contains_key(&id));
+        if callers.is_empty() {
+            break reached;
+        }
+        callers.into_iter().for_each(|id| seed(&mut edits.seeds, id, natural(graph.unit(id).kind)));
+    };
     let mut names: BTreeMap<&str, Vec<Id>> = BTreeMap::new();
     for &id in reached.keys() {
         let unit = graph.unit(id);
@@ -875,21 +1139,12 @@ fn follow<'a>(
         };
         defines.iter().for_each(|n| names.entry(n).or_default().push(id));
     }
-    // A call that found no method, or another's, can find a trait's once what the trait holds for changes.
-    let ours = |unit: &Unit| {
-        let owner = unit.self_type.is_empty().then(|| unit.owners.first()).flatten();
-        let of = owner.into_iter().flat_map(|n| graph.defines.get(n.as_str()).into_iter().flatten());
-        of.into_iter().any(|id| graph.unit(*id).kind == Kind::Trait && reached.contains_key(id))
-    };
-    let of_traits = graph.all().filter(|(_, u)| u.kind == Kind::Assoc && ours(u));
-    let of_traits: BTreeSet<&str> = of_traits.map(|(_, u)| u.defines[0].as_str()).collect();
     let means = |by: Id, name: &'a str| names.get(name).into_iter().flatten().any(|&id| graph.means(by, name, id));
     for (id, unit) in graph.all() {
         if edits.own.contains(&id)
             || reached.contains_key(&id)
             || reads.get(&id).into_iter().flatten().any(|r| reached.contains_key(r))
             || unit.body_mentions.iter().any(|n| means(id, n))
-            || calls_it(id, unit, &of_traits)
         {
             red.insert(id);
         }

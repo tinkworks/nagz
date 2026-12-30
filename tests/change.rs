@@ -947,3 +947,22 @@ fn a_build_script_of_another_name_that_sets_a_name_adds_the_findings_under_it() 
         assert_eq!(scoped, full, "{build}");
     }
 }
+
+/// #74: the `#![..]`s of a module's file set levels for the attributes on its `mod` too, so the file that has that is reached, wherever it is.
+#[test]
+fn the_levels_in_a_module_s_file_reach_the_file_of_its_mod() {
+    let allow = "#![allow(clippy::allow_attributes)]\n";
+    for (lib, path) in [
+        ("#[allow(dead_code)]\nmod a;\n", "src/a.rs"),
+        ("#[allow(dead_code)]\nmod a;\n", "src/a/mod.rs"),
+        ("mod m {\n    #[allow(dead_code)]\n    mod a;\n}\n", "src/m/a.rs"),
+        ("#[allow(dead_code)]\n#[path = \"x/y/b.rs\"]\nmod a;\n", "src/x/y/b.rs"),
+    ] {
+        let of = |text: &str| -> BTreeMap<PathBuf, String> {
+            let manifest = "[package]\nname = \"a\"\nedition = \"2024\"\n[lints.clippy]\nallow_attributes = \"warn\"\n";
+            [("Cargo.toml", manifest), ("src/lib.rs", lib), (path, text)].map(|(p, t)| (PathBuf::from(p), t.to_string())).into()
+        };
+        assert_eq!(both_ways(&of(allow), &of("")), [["src/lib.rs:clippy::allow_attributes"]; 2], "{path}");
+        assert_eq!(both_ways(&of(""), &of(allow)), [[""; 0]; 2], "{path}, back");
+    }
+}

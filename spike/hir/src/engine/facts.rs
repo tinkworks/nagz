@@ -681,7 +681,8 @@ pub fn walk(root: &Path) -> Result<(Texts, Vec<String>), String> {
             let shown = path.strip_prefix(root).expect("under the root").display().to_string();
             if path.extension().is_some_and(|e| e == "rs") && !path.is_dir() {
                 let bytes = std::fs::read(&path).map_err(|e| format!("{shown}: {e}"))?;
-                texts.insert(shown, String::from_utf8_lossy(&bytes).into_owned());
+                // As rust-analyzer loads it: a place in one is a place in the other.
+                texts.insert(shown, String::from_utf8_lossy(&bytes).replace("\r\n", "\n"));
             } else {
                 others.push(shown);
             }

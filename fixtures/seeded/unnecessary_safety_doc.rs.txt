@@ -1,0 +1,156 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::unnecessary_safety_doc)]
+
+/// # Safety
+///
+/// None.
+pub fn function() {} //~ clippy::unnecessary_safety_doc
+
+/// a
+///
+/// ## SAFETY
+pub const fn constant() {} //~ clippy::unnecessary_safety_doc
+
+/// # Implementation safety
+#[allow(clippy::unused_async)]
+pub async fn future() {} //~ clippy::unnecessary_safety_doc
+
+/// # Safety
+pub extern "C" fn foreign() {} //~ clippy::unnecessary_safety_doc
+
+/// # Safety
+pub unsafe fn is_unsafe() {}
+
+/// Safety
+pub fn no_heading() {}
+
+/// # Safety first
+pub fn another_heading() {}
+
+/// # Safety
+fn private() {}
+
+/// # Safety
+pub(crate) fn of_the_crate() {}
+
+/// # Safety
+#[target_feature(enable = "sse2")]
+#[cfg(target_arch = "x86_64")]
+pub fn with_features() {}
+
+#[doc = "# Safety"]
+pub fn by_an_attribute() {} //~ clippy::unnecessary_safety_doc
+
+/// # Safety
+pub trait Safe { //~ clippy::unnecessary_safety_doc
+    /// # Safety
+    fn required(); //~ clippy::unnecessary_safety_doc
+
+    /// # Safety
+    fn provided() {} //~ clippy::unnecessary_safety_doc
+
+    /// # Safety
+    unsafe fn is_unsafe();
+}
+
+/// # Safety
+trait PrivateTrait { //~ clippy::unnecessary_safety_doc
+    /// # Safety
+    fn required();
+}
+
+/// # Safety
+pub unsafe trait Unsafe {
+    /// # Safety
+    fn required(); //~ clippy::unnecessary_safety_doc
+}
+
+/// # Safety
+pub struct Struct {
+    /// # Safety
+    pub a: u8,
+}
+
+/// # Safety
+impl Struct {
+    /// # Safety
+    pub fn method(&self) {} //~ clippy::unnecessary_safety_doc
+
+    /// # Safety
+    fn private(&self) {}
+
+    /// # Safety
+    pub unsafe fn is_unsafe(&self) {}
+
+    /// # Safety
+    pub const A: u8 = 1;
+}
+
+impl Safe for Struct {
+    /// # Safety
+    fn required() {}
+
+    /// # Safety
+    unsafe fn is_unsafe() {}
+}
+
+struct PrivateStruct;
+
+impl PrivateStruct {
+    /// # Safety
+    pub fn method(&self) {}
+}
+
+mod inner {
+    /// # Safety
+    pub fn not_exported() {}
+
+    /// # Safety
+    pub fn exported() {} //~ clippy::unnecessary_safety_doc
+}
+pub use inner::exported;
+
+#[doc(hidden)]
+pub mod hidden {
+    /// # Safety
+    pub fn in_hidden() {}
+
+    /// # Safety
+    pub trait InHidden { //~ clippy::unnecessary_safety_doc
+        /// # Safety
+        fn f();
+    }
+}
+
+#[doc(hidden)]
+/// # Safety
+pub fn hidden_itself() {}
+
+#[doc(hidden)]
+impl Struct {
+    /// # Safety
+    pub fn in_a_hidden_impl(&self) {}
+}
+
+#[allow(clippy::unnecessary_safety_doc)]
+/// # Safety
+pub fn allowed() {}
+
+#[cfg(any())]
+/// # Safety
+pub fn off() {}
+
+pub fn body() { //~ clippy::unnecessary_safety_doc
+    //! # Safety
+    /// # Safety
+    pub fn inside() {}
+
+    /// # Safety
+    trait Inside {} //~ clippy::unnecessary_safety_doc
+}
+
+unsafe extern "C" {
+    /// # Safety
+    pub safe fn abs(a: i32) -> i32;
+}

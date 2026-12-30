@@ -1,0 +1,153 @@
+//! Parentheses around an expression, which are a part of it where they are written around it.
+//! `tests/types.rs` compares nagz's answers with clippy's.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(
+    clippy::approx_constant,
+    clippy::chars_next_cmp,
+    clippy::cmp_null,
+    clippy::default_instead_of_iter_empty,
+    clippy::explicit_write,
+    clippy::manual_c_str_literals,
+    clippy::modulo_one,
+    clippy::unwrap_used,
+    clippy::useless_concat,
+    clippy::zero_ptr
+)]
+
+use std::ffi::CStr;
+use std::io::{Write, stderr, stdout};
+use std::ptr::null;
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+macro_rules! def {
+    (cmp $p:ident) => {
+        (($p == null()))
+    };
+    (zero) => {
+        (0 as *const u8)
+    };
+    (rem $x:expr) => {
+        ($x % 1)
+    };
+    (rem2 $x:expr) => {
+        ($x) % 1
+    };
+    (whole $e:expr) => {
+        ($e)
+    };
+    (w) => {
+        (writeln!(stderr(), "a").unwrap())
+    };
+    (wrap $e:expr) => {
+        ($e.unwrap())
+    };
+    (concat) => {
+        (concat!("a"))
+    };
+    (default) => {
+        (std::iter::Empty::<u8>::default())
+    };
+}
+macro_rules! call { ($e:expr) => { drop($e) }; }
+macro_rules! nest { ($e:expr) => { call!($e) }; }
+macro_rules! nest_in_parens { ($e:expr) => { call!(($e)) }; }
+macro_rules! nest_twice { ($e:expr) => { nest!($e) }; }
+macro_rules! nest_tokens { ($($t:tt)*) => { nest!($($t)*) }; }
+pub fn f(p: *const u8, x: u32) {
+    let _ = same!((p == null()));
+    let _ = same!((0 as *const u8));
+    let _ = same!(((x % 1)));
+    let _ = def!(cmp p);
+    let _ = def!(zero);
+    let _ = def!(rem x);
+    let _ = def!(rem x + 1);
+    let _ = def!(rem2 x);
+    let _ = def!(whole p == null());
+    let _ = def!(whole (p == null()));
+    let _ = def!(whole x % 1);
+    def!(w);
+    def!(wrap write!(stdout(), "a"));
+    def!(concat);
+    let _ = def!(default);
+    same!((writeln!(stderr(), "a").unwrap()));
+    same!((((writeln!(stderr(), "a"))).unwrap()));
+    let _ = same!((concat!("a")));
+    let _ = same!((CStr::from_bytes_with_nul(b"a\0")));
+    let _ = same!((CStr::from_bytes_with_nul(b"a\0")).unwrap());
+    let _ = same!(((CStr::from_bytes_with_nul(b"a\0")).unwrap()));
+    let _ = same!((("a\0")).as_ptr());
+    let _ = same!((std::iter::Empty::<u8>::default()));
+    def!(whole writeln!(stderr(), "a").unwrap());
+    def!(whole (writeln!(stderr(), "a").unwrap()));
+    let _ = (same!(CStr::from_bytes_with_nul(b"a\0"))).unwrap();
+    let _ = ((same!(CStr::from_bytes_with_nul(b"a\0"))).unwrap());
+    (same!(writeln!(stderr(), "a")).unwrap());
+    (same!("b\0")).as_ptr();
+    let _ = (same!(p) == null());
+    let _ = (p == same!(null()));
+}
+pub fn others(o: Option<u8>, s: String, x: u32) {
+    let _ = same!((o.unwrap()));
+    let _ = (same!(o.unwrap()));
+    let _ = same!((s.chars().next() == Some('a')));
+    let _ = (same!(x % 1));
+    let _ = same!((3.14159));
+    let _ = dbg!((o.unwrap()));
+    let _ = ((o.unwrap()));
+    let _ = same!((o.unwrap())) + 1;
+    let _ = same!(((o.unwrap()) + (x % 1) as u8));
+}
+/// An `$e:expr` that goes through more than one macro.
+pub fn nested(p: *const u8, x: u32, o: Option<u8>) {
+    nest!(p == null());
+    nest!((p == null()));
+    nest!(0 as *const u8);
+    nest!((0 as *const u8));
+    nest!(std::iter::Empty::<u8>::default());
+    nest!(x % 1);
+    nest!(writeln!(stderr(), "a").unwrap());
+    nest!((writeln!(stderr(), "a").unwrap()));
+    nest!(CStr::from_bytes_with_nul(b"a\0").unwrap());
+    nest!((CStr::from_bytes_with_nul(b"a\0")).unwrap());
+    nest!("a\0".as_ptr());
+    nest!(concat!("a"));
+    nest!(o.unwrap());
+    nest_in_parens!(p == null());
+    nest_in_parens!((p == null()));
+    nest_in_parens!(0 as *const u8);
+    nest_in_parens!((0 as *const u8));
+    nest_in_parens!(std::iter::Empty::<u8>::default());
+    nest_in_parens!(x % 1);
+    nest_in_parens!(writeln!(stderr(), "a").unwrap());
+    nest_in_parens!((writeln!(stderr(), "a").unwrap()));
+    nest_in_parens!(CStr::from_bytes_with_nul(b"a\0").unwrap());
+    nest_in_parens!((CStr::from_bytes_with_nul(b"a\0")).unwrap());
+    nest_in_parens!("a\0".as_ptr());
+    nest_in_parens!(concat!("a"));
+    nest_in_parens!(o.unwrap());
+    nest_twice!(p == null());
+    nest_twice!((p == null()));
+    nest_twice!(0 as *const u8);
+    nest_twice!((0 as *const u8));
+    nest_twice!(std::iter::Empty::<u8>::default());
+    nest_twice!(x % 1);
+    nest_twice!(writeln!(stderr(), "a").unwrap());
+    nest_twice!((writeln!(stderr(), "a").unwrap()));
+    nest_twice!(CStr::from_bytes_with_nul(b"a\0").unwrap());
+    nest_twice!((CStr::from_bytes_with_nul(b"a\0")).unwrap());
+    nest_twice!("a\0".as_ptr());
+    nest_twice!(concat!("a"));
+    nest_twice!(o.unwrap());
+    nest_tokens!(p == null());
+    nest_tokens!((p == null()));
+    nest_tokens!(0 as *const u8);
+    nest_tokens!((0 as *const u8));
+    nest_tokens!(std::iter::Empty::<u8>::default());
+    nest_tokens!(x % 1);
+    nest_tokens!(writeln!(stderr(), "a").unwrap());
+    nest_tokens!((writeln!(stderr(), "a").unwrap()));
+    nest_tokens!(CStr::from_bytes_with_nul(b"a\0").unwrap());
+    nest_tokens!((CStr::from_bytes_with_nul(b"a\0")).unwrap());
+    nest_tokens!("a\0".as_ptr());
+    nest_tokens!(concat!("a"));
+    nest_tokens!(o.unwrap());
+}

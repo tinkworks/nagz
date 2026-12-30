@@ -12,9 +12,12 @@ mod bit_masks;
 pub(crate) mod blocks;
 mod borrows;
 pub(crate) mod branches;
+pub(crate) mod calls;
+pub(crate) mod cases;
 pub(crate) mod cognitive;
+pub(crate) mod constructs;
 pub(crate) mod declarations;
-mod doc_breaks;
+pub(crate) mod doc_breaks;
 pub(crate) mod doc_markdown;
 mod docs;
 mod empty_lines;
@@ -27,9 +30,11 @@ pub(crate) mod imports;
 mod invisible;
 pub(crate) mod item_lints;
 mod items;
+pub(crate) mod leftovers;
 pub(crate) mod lifetimes;
 mod literals;
 mod macro_calls;
+pub(crate) mod naming;
 pub(crate) mod non_expressive_names;
 pub(crate) mod numbers;
 pub(crate) mod options;
@@ -39,16 +44,21 @@ mod pedantic_attrs;
 pub(crate) mod raw_strings;
 pub(crate) mod restrictions;
 pub(crate) mod scan;
-mod scope;
+pub(crate) mod scope;
 pub(crate) use scope::{Name, resolve, segments};
 pub(crate) use std_items::{Std, which};
+pub(crate) mod shadowing;
 pub(crate) mod shadows;
 pub(crate) mod single_imports;
 mod std_items;
 mod test_module;
 mod trait_impls;
 mod underscores;
+pub(crate) mod unexpected_cfgs;
 mod unicode;
+pub(crate) mod unused;
+pub(crate) mod unused_attributes;
+pub(crate) mod usages;
 pub(crate) mod uses;
 pub(crate) mod walk;
 
@@ -61,21 +71,32 @@ use std::borrow::Cow;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
-/// What the lints of [`idioms`] get wrong, which [`Lint::gap`] says.
-pub(crate) use idioms::gap;
 /// What the types say in the same words.
 #[cfg(feature = "types")]
+pub(crate) use arguments::printed;
+/// What the lints of [`idioms`] get wrong, which [`Lint::gap`] says.
+pub(crate) use docs::{Footnote, Footnotes, exported as exported_docs, footnotes, gap as docs_gap};
+pub(crate) use empty_lines::{Gap, gaps, stays};
+pub(crate) use flow::{last_reserve, peel_blocks, peel_blocks_with_stmt, repeated_operand};
+#[cfg(feature = "types")]
 pub(crate) use idioms::{
-    CMP_NULL, ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, PARENS, STARTS_WITH, int_value, is_parenthesized_bound, is_zero_cast,
-    known_constants, msrv_has, parenthesized, zero_to,
+    C_STR_LITERALS, CMP_NULL, CONCAT, ENDS_WITH, FROM_BYTES, FROM_PTR, MANUALLY, MODULO_MINUS_ONE, MODULO_ONE, PARENS, STARTS_WITH,
+    int_value, is_nul_terminated, is_parenthesized_bound, is_useless_as, is_zero_cast, known_constants, may_lose_parens, msrv_has,
+    parenthesized, peel_parens, zero_to,
 };
+pub(crate) use idioms::{gap, is_null_call};
+pub(crate) use literals::{grouped, in_one_case, in_other_bases, with_letter};
+pub(crate) use macro_calls::usual as usual_brace;
+pub(crate) use numbers::help_for_legacy_import;
+#[cfg(feature = "types")]
+pub(crate) use uses::{is_trait_of, say_disallowed};
 
 /// What takes a finding: the lint, the node whose attributes set its level, where clippy points, and what it says.
 type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, TextSize, Cow<'static, str>) + 'a;
 
 /// The macro call that a tree of arguments is from, and where that call is.
 #[derive(Clone, Copy)]
-struct Place<'a> {
+pub(crate) struct Place<'a> {
     call: &'a SyntaxNode,
     /// The call around that one, when it is in arguments too.
     outside: Option<&'a Place<'a>>,
@@ -83,6 +104,13 @@ struct Place<'a> {
     format: Option<usize>,
     /// How many calls are around that one.
     depth: usize,
+}
+
+impl Place<'_> {
+    /// The call in the file that the others are in.
+    fn outermost(&self) -> &SyntaxNode {
+        std::iter::successors(Some(self), |p| p.outside).last().map_or(self.call, |p| p.call)
+    }
 }
 
 /// The scope of a finding on an attribute that a `cfg_attr` gives in the builds with `cfg` alone, if it says one.
@@ -112,6 +140,22 @@ pub(crate) fn lint(
             });
         });
     }
+    if matches!(node.kind(), SyntaxKind::ATTR | SyntaxKind::MACRO_CALL) && config.on.has(Lint::UnexpectedCfgs) {
+        metered("unexpected_cfgs", || {
+            unexpected_cfgs::check(node, config, own, &mut |at, start, message, under| {
+                let of_what_loads = node.parent().as_ref() == Some(at) && at.kind() == SyntaxKind::SOURCE_FILE;
+                let scope = Scope { attrs: Rc::new(under), of_what_loads, ..Scope::default() };
+                report(Lint::UnexpectedCfgs, at, start, message.into_owned(), &scope);
+            });
+        });
+    }
+    if config.on.has(Lint::UnusedAttributes) && (unused_attributes::wants(node.kind()) || walk::every_kind()) {
+        metered("unused_attributes", || {
+            unused_attributes::check(node, config, &mut |at, start, message, cfg, of_crate| {
+                report(Lint::UnusedAttributes, at, start, message.into_owned(), &Scope { of_crate, ..under(cfg) });
+            });
+        });
+    }
     let mut sink = |lint, at: &SyntaxNode, start, message: Cow<'static, str>| {
         let sure = lint == Lint::ItemsAfterTestModule && test_module::passes_over_a_module(at, config);
         report(lint, at, start, message.into_owned(), &Scope { sure, ..Scope::default() });
@@ -120,8 +164,7 @@ pub(crate) fn lint(
         check(node, config, own, None, &mut sink);
     } else if let Some((name, tree)) = arguments::name_and_tree(node) {
         if name.text() == "dbg" {
-            metered("invisible_characters", || invisible::dbg_call(node, own, &mut sink));
-            metered("unicode", || unicode::dbg_call(node, own, &mut sink));
+            dbg_call(node, own, &mut sink);
         }
         metered("nonstandard_macro_braces", || macro_calls::braces(node, &name, &tree, config, &mut sink));
         arguments::check(node, &name, &tree, config, own, None, &mut |lint, start, message, attrs| {
@@ -129,6 +172,12 @@ pub(crate) fn lint(
             report(lint, node, start, message.into_owned(), &scope);
         });
     }
+}
+
+/// Run the lints that read the text of a `dbg!`'s arguments on `call`, one by that name.
+fn dbg_call(call: &SyntaxNode, own: &arguments::OwnMacros<'_>, sink: &mut Sink<'_>) {
+    metered("invisible_characters", || invisible::dbg_call(call, own, sink));
+    metered("unicode", || unicode::dbg_call(call, own, sink));
 }
 
 /// What a lint may ask of beside its node.
@@ -332,6 +381,16 @@ static FAMILIES: &[Family] = {
         ]),
         declared("restrictions", restrictions::wants, |node, at, sink| restrictions::check(node, at.config, at.outside, sink))
             .of(restrictions::LINTS),
+        declared("usages", usages::wants, |node, at, sink| usages::check(node, at.config, at.outside, sink)).of(usages::LINTS),
+        declared("constructs", constructs::wants, |node, at, sink| constructs::check(node, at.config, at.outside, sink))
+            .of(constructs::LINTS),
+        declared("calls", calls::wants, |node, at, sink| calls::check(node, at.config, at.outside, sink)).of(calls::LINTS),
+        declared("shadowing", shadowing::wants, |node, at, sink| shadowing::check(node, at.config, at.own, at.outside, sink))
+            .of(shadowing::LINTS),
+        declared("naming", naming::wants, |node, at, sink| naming::check(node, at.config, at.outside, sink)).of(naming::LINTS),
+        declared("cases", cases::wants, |node, at, sink| cases::check(node, at.config, at.own, at.outside, sink)).of(cases::LINTS),
+        declared("leftovers", leftovers::wants, |node, at, sink| leftovers::check(node, at.config, sink)).of(leftovers::LINTS),
+        declared("unused", unused::wants, |node, at, sink| unused::check(node, at.config, at.own, at.outside, sink)).of(unused::LINTS),
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
                 crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));
@@ -354,6 +413,8 @@ static FAMILIES: &[Family] = {
             Lint::InlineAlways,
             Lint::ShouldPanicWithoutExpect,
         ]),
+        given("doc_include_without_cfg", |kind| kind == K::ATTR, |node, at, sink| docs::include(node, at.config, sink))
+            .of(&[Lint::DocIncludeWithoutCfg]),
         given("literals", |kind| kind == K::LITERAL, |node, at, sink| literals::check(node, at.config, at.outside, sink)).of(&[
             Lint::InconsistentDigitGrouping,
             Lint::LargeDigitGroups,
@@ -364,7 +425,7 @@ static FAMILIES: &[Family] = {
             Lint::UnusualByteGroupings,
             Lint::ZeroPrefixedLiteral,
         ]),
-        given("raw_strings", |kind| kind == K::LITERAL, |node, at, sink| raw_strings::check(node, at.config, at.outside, sink))
+        given("raw_strings", |kind| kind == K::LITERAL, |node, at, sink| raw_strings::check(node, at.config, sink))
             .of(&[Lint::NeedlessRawStringHashes, Lint::NeedlessRawStrings]),
         given("unicode", |kind| kind == K::LITERAL, |node, at, sink| unicode::check(node, at.outside, sink))
             .of(&[Lint::NonAsciiLiteral, Lint::UnicodeNotNfc]),
@@ -475,7 +536,7 @@ pub(crate) fn listed_meters() -> Vec<&'static str> {
 
 /// Is a lint of this module for a node of `kind` in a macro's arguments?
 pub(crate) fn wants_in_arguments(kind: SyntaxKind) -> bool {
-    kind == SyntaxKind::MACRO_CALL || !BY_KIND[kind as usize].is_empty() || walk::every_kind()
+    matches!(kind, SyntaxKind::ATTR | SyntaxKind::MACRO_CALL) || !BY_KIND[kind as usize].is_empty() || walk::every_kind()
 }
 
 /// Is a lint of this module for a node of `kind` in a file?
@@ -520,8 +581,10 @@ pub(crate) fn is_doc_lint(lint: Lint) -> bool {
             | Lint::DocLazyContinuation
             | Lint::DocOverindentedListItems
             | Lint::DocNestedRefdefs
+            | Lint::DocLinkCode
             | Lint::DocLinkWithQuotes
             | Lint::DocBrokenLink
+            | Lint::DocParagraphsMissingPunctuation
             | Lint::EmptyDocs
     )
 }
@@ -578,7 +641,7 @@ fn between(first: &SyntaxNode, second: &SyntaxNode) -> String {
 }
 
 /// `r#type` is the name `type`.
-fn bare(name: &str) -> &str {
+pub(crate) fn bare(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 
@@ -603,7 +666,7 @@ mod tests {
     }
 
     /// `lint`'s places in `text` with `config`, the other lints allowed.
-    fn places_with(lint: Lint, text: &str, mut config: Config) -> Vec<(u32, u32)> {
+    pub(super) fn places_with(lint: Lint, text: &str, mut config: Config) -> Vec<(u32, u32)> {
         for &other in Lint::ALL {
             config.set(other, Level::Allow);
         }

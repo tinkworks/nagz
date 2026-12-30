@@ -229,6 +229,25 @@ mod tests {
         assert_eq!(after("#[cfg_attr(not(test), test)]", "fn t() {}"), [(2, 1)]);
     }
 
+    /// clippy 1.100.1 says nothing where a feature that is on gives the derive, and reports the module where it is off (`cargo clippy
+    /// --all-targets`, for Linux and for Windows, 2026-12-25).
+    #[test]
+    fn a_cfg_attr_under_a_feature_gives_a_derive_where_the_feature_is_on() {
+        use crate::{Config, lint_source};
+        let mut config = Config::default();
+        config.features.insert("on".into());
+        let after = |when: &str| {
+            let text = format!("#[cfg(test)]\nmod tests {{}}\n#[cfg_attr({when}, derive(Debug))]\npub struct S;\n");
+            lint_source(&text, &config).iter().any(|f| f.lint == Lint::ItemsAfterTestModule)
+        };
+        for when in ["feature = \"on\"", "any(not(test), feature = \"on\")", "all(test, feature = \"on\")", "not(feature = \"off\")"] {
+            assert!(!after(when), "{when}");
+        }
+        for when in ["feature = \"off\"", "any(not(test), feature = \"off\")", "all(test, feature = \"off\")", "not(feature = \"on\")"] {
+            assert!(after(when), "{when}");
+        }
+    }
+
     #[test]
     fn only_a_plain_cfg_test_is_a_test_module() {
         assert_eq!(at("#[cfg(all(test, unix))]\nmod tests {}\nfn b() {}\n"), []);

@@ -1,0 +1,119 @@
+//! `skip(0)` and `nth(0)` of each kind of receiver, and in each place of the code.
+use std::collections::*;
+use std::iter;
+pub const NONE: usize = 0;
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+macro_rules! nth { ($a:expr, $b:expr) => { $a.nth($b) }; }
+macro_rules! call { ($a:expr, $f:ident) => { $a.$f(0) }; }
+macro_rules! zero { () => { 0 }; }
+macro_rules! func { ($n:ident) => { fn $n() { let _ = (0..3).nth(0); let _ = (0..3).skip(0); } }; }
+func!(made);
+struct Own;
+impl Iterator for Own { type Item = u8; fn next(&mut self) -> Option<u8> { self.nth(0) } fn nth(&mut self, _: usize) -> Option<u8> { None } }
+trait Other: Sized { fn iter(&self) -> Own { Own } fn skip(self, _: u8) -> Self { self } }
+struct List; impl Other for List {}
+impl std::ops::Deref for Wrap { type Target = [u8]; fn deref(&self) -> &[u8] { &[] } }
+struct Wrap;
+impl List { fn m() { let _ = (0..3).nth(0); let _ = (0..3).skip(0); let _ = || (0..3).nth(0); const C: Option<u8> = None; fn g() { let _ = (0..3).nth(0); } } const D: () = { let _ = None::<fn() -> Option<u8>>; }; }
+pub fn f(v: Vec<u8>, a: [u8; 3], d: VecDeque<u8>, m: BTreeMap<u8, u8>, s: &[u8], t: &str, r: &&Vec<u8>, b: Box<[u8]>, n: usize, w: Wrap, st: String, rc: std::rc::Rc<Vec<u8>>, c: std::slice::Chunks<'_, u8>, ab: Box<Vec<u8>>) {
+    let _ = v.iter().nth(0);
+    let _ = v.clone().iter_mut().nth(0);
+    let _ = v.clone().into_iter().nth(0);
+    let _ = a.iter().nth(0);
+    let _ = (&a).iter().nth(0);
+    let _ = [1, 2].iter().nth(0);
+    let _ = d.iter().nth(0);
+    let _ = s.iter().nth(0);
+    let _ = s[1..].iter().nth(0);
+    let _ = r.iter().nth(0);
+    let _ = b.iter().nth(0);
+    let _ = w.iter().nth(0);
+    let _ = rc.iter().nth(0);
+    let _ = ab.iter().nth(0);
+    let _ = m.iter().nth(0);
+    let _ = m.keys().nth(0);
+    let _ = List.iter().nth(0);
+    let _ = t.bytes().nth(0);
+    let _ = same!(t).bytes().nth(0);
+    let _ = same!(v).iter().nth(0);
+    let _ = same!(v.iter()).nth(0);
+    let _ = t.chars().nth(0);
+    let _ = v.iter().cloned().nth(0);
+    let _ = v.iter().copied().nth(0);
+    let _ = same!(v.iter()).cloned().nth(0);
+    let _ = c.clone().nth(0);
+    let _ = t.chars().rev().nth({ 0 });
+    let _ = t.chars().nth(0 * 1);
+    let _ = t.chars().nth(NONE);
+    let _ = t.chars().nth(usize::MIN);
+    let _ = t.chars().nth(std::usize::MIN);
+    let _ = t.chars().nth(0_usize);
+    let _ = t.chars().nth(0x0);
+    let _ = t.chars().nth(if true { 0 } else { 1 });
+    let _ = t.chars().nth(zero!());
+    let _ = t.chars().nth(same!(0));
+    let _ = t.chars().nth(n * 0);
+    let _ = t.chars().nth((0));
+    let _ = (t.chars().nth(0));
+    let _ = t.chars().nth(0).map(|_| t.chars().nth(0));
+    let _ = nth!(t.chars(), 0);
+    let _ = call!(t.chars(), nth);
+    let _ = same!(t.chars().nth(0));
+    let _ = pm::give!(t.chars().nth(0));
+    let _ = far::far_same!(t.chars().nth(0));
+    let _ = Iterator::nth(&mut t.chars(), 0);
+    let _ = Own.nth(0);
+    let _ = (&mut Own).nth(0);
+    println!("{:?}", t.chars().nth(0));
+    let _ = t
+        .chars()
+        .nth(
+            0
+        );
+    #[allow(clippy::iter_nth_zero, clippy::iter_skip_zero)]
+    { let _ = t.chars().nth(0); let _ = t.chars().skip(0); }
+}
+pub fn g(v: Vec<u8>, t: &str, n: usize, i: impl Iterator<Item = u8>, d: Box<dyn Iterator<Item = u8>>) {
+    let _ = v.iter().skip(0);
+    let _ = v.iter().skip(0).skip(0);
+    let _ = v.iter().chain(v.iter().skip(0)).skip(0);
+    let _ = i.skip(0);
+    let _ = d.skip(0);
+    let _ = List.skip(0);
+    let _ = Own.skip(0);
+    let _ = iter::once(1).skip((0));
+    let _ = iter::once(1).skip(((0)));
+    let _ = iter::once(1).skip( /* a */ 0 /* b */ );
+    let _ = iter::once(1).skip({ 0 });
+    let _ = iter::once(1).skip({ /* a */ 0 });
+    let _ = iter::once(1).skip({ #[cfg(any())] f(); 0 });
+    let _ = iter::once(1).skip(const { 0 });
+    let _ = iter::once(1).skip(1 - 1);
+    let _ = iter::once(1).skip(!usize::MAX);
+    let _ = iter::once(1).skip(!!0);
+    let _ = iter::once(1).skip(NONE);
+    let _ = iter::once(1).skip(0 + NONE);
+    let _ = iter::once(1).skip(usize::MIN);
+    let _ = iter::once(1).skip(*&0);
+    let _ = iter::once(1).skip("".len());
+    let _ = iter::once(1).skip(0u8 as usize);
+    let _ = iter::once(1).skip(zero!());
+    let _ = iter::once(1).skip(same!(0));
+    let _ = same!(iter::once(1)).skip(0);
+    let _ = same!(iter::once(1).skip(0));
+    let _ = same!(iter::once(1).skip((0)));
+    let _ = pm::give!(iter::once(1).skip(0));
+    let _ = far::far_same!(iter::once(1).skip(0));
+    let _ = call!(iter::once(1), skip);
+    println!("{:?}", v.iter().skip(0));
+    let _ = (iter::once(1).skip(0));
+    for _ in v.iter().skip(0) {}
+    let _ = |v: &[u8]| v.iter().skip(0).count();
+    async { let _ = t.chars().skip(0); let _ = t.chars().nth(0); };
+}
+pub static S: fn() = || { let _ = (0..3).nth(0); let _ = (0..3).skip(0); };
+pub const K: fn() = || { let _ = (0..3).nth(0); let _ = (0..3).skip(0); };
+trait Has { const K: fn() = || { let _ = (0..3).nth(0); let _ = (0..3).skip(0); }; fn d() { let _ = (0..3).nth(0); let _ = (0..3).skip(0); } }
+impl Has for u8 { const K: fn() = || { let _ = (0..3).nth(0); let _ = (0..3).skip(0); }; }
+#[cfg(test)]
+mod t { #[test] fn t() { let _ = (0..3).nth(0); let _ = (0..3).skip(0); } }

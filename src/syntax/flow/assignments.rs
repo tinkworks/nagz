@@ -54,18 +54,29 @@ pub(super) fn self_assignment(node: &SyntaxNode, sink: &mut Sink<'_>) {
     sink(Lint::SelfAssignment, node, head_start(node), format!("self-assignment of `{}` to `{}`", text(&rhs), text(&lhs)).into());
 }
 
+/// Of `a += a + b`: the operator, the `a + b` and the `b`.
+pub(crate) fn repeated_operand(e: &ast::BinExpr) -> Option<(ArithOp, ast::BinExpr, ast::Expr)> {
+    let Some(Assigns::Compound(op)) = assignment(e) else { return None };
+    let lhs = e.lhs()?;
+    let ast::Expr::BinExpr(binary) = peel_parens(e.rhs()?) else { return None };
+    if binary.op_kind() != Some(BinaryOp::ArithOp(op)) {
+        return None;
+    }
+    let (l, r) = (binary.lhs()?, binary.rhs()?);
+    let commutative = matches!(op, ArithOp::Add | ArithOp::Mul | ArithOp::BitXor | ArithOp::BitAnd | ArithOp::BitOr);
+    let other = if Eq::values(&lhs, &l) {
+        r
+    } else if commutative && Eq::values(&lhs, &r) {
+        l
+    } else {
+        return None;
+    };
+    Some((op, binary, other))
+}
+
 /// `a += a + b`.
 pub(super) fn misrefactored_assign_op(node: &SyntaxNode, sink: &mut Sink<'_>) {
-    let Some(e) = ast::BinExpr::cast(node.clone()) else { return };
-    let Some(Assigns::Compound(op)) = assignment(&e) else { return };
-    let (Some(lhs), Some(rhs)) = (e.lhs(), e.rhs()) else { return };
-    let ast::Expr::BinExpr(binary) = peel_parens(rhs) else { return };
-    if binary.op_kind() != Some(BinaryOp::ArithOp(op)) {
-        return;
-    }
-    let (Some(l), Some(r)) = (binary.lhs(), binary.rhs()) else { return };
-    let commutative = matches!(op, ArithOp::Add | ArithOp::Mul | ArithOp::BitXor | ArithOp::BitAnd | ArithOp::BitOr);
-    if Eq::values(&lhs, &l) || (commutative && Eq::values(&lhs, &r)) {
+    if ast::BinExpr::cast(node.clone()).is_some_and(|e| repeated_operand(&e).is_some()) {
         sink(Lint::MisrefactoredAssignOp, node, head_start(node), "variable appears on both sides of an assignment operation".into());
     }
 }
@@ -187,6 +198,30 @@ fn reserve_call(stmt: &ast::Stmt, name: &str) -> bool {
 /// Does `node` have a block or a macro call in it? One enters a block, which clippy's search stops at.
 fn has_block(node: &SyntaxNode) -> bool {
     counted(node.descendants()).any(|n| matches!(n.kind(), SyntaxKind::BLOCK_EXPR | SyntaxKind::MACRO_CALL))
+}
+
+/// The last of the calls of `reserve` that follow the statement `first`, which sets a variable.
+pub(crate) fn last_reserve(first: &ast::Stmt) -> Option<ast::ExprStmt> {
+    let list = ast::StmtList::cast(first.syntax().parent()?)?;
+    let name = match first {
+        ast::Stmt::LetStmt(l) => match l.pat()? {
+            ast::Pat::IdentPat(p) => p.name()?.text().to_string(),
+            _ => return None,
+        },
+        ast::Stmt::ExprStmt(s) => match s.expr()? {
+            ast::Expr::BinExpr(a) => peel_parens(a.lhs()?).syntax().text().to_string(),
+            _ => return None,
+        },
+        ast::Stmt::Item(_) => return None,
+    };
+    let after = list.statements().skip_while(|s| s != first).skip(1);
+    let calls = after
+        .filter(|s| !matches!(s, ast::Stmt::ExprStmt(e) if e.expr().is_none()))
+        .take_while(|s| reserve_call(s, &name) && !has_block(s.syntax()));
+    match calls.last()? {
+        ast::Stmt::ExprStmt(s) => Some(s),
+        _ => None,
+    }
 }
 
 /// `let mut v = Vec::new(); v.reserve(n);`, the statements of one block.

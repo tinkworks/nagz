@@ -1,0 +1,36 @@
+//! Constants in the types of items: their heads, fields and aliases.
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+macro_rules! arr { ($($t:tt)*) => { [u8; { $($t)* }] }; }
+macro_rules! def { () => { 7 % 1 }; }
+pub struct S {
+    pub a: [u8; same!(concat!("k")).len()],
+    pub b: [u8; same!(7 % 1)],
+    pub c: [u8; 1 + def!()],
+    pub d: arr!(3.14159_f64 as usize),
+    pub e: [u8; 9 % 1],
+}
+pub fn sig(a: [u8; same!(7 % 1)]) -> [u8; def!()] { [] }
+pub type T = [u8; same!(7 % 1)];
+pub enum E { A([u8; same!(7 % 1)]) }
+pub trait Tr { type X; fn f(a: [u8; same!(7 % 1)]); }
+impl Tr for [u8; same!(7 % 1)] { type X = [u8; same!(8 % 1)]; fn f(a: [u8; same!(7 % 1)]) {} }
+pub struct G<const N: usize>;
+pub struct H { x: G<{ same!(7 % 1) }> }
+pub static ST: [u8; same!(7 % 1)] = [];
+pub fn body() { let x: [u8; same!(7 % 1)] = []; let y: arr!(5 % 1); let g: G<{ def!() }>; }
+#[allow(clippy::modulo_one)]
+pub struct Al { a: [u8; same!(7 % 1)] }
+use std::ffi::CStr; use std::io::Write;
+pub const ONE: usize = 1;
+pub struct Un { a: [u8; Some(3).unwrap()], b: [u8; same!(Some(3).expect("a"))], c: [u8; 4 % ONE], d: [u8; same!(4 % ONE)] }
+pub struct Gd<const N: usize = { 7 % 1 }, T = [u8; same!(7 % 1)]>(T);
+pub union Un2 { a: [u8; same!(9 % 1)], b: () }
+pub fn wh<T>(x: T) where T: Into<[u8; same!(7 % 1)]> {}
+pub fn im(x: impl Into<[u8; same!(7 % 1)]>) -> impl Into<[u8; def!()]> { [] }
+pub const CC: [u8; same!(7 % 1)] = [];
+unsafe extern "C" { static EX: [u8; same!(7 % 1)]; fn ef(x: [u8; same!(7 % 1)]); }
+pub struct Bl { a: [u8; { same!(7 % 1); fn inner() { same!(7 % 1); } same!((0)..5); 3 }], r: [u8; same!(((1)..5).end)] }
+pub struct Nu { a: [u8; { same!(0 as *const u8); 3 }] }
+pub struct Pr { a: fn([u8; same!(7 % 1)]) -> [u8; { match Some(1) { None {} => 1, _ => 0 } }] }
+pub fn inbody() { let x: [u8; Some(3).unwrap()] = [0; 3]; let y: [u8; 4 % ONE] = []; let z = [0u8; same!(4 % ONE)]; let w = [0; Some(3).unwrap()]; }
+pub trait As { type A: Into<[u8; same!(7 % 1)]>; const Q: [u8; same!(7 % 1)]; }

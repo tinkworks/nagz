@@ -1,0 +1,117 @@
+//! What `iterator_step_by_zero` finds: `step_by` of an iterator with a 0, by its value: that of a named constant too.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::iterator_step_by_zero)]
+
+const NONE: usize = 0;
+const SOME: usize = 2;
+
+struct NotIterator;
+
+impl NotIterator {
+    fn step_by(&self, _: u32) {}
+}
+
+trait Steps {
+    fn step_by(&self, _: usize);
+}
+
+impl Steps for NotIterator {
+    fn step_by(&self, _: usize) {}
+}
+
+struct Own;
+
+impl Iterator for Own {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> {
+        None
+    }
+}
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! zero {
+    () => {
+        0
+    };
+}
+
+macro_rules! step {
+    ($a:expr, $b:expr) => {
+        $a.step_by($b)
+    };
+}
+
+fn stepped(v: Vec<u8>, n: usize) {
+    let _ = v.iter().step_by(0); //~ clippy::iterator_step_by_zero
+    let _ = "abc".chars().step_by(0); //~ clippy::iterator_step_by_zero
+    let _ = (0..1).step_by(0); //~ clippy::iterator_step_by_zero
+    let _ = (1..).step_by(0); //~ clippy::iterator_step_by_zero
+}
+
+fn stepped_2(v: Vec<u8>, n: usize) {
+    let _ = (1..=2).step_by(0usize); //~ clippy::iterator_step_by_zero
+    let x = 0..1;
+    let _ = x.step_by(0); //~ clippy::iterator_step_by_zero
+    let _ = v.iter().step_by(2 / 3); //~ clippy::iterator_step_by_zero
+}
+
+fn stepped_3(v: Vec<u8>, n: usize) {
+    let _ = v.iter().step_by(NONE); //~ clippy::iterator_step_by_zero
+    let _ = v.iter().step_by(SOME - 2); //~ clippy::iterator_step_by_zero
+    let _ = v.iter().step_by(usize::MIN); //~ clippy::iterator_step_by_zero
+    let _ = Own.step_by(0); //~ clippy::iterator_step_by_zero
+}
+
+fn stepped_4(v: Vec<u8>, n: usize) {
+    let _ = (&mut Own).step_by(0); //~ clippy::iterator_step_by_zero
+    let _ = v
+        .iter() //~^ clippy::iterator_step_by_zero
+        .step_by(0);
+    let _ = v.iter().step_by(1);
+    let _ = v.iter().step_by(SOME);
+    let _ = v.iter().step_by(n);
+}
+
+fn stepped_5(v: Vec<u8>, n: usize) {
+    let _ = v.iter().step_by(v.len() * 0);
+    let _ = Iterator::step_by(v.iter(), 0);
+    NotIterator.step_by(0);
+    Steps::step_by(&NotIterator, 0);
+}
+
+fn of_any<I: Iterator<Item = u8>>(i: I, d: Box<dyn Iterator<Item = u8>>) {
+    let _ = i.step_by(0); //~ clippy::iterator_step_by_zero
+    let _ = d.step_by(0); //~ clippy::iterator_step_by_zero
+}
+
+fn in_macros(v: Vec<u8>) {
+    let _ = same!(v.iter().step_by(0)); //~ clippy::iterator_step_by_zero
+    let _ = same!(v.iter()).step_by(0); //~ clippy::iterator_step_by_zero
+    let _ = v.iter().step_by(same!(0)); //~ clippy::iterator_step_by_zero
+    let _ = v.iter().step_by(zero!());
+}
+
+fn in_macros_2(v: Vec<u8>) {
+    let _ = v.iter().step_by(zero!() + 0); //~ clippy::iterator_step_by_zero
+    let _ = step!(v.iter(), 0);
+    let _ = vec![1].step_by_none().step_by(0); //~ clippy::iterator_step_by_zero
+    let _ = vec![1].into_iter().step_by(0); //~ clippy::iterator_step_by_zero
+}
+
+trait Gives {
+    fn step_by_none(self) -> Own;
+}
+
+impl Gives for Vec<i32> {
+    fn step_by_none(self) -> Own {
+        Own
+    }
+}
+
+#[allow(clippy::iterator_step_by_zero)]
+fn allowed(v: Vec<u8>) {
+    let _ = v.iter().step_by(0);
+}

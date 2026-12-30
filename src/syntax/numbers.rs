@@ -11,6 +11,7 @@ use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, ArithOp, AstNode, BinaryOp, CmpOp, HasArgList, HasGenericArgs, HasName, LogicOp, Ordering};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use spanless::peel;
+use std::borrow::Cow;
 
 /// The first Rust that has `TryFrom` (`checked_conversions`).
 const TRY_FROM: u32 = 34;
@@ -334,31 +335,34 @@ fn le_ge(binary: &ast::BinExpr) -> Option<(ast::Expr, ast::Expr)> {
     }
 }
 
-/// `x <= i32::MAX as u32`, and `x >= 0 && x <= u32::MAX as i64`: `i32::try_from(x).is_ok()`.
-fn checked_conversions(binary: &ast::BinExpr, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    let Some(op) = binary.op_kind() else { return };
-    let found = match op {
+/// The type that `binary` checks a cast to, and what it casts: `i32` and `x` for `x <= i32::MAX as u32`.
+pub(crate) fn checked_cast(binary: &ast::BinExpr) -> Option<(&'static str, ast::Expr)> {
+    let found = match binary.op_kind()? {
         BinaryOp::CmpOp(_) => {
-            let Some((lt, gt)) = le_ge(binary) else { return };
+            let (lt, gt) = le_ge(binary)?;
             upper_bound(&lt, &gt).filter(|b| b.kind == Conversion::FromUnsigned)
         }
         BinaryOp::LogicOp(LogicOp::And) => {
-            let (Some(ast::Expr::BinExpr(first)), Some(ast::Expr::BinExpr(second))) =
-                (binary.lhs().and_then(peel), binary.rhs().and_then(peel))
+            let (ast::Expr::BinExpr(first), ast::Expr::BinExpr(second)) = (binary.lhs().and_then(peel)?, binary.rhs().and_then(peel)?)
             else {
-                return;
+                return None;
             };
-            let (Some((lt1, gt1)), Some((lt2, gt2))) = (le_ge(&first), le_ge(&second)) else { return };
+            let ((lt1, gt1), (lt2, gt2)) = (le_ge(&first)?, le_ge(&second)?);
             let upper_lower = |lt1: &ast::Expr, gt1: &ast::Expr, lt2: &ast::Expr, gt2: &ast::Expr| {
                 let (upper, lower) = (upper_bound(lt1, gt1)?, lower_bound(lt2, gt2)?);
                 upper.matches(&lower).then_some(upper)
             };
             upper_lower(&lt1, &gt1, &lt2, &gt2).or_else(|| upper_lower(&lt2, &gt2, &lt1, &gt1))
         }
-        _ => return,
-    };
+        _ => return None,
+    }?;
+    Some((found.to?, found.cast))
+}
+
+/// `x <= i32::MAX as u32`, and `x >= 0 && x <= u32::MAX as i64`: `i32::try_from(x).is_ok()`.
+fn checked_conversions(binary: &ast::BinExpr, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     // clippy goes by the names of the types: only that of the one whose `MAX` is read can lead elsewhere.
-    let Some(limit) = found.and_then(|b| b.to) else { return };
+    let Some((limit, _)) = checked_cast(binary) else { return };
     if in_const(binary.syntax(), outside)
         || !msrv_allows(binary.syntax(), outside, config, TRY_FROM)
         || shadowed(binary.syntax(), outside, &[limit], true)
@@ -517,24 +521,48 @@ fn legacy_import(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>
     }
 }
 
-/// `std::u32::MAX`, and `MAX` or `foo::MAX` for what a `use` made them.
-fn legacy_constant(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    let Some(path) = ast::PathExpr::cast(node.clone()).and_then(|e| e.path()) else { return };
-    let Some(last) = path.segment().and_then(|s| s.name_ref()) else { return };
+/// What clippy says to do about the import at `at` of the `use` `node`.
+pub(crate) fn help_for_legacy_import(node: &SyntaxNode, at: TextSize) -> Option<Cow<'static, str>> {
+    let mut leaves = Vec::new();
+    imports(&ast::Use::cast(node.clone())?.use_tree()?, &[], &mut leaves);
+    let leaf = leaves.into_iter().find(|leaf| leaf.at == at)?;
+    if leaf.name.as_deref() == Some("_") {
+        return Some("remove this import".into());
+    }
+    if let Some((module, name)) = legacy_const(&leaf.path) {
+        let constant = format!("the associated constant `{module}::{name}`");
+        return Some(format!("remove this import and use {constant} from the primitive type instead").into());
+    }
+    if !leaf.glob {
+        return Some("remove this import".into());
+    }
+    let module = leaf.path.last()?;
+    Some(format!("remove this import and use associated constants `{module}::<CONST>` from the primitive type instead").into())
+}
+
+/// The module and the name of the constant of std's that the path `node` leads to, when it isn't written as `u32::MAX` already.
+pub(crate) fn legacy_constant_at(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Option<(String, String)> {
+    let path = ast::PathExpr::cast(node.clone())?.path()?;
+    let last = path.segment()?.name_ref()?;
     // The names of the constants, which a path that doesn't end in one is none of.
     if !last.text().chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
-        return;
+        return None;
     }
     let wanted = |p: &[String]| legacy_const(p).is_some();
-    let Some(resolved) = std_path(&path, Ns::Value, node, outside, &wanted) else { return };
-    let Some((module, name)) = legacy_const(&resolved) else { return };
+    let resolved = std_path(&path, Ns::Value, node, outside, &wanted)?;
+    let (module, name) = legacy_const(&resolved)?;
     // `u32::MAX` of a `use std::u32;` is what the `use` is reported for.
     let mut segments = std::iter::successors(Some(path.clone()), ast::Path::qualifier).filter_map(|p| p.segment());
     let canonical = path.qualifier().is_some_and(|q| q.qualifier().is_none())
         && segments.all(|s| s.generic_arg_list().is_none())
         && path.segment().and_then(|s| s.name_ref()).is_some_and(|n| n.text() == name.as_str())
         && path.qualifier().and_then(|q| q.segment()?.name_ref()).is_some_and(|n| n.text() == module.as_str());
-    if !canonical && msrv_allows(node, outside, config, NUMERIC_ASSOCIATED_CONSTANTS) {
+    (!canonical).then_some((module, name))
+}
+
+/// `std::u32::MAX`, and `MAX` or `foo::MAX` for what a `use` made them.
+fn legacy_constant(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    if legacy_constant_at(node, outside).is_some() && msrv_allows(node, outside, config, NUMERIC_ASSOCIATED_CONSTANTS) {
         sink(Lint::LegacyNumericConstants, node, expr_start(node), "usage of a legacy numeric constant".into());
     }
 }

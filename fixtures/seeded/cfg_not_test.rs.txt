@@ -1,0 +1,106 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::cfg_not_test)]
+
+#[cfg(not(test))] //~ clippy::cfg_not_test
+fn plain() {}
+
+#[cfg(test)]
+fn only_tests() {}
+
+#[cfg(all(not(test), not(any())))] //~ clippy::cfg_not_test
+fn all() {}
+
+#[cfg(any(not(test), any()))] //~ clippy::cfg_not_test
+fn any() {}
+
+#[cfg(not(any(test, any())))] //~ clippy::cfg_not_test
+fn none() {}
+
+#[cfg(not(not(test)))]
+fn twice() {}
+
+#[cfg(not(not(not(test))))] //~ clippy::cfg_not_test
+fn thrice() {}
+
+#[cfg(all(not(test), any()))]
+fn gone() {}
+
+#[cfg(not(debug_assertions = "test"))]
+fn named() {}
+
+#[inline]
+#[cfg(not(test))] //~ clippy::cfg_not_test
+fn second() {}
+
+#[cfg(not(test))]
+#[allow(clippy::cfg_not_test)]
+fn allowed() {}
+
+struct S {
+    #[cfg(not(test))] //~ clippy::cfg_not_test
+    a: u8,
+    b: u8,
+}
+
+enum E {
+    #[cfg(not(test))] //~ clippy::cfg_not_test
+    A,
+    B,
+}
+
+fn body(
+    #[cfg(not(test))] //~ clippy::cfg_not_test
+    a: u8,
+    b: u8,
+) {
+    #[cfg(not(test))] //~ clippy::cfg_not_test
+    let c = 1;
+    #[cfg(not(test))]
+    println!("a");
+}
+
+fn statements(b: u8) {
+    #[cfg(not(test))] //~ clippy::cfg_not_test
+    {}
+    if cfg!(not(test)) {}
+    match b {
+        #[cfg(not(test))] //~ clippy::cfg_not_test
+        1 => {}
+        _ => {}
+    }
+}
+
+fn elements() {
+    let s = [
+        #[cfg(not(test))] //~ clippy::cfg_not_test
+        1,
+        2,
+    ];
+}
+
+mod inline {
+    #![cfg(not(test))] //~ clippy::cfg_not_test
+}
+
+#[cfg(not(test))] //~ clippy::cfg_not_test
+mod outer {
+    #[cfg(not(test))] //~ clippy::cfg_not_test
+    fn inner() {}
+}
+
+#[cfg(not(test))] //~ clippy::cfg_not_test
+macro_rules! own {
+    () => {};
+}
+
+#[cfg(not(test))]
+thread_local! {
+    static T: u8 = 1;
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(not(test))]
+    fn never() {}
+}

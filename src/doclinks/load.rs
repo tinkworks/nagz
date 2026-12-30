@@ -178,7 +178,7 @@ pub(super) fn load(root: &Path, packages: &[String], args: &config::Flags) -> Re
     let asserts = |p: &Package| args.profile.debug_assertions(&manifest, &p.name, metadata.workspace_members.contains(&p.id));
     let without: Vec<&Package> = metadata.packages.iter().filter(|p| !asserts(p)).collect();
     let names: Vec<&str> = without.iter().map(|p| p.name.as_str()).collect();
-    let build = Build { without: &names, tests: false, threads: 1 };
+    let build = Build { without: &names, tests: false, threads: 1, flags: None };
     let (mut db, vfs) = database(&metadata.workspace_root, &build).map_err(Error::Load)?;
     let cfgs = cfg_args(&args.rustdoc);
     let mut crates = Vec::new();
@@ -240,7 +240,9 @@ impl Metadata {
 /// Whether the source of `krate` has a `#[cfg]` with `name` in it; not only a `cfg!`, which no item depends on.
 fn has_cfg(db: &RootDatabase, krate: hir::Crate, name: &str) -> bool {
     let modules = krate.modules(db).into_iter().map(|m| m.definition_source(db).file_id.original_file(db));
-    let included = super::macro_calls(db, krate).into_iter().filter_map(|call| call.loc(db).include_file_id(db, call));
+    let included = crate::types::included::macro_calls(db, hir::crate_def_map(db, krate.into()))
+        .into_iter()
+        .filter_map(|call| call.loc(db).include_file_id(db, call));
     let files: BTreeSet<_> = modules.chain(included).map(|f| f.file_id(db)).collect();
     files.into_iter().any(|file| {
         let text = db.file_text(file).text(db);

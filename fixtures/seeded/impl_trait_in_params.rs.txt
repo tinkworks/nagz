@@ -1,0 +1,66 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::impl_trait_in_params)]
+
+use std::fmt::Debug;
+
+pub fn one(a: impl Debug) {} //~ clippy::impl_trait_in_params
+pub fn borrowed(a: &impl Debug) {} //~ clippy::impl_trait_in_params
+pub fn inside(a: Option<impl Debug>, b: u8) {} //~ clippy::impl_trait_in_params
+pub fn nested(a: impl Iterator<Item = u8>) {} //~ clippy::impl_trait_in_params
+pub fn returned(a: u8) -> impl Debug {
+    a
+}
+pub fn generic<T: Debug>(a: T) {}
+pub fn object(a: &dyn Debug) {}
+pub async fn async_impl_trait_in_params(a: impl Debug) {} //~ clippy::impl_trait_in_params
+fn private(a: impl Debug) {}
+pub(crate) fn restricted(a: impl Debug) {}
+
+pub fn lines(
+    a: u8,
+    b: impl Debug, //~ clippy::impl_trait_in_params
+    #[cfg(any())] c: impl Debug,
+    d: impl Fn(u8) -> u8, //~ clippy::impl_trait_in_params
+) {
+}
+
+pub struct S;
+
+impl S {
+    pub fn method(&self, a: impl Debug) {} //~ clippy::impl_trait_in_params
+    fn own(&self, a: impl Debug) {}
+}
+
+pub trait T {
+    fn required(a: impl Debug);
+    fn provided(a: impl Debug) {}
+}
+
+impl T for S {
+    fn required(a: impl Debug) {}
+}
+
+mod inner {
+    pub fn not_exported(a: impl super::Debug) {} //~ clippy::impl_trait_in_params
+}
+
+fn body() {
+    pub fn in_body(a: impl Debug) {} //~ clippy::impl_trait_in_params
+}
+
+#[allow(clippy::impl_trait_in_params)]
+pub fn allowed(a: impl Debug) {}
+
+#[test]
+fn a_test() {
+    pub fn in_a_test(a: impl Debug) {}
+}
+
+#[cfg(test)]
+mod tests {
+    pub fn helper(a: impl super::Debug) {}
+}
+
+#[cfg(any())]
+pub fn gone(a: impl Debug) {}

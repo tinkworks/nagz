@@ -1,0 +1,43 @@
+//! The macros of a crate that is not in the directory that is linted.
+#[macro_export]
+macro_rules! pi { () => { 3.14159 }; }
+#[macro_export]
+macro_rules! rem { ($e:expr) => { $e % 1 }; }
+#[macro_export]
+macro_rules! nul { ($e:expr) => { $e == ::std::ptr::null() }; }
+#[macro_export]
+macro_rules! zero { () => { 0 as *const u8 }; }
+#[macro_export]
+macro_rules! five { () => { (5) }; }
+#[macro_export]
+macro_rules! cat { () => { concat!("a") }; }
+#[macro_export]
+macro_rules! emp { () => { <::std::iter::Empty<u8>>::default() }; }
+#[macro_export]
+macro_rules! wr { () => { { use ::std::io::Write; writeln!(::std::io::stderr(), "a").unwrap() } }; }
+#[macro_export]
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+#[macro_export]
+macro_rules! wr2 { () => { { use ::std::io::Write; writeln!(::std::io::stderr(), "a").unwrap(); } }; }
+#[macro_export]
+macro_rules! wr3 { ($($t:tt)*) => { writeln!(std::io::stderr(), $($t)*).unwrap() }; }
+#[macro_export]
+macro_rules! wr4 { ($e:expr) => { $e.unwrap() }; }
+#[macro_export]
+macro_rules! wr5 { ($s:literal) => { std::io::stderr().write_fmt(format_args!($s)).unwrap() }; }
+#[macro_export]
+macro_rules! wr6 { () => { std::io::stderr().write_fmt(format_args!("a")).unwrap() }; }
+#[macro_export]
+macro_rules! v1 { ($e:expr) => { std::io::stderr().write_fmt(format_args!("{}", $e)).unwrap() }; }
+#[macro_export]
+macro_rules! v2 { ($s:literal) => { std::io::stderr().write_fmt(format_args!($s, 1)).unwrap() }; }
+#[macro_export]
+macro_rules! v3 { ($s:literal, $e:expr) => { std::io::stderr().write_fmt(format_args!($s, $e)).unwrap() }; }
+#[macro_export]
+macro_rules! v4 { ($s:literal, $e:expr) => { std::io::stderr().write_fmt(format_args!(concat!($s, "{}"), $e)).unwrap() }; }
+#[macro_export]
+macro_rules! v5 { ($s:literal) => { $crate::wr5!($s) }; }
+#[macro_export]
+macro_rules! v6 { () => { $crate::wr5!("a") }; }
+#[macro_export]
+macro_rules! v7 { ($m:ident) => { $m!("a") }; }

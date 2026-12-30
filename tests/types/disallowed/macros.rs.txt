@@ -1,0 +1,34 @@
+use proc_macro::{TokenStream, TokenTree};
+#[proc_macro_attribute]
+pub fn wrap(_: TokenStream, item: TokenStream) -> TokenStream {
+    let extra: TokenStream = "fn made(){ let i = std::time::Instant::now(); i.elapsed(); }".parse().unwrap();
+    let mut o = extra;
+    o.extend(item);
+    o
+}
+#[proc_macro_attribute]
+pub fn same(_: TokenStream, item: TokenStream) -> TokenStream {
+    item
+}
+#[proc_macro]
+pub fn nap(t: TokenStream) -> TokenStream {
+    let mut o: TokenStream = "{ std::thread::sleep(std::time::Duration::ZERO); }".parse().unwrap();
+    o.extend(t);
+    o
+}
+#[proc_macro_derive(Zz)]
+pub fn zz(_: TokenStream) -> TokenStream {
+    "fn zz_made(){ std::thread::sleep(std::time::Duration::ZERO); }".parse().unwrap()
+}
+/// A path whose ends have the place of the argument, and what is between them the call's.
+#[proc_macro]
+pub fn placed(t: TokenStream) -> TokenStream {
+    let span = t.into_iter().next().unwrap().span();
+    let path: TokenStream = "std::thread::sleep".parse().unwrap();
+    let mut path: Vec<TokenTree> = path.into_iter().collect();
+    for i in [0, path.len() - 1] {
+        path[i].set_span(span);
+    }
+    let rest: TokenStream = "(std::time::Duration::ZERO)".parse().unwrap();
+    path.into_iter().chain(rest).collect()
+}

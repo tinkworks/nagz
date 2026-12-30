@@ -1,0 +1,223 @@
+//! The lints on `print!` and `write!`, of which clippy has those whose call is all from a macro's arguments, where nothing of the
+//! definition is right around it. `tests/types.rs` compares nagz's answers with clippy's.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(
+    clippy::print_literal,
+    clippy::print_with_newline,
+    clippy::println_empty_string,
+    clippy::write_literal,
+    clippy::write_with_newline,
+    clippy::writeln_empty_string
+)]
+
+use std::fmt::Write;
+use std::println as say;
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+macro_rules! again { ($($t:tt)*) => { same!($($t)*) }; }
+macro_rules! block { ($($t:tt)*) => { { $($t)* } }; }
+macro_rules! stmt { ($($t:tt)*) => { $($t)*; }; }
+macro_rules! bound { ($($t:tt)*) => { let _ = $($t)*; }; }
+macro_rules! expr {
+    ($e:expr) => {
+        $e
+    };
+}
+macro_rules! parens {
+    ($e:expr) => {
+        ($e)
+    };
+}
+macro_rules! call {
+    ($e:expr) => {
+        drop($e)
+    };
+}
+macro_rules! unwrap {
+    ($e:expr) => {
+        $e.unwrap()
+    };
+}
+macro_rules! twice {
+    ($e:expr) => {
+        ($e, $e)
+    };
+}
+macro_rules! closure {
+    ($e:expr) => {
+        (|| $e)()
+    };
+}
+macro_rules! defined {
+    () => {
+        print!("a\n")
+    };
+    (ln) => {
+        println!("")
+    };
+    ($f:literal) => {
+        print!($f)
+    };
+    ($f:literal, $($t:tt)*) => {
+        print!($f, $($t)*)
+    };
+    (name $m:ident) => {
+        $m!("")
+    };
+    (args $($t:tt)*) => {
+        println! $($t)*
+    };
+    (bang $m:ident $b:tt $a:tt) => {
+        $m $b $a
+    };
+}
+macro_rules! items { ($($i:item)*) => { $($i)* }; }
+macro_rules! tokens { ($($t:tt)*) => { $($t)* }; }
+macro_rules! function { ($n:ident $b:block) => { pub fn $n() $b }; }
+macro_rules! method { ($n:ident $($t:tt)*) => { pub fn $n() { $($t)* } }; }
+macro_rules! dropped { ($($t:tt)*) => {}; }
+macro_rules! named { ($n:ident) => { $n }; }
+macro_rules! text {
+    () => {
+        "a\n"
+    };
+}
+macro_rules! arm {
+    ($e:expr) => {
+        match 1 {
+            _ => $e,
+        }
+    };
+}
+
+pub fn given(o: &mut String) {
+    same!(print!("a\n"));
+    same!(println!(""));
+    same!(println!("{}", "a"));
+    same!(eprint!("a\n"));
+    same!(eprintln!(""));
+    same!(eprintln!("{}", 'c'));
+    let _ = same!(write!(o, "a\n"));
+    let _ = same!(writeln!(o, ""));
+    let _ = same!(writeln!(o, "{}", "a"));
+    let _ = same!(write!(o, "{}\n", true));
+    same!(say!(""));
+    same!(std::println!(""));
+    same!(println! { "" });
+    same!(println!["{} {}", "a", 'b']);
+    same!(print!("{}\n", "a"));
+    same!(print!("{x}\n", x = "a"));
+    same!((print!("a\n")));
+    same!(println!());
+    same!(println!("a"));
+    same!(println!("{:?}", "a"));
+    same!(println!("{}", 1));
+    same!(print!("a\nb\n"));
+    let _ = same!(writeln!(o));
+    again!(print!("a\n"));
+    again!(println!("{}", "a"));
+}
+
+pub fn around(o: &mut String) {
+    block!(print!("a\n"));
+    block!(print!("a\n"););
+    stmt!(print!("a\n"));
+    bound!(print!("a\n"));
+    expr!(print!("a\n"));
+    parens!(print!("a\n"));
+    call!(print!("a\n"));
+    unwrap!(write!(o, "a\n"));
+    twice!(print!("a\n"));
+    closure!(print!("a\n"));
+    arm!(print!("a\n"));
+    call!({ print!("a\n"); });
+    call!({ print!("a\n") });
+    call!((print!("a\n"), 1));
+    call!(drop(print!("a\n")));
+    call!(write!(o, "a\n").unwrap());
+    call!(write!(o, "a\n").is_ok());
+    call!(|| print!("a\n"));
+    call!(|| { println!("") });
+    call!(if true { print!("a\n") } else { println!("") });
+    call!(match 1 { _ => print!("a\n") });
+    call!([print!("a\n")]);
+    call!({ let x = print!("a\n"); x });
+    expr!({ println!("{}", "a") });
+    call!(&print!("a\n"));
+    call!(Some(print!("a\n")));
+    same!(assert!({ print!("a\n"); true }));
+    same!(assert!(write!(o, "a\n").is_ok()));
+    same!(println!("{:?}", print!("a\n")));
+    same!(println!("{:?}", (print!("a\n"), 1)));
+    same!(vec![print!("a\n")]);
+    same!(dbg!(print!("a\n")));
+    same!(return print!("a\n"));
+}
+
+pub fn more(o: &mut String) -> std::fmt::Result {
+    same!(write!(o, "a\n")?);
+    expr!(write!(o, "a\n")?);
+    unwrap!({ write!(o, "a\n") });
+    same!(write!(o, "a\n"))
+}
+
+pub fn of_definitions() {
+    defined!();
+    defined!(ln);
+    defined!("a\n");
+    defined!("{}", "a");
+    defined!(name println);
+    defined!(args (""));
+    defined!(bang println ! (""));
+    same!(defined!());
+    dropped!(print!("a\n"));
+    same!(print!(concat!("a", "\n")));
+    same!(println!("{}", text!()));
+    same!(println!("{}", expr!("a")));
+    same!(println!("{}", stringify!(a)));
+}
+
+items! {
+    pub fn item() { print!("a\n"); }
+    pub fn item2() { println!("{}", "a") }
+}
+tokens! {
+    pub fn token() { print!("a\n"); }
+    #[allow(clippy::print_with_newline)]
+    pub fn quiet() { print!("a\n"); println!(""); }
+    mod m { pub fn f() { println!(""); } }
+    macro_rules! late { () => { print!("a\n") }; }
+}
+function!(func { print!("a\n"); });
+method!(meth print!("a\n"););
+method!(meth2 print!("a\n"));
+method!(meth3 { println!("") });
+pub fn uses_late() {
+    late!();
+}
+pub const C: () = { fn f() { same!(println!("")); } };
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() { same!(println!("")); }
+}
+pub fn levels() {
+    #[allow(clippy::println_empty_string)]
+    { same!(println!("")); }
+    same!({ #[allow(clippy::println_empty_string)] { println!("") } println!(""); });
+}
+pub fn after() {
+    let é = 1; same!(println!("{} {}", é, "é"));
+    same!(println!(
+        "{} {}",
+        1,
+        "a"
+    ));
+    print!("a\n");
+    same!(for _ in 0..1 { print!("a\n"); });
+    same!(while true { print!("a\n"); break; });
+    same!(loop { break print!("a\n"); });
+    same!(if let () = print!("a\n") {});
+    same!(match print!("a\n") { () => {} });
+    same!(async { print!("a\n") });
+    same!(unsafe { print!("a\n") });
+}

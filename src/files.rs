@@ -5,6 +5,7 @@
 //! `vendor/` and hidden directories, unless a crate needs one there ([`crate::needed`]): then it is asked for by its path.
 
 use crate::conf::{self, Outside};
+use crate::units::Units;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
@@ -120,6 +121,11 @@ pub trait Files: Sync {
     fn clippy_toml_outside(&self, _from: Option<&Path>) -> Option<Outside> {
         None
     }
+    /// What a run with flags of cargo's compiles of the tree, which nagz finds out itself.
+    #[doc(hidden)]
+    fn units(&self) -> Option<&Units> {
+        None
+    }
     /// The text of each cargo configuration above the root, as the disk has it now. A tree that isn't on a disk has none.
     fn cargo_configs_outside(&self) -> Vec<Option<String>> {
         Vec::new()
@@ -151,6 +157,13 @@ fn holds_a_module(files: &dyn Files, dir: &Path, known: &mut HashMap<PathBuf, bo
 
 /// How many symlinks one path goes through before it is taken for a loop, as Linux has it.
 const MOST_LINKS: usize = 40;
+
+/// The path that a manifest in `dir` names with `path`, as [`Files::paths`] names it. A `./` at its start says nothing,
+/// and `dir` is `""` for the root of a tree at a base, where [`lexical`] would keep it.
+pub(crate) fn named_in(dir: &Path, path: impl AsRef<Path>) -> PathBuf {
+    let path = path.as_ref();
+    lexical(&dir.join(path.strip_prefix(".").unwrap_or(path)))
+}
 
 /// `a/b/../c` as `a/c`, by the names alone: for paths that are compared and not opened, where no symlink is asked. A leading `.`
 /// stays: a tree listed from `.` names its files `./src/..`. What climbs out of where the path starts keeps its `..`.

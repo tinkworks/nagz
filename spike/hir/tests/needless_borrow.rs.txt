@@ -1,0 +1,352 @@
+//! `needless_borrow`: a mark is where real clippy fires (`tests/facts.rs` asks it).
+#![allow(dead_code, unused_must_use, unused_variables, unused_mut, unused_unsafe, dangerous_implicit_autorefs)]
+
+use std::collections::HashMap;
+use std::mem::ManuallyDrop;
+
+struct Pair {
+    a: String,
+    n: u8,
+}
+struct Holds<'a> {
+    text: &'a str,
+}
+struct Wraps<'a>(&'a Pair);
+impl Pair {
+    fn read(&self) -> &str {
+        &self.a
+    }
+    fn write(&mut self) {}
+    fn take(&self, text: &str) {}
+}
+
+fn shared(p: &Pair) {}
+fn exclusive(p: &mut Pair) {}
+fn text(t: &str) {}
+fn generic<T>(t: &T) {}
+fn bound<T: AsRef<str>>(t: T) {}
+fn dynamic(t: &dyn std::fmt::Debug) {}
+fn path() -> &'static str {
+    ""
+}
+
+fn arguments(p: &Pair, m: &mut Pair, s: String, owned: Pair, words: Vec<String>) {
+    shared(&owned);
+    shared(&p); //~ needless_borrow
+    shared(&&owned); //~ needless_borrow
+    shared(&&&owned); //~ needless_borrow
+    shared(&*p);
+    shared(&&*p); //~ needless_borrow
+    shared(&*&p); //~ needless_borrow
+    shared(&m); //~ needless_borrow
+    exclusive(m);
+    exclusive(&mut *m);
+    exclusive(&mut &mut *m); //~ needless_borrow
+    text(&s);
+    text(&&s); //~ needless_borrow
+    text(&p.a);
+    text(&path()); //~ needless_borrow
+    text(&s.as_str()); //~ needless_borrow
+    text((&p).read()); //~ needless_borrow
+    generic(&p);
+    generic::<Pair>(&p); //~ needless_borrow
+    bound(&s);
+    bound(&&s);
+    dynamic(&p.a);
+    dynamic(&&p.a);
+    p.take(&p.a);
+    p.take(&p.read()); //~ needless_borrow
+    let f = shared;
+    f(&p); //~ needless_borrow
+    let g: fn(&Pair) = shared;
+    g(&p); //~ needless_borrow
+    let c = |p: &Pair| p.n;
+    c(&p); //~ needless_borrow
+    for w in &words {
+        text(&w); //~ needless_borrow
+    }
+    for w in &mut words.iter() {}
+    let mut by_name: HashMap<&str, u8> = HashMap::new();
+    by_name.get(&"a");
+    by_name.insert(&words[0], 1);
+    by_name.insert(&path(), 1); //~ needless_borrow
+}
+
+fn receivers(p: &Pair, m: &mut Pair, s: String, slice: &[u8], pointer: *const [u8]) {
+    (&p).read(); //~ needless_borrow
+    (&s).len(); //~ needless_borrow
+    (&mut *m).write(); //~ needless_borrow
+    (&slice).len(); //~ needless_borrow
+    (&p).n; //~ needless_borrow
+    (&p.a).len(); //~ needless_borrow
+    (&&p).n; //~ needless_borrow
+    (&*p).n; //~ needless_borrow
+    (&(1, 2)).0; //~ needless_borrow
+    unsafe { (&*pointer).len() };
+    (&s).to_string(); //~ needless_borrow
+    (&p.n).clone(); //~ needless_borrow
+    (&slice).iter(); //~ needless_borrow
+    let called: Box<dyn Fn()> = Box::new(|| ());
+    (&called)(); //~ needless_borrow
+}
+
+fn places<'a>(p: &'a Pair, m: &mut Pair, which: bool) -> &'a Pair {
+    let _a: &Pair = &p; //~ needless_borrow
+    let _a = &p;
+    let _a: &_ = &p;
+    let _a = Holds { text: &p.read() }; //~ needless_borrow
+    let _a = Holds { text: &p.a };
+    let _a = Wraps(&p); //~ needless_borrow
+    let _a: &Pair = if which { &p } else { p }; //~ needless_borrow
+    let _a: &Pair = match which {
+        true => &p, //~ needless_borrow
+        false => p,
+    };
+    let _a: &Pair = loop {
+        break &p; //~ needless_borrow
+    };
+    let _a: &Pair = 'out: {
+        if which {
+            break 'out &p; //~ needless_borrow
+        }
+        p
+    };
+    shared({
+        text("");
+        &p //~ needless_borrow
+    });
+    shared(unsafe { &p }); //~ needless_borrow
+    let _a: (&str,) = (&p.read(),); //~ needless_borrow
+    let _a: [&str; 1] = [&p.read()]; //~ needless_borrow
+    let reads = |which: bool| -> &Pair {
+        if which {
+            return &p; //~ needless_borrow
+        }
+        &p //~ needless_borrow
+    };
+    if which {
+        return &p; //~ needless_borrow
+    }
+    &p //~ needless_borrow
+}
+
+fn may_move(m: &mut Option<&mut u8>, other: &mut u8) {
+    let _a = match m {
+        Some(x) => &mut *x,
+        None => other,
+    };
+}
+
+fn moved(mut x: &mut u8, zero: bool) {
+    let y: &mut u8 = &mut x; //~ needless_borrow
+    let y = match zero {
+        true => &mut x,
+        false => &mut *x,
+    };
+}
+
+const NAME: &str = &path_of(); //~ needless_borrow
+static OTHER: &str = &path_of(); //~ needless_borrow
+const fn path_of() -> &'static str {
+    ""
+}
+
+macro_rules! call {
+    ($e:expr) => {
+        text($e)
+    };
+}
+macro_rules! borrow {
+    ($e:expr) => {
+        text(&$e)
+    };
+}
+macro_rules! all {
+    ($($t:tt)*) => { $($t)* };
+}
+macro_rules! whole {
+    ($p:ident) => {
+        text(&$p.read());
+    };
+}
+
+fn macros(p: &Pair) {
+    call!(&p.read());
+    borrow!(p.read());
+    whole!(p);
+    all!(text(&p.read())); //~ needless_borrow
+    println!("{}", (&p).read()); //~ needless_borrow
+    println!("{}", &p.read());
+    assert_eq!((&p).n, 1); //~ needless_borrow
+    vec![text(&p.read())]; //~ needless_borrow
+}
+
+/// What the receiver's method would be without the borrow.
+mod receivers_of_traits {
+    pub trait Run {
+        fn run(&self);
+    }
+    pub trait Also {
+        fn run(self, n: u8)
+        where
+            Self: Sized,
+        {
+        }
+    }
+    pub trait Consume {
+        fn consume(self);
+    }
+    pub struct Alone;
+    impl Run for Alone {
+        fn run(&self) {}
+    }
+    pub struct Inherent;
+    impl Inherent {
+        fn run(self, n: u8) {}
+    }
+    impl Run for Inherent {
+        fn run(&self) {}
+    }
+    pub struct Both;
+    impl Run for Both {
+        fn run(&self) {}
+    }
+    impl Also for Both {}
+    impl Consume for &Alone {
+        fn consume(self) {}
+    }
+    pub struct ByRef;
+    impl Run for ByRef {
+        fn run(&self) {}
+    }
+    impl Run for &ByRef {
+        fn run(&self) {}
+    }
+    pub fn calls() {
+        (&Alone).run(); //~ needless_borrow
+        (&&Alone).run(); //~ needless_borrow
+        (&Inherent).run();
+        (&&Inherent).run(); //~ needless_borrow
+        (&Both).run();
+        (&&Both).run(); //~ needless_borrow
+        (&Alone).consume();
+        (&&Alone).consume(); //~ needless_borrow
+        (&ByRef).run(); //~ needless_borrow
+        (&&ByRef).run();
+    }
+}
+
+mod without_the_other {
+    use super::receivers_of_traits::{Both, Run};
+    pub fn calls() {
+        (&Both).run(); //~ needless_borrow
+    }
+}
+
+struct Calls<F>(F);
+impl<F: Fn(&str)> Calls<F> {
+    fn call(&self, p: &Pair) {
+        (&self.0)(&p.read()); //~ needless_borrow
+    }
+    fn given(f: impl Fn(&str), g: &dyn Fn(&str), p: &Pair) {
+        f(&p.read()); //~ needless_borrow
+        g(&p.read()); //~ needless_borrow
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Plain {
+    x: u32,
+}
+union Unions {
+    u: ManuallyDrop<Plain>,
+}
+fn unions() {
+    unsafe {
+        let mut x = Unions { u: ManuallyDrop::new(Plain { x: 0 }) };
+        let _a = &mut (&mut x.u).x;
+        let _a = &mut (&mut { x.u }).x; //~ needless_borrow
+    }
+}
+
+enum Either<'a> {
+    Left(&'a Pair),
+    Right(&'a Pair),
+}
+macro_rules! some {
+    ($i:ident) => {
+        Some(ref $i)
+    };
+}
+macro_rules! deref {
+    ($e:expr) => {
+        *$e
+    };
+}
+
+fn patterns(o: Option<&Pair>, own: Option<Pair>, m: Option<&mut Pair>, words: &[(u8, &str)]) {
+    if let Some(ref p) = o {} //~ needless_borrow
+    if let Some(ref p) = own {}
+    if let Some(ref p) = m {}
+    if let Some(ref p) = o {
+        //~^ needless_borrow
+        shared(p);
+        shared(*p);
+        p.read();
+        p.n;
+    }
+    if let Some(ref p) = o {
+        generic(p);
+    }
+    if let Some(ref p) = o {
+        shared(p);
+        let _q = p;
+    }
+    if let some!(p) = o {
+        shared(p);
+    }
+    if let Some(ref p) = o {
+        //~^ needless_borrow
+        call!(p.read());
+    }
+    if let Some(ref p) = o {
+        shared(deref!(p));
+    }
+    if let Some(ref p) = o {
+        //~^ needless_borrow
+        println!("{}", p.n);
+    }
+    match Either::Left(own.as_ref().unwrap()) {
+        Either::Left(ref p) | Either::Right(ref p) => shared(p), //~ needless_borrow
+    }
+    words.iter().filter(|&&(n, ref w)| w.len() > 1).count(); //~ needless_borrow
+    words.iter().filter(|&&(n, ref w)| *w == "a").count(); //~ needless_borrow
+    words.iter().filter(|&&(n, ref w)| w == &"a").count();
+}
+fn of_a_parameter(&ref p: &&Pair) {
+    //~^ needless_borrow
+    shared(p);
+}
+
+async fn later<'a>(p: &'a Pair) -> &'a Pair {
+    ready(&p).await; //~ needless_borrow
+    async { text(&p.read()) }.await; //~ needless_borrow
+    let _a = async { &p };
+    if p.n == 1 {
+        return p;
+    }
+    p
+}
+async fn ready(p: &Pair) {}
+
+#[allow(clippy::needless_borrow)]
+fn allowed(p: &Pair) {
+    shared(&p);
+}
+
+#[allow(clippy::style)]
+fn allowed_by_its_group(p: &Pair) {
+    shared(&p);
+}
+
+fn main() {}

@@ -9,12 +9,14 @@ mod constructors;
 mod conversions;
 mod derives;
 mod functions;
+mod names;
 mod types;
 mod written;
 
 #[cfg(test)]
 mod tests;
 
+pub(crate) use names::{HERE, raw, type_name};
 pub(crate) use written::{Renamed, Written, names_of};
 
 use super::scope;
@@ -130,6 +132,45 @@ fn trait_name(imp: &ast::Impl) -> Option<&'static str> {
 /// Is the trait of `imp` the one of std's that `of` is?
 fn implements(imp: &ast::Impl, of: super::Std) -> bool {
     imp.excl_token().is_none() && imp.trait_().is_some_and(|t| types::std_type(&t) == Some(of))
+}
+
+/// Is a bare `From` std's in the place of the trait of `imp`?
+pub(crate) fn gives_from(imp: &ast::Impl) -> bool {
+    super::which(&scope::in_scope(&["From".to_string()], imp.syntax())) == Some(super::Std::From)
+}
+
+/// What a type is, as far as an `impl` of a trait of std's for it asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Heads {
+    /// A generic parameter, a type of one or a reference to one: no crate may have an `impl` for those.
+    Parameter,
+    /// An item of the file.
+    Own,
+    Primitive,
+    Other,
+}
+
+pub(crate) fn heads_of(ty: &ast::Type) -> Heads {
+    match types::unparen(ty.clone()) {
+        ast::Type::RefType(ty) if ty.ty().is_some_and(|ty| heads_of(&ty) == Heads::Parameter) => Heads::Parameter,
+        ast::Type::PathType(path) => {
+            let Some(names) = path.path().and_then(|p| scope::segments(&p)) else { return Heads::Parameter };
+            match scope::own(&names[0], path.syntax()) {
+                scope::Own::Parameter => Heads::Parameter,
+                scope::Own::Item(_) if names.len() == 1 => Heads::Own,
+                _ if types::is_primitive(ty) => Heads::Primitive,
+                // As a reference is to `impl From<..> for Box<T>`.
+                _ if types::std_type(ty) == Some(super::Std::Box) && is_of_a_parameter(ty) => Heads::Parameter,
+                _ => Heads::Other,
+            }
+        }
+        _ => Heads::Other,
+    }
+}
+
+fn is_of_a_parameter(ty: &ast::Type) -> bool {
+    let args = types::path_of(ty).map_or_default(|path| types::args_of(&path));
+    args.iter().any(|arg| matches!(arg, ast::GenericArg::TypeArg(arg) if arg.ty().is_some_and(|ty| heads_of(&ty) == Heads::Parameter)))
 }
 
 /// The type that is the one argument of the trait of `imp`, if it has one.

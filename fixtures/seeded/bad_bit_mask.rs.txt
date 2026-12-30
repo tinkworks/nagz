@@ -1,0 +1,73 @@
+//! What `bad_bit_mask` finds: a comparison of a masked number with one that the mask never leaves, or always does.
+#![allow(dead_code, unused, unused_comparisons, unused_parens, clippy::all)]
+#![warn(clippy::bad_bit_mask)]
+
+const FLAG: u32 = 4;
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! is_two {
+    ($x:expr) => { $x & 1 == 2 }; //~ clippy::bad_bit_mask
+}
+
+fn equal(x: u32, y: i32) {
+    let _ = x & 1 == 2; //~ clippy::bad_bit_mask
+    let _ = x & FLAG != 1; //~ clippy::bad_bit_mask
+    let _ = 2 == x & 1; //~ clippy::bad_bit_mask
+}
+
+fn equal_2(x: u32, y: i32) {
+    let _ = 1 & x == 2; //~ clippy::bad_bit_mask
+    let _ = x | 1 == 2; //~ clippy::bad_bit_mask
+    let _ = x | FLAG != 3; //~ clippy::bad_bit_mask
+}
+
+fn equal_3(x: u32, y: i32) {
+    let _ = y & -2 == 1; //~ clippy::bad_bit_mask
+    let _ = x & 0 == 0; //~ clippy::bad_bit_mask
+}
+
+fn ordered(x: u32) {
+    let _ = x & 1 > 1; //~ clippy::bad_bit_mask
+    let _ = x & 1 < 2; //~ clippy::bad_bit_mask
+    let _ = 2 <= x & 1; //~ clippy::bad_bit_mask
+}
+
+fn ordered_2(x: u32) {
+    let _ = x | 4 < 4; //~ clippy::bad_bit_mask
+    let _ = x | 4 >= FLAG; //~ clippy::bad_bit_mask
+    let _ = x ^ 0 < 0; //~ clippy::bad_bit_mask
+}
+
+fn fine(x: u32, y: i32, z: u32) {
+    let _ = x & 3 == 1;
+    let _ = x & FLAG == FLAG;
+    let _ = x | 1 == 3;
+}
+
+fn fine_2(x: u32, y: i32, z: u32) {
+    let _ = x ^ 1 == 2;
+    let _ = x & z == 2;
+    let _ = x & 1 == z;
+}
+
+fn fine_3(x: u32, y: i32, z: u32) {
+    let _ = y & 1 < 2;
+    let _ = true & false == true;
+    // Clippy takes this for what a proc macro wrote.
+    let _ = same!(x & 1) == 2;
+}
+
+fn other_places(x: u32, r: &u32) {
+    let _ = is_two!(x);
+    let _ = same!(x & 1 == 2); //~ clippy::bad_bit_mask
+    let _ = r & 1 == 2; //~ clippy::bad_bit_mask
+}
+
+fn other_places_2(x: u32, r: &u32) {
+    if (x & 1) == (2) {} //~ clippy::bad_bit_mask
+    #[allow(clippy::bad_bit_mask)]
+    let _ = x & 1 == 2;
+}

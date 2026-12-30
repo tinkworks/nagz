@@ -1,0 +1,4 @@
+avoid-breaking-exported-api = false
+literal-representation-threshold = 15
+semicolon-inside-block-ignore-singleline = true
+semicolon-outside-block-ignore-multiline = true

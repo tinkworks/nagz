@@ -1,0 +1,59 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::try_err)]
+
+use std::task::Poll;
+
+fn plain(a: u8) -> Result<u8, u8> {
+    if a > 1 { Err(a)?; } //~ clippy::try_err
+    if a > 2 { return Err(a)?; } //~ clippy::try_err
+    if a > 3 { Err(1u8)? } //~ clippy::try_err
+    Ok(a)
+}
+
+fn paths(a: u8) -> Result<u8, String> {
+    if a > 1 { Result::Err("a")?; } //~ clippy::try_err
+    if a > 2 { std::result::Result::<u8, &str>::Err("a")?; } //~ clippy::try_err
+    if a > 3 { (Err("b"))?; } //~ clippy::try_err
+    Ok(a)
+}
+
+fn of_io(a: u8) -> std::io::Result<u8> {
+    let b: u8 = Err(std::io::Error::other("a"))?; //~ clippy::try_err
+    Err( //~ clippy::try_err
+        std::io::Error::other("a"),
+    )?
+}
+
+fn polled(a: u8) -> Poll<Result<u8, u8>> {
+    if a > 1 { Err(a)?; } //~ clippy::try_err
+    Poll::Ready(Ok(a))
+}
+
+fn polled_option(a: u8) -> Poll<Option<Result<u8, u8>>> {
+    if a > 1 { Err(a)?; } //~ clippy::try_err
+    Poll::Pending
+}
+
+fn closures(a: u8) {
+    let b = || -> Result<u8, u8> { Err(a)? }; //~ clippy::try_err
+    let c = async { Err::<u8, u8>(a)?; Ok::<u8, u8>(1) }; //~ clippy::try_err
+}
+
+fn in_arguments(a: u8) -> Result<(), u8> {
+    let b: Vec<u8> = vec![Err(a)?]; //~ clippy::try_err
+    println!("{}", Err::<u8, u8>(a)?); //~ clippy::try_err
+    Ok(())
+}
+
+fn others(a: Result<u8, u8>) -> Result<u8, u8> {
+    a?;
+    Ok::<u8, u8>(1)?;
+    Err(1).or(a)?;
+    Err(2)
+}
+
+fn of_an_option(a: Option<u8>) -> Option<u8> {
+    None?;
+    a
+}

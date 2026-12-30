@@ -1,0 +1,85 @@
+//! What `iter_nth_zero` finds: `nth(0)` of an iterator in a function that is no method.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::iter_nth_zero)]
+
+use std::collections::{HashSet, VecDeque};
+
+const FIRST: usize = 0;
+
+struct NotIterator;
+
+impl NotIterator {
+    fn nth(&self, _: u32) {}
+    fn method(s: HashSet<u8>) {
+        let _ = s.iter().nth(0);
+        fn inner(s: HashSet<u8>) {
+            let _ = s.iter().nth(0); //~ clippy::iter_nth_zero
+        }
+    }
+}
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+fn first(s: HashSet<u8>, r: &str) {
+    let _ = s.iter().nth(0); //~ clippy::iter_nth_zero
+    let _ = r.chars().nth(0).unwrap(); //~ clippy::iter_nth_zero
+    let _ = (1..).nth(1 - 1); //~ clippy::iter_nth_zero
+}
+
+fn first_2(s: HashSet<u8>, mut i: impl Iterator<Item = u8>) {
+    let _ = i.nth(0); //~ clippy::iter_nth_zero
+    let _ = (s.iter().nth((0))); //~ clippy::iter_nth_zero
+    let _ = Some(1).iter().nth(0); //~ clippy::iter_nth_zero
+}
+
+fn in_macros(s: HashSet<u8>, v: Vec<u8>) {
+    let _ = same!(s.iter().nth(0)); //~ clippy::iter_nth_zero
+    let _ = same!(v).iter().nth(0);
+    let _ = s.iter().nth(same!(0)); //~ clippy::iter_nth_zero
+}
+
+fn of_others(v: Vec<u8>, d: &VecDeque<u8>, a: [u8; 2], r: &str) {
+    let _ = v.iter().nth(0);
+    let _ = d.iter().nth(0);
+    let _ = a.iter().nth(0);
+}
+
+fn of_others_2(v: Vec<u8>, r: &str) {
+    let _ = v[1..].iter().nth(0);
+    let _ = r.bytes().nth(0);
+    let _ = v.iter().cloned().nth(0);
+}
+
+fn of_others_3(v: Vec<u8>, r: &str) {
+    let _ = v.iter().map(|x| x + 1).nth(0); //~ clippy::iter_nth_zero
+    let _ = v.into_iter().nth(0); //~ clippy::iter_nth_zero
+    let _ = r.chars().cloned_none().nth(0); //~ clippy::iter_nth_zero
+}
+
+trait Gives: Sized {
+    fn cloned_none(self) -> Self {
+        self
+    }
+    fn given(s: HashSet<u8>) {
+        let _ = s.iter().nth(0);
+    }
+}
+
+impl Gives for std::str::Chars<'_> {}
+
+fn fine(s: HashSet<u8>, n: usize) {
+    let _ = s.iter().nth(1);
+    let _ = s.iter().nth(FIRST);
+    NotIterator.nth(0);
+}
+
+fn in_a_closure(s: HashSet<u8>) {
+    let _ = || s.iter().nth(0); //~ clippy::iter_nth_zero
+}
+
+#[allow(clippy::iter_nth_zero)]
+fn allowed(s: HashSet<u8>) {
+    let _ = s.iter().nth(0);
+}

@@ -16,6 +16,7 @@
 //! - every `.rs` file in and below the directory of a changed file whose module summary changed (its `mod x;`s
 //!   or its kept inner attributes), and the whole package when either side's summary has a `#[path]` or it gives
 //!   another of std's macro names to a macro of its own;
+//! - the files of its package whose `mod` loads a changed file with other inner attributes that set a level: those hold for the `mod` too;
 //! - every `.rs` file when the `clippy.toml` that the root's own package gets is another, also one above the root;
 //! - every file that is no target of the package of a changed file, though it is in one of cargo's usual places, or that is one on
 //!   one side only, with the files that it loads: a crate may have it by what the changed file says to a macro;
@@ -41,10 +42,11 @@
 //! a linted file may be of, or a `#[macro_use]` that may hand one on. A file that didn't change, and that by the change a crate of another package loads by an `include!` or a macro, or
 //! names in an attribute, is missed.
 
-use crate::builds::enabled;
+use crate::builds::{Features, enabled};
+use crate::check_cfg::CheckCfg;
 use crate::conf::CARGO;
 use crate::dependents::dependents;
-use crate::files::{Files, lexical};
+use crate::files::{Files, named_in};
 use crate::manifest;
 use crate::modtree::{Loaders, Summary, may_load, summarize};
 use crate::needed::Whole;
@@ -153,9 +155,20 @@ fn sets_names(sides: [&Whole<'_>; 2], changed: &[PathBuf]) -> bool {
         side.paths().iter().filter(|p| p.file_name().is_some_and(|n| n == "Cargo.toml")).any(|path| {
             let Some(text) = side.text(path).filter(|text| names.iter().any(|name| text.contains(name))) else { return false };
             let dir = path.parent().unwrap_or(Path::new(""));
-            scripts(&manifest::table(&text)).into_iter().any(|script| changed.contains(&lexical(&dir.join(script))))
+            scripts(&manifest::table(&text)).into_iter().any(|script| changed.contains(&named_in(dir, script)))
         })
     })
+}
+
+/// Whether a build script of the package in `dir`, one of the files `changed`, declares other names for a `cfg` on one side than on the
+/// other. [`enabled`] has only those that it may set.
+fn declares_another(sides: [&Whole<'_>; 2], dir: &Path, changed: &[PathBuf]) -> bool {
+    let docs = sides.map(|side| manifest::table(&side.text(&dir.join("Cargo.toml")).unwrap_or_default()));
+    let is_changed = docs.iter().flat_map(scripts).any(|script| changed.contains(&named_in(dir, script)));
+    is_changed && {
+        let [was, now] = [0, 1].map(|side| CheckCfg::in_tree(dir, &docs[side], None, &Features::new(), sides[side]));
+        was != now
+    }
 }
 
 /// `src/lib.rs` or `src/main.rs`: its inner attributes are part of its package's levels.
@@ -266,6 +279,26 @@ fn loaded_in_another_way(
     }
 }
 
+/// The files with a `mod` that may load one of `changed` whose inner attributes differ between the sides, in the package of that one.
+/// `seen` has what is known of each side.
+fn loading<'a>(sides: [&Whole<'_>; 2], seen: [&mut Summaries; 2], changed: impl Iterator<Item = &'a PathBuf>) -> HashSet<PathBuf> {
+    let [before, after] = seen;
+    let differs = |path: &&PathBuf| before.of(sides[0], path).inner != after.of(sides[1], path).inner;
+    let files: HashSet<&Path> = changed.filter(differs).map(PathBuf::as_path).collect();
+    let packages: BTreeSet<PathBuf> = files.iter().map(|p| package_of(p, &sides)).collect();
+    let mut all = HashSet::new();
+    for (side, seen) in sides.into_iter().zip([before, after]) {
+        let within = packages.iter().flat_map(|dir| files_in(side.paths(), dir)).filter(|p| p.extension().is_some_and(|e| e == "rs"));
+        let loads_one = |path: &&PathBuf| {
+            // Whether a file's modules live beside it isn't known here, so both places count.
+            let mut ways = seen.of(side, path).mods.iter().flat_map(|m| [true, false].map(|beside| (m, beside)));
+            ways.any(|(m, beside)| may_load(path, beside, m, side).iter().any(|(child, _)| files.contains(child.as_path())))
+        };
+        all.extend(within.filter(loads_one).cloned());
+    }
+    all
+}
+
 /// What `changed` (paths as both sides name them) reaches: the files to lint on both sides and the
 /// packages to read for their module trees.
 pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf], threads: usize) -> Scope {
@@ -310,6 +343,7 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf], thr
             }
         }
     }
+    lint.extend(loading(sides, [&mut before, &mut after], loads.iter().map(|(path, _)| *path)));
     loaded_in_another_way(sides, &loads, (&mut lint, &mut from), (&mut under, &mut all_from));
     // The root's `clippy.toml` may be outside of the tree or where `CLIPPY_CONF_DIR` says, and then no path in `changed` tells
     // which packages it is for. When the root has one of its own, no package reads one from above.
@@ -321,7 +355,7 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf], thr
     if changed.iter().any(|p| is_config(p)) || sets_names(sides, changed) {
         // A manifest may turn on a feature of another package, and a new build script or cargo's configuration names in a `cfg`.
         let [was, now] = sides.map(|side| enabled(side));
-        for dir in was.keys().chain(now.keys()).filter(|dir| was.get(*dir) != now.get(*dir)) {
+        for dir in was.keys().chain(now.keys()).filter(|dir| was.get(*dir) != now.get(*dir) || declares_another(sides, dir, changed)) {
             under.push(dir.clone());
             all_from.push(dir.clone());
             libraries.insert(dir.clone());
@@ -542,7 +576,7 @@ mod tests {
 
     #[test]
     fn a_moved_finding_is_not_added_and_a_second_one_in_the_item_is() {
-        let f = |line| Finding { lint: Lint::UnwrapUsed, level: Level::Warn, line, column: 1, message: String::new() };
+        let f = |line| Finding { lint: Lint::UnwrapUsed, level: Level::Warn, line, column: 1, message: String::new(), suggestion: None };
         let at = |line, item: &str| Located { path: "a.rs".into(), item: item.into(), finding: f(line) };
         assert_eq!(subtract(&[at(3, "f")], &[at(9, "f")]), []);
         let added = subtract(&[at(3, "f")], &[at(9, "f"), at(10, "f"), at(11, "g")]);

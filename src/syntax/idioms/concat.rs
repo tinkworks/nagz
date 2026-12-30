@@ -2,6 +2,8 @@
 
 use ra_ap_syntax::{Edition, NodeOrToken, SyntaxKind, SyntaxNode};
 
+pub(crate) const CONCAT: &str = "unneeded use of `concat!` macro";
+
 /// Is `call`, a call of `concat!` in an expression, one that does nothing: it has one literal, or none, and no name
 /// other than its own? clippy reads the macro's text for that: `std::concat!`, `concat!{..}` and `concat!["a"]` aren't
 /// seen, and `concat!("a", true)` is.
@@ -9,7 +11,11 @@ pub(super) fn is_useless(call: &SyntaxNode) -> bool {
     if call.parent().is_none_or(|p| p.kind() != SyntaxKind::MACRO_EXPR) || call.ancestors().any(|n| n.kind() == SyntaxKind::ATTR) {
         return false;
     }
-    let text = call.text().to_string();
+    is_useless_as(call, &call.text().to_string())
+}
+
+/// [`is_useless`] of a `call` that is an expression, written as `text`.
+pub(crate) fn is_useless_as(call: &SyntaxNode, text: &str) -> bool {
     let mut parts = text.split('!');
     if parts.next().is_none_or(|p| p.trim() != "concat") || parts.next().is_none_or(|p| !p.trim().starts_with('(')) {
         return false;

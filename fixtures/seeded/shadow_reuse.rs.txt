@@ -1,0 +1,86 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::shadow_reuse)]
+
+struct Pair {
+    left: u8,
+    right: u8,
+}
+
+fn give(held: impl Fn(u8) -> u8, other: u8) -> u8 {
+    held(other)
+}
+
+fn values(held: u8) -> Option<u8> {
+    let held = held + 1; //~ clippy::shadow_reuse
+    let held = Some(held)?; //~ clippy::shadow_reuse
+    let held = { let inner = held; inner }; //~ clippy::shadow_reuse
+    let held = Pair { left: held, right: 1 }.left; //~ clippy::shadow_reuse
+    let held = [held][0]; //~ clippy::shadow_reuse
+    let held = held as u16; //~ clippy::shadow_reuse
+    let held = loop { break held; }; //~ clippy::shadow_reuse
+    let held = match held { 1 => 2, _ => 3 }; //~ clippy::shadow_reuse
+    let held = || held; //~ clippy::shadow_reuse
+    let held = async { held }; //~ clippy::shadow_reuse
+    None
+}
+
+fn shorthand(left: u8) {
+    let left = Pair { left, right: 1 }; //~ clippy::shadow_reuse
+}
+
+fn patterns(held: (u8, u8), pair: Pair) {
+    let (held, _) = held; //~ clippy::shadow_reuse
+    let Pair { left: pair, .. } = pair;
+    let [held] = [held]; //~ clippy::shadow_reuse
+}
+
+fn matched(held: Option<Option<u8>>, other: Result<u8, u8>) {
+    match other {
+        Ok(other) | Err(other) if other > 1 => {} //~ clippy::shadow_reuse
+        Ok(other) => {} //~ clippy::shadow_reuse
+        Err(new) => {}
+    }
+    if let Some(held) = held { //~ clippy::shadow_reuse
+        if let Some(held) = held {} //~ clippy::shadow_reuse
+    }
+    while let Some(held) = held {} //~ clippy::shadow_reuse
+    let Some(held) = held else { return }; //~ clippy::shadow_reuse
+}
+
+fn closures(held: Option<u8>, other: u8) {
+    let made = held.map(|held| held + 1); //~ clippy::shadow_reuse
+    let made = Some(1).map_or(other, |other| other); //~ clippy::shadow_reuse
+    let made = Some(1).map_or(other, move |(other)| { other }); //~ clippy::shadow_reuse
+    let made = give(|other| other, other); //~ clippy::shadow_reuse
+    let made = Some(1).map(|other| other);
+    let made = |other: u8| other;
+    let made = (|other: u8| other)(1);
+}
+
+fn in_arguments(held: Option<u8>, other: u8) {
+    let other = format!("{other}"); //~ clippy::shadow_reuse
+    let other = format!("{other:?} {{}}"); //~ clippy::shadow_reuse
+    let other = format!("{:1$}", other, 3); //~ clippy::shadow_reuse
+    let other = format!("{{other}}");
+    let other = stringify!(other);
+    matches!(held, Some(held)); //~ clippy::shadow_reuse
+    matches!(held, Some(held) if held > 1); //~ clippy::shadow_reuse
+    assert!({ let held = held.is_some(); held }); //~ clippy::shadow_reuse
+    println!("{}", held.map(|held| held).unwrap_or(1)); //~ clippy::shadow_reuse
+    let held = vec![held]; //~ clippy::shadow_reuse
+}
+
+fn others(held: u8) {
+    let held = held;
+    let held = { let held = 1; held };
+    let new = held + 1;
+    #[allow(clippy::shadow_reuse)]
+    let held = held + 1;
+    {
+        let inner = 1;
+    }
+    let inner = 1;
+}
+
+static MADE: u8 = { let held = 1; let held = held + 1; held }; //~ clippy::shadow_reuse
