@@ -79,8 +79,9 @@ use std::sync::LazyLock;
 /// What the types say in the same words.
 #[cfg(feature = "types")]
 pub(crate) use arguments::printed;
-pub(crate) use doc_markdown::is_rewritten;
 /// What the lints of [`idioms`] get wrong, which [`Lint::gap`] says.
+pub(crate) use attributes::levels_of_file;
+pub(crate) use doc_markdown::is_rewritten;
 pub(crate) use docs::{Footnote, Footnotes, exported as exported_docs, footnotes, gap as docs_gap};
 pub(crate) use empty_lines::{Gap, gaps, stays};
 pub(crate) use flow::{last_reserve, peel_blocks, peel_blocks_with_stmt, repeated_operand};

@@ -2014,8 +2014,8 @@ impl Lint {
             }
             Lint::DuplicatedAttributes => {
                 "an item under a `cfg` that nagz can't tell to be off here, which is reported; an attribute with a name this doesn't know, which may be a macro or the helper of a derive, and a `cfg_attr` that depends \
-                 on a feature or a target, are left out of the comparison; an `#![..]` of a module's file against an attribute on its \
-                 `mod` declaration, in another file"
+                 on a feature or a target, are left out of the comparison; of an `#![..]` of a module's file against an attribute on its \
+                 `mod` declaration, in another file, only the levels are compared, and nothing where the `mod` is in a macro or in a function's body"
             }
             Lint::FourForwardSlashes => {
                 "an item under a `cfg` that nagz can't tell to be off here, which is reported; one in a macro's arguments that the macro hands on whole"

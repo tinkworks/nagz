@@ -43,6 +43,8 @@ pub(crate) struct Load {
     pub(crate) by_path: bool,
     /// Where the docs in the file start, if they are too long ([`Outline::long_docs`]) and the `mod` has none.
     pub(crate) long_docs: Option<At>,
+    /// How many of the last of its levels are the file's own.
+    pub(crate) own_levels: usize,
 }
 
 #[derive(Default)]
@@ -289,6 +291,7 @@ impl<'a> Walk<'a, '_> {
             attrs: attrs.clone(),
             by_path,
             long_docs: outline.long_docs.filter(|_| !m.docs && !m.attrs.hidden),
+            own_levels: outline.attrs.levels.len(),
         });
         self.active.push(file);
         let child = self.module(Place { file, name: &m.name, parent: Some(parent), block: false }, &outline.items, attrs, dir);

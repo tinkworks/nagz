@@ -12,6 +12,8 @@ pub(super) mod list;
 mod lists;
 pub(super) mod meta;
 
+pub(crate) use lists::levels_of_file;
+
 use super::docs;
 use crate::work::metered;
 use crate::{Config, Lint};
