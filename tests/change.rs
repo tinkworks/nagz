@@ -58,6 +58,10 @@ const BODIES: &[&str] = &[
     "pub struct Instant;\nimpl Instant {\n    pub fn now() {}\n}\n",
     "pub mod p { pub struct Instant; }\n",
     "pub fn t() { p::Instant::now(); println!(\"{:?}\", p::x::Instant::now()); }\n",
+    // What one file defines and another calls by the name alone: a finding in the first.
+    "macro_rules! lead { ($($t:tt)*) => { pub const Z: u8 = 01; $($t)* } }\n",
+    "macro_rules! lead { ($($t:tt)*) => { pub const Z: u8 = 1; $($t)* } }\n",
+    "lead! { pub fn l(o: Option<u8>) -> u8 { return o.unwrap(); } }\n",
     // What a build script may turn on, for a lint that says nothing where it doesn't.
     OLD,
 ];
@@ -86,6 +90,8 @@ const MODS: &[&str] = &[
     "mod x;\npub use x::*;\n",
     "mod x;\n#[path = \"x.rs\"]\nmod again;\n",
     "mod common;\n",
+    "macro_rules! lead { ($($t:tt)*) => { pub const Z: u8 = 02; $($t)* } }\nmod x;\nmod y;\n",
+    "#[macro_use]\nmod x;\nmod y;\n",
     "#[path = \"../../src/y/x.rs\"]\nmod up;\n",
     "#[path = \"../src/p.rs\"]\nmod p;\n",
     "#[cfg(unix)]\nmod x;\n",
@@ -964,5 +970,39 @@ fn the_levels_in_a_module_s_file_reach_the_file_of_its_mod() {
         };
         assert_eq!(both_ways(&of(allow), &of("")), [["src/lib.rs:clippy::allow_attributes"]; 2], "{path}");
         assert_eq!(both_ways(&of(""), &of(allow)), [[""; 0]; 2], "{path}, back");
+    }
+}
+
+/// A macro of another file that writes something else adds a finding in its own file, or in the one that calls it, which didn't change.
+#[test]
+fn a_macro_of_another_file_that_changes_adds_the_findings_of_its_calls() {
+    let package = "[package]\nname = \"p\"\nedition = \"2024\"\n";
+    let macros = |rules: &str| format!("macro_rules! m {{ {rules} }}\n");
+    let of = |rules: &str, calls: &str| -> BTreeMap<PathBuf, String> {
+        let lib = "#[macro_use]\nmod macros;\nmod calls;\nmod quiet;\n".to_string();
+        let files = [
+            ("Cargo.toml", package.to_string()),
+            ("src/lib.rs", lib),
+            ("src/macros.rs", macros(rules)),
+            ("src/calls.rs", calls.to_string()),
+            ("src/quiet.rs", "#![allow(clippy::zero_prefixed_literal)]\nm!();\n".to_string()),
+        ];
+        files.into_iter().map(|(path, text)| (PathBuf::from(path), text)).collect()
+    };
+    let (clean, writes, drops) =
+        ("($($t:tt)*) => { $($t)* };", "($($t:tt)*) => { const A: u8 = 01; $($t)* };", "($($t:tt)*) => { const A: u8 = 1; };");
+    let call = "m!(fn f(a: u8) -> u8 { return a; });\n";
+    let none: [&str; 0] = [];
+    for (was, now, added) in [
+        ((clean, "m!();\n"), (writes, "m!();\n"), &["src/macros.rs:clippy::zero_prefixed_literal"][..]),
+        ((drops, call), (clean, call), &["src/calls.rs:clippy::needless_return"]),
+        ((writes, ""), (writes, call), &["src/calls.rs:clippy::needless_return", "src/macros.rs:clippy::zero_prefixed_literal"]),
+        // It had that finding by a call that is gone, or has it by one that didn't change.
+        ((writes, call), (writes, ""), &none),
+        ((writes, "m!();\n"), (writes, "m!();\nm!();\n"), &none),
+    ] {
+        let [scoped, full] = both_ways(&of(was.0, was.1), &of(now.0, now.1));
+        assert_eq!(scoped, full, "{was:?} {now:?}");
+        assert_eq!(full, added, "{was:?} {now:?}");
     }
 }

@@ -133,7 +133,13 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, crates: &[Crates<'_>], 
     for at in 0..crates.len() {
         out.extend(lint_for(text, file, crates, at, (&lines, &attrs, &own)));
         if crates[at].config.on.meets(&IN_EXPANSIONS) {
-            lint_expansions(text, file, crates, at, (&lines, &attrs, &own), &written, &mut out);
+            let mut known: BTreeSet<_> = out.iter().map(|f| (f.lint, f.level, f.line, f.column)).collect();
+            lint_expansions(file, crates, at, (&attrs, &own), &written, &mut |lint, level, (_, start), message| {
+                let (line, column) = lines.position(text, start);
+                if known.insert((lint, level, line, column)) {
+                    out.push(Finding { lint, level, line, column, message: message.to_string(), suggestion: None });
+                }
+            });
         }
     }
     // One node can have a finding after those of the nodes in it.
@@ -150,6 +156,47 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, crates: &[Crates<'_>], 
         }
     }
     once
+}
+
+/// A finding that a file has by a macro of another file of its crate ([`crate::shared_macros`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ByShared {
+    /// Where it is: 0 for the file itself, or from 1 on the place of the macro among those that were given.
+    pub(crate) of: usize,
+    /// Its place in the macro, in bytes. The line and the column of `finding` are those in the file, when it is there.
+    pub(crate) at: u32,
+    pub(crate) finding: Finding,
+}
+
+/// What [`lint_syntax`] finds for a file, beside `found`, in what the macros `given` write: those that other files define and that it calls.
+pub(crate) fn lint_shared(
+    text: &str,
+    file: &SourceFile,
+    crates: &[Crates<'_>],
+    macros: &StdNames,
+    given: &[crate::expansion::Given<'_>],
+    found: &[Finding],
+) -> Vec<ByShared> {
+    let lines = LineIndex::new(text);
+    let attrs = AttrsAbove::default();
+    let own = OwnMacros::new(text, file.syntax(), macros, crates.first().map_or(2024, |c| c.config.edition));
+    let mut out = Vec::new();
+    if !crates.iter().any(|c| c.config.on.meets(&IN_EXPANSIONS)) {
+        return out;
+    }
+    let written = metered("expansions", || crate::expansion::of_given(text, file.syntax(), &own, given));
+    let there: BTreeSet<_> = found.iter().map(|f| (f.lint, f.level, f.line, f.column)).collect();
+    let mut known = BTreeSet::new();
+    for at in 0..crates.len() {
+        lint_expansions(file, crates, at, (&attrs, &own), &written, &mut |lint, level, (of, start), message| {
+            let (line, column) = if of == 0 { lines.position(text, start) } else { (0, 0) };
+            if (of != 0 || !there.contains(&(lint, level, line, column))) && known.insert((of, start, lint, level)) {
+                let finding = Finding { lint, level, line, column, message: message.to_string(), suggestion: None };
+                out.push(ByShared { of, at: start.into(), finding });
+            }
+        });
+    }
+    out
 }
 
 /// What the types say of the calls, comparisons and remainders at `sites` in one file, at the levels that the crates which have it
@@ -829,23 +876,29 @@ static IN_EXPANSIONS: LazyLock<LintSet> = LazyLock::new(|| {
     LintSet::of(&lints)
 });
 
-/// Add to `found` what the lints find in `written`, the code that the file's own macros write, for the crates at `at` in `crates`. A
-/// finding that two calls give, or that the arguments gave already, is there once.
+/// What takes a finding with the text that has it and its place there.
+type Placed<'a> = dyn FnMut(Lint, Level, (crate::expansion::Source, TextSize), &str) + 'a;
+
+/// Give `found` what the lints find in `written`, the code that macros write in `file`, for the crates at `at` in `crates`: each with its
+/// place in the text that has it. One that two calls give is there twice.
 fn lint_expansions(
-    text: &str,
     file: &SourceFile,
     crates: &[Crates<'_>],
     at: usize,
-    (lines, attrs, own): (&LineIndex, &AttrsAbove, &OwnMacros<'_>),
+    (attrs, own): (&AttrsAbove, &OwnMacros<'_>),
     written: &[crate::expansion::Expanded],
-    found: &mut Vec<Finding>,
+    found: &mut Placed<'_>,
 ) {
     if written.is_empty() {
         return;
     }
     let config = &crates[at].config.only(&IN_EXPANSIONS);
     let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
-    let mut known: BTreeSet<(Lint, Level, u32, u32)> = found.iter().map(|f| (f.lint, f.level, f.line, f.column)).collect();
+    // What a macro writes doesn't show that a type of the file has a method of this name.
+    let has_expect = LazyCell::new(|| {
+        let mut functions = walk::nodes(file.syntax(), |kind| kind == SyntaxKind::FN).filter_map(ast::Fn::cast);
+        functions.any(|f| f.name().is_some_and(|n| n.text() == "expect"))
+    });
     for made in written {
         let given = |node: &SyntaxNode| made.has(node, Within::Given);
         let own = own.within(&made.text, &made.root, &given);
@@ -853,19 +906,19 @@ fn lint_expansions(
         lint_nodes(&made.root, config, &own, &mut |lint, node, start, message, inner| {
             crate::work::found(lint);
             let constant = made.constant || inner.constant || tokens::in_const_context(node);
-            if !made.has(node, lint.within()) || constant && is_allowed_in_consts(lint, config) {
+            let hidden = || constant && is_allowed_in_consts(lint, config) || lint == Lint::ExpectUsed && *has_expect;
+            if !made.has(node, lint.within()) || hidden() {
                 return;
             }
             let Some(start) = made.place(node, start, lint) else { return };
             let around = made.attrs.iter().cloned().chain(attrs_within(node)).chain(inner.attrs.iter().cloned());
-            let scope = tokens::Scope { attrs: Rc::new(around.collect()), constant, ..inner.clone() };
+            // A build may have another file's definition without this call: only one that is sure to be in a build counts for it.
+            let sure = inner.sure || start.0 != 0;
+            let scope = tokens::Scope { attrs: Rc::new(around.collect()), constant, sure, ..inner.clone() };
             let levels = levels(lint, &made.call, &attrs.of(&made.call), &scope, (crates, at), &macros);
-            let (line, column) = lines.position(text, start);
+            // There is no suggestion: the node's places are the expansion's, and an edit of a definition is one of all its calls.
             for level in levels {
-                if known.insert((lint, level, line, column)) {
-                    // The node's places are the expansion's, and an edit of a definition is one of all its calls.
-                    found.push(Finding { lint, level, line, column, message: message.clone(), suggestion: None });
-                }
+                found(lint, level, start, &message);
             }
         });
     }

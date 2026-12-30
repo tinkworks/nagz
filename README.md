@@ -183,7 +183,7 @@ It fixes what the run with the same options finds, and goes with all of them but
 A finding has no suggestion here, though clippy has one, where that turns on what the file doesn't say:
 
 - in the arguments of a macro, but for a token such as a literal: nagz has only tokens there;
-- in what a macro of the file writes ("What a file's macros write"): an edit of a definition is one of all its calls;
+- in what a macro of the crate writes ("What a file's macros write"): an edit of a definition is one of all its calls;
 - where clippy's edit takes away parentheses, or a macro's, that the code around needs. It writes `!(a == b || a < b)` as `!a <= b` and
   `dbg!(a + b) * 2` as `a + b * 2`, which may compile and mean something else;
 - `blocks_in_conditions`: when the block around has the name `res` already, which clippy's `let` takes;
@@ -824,8 +824,8 @@ And what to know of nagz itself before it gates anything:
 - In a macro's arguments, an attribute on a `{ .. }` can count for what follows it: when an operator comes next, and the
   arguments aren't Rust's own syntax or parse as one expression (`m!(#[allow(..)] for a in b {} -c.unwrap())`), nagz
   takes both for one expression and misses a finding that clippy may report.
-- It expands the calls of a file's own `macro_rules!` and no others ("What a file's macros write"): what a macro of another file or
-  crate writes, or a proc macro, isn't seen without `--types`.
+- It expands the calls of the crate's own `macro_rules!` that are by the macro's name alone, and no others ("What a file's macros write"): what a macro of
+  another crate writes, one that a path or a `use` names, or a proc macro, isn't seen without `--types`.
 - A macro with the name of one of std's is taken for std's when another crate gives it, by
   `#[macro_use]`. When a file of a crate defines one that others may call, nagz takes no call of that name in
   the crate for std's, unless it is written `std::`, and none in the whole package when its library exports the macro:
@@ -1279,11 +1279,11 @@ clippy only where nothing is built, and it isn't the check for every edit: each 
 
 clippy looks at the code after expansion. Of a macro of the same crate it reports most lints where the definition has the code, once
 for all calls; others only in what the call gives, and nothing in what a definition writes. nagz does the same for the calls of a
-file's own `macro_rules!` (`src/expansion.rs`), for the lints that `Lint::within` in `src/lints.rs` names:
+file's own `macro_rules!` (`src/expansion.rs`) and of those of the crate's other files (below), for the lints that `Lint::within` in `src/lints.rs` names:
 
 - **`Written`** and `OneOf` (46 lints, `allow_attributes`, `zero_prefixed_literal` and `unsafe_code` among them): in the definition and in what the call gives.
 - **`InBlock`** (`items_after_statements`): the same, where the item and the block around it are both the definition's or both the call's. clippy stops at the first item of a block that isn't.
-- **`Given`** (26 lints, `unreadable_literal` and `unwrap_used` among them): only in what the call gives and the macro keeps in one piece.
+- **`Given`** (26 lints, `unreadable_literal` and `unwrap_used` among them): only in what the call gives and the macro keeps in one piece. Of the type of a field, where the call gives the whole field.
 - **`InFunction`** (`needless_return`) and `GivenWhole` (`too_many_arguments`): the same, where the call gives the function (or the closure or `async` block) too. What comes after a call isn't in what it writes,
   so a `return` at the end of that may be needed.
 - **`Kept`** (10 lints on the calls of std's macros, `print_stdout` and `panic` among them): the same, where the definition doesn't put it right in an
@@ -1291,10 +1291,10 @@ file's own `macro_rules!` (`src/expansion.rs`), for the lints that `Lint::within
 - The others say nothing there: they ask what a name means, which type something has, or what is written between the tokens (a
   comment, a space), and an expansion doesn't have those; or they haven't been compared with clippy there.
 
-The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-30, 4 vCPU on Linux, clippy 1.100.1): 208 of the fixtures, each with all its
-code in a macro's definition, in the arguments of one that takes `$($t:tt)*` and in those of one that takes `$($i:item)*`. nagz gives no finding there that clippy doesn't, by
+The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-30, 4 vCPU on Linux, clippy 1.100.1): 223 of the fixtures, each with all its
+code in a macro's definition, in the arguments of one that takes `$($t:tt)*` and in those of one that takes `$($i:item)*`, with the macro in the file of its call and in another one. nagz gives no finding there that clippy doesn't, by
 line and column; the script says so of a lint before it is named in `Lint::within`.
-`fixtures/seeded/expansions.rs.txt` has the cases where a definition and a call write something together.
+`fixtures/seeded/expansions.rs.txt` has the cases where a definition and a call write something together, `shared_macros.rs.txt` those of several files.
 
 A call is expanded when it is by the macro's name alone, after the definition and in its scope, and nothing else in the file has the name.
 The levels are those at the call and in what the macro writes. What nagz isn't sure of it leaves alone, without a word: a rule with
@@ -1304,6 +1304,20 @@ its length and 16 KiB, at most 256 KiB, and what comes after that isn't looked a
 A call after a `#[macro_use] mod` that may give the name to another definition is left alone too, and so is a finding on an item or a field that a `$vis` or a
 `$name` begins, which rustc has in the definition at that. One case is known where nagz takes the wrong definition: a `mod b;` between the two
 whose own file has `#![macro_use]` at its top and a macro of the same name.
+
+**A macro of another file.** rustc has a `macro_rules!` from its definition on, in the modules after it too, and past the end of its module when the `mod` has a
+`#[macro_use]`. nagz follows the `mod`s of each crate with the names that they have (`src/shared_macros.rs`) and expands a call by the last definition before it, in whichever
+file. A finding in the definition is in its file, once, at the levels of the call; one in what the call gives is in the caller's. Left alone, without a word:
+
+- a call by a path or after a `use` (`crate::m!()`, `use crate::macros::m;`), unless the name also reaches it as above;
+- a name where a `cfg` or a file that isn't there decides which macro it is, or that the crates or the ways that have the file give to different ones;
+- in the definition, what only a call says that no build is sure to have, such as one under a `cfg` with a name that nagz doesn't know;
+- a definition with a `clippy::msrv` in it, and a macro that another macro writes.
+
+What a file has by such macros is kept in the cache by the text of the definitions that it calls, so a change to one is asked of its callers alone. `--base` lints each caller in the packages
+that it reads, as a change to a macro is a finding of files that didn't change. On the 300 most downloaded crates of crates.io (`scripts/registry.py fetch`, 2026-12-30, 4 vCPU on Linux, each ported lint
+forced on), this added 463 findings in 29 crates and took none away. Clippy 1.100.1 has 444 of them by line and column; the other 19 are in code under a `cfg` that its build leaves out and nagz can't tell (`nix`,
+`portable-atomic`). Most crates take the same time as before; `winapi`, nearly all of whose code is in macros of one file, takes five times as long (2.0 s, then 10 s, with one thread).
 
 ### Which engine answers a lint
 

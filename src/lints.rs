@@ -1715,7 +1715,7 @@ impl Lint {
         }
     }
 
-    /// Which part of what a `macro_rules!` of the same file writes ([`crate::expansion`]) nagz reports this lint in: clippy's own
+    /// Which part of what a `macro_rules!` of the crate writes ([`crate::expansion`]) nagz reports this lint in: clippy's own
     /// rule for code from a macro, for the lints whose findings there were compared with clippy's. One that asks what a name means,
     /// what is beside a call, or what is written between the tokens (a comment, a space) isn't one of them: an expansion doesn't
     /// have that.
