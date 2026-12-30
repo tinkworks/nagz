@@ -1,0 +1,119 @@
+// Macros that nothing calls.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::nursery, clippy::restriction)]
+#![warn(unused_macros)]
+
+macro_rules! uncalled { //~ unused_macros
+    () => {};
+}
+/// Docs: uncalled_too!().
+#[rustfmt::skip]
+macro_rules! uncalled_too { //~ unused_macros
+    () => {};
+}
+// Its own call is no use of it.
+macro_rules! recursive { //~ unused_macros
+    () => {
+        recursive!()
+    };
+}
+macro_rules! _unnamed {
+    () => {};
+}
+#[macro_export]
+macro_rules! exported {
+    () => {};
+}
+#[allow(unused_macros)]
+macro_rules! allowed {
+    () => {};
+}
+#[allow(unused)]
+mod inside {
+    macro_rules! allowed_too {
+        () => {};
+    }
+}
+
+/// A function, a variable and a string have the name, and no macro.
+pub mod other_names {
+    macro_rules! named_alike { //~ unused_macros
+        () => {};
+    }
+    fn named_alike() -> &'static str {
+        // named_alike!()
+        let named_alike = 1;
+        "named_alike!()"
+    }
+    pub fn f() {
+        named_alike();
+    }
+}
+
+/// What comes after a macro sees it, in whatever module.
+pub mod used {
+    macro_rules! by_a_module {
+        () => {};
+    }
+    macro_rules! by_a_body {
+        () => {
+            1
+        };
+    }
+    macro_rules! by_a_macro {
+        () => {
+            1
+        };
+    }
+    macro_rules! calls_it {
+        () => {
+            by_a_macro!()
+        };
+    }
+    macro_rules! in_tokens {
+        () => {
+            1
+        };
+    }
+    macro_rules! as_a_type {
+        () => {
+            u8
+        };
+    }
+    macro_rules! as_a_pattern {
+        () => {
+            _
+        };
+    }
+    macro_rules! by_a_use {
+        () => {};
+    }
+    pub(crate) use by_a_use;
+    mod below {
+        by_a_module!();
+        pub fn f(_: as_a_type!()) -> u8 {
+            println!("{}", in_tokens!());
+            let as_a_pattern!() = 1;
+            by_a_body!() + calls_it![]
+        }
+    }
+    mod other {
+        super::by_a_use!();
+    }
+}
+
+/// Only tests call it: a build without them has a warning.
+pub mod for_tests {
+    macro_rules! by_tests { //~ unused_macros
+        () => {};
+    }
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn t() {
+            by_tests!();
+        }
+        macro_rules! by_none { //~ unused_macros
+            () => {};
+        }
+    }
+}

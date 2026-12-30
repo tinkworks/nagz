@@ -1529,6 +1529,11 @@
     "nagz_only": 0,
     "clippy_only": 0
   },
+  "dead_code": {
+    "both": 25,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
   "deprecated": {
     "both": 90,
     "nagz_only": 0,
@@ -1545,7 +1550,7 @@
     "clippy_only": 0
   },
   "non_snake_case": {
-    "both": 44,
+    "both": 45,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1570,7 +1575,7 @@
     "clippy_only": 0
   },
   "unsafe_code": {
-    "both": 69,
+    "both": 72,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1596,6 +1601,11 @@
   },
   "unused_labels": {
     "both": 7,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
+  "unused_macros": {
+    "both": 6,
     "nagz_only": 0,
     "clippy_only": 0
   },

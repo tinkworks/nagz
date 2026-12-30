@@ -310,7 +310,7 @@ fn allow_unwrap_in_tests_in_clippy_toml_spares_test_code_only() {
     d.write("clippy.toml", "allow-unwrap-in-tests = true\n");
     d.write(
         "a/src/lib.rs",
-        "#[test]\nfn t() { Some(1u8).unwrap(); }\nfn helper() { Some(1u8).unwrap(); }\n#[cfg(test)]\nmod tests { fn h() { Some(1u8).unwrap(); } }\n",
+        "#[test]\nfn t() { Some(1u8).unwrap(); }\npub fn helper() { Some(1u8).unwrap(); }\n#[cfg(test)]\nmod tests { pub fn h() { Some(1u8).unwrap(); } }\n",
     );
     let report = lint_tree(d.path(), &Config::with_every_preview(), &mut Cache::default(), 2);
     let lines: Vec<u32> = report.findings.iter().map(|(_, f)| f.line).collect();

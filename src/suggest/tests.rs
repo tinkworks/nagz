@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 fn only(lint: Lint) -> Config {
     let mut config = Config::default();
+    config.set(Lint::DeadCode, Level::Allow);
     config.set(lint, Level::Warn);
     config
 }

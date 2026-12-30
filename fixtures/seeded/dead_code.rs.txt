@@ -1,0 +1,204 @@
+// Items that nothing asks for. nagz says it of an item that only its module sees, by its name: of the others there is no line here.
+#![allow(unused, clippy::all, clippy::pedantic, clippy::nursery, clippy::restriction)]
+#![warn(dead_code)]
+
+pub mod kinds {
+    fn function() {} //~ dead_code
+    const CONSTANT: u8 = 1; //~ dead_code
+    static STATIC: u8 = 1; //~ dead_code
+    static mut MUTABLE: u8 = 1; //~ dead_code
+    struct Record { //~ dead_code
+        a: u8,
+    }
+    struct Tuple(u8); //~ dead_code
+    struct Unit; //~ dead_code
+    enum Choice { //~ dead_code
+        One,
+    }
+    union Either { //~ dead_code
+        a: u8,
+    }
+    trait Able {} //~ dead_code
+    type Alias = u8; //~ dead_code
+    async fn later() {} //~ dead_code
+    unsafe extern "C" fn foreign() {} //~ dead_code
+    fn r#match() {} //~ dead_code
+}
+
+pub mod attributes {
+    /// Docs.
+    #[inline]
+    #[must_use]
+    fn inlined() -> u8 { //~ dead_code
+        1
+    }
+    #[deprecated]
+    #[cold]
+    fn old() {} //~ dead_code
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    #[repr(transparent)]
+    struct Derived(u8); //~ dead_code
+    #[allow(dead_code)]
+    fn allowed() {}
+    #[allow(unused)]
+    mod inside {
+        fn allowed_too() {}
+    }
+    // The linker asks for it.
+    #[unsafe(no_mangle)]
+    extern "C" fn nagz_fixture_for_the_linker() {}
+    #[used]
+    static KEPT: u8 = 1;
+}
+
+/// What an item says of itself is no use of it.
+pub mod by_itself {
+    fn recursive(n: u8) { //~ dead_code
+        recursive(n - 1);
+    }
+    struct Counter { //~ dead_code
+        n: u8,
+    }
+    impl Default for Counter {
+        fn default() -> Counter {
+            Counter { n: 1 }
+        }
+    }
+    impl From<u8> for Counter {
+        fn from(n: u8) -> Self {
+            Counter { n }
+        }
+    }
+    impl Drop for Counter {
+        fn drop(&mut self) {}
+    }
+    impl Iterator for Counter {
+        type Item = Counter;
+        fn next(&mut self) -> Option<Counter> {
+            None
+        }
+    }
+}
+
+/// What has the name and doesn't ask for the item: [`measured`] in docs, "measured" in a string, a field and a method.
+pub mod other_names {
+    fn measured() {} //~ dead_code
+    // measured()
+    pub struct Has {
+        pub measured: u8,
+    }
+    impl Has {
+        pub fn get(&self) -> &'static str {
+            let _ = self.measured;
+            "measured"
+        }
+    }
+    // A type and a function have their names apart.
+    fn Apart() {} //~ dead_code
+    pub fn f(_: &sub::Apart) {}
+    pub mod sub {
+        pub struct Apart;
+    }
+}
+
+/// Only tests ask: a build without them has a warning.
+pub mod for_tests {
+    fn asked_by_tests() {} //~ dead_code
+    #[cfg(test)]
+    fn helper() {}
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn t() {
+            asked_by_tests();
+            helper();
+        }
+        fn asked_by_none() {} //~ dead_code
+    }
+}
+
+/// A module that can't see the item has its own of the name.
+pub mod parents {
+    fn hidden() {} //~ dead_code
+    fn by_glob() {}
+    fn by_path() {}
+    fn by_name() {}
+    pub mod with_its_own {
+        use super::*;
+        fn hidden() {}
+        pub fn f() {
+            hidden();
+            by_glob();
+        }
+    }
+    pub mod others {
+        use super::by_name;
+        pub fn f() {
+            by_name();
+            super::by_path();
+        }
+    }
+}
+
+/// All of these are used.
+pub mod used {
+    const LENGTH: usize = 3;
+    const SHOWN: u8 = 1;
+    const MATCHED: u8 = 1;
+    const OF_A_TYPE: usize = 1;
+    static mut COUNT: u8 = 1;
+    struct Made(u8);
+    struct Named {
+        a: u8,
+    }
+    enum Kind {
+        One,
+    }
+    trait Ext {
+        fn ext(&self) {}
+    }
+    impl Ext for u8 {}
+    type Short = [u8; LENGTH];
+    pub struct Buffer<const N: usize>;
+    fn in_tokens() {}
+    fn as_a_value() {}
+    fn with_arguments<T>() -> u8 {
+        1
+    }
+    fn _unnamed() {}
+    impl Default for Made {
+        fn default() -> Self {
+            Made(1)
+        }
+    }
+
+    pub fn f(a: u8, _: Short, _: Buffer<OF_A_TYPE>) -> String {
+        let made: Made = Default::default();
+        let Named { a: b } = Named { a: made.0 };
+        let kind = Kind::One;
+        match b {
+            MATCHED => {}
+            _ => {}
+        }
+        1u8.ext();
+        unsafe { COUNT += 1 };
+        println!("{:?} {}", in_tokens(), with_arguments::<u8>());
+        let g: fn() = as_a_value;
+        g();
+        format!("{SHOWN}")
+    }
+}
+
+/// What a macro writes is where its call is.
+pub mod by_macros {
+    macro_rules! call {
+        () => {
+            by_its_call()
+        };
+    }
+    fn by_its_call() {}
+    pub fn f() {
+        call!();
+    }
+}
