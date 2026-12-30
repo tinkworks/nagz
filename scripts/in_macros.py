@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""nagz against real clippy on code that a macro of the same file writes (docs: README, "What a file's macros write").
+"""nagz against real clippy on code that a macro of the same crate writes (docs: README, "What a file's macros write").
 
     scripts/in_macros.py [LINT..] [--jobs N]
 
@@ -9,6 +9,8 @@ It puts all the code of a fixture (fixtures/**/*.rs.txt) into a macro of the fil
 - body: the definition has it, `macro_rules! wrapped { () => { .. } } wrapped! {}`;
 - tts: the call gives it as `$($t:tt)*`;
 - items: the call gives it as `$($i:item)*`.
+It does so twice: with the macro in the file of the call, and with it in another one (`shared.rs`, by a `#[macro_use] mod shared;`), whose ways
+are `body, shared` and so on.
 A fixture that has a `$`, a `macro_rules!`, a module in another file or a `//!` further down is left out, and so is one that doesn't
 compile so. Each is a crate of its own for the pinned clippy, with and without `--test`, and for nagz, every ported lint at warn.
 
@@ -24,14 +26,15 @@ sb = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sb)
 
 WAYS = {
-    "body": ("macro_rules! wrapped { () => { ", " } } wrapped! {}\n"),
-    "tts": ("macro_rules! wrapped { ($($t:tt)*) => { $($t)* } } wrapped! { ", " }\n"),
-    "items": ("macro_rules! wrapped { ($($i:item)*) => { $($i)* } } wrapped! { ", " }\n"),
+    "body": ("macro_rules! wrapped { () => { ", " } } ", "wrapped! {}\n"),
+    "tts": ("macro_rules! wrapped { ($($t:tt)*) => { $($t)* } } ", "wrapped! { ", " }\n"),
+    "items": ("macro_rules! wrapped { ($($i:item)*) => { $($i)* } } ", "wrapped! { ", " }\n"),
 }
+SHARED = ", shared"
 
 
 def wrapped(text, way):
-    """`text` with all after its first comments and attributes in a macro, each line where it was; None when it can't be."""
+    """The files of a crate with all of `text` after its first comments and attributes in a macro, each line where it was; None when it can't be."""
     if "$" in text or "macro_rules" in text or text.startswith("// bin") or re.search(r"^\s*(pub )?mod \w+;", text, re.M):
         return None
     lines = text.split("\n")
@@ -41,11 +44,21 @@ def wrapped(text, way):
     rest = "\n".join(lines[head:])
     if re.search(r"^\s*#!\[|^//!", rest, re.M):
         return None
-    return "".join(line + "\n" for line in lines[:head]) + WAYS[way][0] + rest + WAYS[way][1]
+    top = "".join(line + "\n" for line in lines[:head])
+    first, second, third = WAYS[way.removesuffix(SHARED)]
+    of_body = way.startswith("body")
+    if not way.endswith(SHARED):
+        return {"src/lib.rs": top + (first + rest + second if of_body else first + second + rest) + third}
+    shared = "#[macro_use] mod shared; "
+    if of_body:
+        # The comments stay, so that each line is where it was.
+        above = "".join(("" if line.startswith("#!") else line) + "\n" for line in lines[:head])
+        return {"src/lib.rs": top + shared + third, "src/shared.rs": above + first + rest + second + "\n"}
+    return {"src/lib.rs": top + shared + second + rest + third, "src/shared.rs": first + "\n"}
 
 
 def clippy(crate, lints):
-    """clippy's (lint, line, column) set, with and without `--test`; None when the code doesn't compile."""
+    """clippy's (lint, file, line, column) set, with and without `--test`; None when the code doesn't compile."""
     found = set()
     for test in ([], ["--test"]):
         r = subprocess.run(["clippy-driver", "--edition=2024", "--crate-type=lib", "--emit=metadata", "-o", str(crate / "out"), "--error-format=json",
@@ -56,7 +69,7 @@ def clippy(crate, lints):
                 return None
             code = (m.get("code") or {}).get("code")
             if code in lints:
-                found |= {(code, s["line_start"], s["column_start"]) for s in m["spans"] if s["is_primary"]}
+                found |= {(code, s["file_name"], s["line_start"], s["column_start"]) for s in m["spans"] if s["is_primary"]}
     return found
 
 
@@ -68,8 +81,8 @@ def nagz(crate, lints, binary):
         sys.exit(f"nagz failed ({r.returncode}):\n{r.stderr[-2000:]}")
     found, at = set(), None
     for line in r.stdout.splitlines():
-        if m := re.match(r"\s+--> .+:(\d+):(\d+)$", line):
-            at = (int(m[1]), int(m[2]))
+        if m := re.match(r"\s+--> (?:.*/)?(src/[^/]+):(\d+):(\d+)$", line):
+            at = (m[1], int(m[2]), int(m[3]))
         elif (m := re.match(r"\s+= note: `([^`]+)`", line)) and at:
             found.add((m[1], *at))
     return found
@@ -85,22 +98,24 @@ def main():
     if unknown := asked - set(ported):
         sys.exit(f"not ported: {', '.join(sorted(unknown))}")
     binary = sb.nagz_binary()
+    ways = [way + at for at in ("", SHARED) for way in WAYS]
     with tempfile.TemporaryDirectory() as d:
         crates = []
         for f in sorted((sb.REPO / "fixtures").rglob("*.rs.txt")):
             name = str(f.relative_to(sb.REPO / "fixtures")).removesuffix(".rs.txt")
-            for way in WAYS:
-                if (text := wrapped(f.read_text(), way)) is not None:
-                    crate = pathlib.Path(d) / f"{name.replace('/', '-')}-{way}"
+            for way in ways:
+                if (files := wrapped(f.read_text(), way)) is not None:
+                    crate = pathlib.Path(d) / f"{name.replace('/', '-')}-{way.replace(', ', '-')}"
                     (crate / "src").mkdir(parents=True)
-                    (crate / "src/lib.rs").write_text(text)
-                    crates.append((name, way, crate, text.split("\n")))
+                    for path, text in files.items():
+                        (crate / path).write_text(text)
+                    crates.append((name, way, crate, {path: text.split("\n") for path, text in files.items()}))
         # nagz is asked last: clippy-driver reads the levels of no `Cargo.toml`, and shouldn't find one that differs.
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             theirs = list(pool.map(lambda c: clippy(c[2], ported), crates))
             ours = list(pool.map(lambda c: nagz(c[2], ported, binary), crates))
     counts, wrong, compared = collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0, 0])), [], set()
-    for (name, way, _, lines), clip, ngz in zip(crates, theirs, ours):
+    for (name, way, _, files), clip, ngz in zip(crates, theirs, ours):
         if clip is None:
             continue
         compared.add((name, way))
@@ -108,12 +123,12 @@ def main():
             kind = 0 if site in clip and site in ngz else 1 if site in ngz else 2
             counts[site[0]][way][kind] += 1
             if kind == 1:
-                wrong.append(f"{site[0]} {name} ({way}) {site[1]}:{site[2]}: {lines[site[1] - 1].strip()[:120]}")
+                wrong.append(f"{site[0]} {name} ({way}) {site[1]}:{site[2]}:{site[3]}: {files[site[1]][site[2] - 1].strip()[:120]}")
     if not compared:
         sys.exit("no fixture was compared")
-    print("| lint | " + " | ".join(f"{way}: both, nagz only, clippy only" for way in WAYS) + " |\n|---|" + "---|" * len(WAYS))
+    print("| lint | " + " | ".join(f"{way}: both, nagz only, clippy only" for way in ways) + " |\n|---|" + "---|" * len(ways))
     for lint in sorted(counts):
-        print(f"| `{lint}` | " + " | ".join(", ".join(map(str, counts[lint][way])) for way in WAYS) + " |")
+        print(f"| `{lint}` | " + " | ".join(", ".join(map(str, counts[lint][way])) for way in ways) + " |")
     print(f"\n{len({n for n, _ in compared})} fixtures compared, {len(compared)} crates; {len(crates) - len(compared)} that don't compile so")
     for line in wrong:
         print("only nagz:", line)

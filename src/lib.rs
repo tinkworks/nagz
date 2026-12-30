@@ -62,6 +62,7 @@ mod returns;
 mod rustflags;
 mod safety_doc;
 mod setters;
+mod shared_macros;
 mod signatures;
 mod source;
 #[cfg(test)]
@@ -88,7 +89,7 @@ pub use config::{Config, Level};
 pub use files::{Dir, Files, Listing, Memory};
 pub use fix::{Fixes, Found, fix, fix_tree};
 pub use lints::Lint;
-pub use modtree::{Inherited, ModDecl, Summary, summarize};
+pub use modtree::{Inherited, ModDecl, Scoped, Scopes, Summary, summarize};
 pub use preview::{Checked, NotChecked, State};
 pub use rustflags::{Rustflags, from_env as rustflags_from_env, read as read_rustflags};
 pub use source::{Finding, lint_source, lint_source_in, lint_source_with};
