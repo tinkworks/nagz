@@ -61,7 +61,8 @@ fn is_a_type_of_std(name: &str) -> bool {
 /// A `use` with names that nothing in its file asks for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Unused {
-    /// The attributes from the module to the `use`, its own too.
+    /// The attributes from the module to the `use`, its own too. Most have none, and the cache has many of them.
+    #[serde(default, skip_serializing_if = "has_none")]
     pub attrs: Attrs,
     pub vis: Vis,
     /// It is in a body: no other file sees its names.
@@ -77,6 +78,10 @@ pub(crate) struct Unused {
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "`skip_serializing_if` calls it with one")]
 fn is_a_use(kind: &Kind) -> bool {
     kind.is_use()
+}
+
+fn has_none(attrs: &Attrs) -> bool {
+    *attrs == Attrs::default()
 }
 
 /// What has a name that nothing asks for.
@@ -653,6 +658,11 @@ fn token_at(tree: &SyntaxNode, at: usize, word: &str) -> Option<SyntaxToken> {
     tree.covering_element(range).into_token()
 }
 
+/// Whether `text` may define a macro.
+fn may_define(text: &str) -> bool {
+    text.contains("macro_rules") || text.contains("macro ")
+}
+
 /// Where a `use` may start in `text`.
 fn use_places(text: &str) -> impl Iterator<Item = usize> {
     text.match_indices("use").map(|(at, _)| at).filter(|at| may_import(text, *at))
@@ -677,8 +687,7 @@ impl Code {
         let of_macros = of_items.iter().chain(&in_brackets).filter(is_an_argument).filter(|t| has_a_glob_in_tokens(t));
         globs.extend(of_macros.map(|t| t.text_range().start()));
         globs.sort_unstable();
-        let may_define = text.contains("macro_rules") || text.contains("macro ");
-        let macros = if may_define { nodes(&tree, is_a_macro).map(|n| n.text_range()).collect() } else { Vec::new() };
+        let macros = if may_define(text) { nodes(&tree, is_a_macro).map(|n| n.text_range()).collect() } else { Vec::new() };
         Code {
             tree,
             uses,
@@ -1167,15 +1176,41 @@ struct Asker<'c, 'k, 't, 'f> {
 /// The lints that [`check`] has the findings of.
 const LINTS: [Lint; 3] = [Lint::DeadCode, Lint::UnusedImports, Lint::UnusedMacros];
 
+/// What the crate has to say of: each with its module, and whether only builds with tests have it. What those name is used then, which
+/// leaves out most of a file of tests: its names are searched for in no file.
+fn asked<'k>(krate: &Crate<'k>, config: &Config) -> Vec<(usize, &'k Unused, bool)> {
+    let mut out = Vec::new();
+    for (m, module) in krate.modules.iter().enumerate() {
+        // It is the same for all without attributes in a module.
+        let mut of_module: BTreeMap<Lint, bool> = BTreeMap::new();
+        for item in module.items {
+            let Item::Unused(found) = item else { continue };
+            let lint = found.kind.lint();
+            if !config.on.has(lint) {
+                continue;
+            }
+            let ask = || levels_in(krate, config, lint, module, &found.attrs, &|test| !test).is_empty();
+            let only_tests = if found.attrs == Attrs::default() { *of_module.entry(lint).or_insert_with(ask) } else { ask() };
+            let is_told = || found.leaves.iter().all(|leaf| leaf.tests);
+            if only_tests && (is_told() || levels_of(krate, config, lint, module, &found.attrs).is_empty()) {
+                continue;
+            }
+            out.push((m, found, only_tests));
+        }
+    }
+    out
+}
+
 /// Every finding of the crate.
 pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree: &Tree<'_>, out: &mut Vec<(PathBuf, Finding)>) {
     if !LINTS.iter().any(|lint| config.on.has(*lint)) {
         return;
     }
-    let items = || krate.modules.iter().flat_map(|module| module.items);
-    let is_asked = |found: &&Unused| config.on.has(found.kind.lint());
-    let found = items().filter_map(|item| if let Item::Unused(found) = item { Some(found) } else { None }).filter(is_asked);
-    let leaves = found.flat_map(|found| &found.leaves);
+    let asked = asked(krate, config);
+    if asked.is_empty() {
+        return;
+    }
+    let leaves = asked.iter().flat_map(|(_, found, _)| &found.leaves);
     let wanted = Sought::new(leaves.filter_map(|leaf| leaf.name.clone()).chain(["include".to_string()]));
     let asker = Asker {
         krate,
@@ -1192,39 +1227,31 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree:
         seers: RefCell::default(),
         files: RefCell::default(),
     };
-    for (m, module) in krate.modules.iter().enumerate() {
-        for item in module.items {
-            let Item::Unused(found) = item else { continue };
-            let lint = found.kind.lint();
-            if !config.on.has(lint) || levels_of(krate, config, lint, module, &found.attrs).is_empty() {
+    for (m, found, only_tests) in asked {
+        let (module, lint) = (&krate.modules[m], found.kind.lint());
+        let named = |leaf| match asker.named(m, found, leaf, only_tests) {
+            Named::Tests if only_tests => Named::Yes,
+            named => named,
+        };
+        let leaves: Vec<(&Leaf, Named)> = found.leaves.iter().map(|leaf| (leaf, named(leaf))).collect();
+        let mut last = None;
+        // A build without `cfg(test)` may have more of them than the one with it: rustc has a warning in each.
+        for test in [false, true] {
+            let is_unused = |named: Named| named == Named::No || (named == Named::Tests && !test);
+            let unused: Vec<&Leaf> = leaves.iter().filter(|(_, named)| is_unused(*named)).map(|(leaf, _)| *leaf).collect();
+            let Some(at) = unused.iter().map(|leaf| leaf.at).min().filter(|at| last != Some(*at)) else { continue };
+            let levels = levels_in(krate, config, lint, module, &found.attrs, &|t| t == test);
+            if levels.is_empty() {
                 continue;
             }
-            // Where only builds with tests have the `use`, what those name is used.
-            let only_tests = levels_in(krate, config, lint, module, &found.attrs, &|test| !test).is_empty();
-            let named = |leaf| match asker.named(m, found, leaf, only_tests) {
-                Named::Tests if only_tests => Named::Yes,
-                named => named,
-            };
-            let leaves: Vec<(&Leaf, Named)> = found.leaves.iter().map(|leaf| (leaf, named(leaf))).collect();
-            let mut last = None;
-            // A build without `cfg(test)` may have more of them than the one with it: rustc has a warning in each.
-            for test in [false, true] {
-                let is_unused = |named: Named| named == Named::No || (named == Named::Tests && !test);
-                let unused: Vec<&Leaf> = leaves.iter().filter(|(_, named)| is_unused(*named)).map(|(leaf, _)| *leaf).collect();
-                let Some(at) = unused.iter().map(|leaf| leaf.at).min().filter(|at| last != Some(*at)) else { continue };
-                let levels = levels_in(krate, config, lint, module, &found.attrs, &|t| t == test);
-                if levels.is_empty() {
-                    continue;
-                }
-                last = Some(at);
-                crate::work::found(lint);
-                let (At { line, column }, message) =
-                    (at, if found.kind.is_use() { message(&unused) } else { found.kind.message(&unused[0].text) });
-                out.extend(levels.into_iter().map(|level| {
-                    let finding = Finding { lint, level, line, column, message: message.clone(), suggestion: None };
-                    (module.file.to_path_buf(), finding)
-                }));
-            }
+            last = Some(at);
+            crate::work::found(lint);
+            let (At { line, column }, message) =
+                (at, if found.kind.is_use() { message(&unused) } else { found.kind.message(&unused[0].text) });
+            out.extend(levels.into_iter().map(|level| {
+                let finding = Finding { lint, level, line, column, message: message.clone(), suggestion: None };
+                (module.file.to_path_buf(), finding)
+            }));
         }
     }
 }
@@ -1244,7 +1271,8 @@ fn message(unused: &[&Leaf]) -> String {
 impl<'k> Asker<'_, 'k, '_, '_> {
     /// The crate's files that may define a macro, those that can't be read too.
     fn definers(&self) -> &[&'k Path] {
-        let find = || self.own.iter().copied().filter(|file| self.known(file).is_none_or(|known| known.defines)).collect();
+        // By the text alone: most define none, and aren't searched for the names.
+        let find = || self.own.iter().copied().filter(|file| self.texts.read(file).is_none_or(|text| may_define(&text))).collect();
         self.definers.get_or_init(find)
     }
 
@@ -1287,12 +1315,14 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         let ask = |file: &Path, seen: Seen<'_>| {
             self.in_file(file, &Import { name, path: &leaf.path, shared: is_shared, is_alike, is_root, is_a_macro, spaces, seen })
         };
+        // Where only tests have it, one of them that names it is all there is to know: the macros are read for no more.
+        let is_told = |all: Named| all == Named::Yes || (only_tests && all == Named::Tests);
         let mut all = if leaf.tests { Named::Tests } else { Named::No };
         for (&file, &test) in below.iter().filter(|(file, _)| **file != own) {
             let named = ask(file, Seen::Below);
             all = all.max(if test { named.min(Named::Tests) } else { named });
-            if all == Named::Yes {
-                return all;
+            if is_told(all) {
+                return Named::Yes;
             }
         }
         let of_macros = Import { name, path: &leaf.path, shared: is_shared, is_alike, is_root, is_a_macro, spaces, seen: Seen::Macros };
@@ -1305,11 +1335,14 @@ impl<'k> Asker<'_, 'k, '_, '_> {
             return Named::Yes;
         }
         // A module that a macro loads.
-        if all != Named::Yes && self.loads[seers].contains(&true) {
+        if self.loads[seers].contains(&true) {
             let Some(hidden) = self.hidden() else { return Named::Yes };
             all = hidden.iter().map(|file| ask(file, Seen::Below)).fold(all, Named::max);
         }
-        if all != Named::Yes && self.macros().is_some_and(|macros| macros.may_use(name, self.texts)) { Named::Yes } else { all }
+        if is_told(all) {
+            return Named::Yes;
+        }
+        if self.macros().is_some_and(|macros| macros.may_use(name, self.texts)) { Named::Yes } else { all }
     }
 
     /// Whether `path`, of a `use` in the module `m`, is seen to name an item of the crate that isn't a trait.
@@ -1409,7 +1442,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
             for (at, word) in words(&text, |word| self.wanted.has(word)) {
                 places.entry(word.to_string()).or_default().push(at);
             }
-            let defines = text.contains("macro_rules") || text.contains("macro ");
+            let defines = may_define(&text);
             let starts = use_places(&text);
             let uses: Vec<(usize, usize)> = starts.map(|at| (at, text[at..].find(';').map_or(text.len(), |end| at + end))).collect();
             let in_brackets = |at: usize| text[at..].split(';').next().is_some_and(|of| of.contains('*'));
