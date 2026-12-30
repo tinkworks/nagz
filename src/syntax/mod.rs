@@ -56,6 +56,7 @@ pub(crate) mod single_imports;
 mod std_items;
 mod test_module;
 mod trait_impls;
+pub(crate) mod trait_names;
 mod underscores;
 pub(crate) mod unexpected_cfgs;
 mod unicode;
@@ -63,6 +64,7 @@ pub(crate) mod unused;
 pub(crate) mod unused_attributes;
 pub(crate) mod usages;
 pub(crate) mod uses;
+pub(crate) mod values;
 pub(crate) mod walk;
 
 use crate::preview::LintSet;
@@ -397,6 +399,9 @@ static FAMILIES: &[Family] = {
         declared("constructs", constructs::wants, |node, at, sink| constructs::check(node, at.config, at.outside, sink))
             .of(constructs::LINTS),
         declared("calls", calls::wants, |node, at, sink| calls::check(node, at.config, at.outside, sink)).of(calls::LINTS),
+        declared("values", values::wants, |node, at, sink| values::check(node, at.config, at.own, at.outside, sink)).of(values::LINTS),
+        declared("trait_names", trait_names::wants, |node, at, sink| trait_names::check(node, at.config, at.outside, sink))
+            .of(trait_names::LINTS),
         declared("shadowing", shadowing::wants, |node, at, sink| shadowing::check(node, at.config, at.own, at.outside, sink))
             .of(shadowing::LINTS),
         declared("naming", naming::wants, |node, at, sink| naming::check(node, at.config, at.outside, sink)).of(naming::LINTS),
