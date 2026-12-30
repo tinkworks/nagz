@@ -122,7 +122,8 @@ pub(crate) fn of(lint: Lint) -> &'static str {
              crate that writes the `unsafe` block, and one in an `async fn`'s or an `impl Trait`'s result"
         }
         Lint::PartialeqNeImpl | Lint::ToStringTraitImpl => {
-            "an `impl` that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; a trait that a glob \
+            "an `impl` that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; for `partialeq_ne_impl` one that a \
+             `cfg_attr` for a feature or a target may give `automatically_derived`; a trait that a glob \
              of the crate (`use super::*`) or a path into the crate (`use crate::prelude::ToString`) leads to, which this takes for \
              another: a file with a glob of the crate has no finding, since the glob may give the name"
         }

@@ -13,14 +13,15 @@ use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 /// written.
 pub(super) fn repr_packed(list: &List, node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
     let (mut packed, mut abi) = (false, false);
-    for entry in &list.entries {
-        let Entry::Attr { meta, .. } = entry else { continue };
+    let settled = list.entries.iter().filter_map(|e| if let Entry::Attr { meta, .. } = e { Some((meta, true)) } else { None });
+    // One that a feature or a target decides may be the ABI, and isn't taken for a `packed`.
+    for (meta, is_settled) in settled.chain(list.undecided.iter().map(|(_, meta)| (meta, false))) {
         if !meta.has_name("repr") {
             continue;
         }
         for item in meta.list().into_iter().flatten().filter_map(Inner::meta) {
             match (item.ident(), item.is_word()) {
-                (Some("packed"), _) => packed = true,
+                (Some("packed"), _) => packed |= is_settled,
                 (Some("C" | "Rust"), true) => abi = true,
                 _ => {}
             }

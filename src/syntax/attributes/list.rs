@@ -3,8 +3,9 @@
 //!
 //! A `cfg` that holds stays as a trace of itself, and so does a `cfg_attr`, which gives what it holds in its place when
 //! its predicate does. What a predicate says is [`crate::cfg::known_in`]: what a clippy run settles on every target, and
-//! nothing for a feature or a target. An attribute under a predicate that isn't settled gives nothing here, so what is
-//! found from this list is a subset of what clippy finds. Where a `cfg_attr` asks for `test`, each build has a list of its own
+//! nothing for a feature or a target. An attribute under a predicate that isn't settled is no entry but one of
+//! [`List::undecided`]: a lint that such an attribute would silence asks there, so that what is found from this list is a
+//! subset of what clippy finds. Where a `cfg_attr` asks for `test`, each build has a list of its own
 //! ([`in_build`]).
 
 use super::meta::{Args, Attr, Inner, Meta};
@@ -66,7 +67,9 @@ pub(in crate::syntax) struct List {
     pub(in crate::syntax) removed: bool,
     /// Docs that this can't read: a `doc` that is no string, or one in a `cfg_attr` that is on in some builds.
     pub(in crate::syntax) docs_unknown: bool,
-    /// A `cfg_attr` gives something in the build with `cfg(test)` or in the one without it, and not in both.
+    /// What a `cfg_attr` gives if a feature or a target says so, each with the number of entries before it.
+    pub(in crate::syntax) undecided: Vec<(usize, Meta)>,
+    /// What a `cfg_attr` gives is settled in the build with `cfg(test)` or in the one without it, and not for both at once.
     pub(in crate::syntax) by_build: bool,
 }
 
@@ -191,7 +194,8 @@ fn add(meta: &Meta, inner: bool, start: TextSize, (test, on): Build<'_>, list: &
             Some(false) => {}
             None => {
                 list.docs_unknown |= attrs.iter().filter_map(Inner::meta).any(mentions_doc);
-                list.by_build |= [false, true].iter().any(|&test| crate::cfg::holds_in(&predicate, test, on) == Some(true));
+                list.by_build |= [false, true].iter().any(|&test| crate::cfg::holds_in(&predicate, test, on).is_some());
+                attrs.iter().filter_map(Inner::meta).for_each(|item| add_undecided(item, (test, on), list));
             }
         }
     } else if meta.has_name("cfg") {
@@ -211,6 +215,17 @@ fn add(meta: &Meta, inner: bool, start: TextSize, (test, on): Build<'_>, list: &
             Kind::Unknown | Kind::When { .. } => Class::Unknown,
         };
         list.entries.push(Entry::Attr { inner, start, meta: meta.clone(), class });
+    }
+}
+
+/// Keeps what `meta` may give, under a predicate that isn't settled: itself, or for a `cfg_attr` what is in it.
+fn add_undecided(meta: &Meta, (test, on): Build<'_>, list: &mut List) {
+    if !meta.has_name("cfg_attr") {
+        list.undecided.push((list.entries.len(), meta.clone()));
+    } else if let Some([Inner::Meta(predicate), attrs @ ..]) = meta.list()
+        && holds(&render(predicate), test, on) != Some(false)
+    {
+        attrs.iter().filter_map(Inner::meta).for_each(|item| add_undecided(item, (test, on), list));
     }
 }
 
