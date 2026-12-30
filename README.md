@@ -2017,6 +2017,7 @@ until something turns one on, and in preview.
 - `too_long_first_doc_paragraph` and `unnecessary_safety_doc` are about what the crate exports, or about all of it with `check-private-items`, so they wait for the crate's pass
   (`src/syntax/docs/exported.rs`). The docs in the file of a module are the module's.
 - The three on modules need the file that each `mod` loads (`src/module_files.rs`). A module of tests is no `inline_modules`, and what a `#[path]` loads is left alone, as in clippy.
+  A module where all three are allowed is passed over, by clippy too: that it is one of tests, or that a `#[path]` loads it, then doesn't count for what is in it (#275).
 
 Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-26, Linux, 4 vCPU, toolchain 1.100.1; 270 fixtures, with every lint on in each):
 

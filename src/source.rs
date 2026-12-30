@@ -800,7 +800,8 @@ fn lint_for(
     };
     let outside = tokens::Scope::default();
     crate::work::metered("names_scan", || {
-        let above = || crates[at].views.iter().flat_map(|v| &v.above.attrs);
+        // What is on a `mod` has the levels that its file sets too.
+        let above = || crates[at].views.iter().flat_map(|v| v.above.attrs.iter().chain(v.below.values().flatten()));
         crate::syntax::scan::enter(file.syntax(), crates[at].seen_as(), |lint| config.may_report(lint, above()));
     });
     let names = tokens::Names::new(own.year);

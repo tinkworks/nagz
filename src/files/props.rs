@@ -154,7 +154,7 @@ impl World {
     /// Whether the kernel's way along `path`, from the root, stays in the tree, and by relative links alone: then a tree in memory
     /// can tell where it leads. `None` when it leads to nothing.
     fn stays(&self, path: &Path) -> Option<bool> {
-        let mut todo: Vec<PathBuf> = path.components().rev().map(|c| c.as_os_str().into()).collect();
+        let mut todo: Vec<PathBuf> = steps(path).into_iter().rev().collect();
         let (mut at, mut stays, mut links) = (self.root.clone(), true, 0);
         while let Some(part) = todo.pop() {
             if part.is_absolute() {
@@ -174,7 +174,7 @@ impl World {
                     return None;
                 }
                 at.pop();
-                todo.extend(to.components().rev().map(|c| PathBuf::from(c.as_os_str())));
+                todo.extend(steps(&to).into_iter().rev());
             } else if !(at.is_dir() || (todo.is_empty() && at.is_file())) {
                 return None;
             }
@@ -182,6 +182,13 @@ impl World {
         assert_eq!(std::fs::canonicalize(self.root.join(path)).ok().as_ref(), Some(&at), "this walk isn't the kernel's: {path:?}");
         Some(stays)
     }
+}
+
+/// The steps of a path, for the kernel: a `/` or a `/.` at the end asks for a directory, and `components` drops it.
+fn steps(path: &Path) -> Vec<PathBuf> {
+    let text = path.to_string_lossy();
+    let asks = (text.ends_with('/') || text.ends_with("/.")).then(|| PathBuf::from("."));
+    path.components().map(|c| c.as_os_str().into()).chain(asks).collect()
 }
 
 fn climbs(path: &Path) -> bool {
@@ -222,6 +229,22 @@ fn wrong(world: &World, given: &Path) -> Option<String> {
 /// `NAGZ_PROPS=weekly` runs many cases at a random seed, as `tests/props` does.
 fn cases(few: usize, many: usize, seed: u64) -> (usize, Option<u64>) {
     if std::env::var("NAGZ_PROPS").is_ok_and(|v| v == "weekly") { (many, None) } else { (few, Some(seed)) }
+}
+
+/// The weekly run's, at seed 5751743583271446891 (#275): `b/.` is no way to the file `b`, by a link's target neither.
+#[test]
+fn a_dot_after_a_file_leads_to_nothing() {
+    let made = |at, entry| Made { beside: false, at: vec![at], entry };
+    let link = |parts| Entry::Link(Way(From::Here, parts));
+    let all = [made("b", Entry::File), made("a", link(vec!["b", "."])), made("c", link(vec!["b"])), made("g.rs", Entry::Dir)];
+    let world = World::new(&all);
+    for nothing in ["b/.", "b/", "a", "c/."] {
+        assert_eq!(world.stays(Path::new(nothing)), None, "{nothing}");
+        assert!(std::fs::canonicalize(world.root.join(nothing)).is_err(), "the kernel opens {nothing}");
+    }
+    for there in ["b", "c", "g.rs/.", "g.rs/", "."] {
+        assert_eq!(world.stays(Path::new(there)), Some(true), "{there}");
+    }
 }
 
 #[test]
