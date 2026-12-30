@@ -1549,6 +1549,11 @@
     "nagz_only": 0,
     "clippy_only": 0
   },
+  "unused_imports": {
+    "both": 35,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
   "unused_labels": {
     "both": 7,
     "nagz_only": 0,

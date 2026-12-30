@@ -44,6 +44,7 @@ RUSTC = {
     "unused_attributes",
     "unused_braces",
     "unused_doc_comments",
+    "unused_imports",
     "unused_labels",
     "unused_parens",
     "while_true",

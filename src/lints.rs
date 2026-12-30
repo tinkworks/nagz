@@ -298,6 +298,7 @@ pub enum Lint {
     UnusedAttributes,
     UnusedBraces,
     UnusedDocComments,
+    UnusedImports,
     UnusedLabels,
     UnusedParens,
     UnusedRounding,
@@ -645,6 +646,7 @@ impl Lint {
         Lint::UnusedAttributes,
         Lint::UnusedBraces,
         Lint::UnusedDocComments,
+        Lint::UnusedImports,
         Lint::UnusedLabels,
         Lint::UnusedParens,
         Lint::UnusedRounding,
@@ -957,6 +959,7 @@ impl Lint {
             Lint::UnusedAttributes => "unused_attributes",
             Lint::UnusedBraces => "unused_braces",
             Lint::UnusedDocComments => "unused_doc_comments",
+            Lint::UnusedImports => "unused_imports",
             Lint::UnusedLabels => "unused_labels",
             Lint::UnusedParens => "unused_parens",
             Lint::UnusedRounding => "clippy::unused_rounding",
@@ -1330,6 +1333,7 @@ impl Lint {
             | Lint::UnusedAttributes
             | Lint::UnusedBraces
             | Lint::UnusedDocComments
+            | Lint::UnusedImports
             | Lint::UnusedLabels
             | Lint::UnusedParens
             | Lint::UnusedUnit
@@ -1655,6 +1659,7 @@ impl Lint {
             | Lint::UnusedAttributes
             | Lint::UnusedBraces
             | Lint::UnusedDocComments
+            | Lint::UnusedImports
             | Lint::UnusedLabels
             | Lint::UnusedParens => &["unused"],
         }
@@ -2137,6 +2142,7 @@ impl Lint {
             Lint::Deprecated => crate::deprecated::GAP,
             Lint::UnexpectedCfgs => crate::syntax::unexpected_cfgs::GAP,
             Lint::UnusedAttributes => crate::syntax::unused_attributes::GAP,
+            Lint::UnusedImports => crate::unused_imports::GAP,
             Lint::BigEndianBytes
             | Lint::CreateDir
             | Lint::EmptyEnums

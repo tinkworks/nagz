@@ -58,6 +58,7 @@ mod tests {
         let mut config = Config::default();
         config.set(Lint::PrintStdout, Level::Warn);
         config.set(Lint::PrintStderr, Level::Warn);
+        config.set(Lint::UnusedImports, Level::Allow);
         config
     }
 
