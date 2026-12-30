@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 301 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
+lints that need a parse and nothing else (or no more than what the syntax settles), 309 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
 only once it is proven to be as correct as clippy's, as few are yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
@@ -450,8 +450,10 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::explicit_write` | preview | gap |
 | `clippy::extra_unused_lifetimes` | preview | gap; known: glob-in-module |
 | `clippy::extra_unused_type_parameters` | preview | gap |
+| `clippy::fallible_impl_from` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::field_scoped_visibility_modifiers` | preview | a difference on a corpus; gap; known: cfg-target |
 | `clippy::fn_params_excessive_bools` | preview | gap |
+| `clippy::format_push_string` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::four_forward_slashes` | preview | gap |
 | `clippy::from_over_into` | preview | gap; known: cfg-target; known: glob-in-module |
 | `clippy::host_endian_bytes` | preview | a corpus compared without it; gap; known: cfg-target |
@@ -563,7 +565,9 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::panic_in_result_fn` | preview | a difference on a corpus; gap |
 | `clippy::partial_pub_fields` | preview | a difference on a corpus; gap; known: cfg-target |
 | `clippy::partialeq_ne_impl` | preview | gap; known: glob-in-module |
+| `clippy::path_buf_push_overwrite` | preview | a corpus compared without it; gap; known: cfg-target |
 | `path_statements` | preview | a corpus compared without it; gap |
+| `clippy::pathbuf_init_then_push` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::permissions_set_readonly_false` | preview | gap |
 | `clippy::pointers_in_nomem_asm_block` | preview | gap; nothing generated |
 | `clippy::possible_missing_comma` | preview | gap |
@@ -638,8 +642,10 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::too_many_arguments` | preview | gap |
 | `clippy::too_many_lines` | preview | a difference on a corpus; gap; nothing generated |
 | `clippy::toplevel_ref_arg` | preview | gap |
+| `clippy::trait_duplication_in_bounds` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::try_err` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::type_complexity` | preview | a difference on a corpus; gap |
+| `clippy::type_repetition_in_bounds` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::undocumented_unsafe_blocks` | preview | a difference in the fixtures; a difference on a corpus; gap |
 | `unexpected_cfgs` | preview | a corpus compared without it; gap |
 | `clippy::unicode_not_nfc` | preview | gap; nothing generated |
@@ -670,11 +676,13 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::unused_self` | preview | a difference on a corpus; gap; nothing generated |
 | `clippy::unused_unit` | preview | gap |
 | `clippy::unusual_byte_groupings` | preview | gap |
+| `clippy::unwrap_in_result` | preview | a corpus compared without it; a difference in the fixtures; gap; known: cfg-target |
 | `clippy::unwrap_used` | preview | a difference on a corpus; gap; known: unwrap:user-type |
 | `clippy::upper_case_acronyms` | preview | gap |
 | `clippy::use_debug` | preview | a corpus compared without it; a difference in the fixtures; gap; known: cfg-target |
 | `clippy::useless_attribute` | preview | gap; known: cfg-attr-other |
 | `clippy::useless_concat` | preview | gap |
+| `clippy::useless_let_if_seq` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::verbose_bit_mask` | preview | gap; nothing generated |
 | `while_true` | preview | a corpus compared without it; gap |
 | `clippy::wildcard_imports` | preview | a difference in the fixtures; a difference on a corpus; gap; known: import; nothing generated |
@@ -804,7 +812,7 @@ kind of machine):
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 301 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 309 lints,
 nearly all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -1281,9 +1289,9 @@ clippy looks at the code after expansion. Of a macro of the same crate it report
 for all calls; others only in what the call gives, and nothing in what a definition writes. nagz does the same for the calls of a
 file's own `macro_rules!` (`src/expansion.rs`) and of those of the crate's other files (below), for the lints that `Lint::within` in `src/lints.rs` names:
 
-- **`Written`** and `OneOf` (46 lints, `allow_attributes`, `zero_prefixed_literal` and `unsafe_code` among them): in the definition and in what the call gives.
+- **`Written`** and `OneOf` (47 lints, `allow_attributes`, `zero_prefixed_literal` and `unsafe_code` among them): in the definition and in what the call gives.
 - **`InBlock`** (`items_after_statements`): the same, where the item and the block around it are both the definition's or both the call's. clippy stops at the first item of a block that isn't.
-- **`Given`** (26 lints, `unreadable_literal` and `unwrap_used` among them): only in what the call gives and the macro keeps in one piece. Of the type of a field, where the call gives the whole field.
+- **`Given`** (27 lints, `unreadable_literal` and `unwrap_used` among them): only in what the call gives and the macro keeps in one piece. Of the type of a field, where the call gives the whole field.
 - **`InFunction`** (`needless_return`) and `GivenWhole` (`too_many_arguments`): the same, where the call gives the function (or the closure or `async` block) too. What comes after a call isn't in what it writes,
   so a `return` at the end of that may be needed.
 - **`Kept`** (10 lints on the calls of std's macros, `print_stdout` and `panic` among them): the same, where the definition doesn't put it right in an
@@ -1294,7 +1302,7 @@ file's own `macro_rules!` (`src/expansion.rs`) and of those of the crate's other
 `missing_inline_in_public_items`, `exhaustive_enums` and `exhaustive_structs` ask what the crate exports, so they aren't in `Lint::within`: the outline that is made for
 them (`src/outline.rs`, `Reader::written`) has what a call of one of the file's own macros writes in the place of the call, in an `impl` or a trait too, and they report it as `Written` does.
 
-The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-30, 4 vCPU on Linux, clippy 1.100.1): 223 of the fixtures, each with all its
+The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-30, 4 vCPU on Linux, clippy 1.100.1): 231 of the fixtures, each with all its
 code in a macro's definition, in the arguments of one that takes `$($t:tt)*` and in those of one that takes `$($i:item)*`, with the macro in the file of its call and in another one. nagz gives no finding there that clippy doesn't, by
 line and column; the script says so of a lint before it is named in `Lint::within`.
 `fixtures/seeded/expansions.rs.txt` has the cases where a definition and a call write something together, `shared_macros.rs.txt` those of several files.
@@ -1369,7 +1377,7 @@ targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
 nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 196
-(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 252 of the 301 have a finding in 1,000 generated crates,
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 260 of the 309 have a finding in 1,000 generated crates,
 at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
@@ -1538,7 +1546,7 @@ the root, or from the directory `CLIPPY_CONF_DIR` when the environment sets it (
 `check-private-items`, `excessive-nesting-threshold`, `lint-commented-code`, `standard-macro-braces`,
 `unreadable-literal-lint-fractions`, `allow-print-in-tests`, `allow-expect-in-tests`, `allow-expect-in-consts`,
 `allow-panic-in-tests`, `allow-indexing-slicing-in-tests`, `suppress-restriction-lint-in-const`, `allow-one-hash-in-raw-strings`, for batch 1 (#61)
-`cognitive-complexity-threshold`, `too-many-lines-threshold`, `max-struct-bools`, `max-fn-params-bools`, `struct-field-name-threshold`,
+`cognitive-complexity-threshold`, `too-many-lines-threshold`, `max-struct-bools`, `max-fn-params-bools`, `max-trait-bounds`, `struct-field-name-threshold`,
 `avoid-breaking-exported-api`, `accept-comment-above-statement`, `accept-comment-above-attributes`,
 `literal-representation-threshold`, `semicolon-inside-block-ignore-singleline`, `semicolon-outside-block-ignore-multiline`,
 `min-ident-chars-threshold`, `allowed-idents-below-min-chars`, `min-ident-chars-lint-trait-impl`, `absolute-paths-max-segments`, `absolute-paths-allowed-crates`,
@@ -2228,6 +2236,45 @@ Of the 10 that only clippy gives, 9 are `expecting` of serde's `Visitor`, a trai
 **Time**, against main at 038b00a with the lints off (2026-12-30, 4 vCPU Intel Xeon @ 2.30GHz, 16 GB, Linux 6.18): with no cache on one thread, waaagh takes 4,450 to 4,454 M instructions (+0.07%) and this
 repository 15,020 to 15,028 M (+0.06%, `valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4` on this repository and on the crate `cc` 1.2.30 finds no metric slower, no real difference
 for 6, and can't tell for 10 on this noisy machine. The findings are the same.
+
+### Ninth batch of #112: 8 lints on bounds, on what the next statement changes and on `unwrap`
+
+`fallible_impl_from`, `path_buf_push_overwrite`, `trait_duplication_in_bounds`, `type_repetition_in_bounds` and `useless_let_if_seq` of clippy's `nursery`, `pathbuf_init_then_push` and
+`unwrap_in_result` of its `restriction` group and `format_push_string` of `pedantic`, ported from clippy's source at its `rust-1.100.0` tag. They are off, as clippy's are, until something turns one on, and in preview.
+
+- The two on bounds (`src/syntax/bounds.rs`) compare traits by what they name, so `Clone + std::clone::Clone` is one trait twice, and types by how they are written, as clippy does: `String` and `std::string::String`
+  are two. A lifetime that isn't written, or that a `for<'a>` gives, is none but itself: `Fn(&u8) + Fn(&u8)` is no repetition. `max-trait-bounds` is read.
+- `useless_let_if_seq` (`src/syntax/pushes.rs`) leaves a value alone that has a cell in it, by the type that is written, by what makes it (`Cell::new(1)`) or by the type of the parameter that it is. Clippy asks rustc.
+- `pathbuf_init_then_push` forgets a path once a block is in what makes it, as clippy does: also the one that `format!` writes, and `.await`.
+- `pathbuf_init_then_push` and `path_buf_push_overwrite` need a `PathBuf`, and `src/syntax/options/ty.rs` now knows `Path` and `PathBuf` and what std's functions and methods make of them.
+- `format_push_string` takes `push_str` and `+=` on something of an unknown type for a `String`'s, unless the file has a `push_str` or an `add_assign` of its own.
+- `unwrap_in_result` (`src/syntax/panics/unwraps.rs`) reports only an `unwrap` or `expect` of what is known for the type that the function returns: by a written type, or by the name of a method of std's (`next`, `parse`).
+  `fallible_impl_from` needs less, since either type counts for it.
+- `useless_let_if_seq` and `type_repetition_in_bounds` have findings in what a file's own macros write too (`Lint::within`): 19 and 44 in each way that `scripts/in_macros.py` has for them, and none that differs from clippy.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-30, Linux, 4 vCPU, toolchain 1.100.1; 316 fixture files, with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::fallible_impl_from` | 7 | 0 | 0 |
+| `clippy::format_push_string` | 21 | 0 | 0 |
+| `clippy::path_buf_push_overwrite` | 12 | 0 | 0 |
+| `clippy::pathbuf_init_then_push` | 27 | 0 | 0 |
+| `clippy::trait_duplication_in_bounds` | 38 | 0 | 0 |
+| `clippy::type_repetition_in_bounds` | 44 | 0 | 0 |
+| `clippy::unwrap_in_result` | 59 | 0 | 1 |
+| `clippy::useless_let_if_seq` | 20 | 0 | 0 |
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/release/nagz --lints <the 8> --work DIR --target DIR --out result.json <105 crates of a local cargo registry, picked at random>`
+(2026-12-30, Linux, 4 vCPU, clippy 1.100.1); 51 of them build offline. Both give 18 findings on the same line and column with the same message.
+
+- nagz alone gives 27: 21 in files that the build didn't read, 2 in test code and 4 under a `cfg` that this build had off.
+- clippy alone gives none.
+- `path_buf_push_overwrite` has no finding there and `pathbuf_init_then_push` none of both: for those only the fixtures and the property tests speak. Of the others there are 1 to 8, which is few.
+
+**Time**, against main at 6412a44 with the lints off (2026-12-30, 4 vCPU Intel Xeon @ 2.10GHz, 16 GB, Linux 6.18): with no cache on one thread, waaagh takes 2,921 to 2,923 M instructions (+0.06%) and this
+repository at 0f82860 15,524 to 15,539 M (+0.09%, `valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 9 --threads 4` on this repository and on the crate `cc` 1.15.0 finds no metric slower, no real
+difference for 5, and can't tell for 11 on this noisy machine. The findings are the same.
 
 ### First batch of #113: 8 of rustc's own lints
 

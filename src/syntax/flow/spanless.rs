@@ -566,7 +566,7 @@ impl Eq {
         Eq::both(l.generic_arg_list(), r.generic_arg_list(), |a, b| self.generic_args(a, b))
     }
 
-    fn generic_args(&mut self, l: &ast::GenericArgList, r: &ast::GenericArgList) -> bool {
+    pub(in crate::syntax) fn generic_args(&mut self, l: &ast::GenericArgList, r: &ast::GenericArgList) -> bool {
         let (la, ra) = (l.generic_args().collect::<Vec<_>>(), r.generic_args().collect::<Vec<_>>());
         la.len() == ra.len()
             && la.iter().zip(&ra).all(|(a, b)| match (a, b) {
@@ -583,7 +583,7 @@ impl Eq {
     }
 
     /// clippy's `eq_ty`, which knows slices, arrays, pointers, references, paths, tuples and `_`.
-    fn ty(&mut self, l: &ast::Type, r: &ast::Type) -> bool {
+    pub(in crate::syntax) fn ty(&mut self, l: &ast::Type, r: &ast::Type) -> bool {
         if self.depth >= DEEPEST {
             return false;
         }
