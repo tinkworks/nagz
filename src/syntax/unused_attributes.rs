@@ -8,7 +8,7 @@ use super::attributes::list::{self, Entry, List};
 use super::attributes::meta::{self, Inner, Meta};
 use super::items::may_be_rewritten;
 use crate::Config;
-use crate::source::own_attr_nodes;
+use crate::source::{own_attr_nodes, own_attrs, predicate};
 use crate::work::counted;
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{GreenNode, NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
@@ -29,9 +29,9 @@ struct Found {
     of_crate: bool,
 }
 
-/// What takes a finding: the node that has its level, where, what it says, the `cfg` that it is under when one build alone has it, and whether the
-/// crate alone sets its level.
-type Report<'a> = dyn FnMut(&SyntaxNode, TextSize, Cow<'static, str>, Option<&'static str>, bool) + 'a;
+/// What takes a finding: the node that has its level, where, what it says, the `cfg` that it is under when one build alone has it, those of a call
+/// that is under some, and whether the crate alone sets its level.
+type Report<'a> = dyn FnMut(&SyntaxNode, TextSize, Cow<'static, str>, Option<&'static str>, &[String], bool) + 'a;
 
 /// Can `node` have an attribute that this lint reads?
 pub(super) fn wants(kind: SyntaxKind) -> bool {
@@ -72,8 +72,10 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, report: &mut Report<'_>)
         }
         _ => node.parent().filter(|_| is_call(node)),
     };
+    // Its `cfg`s still say which builds have the call.
+    let of_call: Vec<String> = if is_call(node) { own_attrs(node).filter(|text| predicate(text).is_some()).collect() } else { Vec::new() };
     for (Found { at, message, of_crate }, cfg) in found {
-        report(at_level.as_ref().unwrap_or(node), at, message, cfg, of_crate);
+        report(at_level.as_ref().unwrap_or(node), at, message, cfg, &of_call, of_crate);
     }
 }
 
@@ -681,6 +683,27 @@ mod tests {
         // Its own `allow` is gone with it.
         assert_eq!(of("#[allow(unused_attributes)]\nm! {}"), [(1, 1)]);
         assert_eq!(of("#[allow(unused_attributes)]\nmod n {\n#[allow(a)]\nm! {}\n}"), []);
+    }
+
+    /// The weekly run's, at seed 3158465886293413955 (#275).
+    #[test]
+    fn a_call_that_no_build_here_has_is_left_out_by_its_own_cfg() {
+        let with = |text: &str, only_built: bool| {
+            let mut config = Config::default();
+            config.only_built = only_built;
+            places_with(Lint::UnusedAttributes, text, config)
+        };
+        for off in ["feature = \"a\"", "target_os = \"none\"", "all(test, target_os = \"none\")"] {
+            for text in [format!("#[cfg({off})]\n#[deny(a)]\nm!();"), format!("fn f() {{\n#[cfg({off})] #[deny(a)]\nm!(); }}")] {
+                assert_eq!(with(&text, true), [], "{text}");
+                // `check-cfg-off` asks for what such a `cfg` leaves out too.
+                assert_eq!(with(&text, false).len(), 1, "{text}");
+            }
+        }
+        for on in ["test", "not(test)", "not(target_os = \"none\")"] {
+            assert_eq!(with(&format!("#[cfg({on})]\n#[deny(a)]\nm!();"), true), [(2, 1)], "{on}");
+        }
+        assert_eq!(with("#[cfg(test)]\n#[cfg_attr(not(test), deny(a))]\nm!();", true), []);
     }
 
     #[test]
