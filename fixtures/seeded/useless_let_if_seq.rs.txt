@@ -144,7 +144,15 @@ fn others() -> i32 {
     if f() {
         s = 2;
     }
-    a + b + c + d + e + h + i + j + k + l + m + n + p + q + r + s + t
+    let mut u = 1;
+    if let Some(mut u) = Some(2) {
+        u = 3;
+    }
+    let mut v = 1;
+    if f() && let (mut v, _) = (1, 2) {
+        v = 3;
+    }
+    a + b + c + d + e + h + i + j + k + l + m + n + p + q + r + s + t + u + v
 }
 
 struct Holds { a: i32, b: Cell<i32> }

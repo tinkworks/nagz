@@ -408,7 +408,7 @@ impl<'a> Cx<'a> {
             },
             Ty::Metadata if name == "permissions" => Ty::Permissions,
             on @ (Ty::Path | Ty::PathBuf) => path_method(&name, &on),
-            // Nothing else is called so.
+            // A guess, which `pushes::gap` names: camino's `Utf8Path` has one too, which gives a `Utf8PathBuf`.
             Ty::Unknown if name == "to_path_buf" && !self.facts.defs.contains_key("to_path_buf") => Ty::PathBuf,
             Ty::Adt(adt) => {
                 let found = self.methods_of(&adt, &name);

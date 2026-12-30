@@ -167,7 +167,7 @@ fn is_let_and_if(first: &ast::LetStmt, e: &ast::IfExpr, outside: Option<&Place<'
     let Some((name, _)) = binding(first.pat()) else { return false };
     let (Some(condition), Some(then)) = (e.condition(), e.then_branch()) else { return false };
     let Some(value) = last_assignment(&then, &name) else { return false };
-    if is_used(condition.syntax(), &name) || is_used(value.syntax(), &name) {
+    if is_used(condition.syntax(), &name) || is_used(value.syntax(), &name) || is_bound_by(condition, &name) {
         return false;
     }
     let default = match e.else_branch() {
@@ -201,6 +201,26 @@ fn last_assignment(block: &ast::BlockExpr, name: &str) -> Option<ast::Expr> {
         !binds && !is_used(s.syntax(), name)
     });
     is_free.then(|| set.rhs())?
+}
+
+/// Does a `let` of the condition `e` bind `name`, so that the block after it has another local by that name?
+fn is_bound_by(e: ast::Expr, name: &str) -> bool {
+    let mut todo = vec![e];
+    while let Some(e) = todo.pop() {
+        crate::work::step(1);
+        match e {
+            ast::Expr::LetExpr(l) => {
+                let mut patterns = l.pat().into_iter().flat_map(|p| p.syntax().descendants()).filter_map(ast::IdentPat::cast);
+                if patterns.any(|p| p.name().is_some_and(|n| bare(n.text()) == name)) {
+                    return true;
+                }
+            }
+            // `let a = b && let c = d`.
+            ast::Expr::BinExpr(b) => todo.extend([b.lhs(), b.rhs()].into_iter().flatten()),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Is the local `name` in `node`, in the arguments of a macro too?
@@ -483,8 +503,9 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              reports, or that is in the arguments of a macro that isn't std's"
         }
         _ => {
-            "a path whose type isn't written: nagz knows what `PathBuf`'s own functions, `join`, `to_path_buf` and the like and those of `std::env` give, a written type and the functions and fields of the \
-             file; code under a `cfg` that nagz can't tell to be on here; code that a macro writes or that is in the arguments of a macro that isn't std's"
+            "a path whose type isn't written: nagz knows what `PathBuf`'s own functions, `join` and the like and those of `std::env` give, a written type and the functions and fields of the \
+             file; `to_path_buf` on something whose type isn't written is taken for std's unless the file has one: what a `Utf8Path` of camino gives is reported; code under a \
+             `cfg` that nagz can't tell to be on here; code that a macro writes or that is in the arguments of a macro that isn't std's"
         }
     }
 }
@@ -536,6 +557,8 @@ mod tests {
             "let (mut a, c) = d; if b { a = 1; }",
             "let mut a = 1; if b { c = 2; }",
             "let mut a = 1; if b { c.a = 2; }",
+            "let mut a = 1; if let Some(mut a) = b { a = 2; }",
+            "let mut a = 1; if b && let S { a, .. } = c { a = 2; }",
         ] {
             assert_eq!(columns(body), NONE, "{body}");
         }
