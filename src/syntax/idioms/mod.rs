@@ -6,7 +6,7 @@ mod approx_constant;
 mod casts_and_ranges;
 mod comparisons;
 mod concat;
-mod format_string;
+pub(super) mod format_string;
 pub(super) mod print;
 pub(in crate::syntax) mod resolve;
 mod std_calls;

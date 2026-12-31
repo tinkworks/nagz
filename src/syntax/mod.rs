@@ -42,14 +42,17 @@ pub(crate) mod layouts;
 pub(crate) mod leftovers;
 pub(crate) mod lifetimes;
 mod literals;
+pub(crate) mod locals;
 mod macro_calls;
 pub(crate) mod naming;
 pub(crate) mod non_expressive_names;
 pub(crate) mod numbers;
 pub(crate) mod options;
+pub(crate) mod ordering;
 pub(crate) mod panics;
 mod patterns;
 mod pedantic_attrs;
+pub(crate) mod placeholders;
 pub(crate) mod pushes;
 pub(crate) mod raw_strings;
 pub(crate) mod restrictions;
@@ -466,6 +469,11 @@ static FAMILIES: &[Family] = {
             .of(shortcuts::LINTS),
         declared("handling", handling::wants, |node, at, sink| handling::check(node, at.config, at.own, at.outside, sink))
             .of(handling::LINTS),
+        declared("locals", locals::wants, |node, at, sink| locals::check(node, at.config, at.own, at.outside, sink)).of(locals::LINTS),
+        declared("ordering", ordering::wants, |node, at, sink| ordering::check(node, at.config, at.own, at.outside, sink))
+            .of(ordering::LINTS),
+        declared("placeholders", placeholders::wants, |node, at, sink| placeholders::check(node, at.config, at.own, at.outside, sink))
+            .of(placeholders::LINTS),
         declared("implicit_return", tails::wants, |node, at, sink| tails::check(node, at.config, at.own, at.outside, sink))
             .of(tails::LINTS),
         declared("shadowing", shadowing::wants, |node, at, sink| shadowing::check(node, at.config, at.own, at.outside, sink))

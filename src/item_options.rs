@@ -41,6 +41,8 @@ pub(crate) struct ItemOptions {
     pub(crate) allow_renamed_params_for: Vec<String>,
     /// `msrv` is before Rust 1.40, which has `#[non_exhaustive]`.
     pub(crate) no_non_exhaustive: bool,
+    /// The options of `arbitrary_source_item_ordering`.
+    pub(crate) order: crate::order_options::OrderOptions,
 }
 
 impl Default for ItemOptions {
@@ -59,6 +61,7 @@ impl Default for ItemOptions {
             absolute_paths_allowed_crates: Vec::new(),
             allow_renamed_params_for: DEFAULT_RENAMED_PARAMS.iter().map(ToString::to_string).collect(),
             no_non_exhaustive: false,
+            order: crate::order_options::OrderOptions::default(),
         }
     }
 }
@@ -109,6 +112,7 @@ impl ItemOptions {
         if let Some(version) = doc.get("msrv").and_then(toml::Value::as_str) {
             self.no_non_exhaustive = crate::config::is_before(version, 40);
         }
+        self.order.apply(doc);
     }
 }
 

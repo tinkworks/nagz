@@ -1,0 +1,129 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::arbitrary_source_item_ordering)]
+
+extern crate core as also_core;
+
+mod inner {
+    pub const A: u8 = 1;
+    use std::fmt; //~ clippy::arbitrary_source_item_ordering
+    use std::io as _;
+    use std::io::*;
+
+    pub struct Late;
+    static EARLIER: u8 = 1; //~ clippy::arbitrary_source_item_ordering
+    pub fn last() {}
+    pub struct One {} //~ clippy::arbitrary_source_item_ordering
+    impl One {}
+    pub fn again() {}
+    impl Default for &One {
+        fn default() -> Self {
+            &One {}
+        }
+    }
+    impl Copy for One {} //~ clippy::arbitrary_source_item_ordering
+    impl Clone for One {
+        fn clone(&self) -> Self {
+            *self
+        }
+    }
+    type Alias = u8;
+    unsafe extern "C" {}
+    /// Docs.
+    #[inline]
+    pub(crate) fn documented() {}
+    unsafe impl Send for self::Alias2 {} //~ clippy::arbitrary_source_item_ordering
+    pub struct Alias2;
+    mod deep {} //~ clippy::arbitrary_source_item_ordering
+    macro_rules! made {
+        () => {};
+    }
+    trait Behind {}
+    use std::rc::{self, Rc as Counted};
+    const _: () = ();
+    #[cfg(test)]
+    mod tests {}
+}
+
+#[allow(clippy::arbitrary_source_item_ordering)]
+mod quiet {
+    fn a() {}
+    const B: u8 = 1;
+}
+
+mod quiet_item {
+    fn a() {}
+    #[allow(clippy::arbitrary_source_item_ordering)]
+    const B: u8 = 1; //~ clippy::arbitrary_source_item_ordering
+}
+
+struct Point {
+    y: u8,
+    x: u8, //~ clippy::arbitrary_source_item_ordering
+    r#type: u8, //~ clippy::arbitrary_source_item_ordering
+    #[allow(clippy::arbitrary_source_item_ordering)]
+    name: u8, //~ clippy::arbitrary_source_item_ordering
+    Upper: u8, //~ clippy::arbitrary_source_item_ordering
+}
+
+struct Tuple(u8, u16);
+
+#[repr(C)]
+struct Laid {
+    y: u8,
+    x: u8,
+}
+
+struct Generic<T> {
+    b: T,
+    /// Docs.
+    pub(crate) a: T, //~ clippy::arbitrary_source_item_ordering
+}
+
+union Either {
+    b: u8,
+    a: u8,
+}
+
+enum Letter {
+    B,
+    A(u8), //~ clippy::arbitrary_source_item_ordering
+    C { z: u8, a: u8 },
+    /// Docs.
+    #[doc(hidden)]
+    Aa, //~ clippy::arbitrary_source_item_ordering
+}
+
+trait Shape {
+    fn b(&self) {}
+    fn a(&self); //~ clippy::arbitrary_source_item_ordering
+    type Kind; //~ clippy::arbitrary_source_item_ordering
+    /// Docs.
+    #[allow(unused)]
+    const SIDES: u8; //~ clippy::arbitrary_source_item_ordering
+    const AREA: u8; //~ clippy::arbitrary_source_item_ordering
+}
+
+impl Shape for Point {
+    fn a(&self) {}
+    const SIDES: u8 = 1; //~ clippy::arbitrary_source_item_ordering
+    type Kind = u8;
+    const AREA: u8 = 1; //~ clippy::arbitrary_source_item_ordering
+}
+
+impl Point {
+    pub fn new() {}
+    #[inline]
+    pub const fn area() {} //~ clippy::arbitrary_source_item_ordering
+    pub(crate) const MAX: u8 = 1; //~ clippy::arbitrary_source_item_ordering
+    async fn wait() {}
+    fn late() {} //~ clippy::arbitrary_source_item_ordering
+}
+
+fn main() {
+    struct Local {
+        b: u8,
+        a: u8, //~ clippy::arbitrary_source_item_ordering
+    }
+    const LATE: u8 = 1;
+}

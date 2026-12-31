@@ -53,6 +53,7 @@ mod needed;
 mod needless;
 mod nesting;
 mod old_names;
+mod order_options;
 mod outline;
 mod outside;
 mod preview;

@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 347 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
+lints that need a parse and nothing else (or no more than what the syntax settles), 352 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
 only once it is proven to be as correct as clippy's, as few are yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
@@ -370,6 +370,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::allow_attributes_without_reason` | preview | a difference on a corpus; gap |
 | `clippy::almost_complete_range` | preview | gap |
 | `clippy::approx_constant` | preview | gap |
+| `clippy::arbitrary_source_item_ordering` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::as_conversions` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::as_pointer_underscore` | preview | a corpus compared without it; gap |
 | `clippy::as_ptr_cast_mut` | preview | a corpus compared without it; a difference in the fixtures; gap |
@@ -516,6 +517,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::let_with_type_underscore` | preview | gap |
 | `clippy::linkedlist` | preview | gap; known: glob-in-module |
 | `clippy::lint_groups_priority` | preview | gap |
+| `clippy::literal_string_with_formatting_args` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::little_endian_bytes` | preview | a corpus compared without it; gap |
 | `clippy::lossy_float_literal` | preview | a corpus compared without it; gap |
 | `clippy::macro_metavars_in_unsafe` | preview | a corpus compared without it; gap |
@@ -571,6 +573,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::needless_raw_string_hashes` | preview | gap |
 | `clippy::needless_raw_strings` | preview | gap |
 | `clippy::needless_return` | preview | gap |
+| `clippy::needless_type_cast` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::new_ret_no_self` | preview | gap |
 | `clippy::no_mangle_with_rust_abi` | preview | gap |
 | `clippy::non_ascii_literal` | preview | a difference on a corpus; gap |
@@ -618,6 +621,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `redundant_semicolons` | preview | a corpus compared without it; gap |
 | `clippy::redundant_static_lifetimes` | preview | gap |
 | `clippy::redundant_test_prefix` | preview | a corpus compared without it; gap |
+| `clippy::redundant_type_annotations` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::ref_option_ref` | preview | gap; known: glob-in-module; nothing generated |
 | `clippy::ref_patterns` | preview | a corpus compared without it; gap |
 | `clippy::renamed_function_params` | preview | a corpus compared without it; a difference in the fixtures; gap |
@@ -707,6 +711,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `unused_labels` | preview | a corpus compared without it; gap |
 | `unused_macros` | preview | a corpus compared without it; gap |
 | `unused_parens` | preview | a corpus compared without it; gap |
+| `clippy::unused_peekable` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::unused_result_ok` | preview | a corpus compared without it; gap |
 | `clippy::unused_rounding` | preview | a corpus compared without it; gap |
 | `clippy::unused_self` | preview | a difference on a corpus; gap; nothing generated |
@@ -857,7 +862,7 @@ kind of machine):
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 347 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 352 lints,
 nearly all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -1476,7 +1481,7 @@ targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
 nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 196
-(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 298 of the 347 have a finding in 1,000 generated crates,
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 303 of the 352 have a finding in 1,000 generated crates,
 at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
@@ -1649,7 +1654,8 @@ the root, or from the directory `CLIPPY_CONF_DIR` when the environment sets it (
 `avoid-breaking-exported-api`, `accept-comment-above-statement`, `accept-comment-above-attributes`,
 `literal-representation-threshold`, `semicolon-inside-block-ignore-singleline`, `semicolon-outside-block-ignore-multiline`,
 `min-ident-chars-threshold`, `allowed-idents-below-min-chars`, `min-ident-chars-lint-trait-impl`, `absolute-paths-max-segments`, `absolute-paths-allowed-crates`,
-`allow-renamed-params-for` (#112) and
+`allow-renamed-params-for`, and for `arbitrary_source_item_ordering` `source-item-ordering`, `module-item-order-groupings`,
+`module-items-ordered-within-groupings`, `trait-assoc-item-kinds-order` and `trait-impl-item-order` (#112) and
 `disallowed-methods` (paths, tables with `reason` and `replacement`, and `allow-invalid`, which is ignored: nagz can't tell that a path names nothing;
 a path through the `pub use` of a library that the package depends on by a `path` in the tree counts as std's own),
 for batch 22 (#61) `disallowed-types`, `disallowed-macros` and `disallowed-fields` (as `disallowed-methods`), `await-holding-invalid-types`
@@ -2615,6 +2621,60 @@ What is missed is in the fixtures without a mark: a cast to `_`, the `as_ptr` of
 
 **Time**, against main at 90911d1 with the lints off (2026-12-31, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at a127110 takes 3,288 M instructions with both (+0.01%,
 `valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4` on this repository and on the crate `cc` 1.11.3 finds no metric slower, no real difference for 6, and can't tell for 10: the machine was too noisy.
+
+### Fifteenth batch of #112: 5 lints on the order of items, on `let`s and on strings
+
+`arbitrary_source_item_ordering` and `redundant_type_annotations` of clippy's `restriction` group, `literal_string_with_formatting_args`, `needless_type_cast` and `unused_peekable` of its `nursery`.
+They are in `src/syntax/ordering.rs`, `locals.rs` and `placeholders.rs`, ported from clippy's source at 1.100.1. They are off, as clippy's are, until something turns one on, and in preview.
+
+- `arbitrary_source_item_ordering` compares each item with the one before it alone, as clippy does. Where a `cfg` that nagz can't tell of or a `#[test]` decides what that is, there is a finding only where there is one
+  with it and without it. Its five options in `clippy.toml` are read (`src/order_options.rs`); each was compared with clippy on a crate of 17 lines, with the same findings but for an `impl` of a trait where
+  `trait-impl-item-order` asks for the order of the trait, which is left alone.
+- `literal_string_with_formatting_args` does what clippy does by accident too: before a `:` it counts the end of a name from another place than its start, so that `"{name:?}"` at the start of a string has no
+  finding and `"{z:?}"` has one, whether there is a `z` or not.
+- `needless_type_cast` has the levels of the function and not those of the `let`, as in clippy: an `#[allow]` on the `let` does nothing.
+- `needless_type_cast` and `redundant_type_annotations` ask what a function gives. One of another file, or a method that nagz doesn't know, has no finding.
+
+**`unused_self` finds one more**: `"{self}"` in a string that nothing formats was taken for a use of `self`. A fixture of this batch showed it.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-31, Linux, 4 vCPU, toolchain 1.100.1; with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::arbitrary_source_item_ordering` | 824 | 0 | 24 |
+| `clippy::literal_string_with_formatting_args` | 35 | 0 | 3 |
+| `clippy::needless_type_cast` | 25 | 0 | 3 |
+| `clippy::redundant_type_annotations` | 52 | 0 | 4 |
+| `clippy::unused_peekable` | 21 | 0 | 3 |
+
+**On this repository and on waaagh** at 2a511d1 (`cargo clippy --all-targets` with the five on, 2026-12-31), by line, column and message:
+
+| lint | both | nagz only: behind the feature `types`, which that run doesn't build | nagz only: the rest | clippy only |
+|---|--:|--:|--:|--:|
+| `arbitrary_source_item_ordering`, here | 2166 | 459 | 0 | 18 |
+| `arbitrary_source_item_ordering`, waaagh | 906 | 0 | 0 | 3 |
+| `literal_string_with_formatting_args`, here | 49 | 0 | 0 | 38 |
+| `literal_string_with_formatting_args`, waaagh | 2 | 0 | 0 | 0 |
+| `redundant_type_annotations`, both | 0 | 0 | 0 | 5 |
+
+The items that are missed are after a `#[test]`, a `cfg` or a macro's call. The strings are code in a string: rustc's reader of format strings refuses it, and what clippy finds after that isn't looked for. The five annotations
+are of a function of another file or crate. `needless_type_cast` and `unused_peekable` have no finding there.
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints <the 5> --work DIR --target DIR --out result.json`, then `table`, on the 317 crates of a local cargo registry
+(2026-12-31, Linux, 4 vCPU, clippy 1.100.1); 168 of them build offline.
+
+| lint | both | nagz only: `cfg` off | nagz only: test code | nagz only: file not read | nagz only: unexplained | clippy only |
+|---|--:|--:|--:|--:|--:|--:|
+| `arbitrary_source_item_ordering` | 8258 | 1089 | 109 | 3607 | 71 | 689 |
+| `literal_string_with_formatting_args` | 7 | 1 | 14 | 0 | 0 | 18 |
+| `redundant_type_annotations` | 9 | 8 | 10 | 1 | 0 | 22 |
+
+- **The 71 that the script can't explain** are in two versions of mio, in rustix, subtle and time-macros. Clippy's run has every feature there and nagz's the default ones, or a macro or a `cfg` of several lines decides whether the
+  code is built, which the script doesn't read: `subtle` has a function under `#[cfg(not(feature = "core_hint_black_box"))]` before the `impl` in question.
+- `needless_type_cast` and `unused_peekable` have no finding there: for those only the fixtures and the property tests speak.
+
+**Time**, against main at b32bad9 with the lints off (2026-12-31, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 2a511d1 takes 5,053 M instructions before and 5,058 M after (+0.09%,
+`valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`).
 
 ### First batch of #113: 8 of rustc's own lints
 

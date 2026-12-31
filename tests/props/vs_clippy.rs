@@ -106,6 +106,7 @@ const KNOWN: &[Known] = &[
 /// The lints that say nothing of code under a `cfg` that nagz can't tell to be on, such as one that a build script may set.
 const NEED_A_BUILD: &[&str] = &[
     "clippy::absolute_paths",
+    "clippy::arbitrary_source_item_ordering",
     "clippy::as_conversions",
     "clippy::as_pointer_underscore",
     "clippy::as_ptr_cast_mut",
@@ -156,6 +157,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::iter_with_drain",
     "clippy::let_underscore_untyped",
     "clippy::linkedlist",
+    "clippy::literal_string_with_formatting_args",
     "clippy::little_endian_bytes",
     "clippy::lossy_float_literal",
     "clippy::many_single_char_names",
@@ -168,6 +170,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::must_use_unit",
     "clippy::mutex_atomic",
     "clippy::mutex_integer",
+    "clippy::needless_type_cast",
     "clippy::new_ret_no_self",
     "clippy::no_mangle_with_rust_abi",
     "clippy::non_zero_suggestions",
@@ -181,6 +184,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::question_mark_used",
     "clippy::read_zero_byte_vec",
     "clippy::redundant_test_prefix",
+    "clippy::redundant_type_annotations",
     "clippy::ref_patterns",
     "clippy::renamed_function_params",
     "clippy::rest_pat_in_fully_bound_structs",
@@ -214,6 +218,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::unnecessary_struct_initialization",
     "clippy::unneeded_field_pattern",
     "clippy::unseparated_literal_suffix",
+    "clippy::unused_peekable",
     "clippy::unused_result_ok",
     "clippy::unused_rounding",
     "clippy::unwrap_in_result",
@@ -2134,7 +2139,7 @@ fn every_snippet(attr: &str) -> (String, Vec<(usize, &'static str)>) {
     for (ix, (lint, _)) in snippets::SNIPPETS.iter().enumerate() {
         let n = u32::try_from(ix).expect("a small number");
         starts.push((lib.lines().count() + 1, *lint));
-        let text = snippets::items(u8::try_from(ix).expect("at most 256 snippets"), n).concat().join("\n");
+        let text = snippets::items(u16::try_from(ix).expect("a small number"), n).concat().join("\n");
         // A lint on what a crate exports has nothing to find in a private module.
         let vis = if EXPORTED.contains(lint) { "pub " } else { "" };
         lib += &format!("{attr}{vis}mod n{n} {{\n{text}\n}}\n");

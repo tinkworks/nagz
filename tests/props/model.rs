@@ -92,6 +92,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::allow_attributes_without_reason",
     "clippy::almost_complete_range",
     "clippy::approx_constant",
+    "clippy::arbitrary_source_item_ordering",
     "clippy::as_conversions",
     "clippy::as_pointer_underscore",
     "clippy::as_ptr_cast_mut",
@@ -206,6 +207,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::let_with_type_underscore",
     "clippy::linkedlist",
     "clippy::lint_groups_priority",
+    "clippy::literal_string_with_formatting_args",
     "clippy::little_endian_bytes",
     "clippy::lossy_float_literal",
     "clippy::macro_metavars_in_unsafe",
@@ -250,6 +252,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::needless_raw_string_hashes",
     "clippy::needless_raw_strings",
     "clippy::needless_return",
+    "clippy::needless_type_cast",
     "clippy::new_ret_no_self",
     "clippy::no_mangle_with_rust_abi",
     "clippy::non_ascii_literal",
@@ -288,6 +291,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::redundant_pattern",
     "clippy::redundant_static_lifetimes",
     "clippy::redundant_test_prefix",
+    "clippy::redundant_type_annotations",
     "clippy::ref_patterns",
     "clippy::renamed_function_params",
     "clippy::repr_packed_without_abi",
@@ -350,6 +354,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::unreachable",
     "clippy::unreadable_literal",
     "clippy::unseparated_literal_suffix",
+    "clippy::unused_peekable",
     "clippy::unused_result_ok",
     "clippy::unused_rounding",
     "clippy::unused_unit",
@@ -635,7 +640,7 @@ pub(crate) enum Kind {
     MixedAttributes,
     UselessAttribute,
     /// One of [`snippets::SNIPPETS`], by its place there.
-    Snippet(u8),
+    Snippet(u16),
 }
 
 impl Kind {
@@ -1832,8 +1837,8 @@ fn piece() -> Gen<Item> {
 
 /// A snippet, at its lint's level in the manifest or, for half of them, at one of its own: few manifests turn its lint on.
 fn snippet() -> Gen<Item> {
-    let last = u8::try_from(snippets::SNIPPETS.len() - 1).unwrap_or(u8::MAX);
-    gens::tuple((gens::u8_range(0..=last), gens::bool(), attrs(2, 5))).map(|(ix, warn, mut attrs)| {
+    let last = u16::try_from(snippets::SNIPPETS.len() - 1).unwrap_or(u16::MAX);
+    gens::tuple((gens::u16_range(0..=last), gens::bool(), attrs(2, 5))).map(|(ix, warn, mut attrs)| {
         attrs.extend(warn.then(|| Attr::Own(snippets::snippet(ix).0)));
         Item::Piece(Piece { kind: Kind::Snippet(ix), attrs, id: 0 })
     })
@@ -1855,7 +1860,7 @@ fn module(depth: u8) -> Gen<Vec<Item>> {
         ));
     }
     // The snippets come on top, so that they leave the other kinds of code as frequent as they are.
-    gens::tuple((gens::vec(gens::frequency(item), 1..=6), gens::vec(snippet(), 0..=5))).map(|(mut items, snippets)| {
+    gens::tuple((gens::vec(gens::frequency(item), 1..=6), gens::vec(snippet(), 0..=6))).map(|(mut items, snippets)| {
         items.extend(snippets);
         items
     })

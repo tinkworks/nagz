@@ -1,0 +1,164 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::needless_type_cast)]
+
+type Short = u8;
+
+const TEN: u8 = 10;
+
+static COMPUTED: i32 = {
+    let a: u8 = 1; //~ clippy::needless_type_cast
+    a as i32
+};
+
+struct Held {
+    b: i32,
+}
+
+impl Held {
+    fn takes(&self, a: i32) {}
+
+    fn takes_any<T>(&self, a: T) {}
+}
+
+fn takes(a: i32) -> i32 {
+    a
+}
+
+fn generic<T>(a: T) -> T {
+    a
+}
+
+fn by_impl(a: impl Copy) {}
+
+fn with_lifetime<'a>(a: i32, b: &'a u8) {}
+
+fn made() -> u8 {
+    1
+}
+
+fn once() {
+    let a: u8 = 1; //~ clippy::needless_type_cast
+    let _ = a as usize;
+    let b: u8 = 1 + 2; //~ clippy::needless_type_cast
+    let _ = b as u16;
+    let c: i8 = -1; //~ clippy::needless_type_cast
+    let _ = c as i16;
+    let d: u8 = 1u8;
+    let _ = d as i32;
+    let e: u8 = made();
+    let _ = e as i32;
+    let f: u8 = (3); //~ clippy::needless_type_cast
+    let _ = (f) as f64;
+    let g: f32 = 1.0; //~ clippy::needless_type_cast
+    let _ = g as f64;
+    let h: u8;
+    h = 1;
+    let _ = h as i32;
+    let i: u8 = !1;
+    let _ = i as i32;
+    let j: u8 = 1;
+    let _ = j as u8;
+    let k: u8 = 1; //~ clippy::needless_type_cast
+    let _ = k as char;
+    let m: u8 = 1;
+}
+
+fn often() {
+    let a: u8 = 1;
+    let _ = a as i32;
+    let _ = a as u32;
+    let b: u8 = made(); //~ clippy::needless_type_cast
+    let _ = b as i32 + b as i32;
+    let c: u8 = 1;
+    let _ = c as i32;
+    let _ = c;
+    let d: Short = 1; // missed
+    let _ = d as i32;
+    let e: u8 = TEN; //~ clippy::needless_type_cast
+    let _ = (e as i32).pow(2) + (e as i32);
+    let f: u8 = 1;
+    let _ = f as i32 as u64;
+    let _ = &f as *const u8;
+    let mut g: u8 = 1;
+    let _ = g as i32;
+    g += 1;
+    let mut h: u8 = 1; //~ clippy::needless_type_cast
+    let _ = h as i32;
+    let i: u8 = generic(1);
+    let _ = i as i32 + i as i32;
+    let j: u8 = if true { generic(1) } else { 1 };
+    let _ = j as i32 + j as i32;
+    let k: u8 = unsafe { 1 };
+    let _ = k as i32 + k as i32;
+    let l: u8 = 2u8.pow(2); //~ clippy::needless_type_cast
+    let _ = l as i32 + l as i32;
+}
+
+fn given(v: &mut Vec<i32>, held: Held) {
+    let a: u8 = 1; //~ clippy::needless_type_cast
+    takes(a as i32);
+    let b: u8 = 1;
+    generic(b as i32);
+    let c: u8 = 1;
+    let _ = Some(c as i32);
+    let d: u8 = 1; //~ clippy::needless_type_cast
+    v.push(d as i32);
+    let e: u8 = 1; //~ clippy::needless_type_cast
+    held.takes(e as i32);
+    let f: u8 = 1;
+    held.takes_any(f as i32);
+    let g: u8 = 1;
+    let _ = generic(takes(g as i32));
+    let h: u8 = 1; //~ clippy::needless_type_cast
+    let _ = Held { b: h as i32 };
+    let i: u8 = 1; //~ clippy::needless_type_cast
+    let _ = [1].iter().map(|x| x + i as i32);
+    let j: u8 = 1;
+    by_impl(j as i32);
+    let k: u8 = 1; //~ clippy::needless_type_cast
+    with_lifetime(k as i32, &1);
+    let l: usize = 1;
+    let _ = v[l as usize];
+    let m: u8 = 1; //~ clippy::needless_type_cast
+    let _ = v[m as usize];
+    let n: u8 = 1; //~ clippy::needless_type_cast
+    let _ = (n as i32).max(1);
+    let o: u8 = 1; //~ clippy::needless_type_cast
+    let _ = (o as i32).to_string();
+}
+
+fn shadowed() {
+    let a: u8 = 1; //~ clippy::needless_type_cast
+    let _ = a as i32;
+    let a = 2;
+    let _ = a;
+    let b: u8 = 1; //~ clippy::needless_type_cast
+    {
+        let b = 3;
+        g(b);
+    }
+    let _ = b as i32;
+    fn g(b: i32) {}
+    let c = || {
+        let d: u8 = 1; //~ clippy::needless_type_cast
+        d as i32
+    };
+    let e: u8 = 1; //~ clippy::needless_type_cast
+    let _ = e as i32;
+}
+
+fn in_macros() {
+    let a: u8 = 1; // missed
+    println!("{}", a as i32);
+    let b: u8 = 1; // missed
+    assert!(b as i32 == 1);
+    let c: u8 = 1;
+    let _ = vec![c as i32];
+    let d: u8 = 1;
+    let _ = d as i32;
+    println!("{d}");
+    #[allow(clippy::needless_type_cast)]
+    let e: u8 = 1; //~ clippy::needless_type_cast
+    let _ = e as i32;
+}
