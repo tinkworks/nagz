@@ -107,6 +107,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::chars_last_cmp",
     "clippy::chars_next_cmp",
     "clippy::checked_conversions",
+    "clippy::clear_with_drain",
     "clippy::clone_on_ref_ptr",
     "clippy::cmp_null",
     "clippy::collapsible_else_if",
@@ -157,7 +158,9 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::fallible_impl_from",
     "clippy::field_scoped_visibility_modifiers",
     "clippy::filetype_is_file",
+    "clippy::float_arithmetic",
     "clippy::fn_params_excessive_bools",
+    "clippy::fn_to_numeric_cast_any",
     "clippy::format_push_string",
     "clippy::four_forward_slashes",
     "clippy::from_over_into",
@@ -184,10 +187,13 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::inline_modules",
     "clippy::inline_trait_bounds",
     "clippy::int_plus_one",
+    "clippy::integer_division",
+    "clippy::integer_division_remainder_used",
     "clippy::items_after_statements",
     "clippy::items_after_test_module",
     "clippy::iter_on_empty_collections",
     "clippy::iter_on_single_items",
+    "clippy::iter_with_drain",
     "clippy::just_underscores_and_digits",
     "clippy::large_digit_groups",
     "clippy::legacy_numeric_constants",
@@ -196,6 +202,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::linkedlist",
     "clippy::lint_groups_priority",
     "clippy::little_endian_bytes",
+    "clippy::lossy_float_literal",
     "clippy::macro_metavars_in_unsafe",
     "clippy::manual_assert",
     "clippy::manual_range_patterns",
@@ -216,6 +223,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::mixed_case_hex_literals",
     "clippy::mod_module_files",
     "clippy::module_inception",
+    "clippy::modulo_arithmetic",
     "clippy::modulo_one",
     "clippy::multi_assignments",
     "clippy::multiple_bound_locations",
@@ -1834,7 +1842,7 @@ fn module(depth: u8) -> Gen<Vec<Item>> {
         ));
     }
     // The snippets come on top, so that they leave the other kinds of code as frequent as they are.
-    gens::tuple((gens::vec(gens::frequency(item), 1..=6), gens::vec(snippet(), 0..=4))).map(|(mut items, snippets)| {
+    gens::tuple((gens::vec(gens::frequency(item), 1..=6), gens::vec(snippet(), 0..=5))).map(|(mut items, snippets)| {
         items.extend(snippets);
         items
     })

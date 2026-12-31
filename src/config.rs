@@ -120,6 +120,8 @@ pub struct Config {
     pub allow_expect_in_consts: bool,
     /// `allow-panic-in-tests` in clippy.toml: `panic` is silent in test code.
     pub allow_panic_in_tests: bool,
+    /// `allow-comparison-to-zero` in clippy.toml: `modulo_arithmetic` leaves `a % 2 == 0`.
+    pub allow_comparison_to_zero: bool,
     /// `allow-indexing-slicing-in-tests` in clippy.toml: `indexing_slicing` is silent in test code.
     pub allow_indexing_slicing_in_tests: bool,
     /// `suppress-restriction-lint-in-const` in clippy.toml: `indexing_slicing` and `out_of_bounds_indexing` are silent in constants and `const fn`s.
@@ -301,6 +303,7 @@ impl Default for Config {
             allow_expect_in_tests: false,
             allow_expect_in_consts: true,
             allow_panic_in_tests: false,
+            allow_comparison_to_zero: true,
             allow_indexing_slicing_in_tests: false,
             suppress_restriction_lint_in_const: false,
             allow_dbg_in_tests: false,
@@ -826,6 +829,7 @@ impl Config {
             ("allow-expect-in-tests", &mut self.allow_expect_in_tests),
             ("allow-expect-in-consts", &mut self.allow_expect_in_consts),
             ("allow-panic-in-tests", &mut self.allow_panic_in_tests),
+            ("allow-comparison-to-zero", &mut self.allow_comparison_to_zero),
             ("allow-indexing-slicing-in-tests", &mut self.allow_indexing_slicing_in_tests),
             ("suppress-restriction-lint-in-const", &mut self.suppress_restriction_lint_in_const),
             ("allow-dbg-in-tests", &mut self.allow_dbg_in_tests),
