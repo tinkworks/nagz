@@ -415,6 +415,9 @@ mod tests {
         let globs = "mod a {\n pub fn a() {}\n}\nuse self::a as al;\npub use al::*;\nuse self::b::*;\n";
         assert_eq!(of(&format!("{one}mod b {{ m!(); }}\n{globs}")), at(&[6]));
         assert_eq!(of(&format!("{one}mod b {{ pub fn a() {{}} }}\n{globs}")), at(&[]));
+        assert_eq!(of(&format!("macro_rules! m {{ () => {{\n mod b {{ pub fn a() {{}} }}\n}}; }}\nm!();\n{globs}")), at(&[6]));
+        let glob = "macro_rules! m { () => {\n use self::b::*;\n}; }\nmod b { pub fn a() {} }\nm!();\n";
+        assert_eq!(of(&format!("{glob}{}", globs.replace("use self::b::*;\n", ""))), at(&[7]));
         // A type that a macro writes is one that an `impl` can be for.
         assert_eq!(of("macro_rules! m { ($n:ident) => { pub struct $n; }; }\nm!(A);\nimpl A {\n pub fn a() {}\n}\n"), at(&[4]));
         assert_eq!(lines("macro_rules! m { ($n:ident) => {\n pub enum $n { X }\n}; }\nm!(A);\n", Lint::ExhaustiveEnums), at(&[2]));

@@ -25,7 +25,7 @@ pub(crate) mod declarations;
 pub(crate) mod doc_breaks;
 pub(crate) mod doc_markdown;
 mod docs;
-pub(crate) mod empty_lines;
+mod empty_lines;
 mod expressions;
 pub(crate) mod flops;
 pub(crate) mod flow;
@@ -98,7 +98,7 @@ pub(crate) use arguments::printed;
 pub(crate) use attributes::levels_of_file;
 pub(crate) use doc_markdown::is_rewritten;
 pub(crate) use docs::{Footnote, Footnotes, exported as exported_docs, footnotes, gap as docs_gap};
-pub(crate) use empty_lines::{Gap, gaps, stays};
+pub(crate) use empty_lines::{Gap, gaps, leaves_the_code, stays};
 pub(crate) use flow::{last_reserve, peel_blocks, peel_blocks_with_stmt, repeated_operand};
 #[cfg(feature = "types")]
 pub(crate) use idioms::{

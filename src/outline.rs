@@ -13,8 +13,8 @@ use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start, own_attrs};
 use crate::syntax::exported_docs;
 use crate::syntax::flow::loops::{self, over_one};
-use crate::syntax::is_rewritten;
 use crate::syntax::walk::nodes;
+use crate::syntax::{is_rewritten, leaves_the_code};
 use crate::unused_imports::{self, Unused};
 use crate::work::counted;
 use ra_ap_syntax::ast::{self, HasAttrs, HasGenericParams, HasModuleItem, HasName, HasVisibility, VisibilityKind};
@@ -87,6 +87,9 @@ pub(crate) enum Item {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cfg: Vec<String>,
         undocumented: Option<Undocumented>,
+        /// Whether it is there only once a macro is expanded ([`Item::is_late`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        late: bool,
     },
     Trait {
         name: String,
@@ -97,6 +100,9 @@ pub(crate) enum Item {
         /// Whether it has a lifetime among its parameters.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         lifetimes: bool,
+        /// Whether it is there only once a macro is expanded ([`Item::is_late`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        late: bool,
     },
     /// An inherent `impl`, with the path of its type.
     Impl {
@@ -115,6 +121,9 @@ pub(crate) enum Item {
         /// Whether it has a lifetime among its parameters.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         lifetimes: bool,
+        /// Whether it is there only once a macro is expanded ([`Item::is_late`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        late: bool,
     },
     /// A constant, a static, a foreign function or the constructor of a tuple or unit struct: a name that hides
     /// a glob's.
@@ -124,6 +133,9 @@ pub(crate) enum Item {
         /// The predicates of its `#[cfg(..)]`s.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cfg: Vec<String>,
+        /// Whether it is there only once a macro is expanded ([`Item::is_late`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        late: bool,
     },
     /// A block with items, such as a function's body: a scope nothing outside it can name.
     Block {
@@ -183,9 +195,35 @@ pub(crate) enum Item {
     },
     /// A `use` or an item with a name that nothing in the file asks for ([`crate::unused_imports`]).
     Unused(Unused),
-    /// So many items before it are there only when a macro is expanded: one writes them, or an attribute that may be one, as `derive`
-    /// is, is on them. Rustc has resolved imports by then ([`crate::names`]).
-    Expanded(usize),
+}
+
+impl Item {
+    /// Whether rustc may have it only once a macro is expanded, as one with a `#[derive]` or one that a macro writes: after it has
+    /// resolved each import that it can without. What is in a late module is late too, which isn't said of it here
+    /// ([`crate::krate::Module::late`]).
+    pub(crate) fn is_late(&self) -> bool {
+        match self {
+            Item::Mod(Mod { late, .. })
+            | Item::Use(Use { late, .. })
+            | Item::Fn { late, .. }
+            | Item::Trait { late, .. }
+            | Item::Type { late, .. }
+            | Item::Value { late, .. } => *late,
+            _ => false,
+        }
+    }
+
+    fn set_late(&mut self) {
+        if let Item::Mod(Mod { late, .. })
+        | Item::Use(Use { late, .. })
+        | Item::Fn { late, .. }
+        | Item::Trait { late, .. }
+        | Item::Type { late, .. }
+        | Item::Value { late, .. } = self
+        {
+            *late = true;
+        }
+    }
 }
 
 /// A module.
@@ -208,6 +246,9 @@ pub(crate) struct Mod {
     pub paths: Vec<(Option<String>, String)>,
     /// The items of an inline module; `None` for one in another file.
     pub items: Option<Vec<Item>>,
+    /// Whether it is there only once a macro is expanded ([`Item::is_late`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
 }
 
 /// One name a `use` brings in: `use a::{b as c, d::*}` is two. `extern crate a as b;` is `use ::a as b;`.
@@ -220,6 +261,9 @@ pub(crate) struct Use {
     /// The predicates of its `#[cfg(..)]`s.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cfg: Vec<String>,
+    /// Whether it is there only once a macro is expanded ([`Item::is_late`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
 }
 
 /// A file's items and what its inner attributes hand down.
@@ -478,16 +522,30 @@ pub(crate) fn cfg_given(text: &str) -> Option<(&str, &str)> {
     parts.next().filter(|_| parts.next().is_none()).map(|predicate| (when, predicate))
 }
 
+/// Whether an attribute is one that rustc expands, or may be: a derive and `test` are too. `first` is the first token of `meta`.
+fn may_be_a_macro(meta: &SyntaxNode, first: &SyntaxToken) -> bool {
+    // The nodes around a token are there already: to ask for the next one makes it.
+    let paths = first.parent_ancestors().take_while(|n| n != meta).filter(|n| n.kind() == SyntaxKind::PATH);
+    !leaves_the_code(first.text(), paths.count() > 1)
+}
+
 /// The attributes that [`Attrs`] keeps something of.
 const HANDED_DOWN: &[&str] = &["allow", "cfg", "deny", "doc", "expect", "forbid", "test", "warn"];
 
 /// What `metas` hand down; `None` when a `cfg` among them is off in every clippy run.
 pub(crate) fn attrs_of(metas: Vec<Meta>) -> Option<Attrs> {
-    let mut out = Attrs::default();
+    attrs_and_macros(metas).map(|(attrs, _)| attrs)
+}
+
+/// [`attrs_of`], and whether one of `metas` may be a macro ([`may_be_a_macro`]).
+fn attrs_and_macros(metas: Vec<Meta>) -> Option<(Attrs, bool)> {
+    let (mut out, mut has_a_macro) = (Attrs::default(), false);
     for meta in metas {
         let Meta::Attr(when, meta) = meta else { continue };
         // Most attributes are none of these, and their texts cost the most here.
-        let named = meta.syntax().first_token().is_some_and(|t| HANDED_DOWN.contains(&t.text()));
+        let first = meta.syntax().first_token();
+        has_a_macro = has_a_macro || first.as_ref().is_some_and(|first| may_be_a_macro(meta.syntax(), first));
+        let named = first.is_some_and(|t| HANDED_DOWN.contains(&t.text()));
         if !named || matches!(meta, ast::Meta::KeyValueMeta(_)) {
             continue;
         }
@@ -517,7 +575,7 @@ pub(crate) fn attrs_of(metas: Vec<Meta>) -> Option<Attrs> {
             });
         }
     }
-    Some(out)
+    Some((out, has_a_macro))
 }
 
 /// What the attributes of `node` and of what it is in say, up to its file; `None` when one takes it out of every build. `said` keeps what
@@ -546,21 +604,25 @@ fn constructor(s: &ast::Struct, cfg: &[String]) -> Option<Item> {
         Some(ast::FieldList::TupleFieldList(l)) => l.fields().map(|f| vis(&f)).min(),
         None => None,
     };
-    Some(Item::Value { name: name(s), vis: fields.unwrap_or(Vis::Public).min(vis(s)), cfg: cfg.to_vec() })
+    Some(Item::Value { name: name(s), vis: fields.unwrap_or(Vis::Public).min(vis(s)), cfg: cfg.to_vec(), late: false })
 }
 
 /// The items of the `extern` block `b`, which has the attributes `attrs`.
 fn foreign(b: &ast::ExternBlock, attrs: &Attrs, out: &mut Vec<Item>) {
     for item in b.extern_item_list().into_iter().flat_map(|l| l.extern_items()) {
-        let Some(own) = attrs_of(metas(item.syntax())) else { continue };
+        let before = out.len();
+        let Some((own, is_late)) = attrs_and_macros(metas(item.syntax())) else { continue };
         let cfg = attrs.then(&own).cfg;
         match &item {
-            ast::ExternItem::Fn(f) => out.push(Item::Value { name: name(f), vis: vis(f), cfg }),
-            ast::ExternItem::Static(s) => out.push(Item::Value { name: name(s), vis: vis(s), cfg }),
+            ast::ExternItem::Fn(f) => out.push(Item::Value { name: name(f), vis: vis(f), cfg, late: false }),
+            ast::ExternItem::Static(s) => out.push(Item::Value { name: name(s), vis: vis(s), cfg, late: false }),
             ast::ExternItem::TypeAlias(t) => {
                 out.push(type_item(t, cfg, Vec::new()));
             }
             ast::ExternItem::MacroCall(_) => {}
+        }
+        if is_late {
+            out[before..].iter_mut().for_each(Item::set_late);
         }
     }
 }
@@ -572,7 +634,7 @@ fn has_lifetimes(item: &impl HasGenericParams) -> bool {
 
 /// A type of the predicates `cfg`, another name for `alias`.
 fn type_item(item: &(impl HasGenericParams + HasName + HasVisibility), cfg: Vec<String>, alias: Vec<String>) -> Item {
-    Item::Type { name: name(item), vis: vis(item), cfg, alias, lifetimes: has_lifetimes(item) }
+    Item::Type { name: name(item), vis: vis(item), cfg, alias, lifetimes: has_lifetimes(item), late: false }
 }
 
 fn name(item: &impl HasName) -> String {
@@ -625,7 +687,7 @@ fn uses(tree: &ast::UseTree, above: &[String], vis: Vis, cfg: &[String], out: &m
         return;
     }
     if tree.star_token().is_some() {
-        out.push(Item::Use(Use { vis, path, name: None, cfg: cfg.to_vec() }));
+        out.push(Item::Use(Use { vis, path, name: None, cfg: cfg.to_vec(), late: false }));
         return;
     }
     // `a::{self}` is `a`.
@@ -636,7 +698,7 @@ fn uses(tree: &ast::UseTree, above: &[String], vis: Vis, cfg: &[String], out: &m
         Some(r) => name(&r),
         None => path.last().cloned().unwrap_or_default(),
     };
-    out.push(Item::Use(Use { vis, path, name: Some(name), cfg: cfg.to_vec() }));
+    out.push(Item::Use(Use { vis, path, name: Some(name), cfg: cfg.to_vec(), late: false }));
 }
 
 struct Reader<'a> {
@@ -825,17 +887,17 @@ impl Reader<'_> {
     /// `item`, under the attributes `above` of the macro's call that writes it.
     fn item_under(&self, item: &ast::Item, above: &Attrs, out: &mut Vec<Item>) {
         let node = item.syntax();
-        let metas = metas(node);
-        let has_a_name = !matches!(item, ast::Item::Impl(_) | ast::Item::MacroCall(_) | ast::Item::MacroRules(_));
-        let may_expand = |meta: &Meta| matches!(meta, Meta::Attr(_, meta) if crate::syntax::empty_lines::may_expand(meta));
-        let expanded = has_a_name && (self.made.is_some() || metas.iter().any(may_expand));
-        let Some(attrs) = attrs_of(metas).map(|own| above.then(&own)) else { return };
+        let Some((own, has_a_macro)) = attrs_and_macros(metas(node)) else { return };
+        let attrs = above.then(&own);
         // The file of a module that a macro writes isn't among those that are outlined again.
         if self.made.is_some() && matches!(item, ast::Item::Module(m) if m.item_list().is_none()) {
             return;
         }
         let before = out.len();
         self.item_of(item, &attrs, out);
+        if has_a_macro || self.made.is_some() {
+            out[before..].iter_mut().for_each(Item::set_late);
+        }
         if !matches!(item, ast::Item::Module(_) | ast::Item::MacroCall(_) | ast::Item::MacroRules(_)) {
             self.path_in_a_body(node, &attrs, out);
         }
@@ -847,9 +909,6 @@ impl Reader<'_> {
         // Those of a module are its items', which took them.
         if node.kind() != SyntaxKind::MODULE && !self.imports.borrow().is_empty() {
             self.imports_in(node, &attrs, out);
-        }
-        if expanded {
-            out.push(Item::Expanded(out.len() - before));
         }
     }
 
@@ -1049,7 +1108,7 @@ impl Reader<'_> {
                 let name = module_name(m).unwrap_or_default();
                 let is_odd = items.is_none() && !crate::syntax::cases::is_snake_case(&name);
                 let odd_name = m.name().filter(|_| is_odd).map(|n| self.at(n.syntax().text_range().start()));
-                out.push(Item::Mod(Mod { name, vis: vis(m), attrs, start, head, docs, odd_name, paths, items }));
+                out.push(Item::Mod(Mod { name, vis: vis(m), attrs, start, head, docs, odd_name, paths, items, late: false }));
             }
             ast::Item::Use(u) => {
                 if let Some(tree) = u.use_tree() {
@@ -1057,21 +1116,16 @@ impl Reader<'_> {
                 }
             }
             ast::Item::Fn(f) => {
-                out.push(Item::Fn { name: name(f), vis: vis(f), cfg: attrs.cfg.clone(), undocumented: self.function(f, &attrs) });
+                let undocumented = self.function(f, &attrs);
+                out.push(Item::Fn { name: name(f), vis: vis(f), cfg: attrs.cfg.clone(), undocumented, late: false });
                 self.block(node, &attrs, out);
             }
             ast::Item::Trait(t) => {
                 let undocumented = t.unsafe_token().and_then(|_| self.undocumented(node, &attrs, vis(t) == Vis::Public));
                 let mut blocks = Vec::new();
                 let methods = self.methods(t.assoc_item_list(), &mut blocks);
-                out.push(Item::Trait {
-                    name: name(t),
-                    vis: vis(t),
-                    attrs: attrs.clone(),
-                    undocumented,
-                    methods,
-                    lifetimes: has_lifetimes(t),
-                });
+                let lifetimes = has_lifetimes(t);
+                out.push(Item::Trait { name: name(t), vis: vis(t), attrs: attrs.clone(), undocumented, methods, lifetimes, late: false });
                 if !blocks.is_empty() {
                     out.push(Item::Block { attrs, items: blocks });
                 }
@@ -1099,7 +1153,7 @@ impl Reader<'_> {
             ast::Item::ExternCrate(c) => {
                 let Some(of) = c.name_ref().map(|n| bare(n.text())) else { return };
                 let name = c.rename().map_or_else(|| of.clone(), |r| name(&r));
-                out.push(Item::Use(Use { vis: vis(c), path: vec![String::new(), of], name: Some(name), cfg: attrs.cfg }));
+                out.push(Item::Use(Use { vis: vis(c), path: vec![String::new(), of], name: Some(name), cfg: attrs.cfg, late: false }));
             }
             ast::Item::ExternBlock(b) => foreign(b, &attrs, out),
             ast::Item::Enum(e) => {
@@ -1112,11 +1166,11 @@ impl Reader<'_> {
                 out.push(type_item(t, attrs.cfg.clone(), type_path(t.ty())));
             }
             ast::Item::Const(c) => {
-                out.push(Item::Value { name: name(c), vis: vis(c), cfg: attrs.cfg.clone() });
+                out.push(Item::Value { name: name(c), vis: vis(c), cfg: attrs.cfg.clone(), late: false });
                 self.block(node, &attrs, out);
             }
             ast::Item::Static(s) => {
-                out.push(Item::Value { name: name(s), vis: vis(s), cfg: attrs.cfg.clone() });
+                out.push(Item::Value { name: name(s), vis: vis(s), cfg: attrs.cfg.clone(), late: false });
                 self.block(node, &attrs, out);
             }
             // What a macro may export, for the lints that wait for the crate's exports.

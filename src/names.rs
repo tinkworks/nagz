@@ -340,10 +340,6 @@ pub(crate) struct Names<'c, 'a> {
     by_cfg: bool,
     /// The items that give each name of a module, by module.
     index: Vec<HashMap<&'a str, Vec<usize>>>,
-    /// The items that are there only when a macro is expanded ([`Item::Expanded`]).
-    expanded: Vec<Place>,
-    /// The modules that such an item is.
-    expanded_modules: Vec<usize>,
     /// The modules with an item of each name.
     defined: HashMap<&'a str, Vec<usize>>,
     globs: Vec<Globs<'a>>,
@@ -389,8 +385,7 @@ fn named(item: &Item) -> Option<(&str, Vis)> {
         | Item::MacroDef { .. }
         | Item::Gated(_)
         | Item::Implements { .. }
-        | Item::Unused(_)
-        | Item::Expanded(_) => None,
+        | Item::Unused(_) => None,
     }
 }
 
@@ -411,7 +406,7 @@ fn cfg_of(item: &Item) -> &[String] {
         Item::Mod(Mod { attrs, .. }) | Item::Trait { attrs, .. } | Item::Impl { attrs, .. } | Item::Block { attrs, .. } => &attrs.cfg,
         Item::Use(Use { cfg, .. }) | Item::Fn { cfg, .. } | Item::Type { cfg, .. } | Item::Value { cfg, .. } => cfg,
         // None has a name.
-        Item::Macro { .. } | Item::MacroDef { .. } | Item::Gated(_) | Item::Implements { .. } | Item::Unused(_) | Item::Expanded(_) => &[],
+        Item::Macro { .. } | Item::MacroDef { .. } | Item::Gated(_) | Item::Implements { .. } | Item::Unused(_) => &[],
     }
 }
 
@@ -429,14 +424,10 @@ impl<'c, 'a> Names<'c, 'a> {
     /// [`Names::reading`] of a build that lacks the items `gone`, and may lack those in `unsure`: with `strict` they hide and give
     /// nothing, else they give and hide nothing.
     fn without(krate: &'c Crate<'a>, by_cfg: bool, gone: HashSet<Place>, unsure: HashSet<Place>, strict: bool) -> Names<'c, 'a> {
-        let items = krate.modules.iter().flat_map(|m| m.items);
-        let expanded = items.map(|item| if let Item::Expanded(back) = item { *back } else { 0 });
         let mut names = Names {
             by_cfg,
             krate,
             index: Vec::new(),
-            expanded: Vec::with_capacity(expanded.sum()),
-            expanded_modules: Vec::new(),
             defined: HashMap::new(),
             globs: krate.modules.iter().map(|_| Globs::default()).collect(),
             imports: RefCell::default(),
@@ -456,11 +447,6 @@ impl<'c, 'a> Names<'c, 'a> {
         for (m, module) in krate.modules.iter().enumerate() {
             let mut index: HashMap<&'a str, Vec<usize>> = HashMap::new();
             for (i, item) in module.items.iter().enumerate() {
-                if let Item::Expanded(back) = item {
-                    // In order, as the modules and items are: what is asked for is searched.
-                    names.expanded.extend((i - back..i).map(|i| (m, i)));
-                    names.expanded_modules.extend((i - back..i).filter_map(|i| module.children.get(&i)).flatten());
-                }
                 if let Some((name, _)) = named(item).filter(|_| !names.gone.contains(&(m, i))) {
                     index.entry(name).or_default().push(i);
                 }
@@ -470,7 +456,6 @@ impl<'c, 'a> Names<'c, 'a> {
             }
             names.index.push(index);
         }
-        names.expanded_modules.sort_unstable();
         names.find_globs();
         names.exported = names.exports();
         names
@@ -724,7 +709,7 @@ impl<'c, 'a> Names<'c, 'a> {
 
     /// What `path`, of the glob `i` in `m`, goes through on the way to its module.
     fn path(&self, (m, i): Place, path: &[String]) -> Path {
-        if self.krate.edition_2015 || self.krate.modules[m].block || self.expanded.binary_search(&(m, i)).is_ok() {
+        if self.krate.edition_2015 || self.krate.modules[m].block || self.krate.modules[m].items[i].is_late() {
             return Path::Unknown;
         }
         let (mut at, used) = self.start(m, path).unwrap_or((m, 0));
@@ -735,7 +720,8 @@ impl<'c, 'a> Names<'c, 'a> {
             let is = |of: fn(&Item) -> bool| items.iter().all(|&i| of(&self.krate.modules[at].items[i]));
             // A name that the module doesn't have is one of a glob's.
             if one && is(|item| matches!(item, Item::Use(_))) {
-                return Path::Late;
+                // By the time that a macro has written `m` the import may be resolved, and then the glob waits for nothing.
+                return if self.krate.modules[m].late.is_some() { Path::Unknown } else { Path::Late };
             }
             let modules = !items.is_empty() && is(|item| matches!(item, Item::Mod(_)));
             let next = items.first().filter(|_| modules).and_then(|i| self.krate.modules[at].children.get(i)?.first());
@@ -748,10 +734,9 @@ impl<'c, 'a> Names<'c, 'a> {
 
     /// Whether `place` may not be there yet when rustc first resolves the globs of `m`: a macro has to be expanded for the item, or for a
     /// module around it that isn't around `m` too.
-    fn is_expanded(&self, place: Place, m: usize) -> bool {
-        let around = std::iter::successors(Some(place.0), |&at| self.krate.modules[at].parent);
-        self.expanded.binary_search(&place).is_ok()
-            || around.take_while(|&at| !self.krate.holds(at, m)).any(|at| self.expanded_modules.binary_search(&at).is_ok())
+    fn is_expanded(&self, (at, i): Place, m: usize) -> bool {
+        let module = &self.krate.modules[at];
+        module.items[i].is_late() || module.late.is_some_and(|late| !self.krate.holds(late, m))
     }
 
     /// A step of the way through the module `m`, unless it has no `cfg`.
@@ -1964,6 +1949,10 @@ mod tests {
         // The same for all in a module that an attribute may rewrite, but not where both are in it.
         assert_eq!(lines(&format!("{a}#[dep::a]\n{b}use b::*;\npub use a::*;\n")), [2]);
         assert_eq!(lines(&format!("#[dep::a]\npub mod m {{\n{a}{b}use b::*;\npub use a::*;\n}}\n")), [0; 0]);
+        // An import outside of it is resolved by then, and a glob through that is no later than another (rustc 1.100.1, 2026-12-31).
+        let globs = "pub mod m {\npub use super::c::*;\nuse super::b::*;\n}\n";
+        assert_eq!(lines(&format!("{a}{b}use a as c;\n{globs}")), [0; 0]);
+        assert_eq!(lines(&format!("{a}{b}use a as c;\n#[dep::a]\n{globs}")), [2]);
         // A glob that names its module again says nothing of the order, in any build that has the first one.
         assert_eq!(lines(&format!("{a}{b}use b::*;\npub use a::*;\nuse b::*;\n")), [0; 0]);
         assert_eq!(lines(&format!("{a}{b}use b::*;\npub use a::*;\npub use b::*;\n")), [5]);
