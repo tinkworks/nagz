@@ -1,5 +1,7 @@
 //! What the file says of a type that is written in a signature or an `impl`'s head.
 
+use super::built_in;
+use crate::Config;
 use crate::source::own_attr_nodes;
 use crate::syntax::scope::{self, Name, Own};
 use crate::syntax::std_items::{Std, which};
@@ -55,6 +57,26 @@ pub(super) fn own_adt(ty: &ast::Type) -> Option<SyntaxNode> {
         Own::Item(item) if is_adt(&item) => Some(item),
         _ => None,
     }
+}
+
+/// As [`own_adt`], for each build here: the one without `cfg(test)` and the one with it. A `cfg` may pick one of several with the name.
+/// `None` for a build that isn't known to have the one that is meant.
+pub(super) fn own_adt_in(ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>; 2] {
+    let Some((name, path)) = path_of(ty).and_then(|p| Some((single(&p)?, p))) else { return [None, None] };
+    let all = match scope::own(&name, path.syntax()) {
+        Own::Item(item) => vec![item],
+        Own::Unclear => scope::picked_by_cfg(&name, path.syntax()),
+        _ => return [None, None],
+    };
+    let has: Vec<[Option<bool>; 2]> = all.iter().map(|item| built_in(item, config)).collect();
+    [0, 1].map(|build| {
+        // One that may be there, or not, may be the one.
+        if has.iter().any(|h| h[build].is_none()) {
+            return None;
+        }
+        let mut there = all.iter().zip(&has).filter(|(_, h)| h[build] == Some(true)).map(|(item, _)| item);
+        there.next().filter(|item| is_adt(item)).cloned().filter(|_| there.next().is_none())
+    })
 }
 
 /// Is `ty` one of the primitive types?

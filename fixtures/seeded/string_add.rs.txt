@@ -1,0 +1,60 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::string_add)]
+
+struct S {
+    text: String,
+}
+
+impl S {
+    fn found(self) -> String {
+        self.text + "a" //~ clippy::string_add
+    }
+}
+
+struct Own;
+
+impl std::ops::Add<&str> for Own {
+    type Output = String;
+
+    fn add(self, with: &str) -> String {
+        String::new()
+    }
+}
+
+fn name() -> String {
+    String::new()
+}
+
+fn found(a: String, b: &str, c: String) {
+    let _ = a + "b"; //~ clippy::string_add
+    let _ = (c) + b; //~ clippy::string_add
+    let _ = String::new() + b + "c"; //~ clippy::string_add
+    let _ = "a".to_string() + b; //~ clippy::string_add
+    let _ = "a".to_owned() + b; //~ clippy::string_add
+    let _ = String::from("a") + &format!("a"); //~ clippy::string_add
+    let _ = format!("a") + b; //~ clippy::string_add
+    let _ = name() + b; //~ clippy::string_add
+    let _ = b.to_uppercase() + b; //~ clippy::string_add
+    let _ = 1.to_string() + b; //~ clippy::string_add
+    println!("{}", name() + b); //~ clippy::string_add
+    let d = name();
+    let e = d + "a"; //~ clippy::string_add
+    let f = name() //~ clippy::string_add
+        + "a";
+    let _ = (name() + b).len(); //~ clippy::string_add
+    #[allow(clippy::string_add)]
+    let _ = e + "a";
+}
+
+fn found_in_an_assignment(mut a: String, b: String) {
+    a = b + "b"; //~ clippy::string_add
+}
+
+fn not_found(a: Own, mut b: String, c: u8, d: std::borrow::Cow<'static, str>) {
+    let _ = a + "b";
+    b += "a";
+    b.push_str("a");
+    let _ = c + 1;
+    let _ = d + "a";
+}

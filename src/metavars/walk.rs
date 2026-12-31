@@ -1,13 +1,13 @@
 //! clippy's walk over what a call writes: which of the call's expressions are in an `unsafe` block of the macro's, and in none.
 
-use super::rules::{BEFORE, Expansion, From, Segment, Unsure, body, expressions};
+use crate::expansion::rules::{BEFORE, Expansion, From, Segment, Unsure, body, expressions};
 use ra_ap_syntax::ast::{self, BlockModifier, HasArgList, HasGenericArgs, HasModuleItem};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 /// The macros of std that evaluate their arguments where they are.
-pub(super) const IN_PLACE: [&str; 22] = [
+pub(crate) const IN_PLACE: [&str; 22] = [
     "addr_of",
     "addr_of_mut",
     "assert",
@@ -81,7 +81,7 @@ fn is_plain(e: &ast::Expr) -> bool {
 }
 
 /// The macro that `call` names, by its last name.
-pub(super) fn called(call: &ast::MacroCall) -> Option<String> {
+pub(crate) fn called(call: &ast::MacroCall) -> Option<String> {
     Some(call.path()?.segment()?.name_ref()?.text().trim_start_matches("r#").to_string())
 }
 
@@ -147,8 +147,8 @@ impl<'e> Walk<'e> {
                 // The macro may write its arguments in another order.
                 Some((start.min(end), start.max(end)))
             }
-            (From::Whole, From::Whole) if segments.len() == 1 => Some((first.of.start, first.of.end)),
-            (From::Tokens, From::Whole) | (From::Whole, From::Tokens) => return Err(Unsure),
+            (From::Whole | From::Block, From::Whole | From::Block) if segments.len() == 1 => Some((first.of.start, first.of.end)),
+            (From::Tokens, From::Whole | From::Block) | (From::Whole | From::Block, From::Tokens) => return Err(Unsure),
             _ => None,
         })
     }

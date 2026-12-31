@@ -73,7 +73,7 @@ pub(super) fn told_apart(db: &RootDatabase, crates: &[Crate], run: &Run) -> Vec<
         k.data(db).origin.is_local()
             && has_one_without_test(db, *k, run)
             && files().iter().any(|f| {
-                let text = db.file_text(*f).text(db);
+                let text = db.file_text(f.file_id(db)).text(db);
                 tells_test_apart(text) || (aborts_without_test(*k, run) && asks_for_panic(text))
             })
     };

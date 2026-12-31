@@ -764,7 +764,9 @@ fn calls_that_macros_make_are_clippys() {
     let without = nagz(&dir.nagz(&[]));
     // `unwrap` has another message there.
     let mut calls = without.keys().filter(|f| !f.ends_with("clippy::unwrap_used"));
-    assert!(without.len() < clippys.len() / 4 && calls.all(|f| clippys.contains_key(f)), "{without:#?}");
+    assert!(calls.all(|f| clippys.contains_key(f)), "{without:#?}");
+    // It has those that a call of the file's own macros gives, and none of what a definition or another crate's macro makes.
+    assert!(without.len() < clippys.len() / 2, "{} of {}: {without:#?}", without.len(), clippys.len());
 }
 
 /// The same with the macros in other crates, one of them of proc macros, and with an edition that has no `c".."`.
@@ -788,6 +790,88 @@ fn calls_that_macros_of_other_crates_make_are_clippys() {
     assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
     assert!(clippys.len() > 70, "{}: {clippys:#?}", clippys.len());
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+/// A workspace of the code `lib` and of the proc macros `m` that it calls, with `levels`.
+fn with_proc_macros(name: &str, levels: &str, lib: &str) -> Dir {
+    let dir = Dir::new(name);
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n");
+    dir.write("Cargo.toml", &format!("{}[workspace]\n\n[dependencies]\nm.path = \"m\"\n\n{levels}", head("a")));
+    dir.write("m/Cargo.toml", &format!("{}[lib]\nproc-macro = true\n", head("m")));
+    dir.write("m/src/lib.rs", include_str!("types/made/placed_macros.rs.txt")).write("src/lib.rs", lib);
+    dir
+}
+
+/// A proc macro says where each token is that it writes: at its call, or at what it was given, by names of its own or by those there. The
+/// levels are those of the call, whatever is at the place.
+#[test]
+fn what_proc_macros_put_in_a_place_is_clippys() {
+    let warn = LINTS.map(|lint| format!("{} = \"warn\"\n", lint.trim_start_matches("clippy::"))).concat();
+    let levels = format!("[lints.clippy]\neq_op = \"allow\"\n{warn}\n{}", all_on());
+    let dir = with_proc_macros("placed", &levels, include_str!("types/made/placed.rs.txt"));
+    dir.write(
+        "clippy.toml",
+        "disallowed-methods = [\"std::option::Option::unwrap\"]\ndisallowed-types = [\"std::iter::Empty\"]\ndisallowed-macros = [\"std::println\"]\n",
+    );
+    is_clippys(&dir, 150);
+}
+
+/// No text of the workspace's has what the macro writes, and one lint is on: the name of the macro has the body read.
+#[test]
+fn what_a_proc_macro_alone_writes_is_seen_without_a_list() {
+    let levels = "[lints.clippy]\nexpect_used = \"warn\"\nidentity_op = \"allow\"\nzero_ptr = \"allow\"\n\n[workspace.metadata.nagz]\npreview = [\"clippy::expect_used\"]\n";
+    let dir = with_proc_macros("placed-alone", levels, "pub fn f(x: u8) {\n    m::one!(x);\n}\n");
+    is_clippys(&dir, 1);
+    dir.write("src/lib.rs", "pub fn f() {\n    #[m::run]\n    fn g() {\n        drop((1, 2));\n    }\n}\n");
+    is_clippys(&dir, 1);
+}
+
+/// The same where the `macro_rules!` that calls the proc macro is of a crate outside of the workspace, whose bodies nobody reads.
+#[test]
+fn what_a_proc_macro_writes_by_a_dependency_s_macro_is_seen_without_a_list() {
+    let dir = Dir::new("placed-by-another");
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n");
+    dir.write("m/Cargo.toml", &format!("{}[lib]\nproc-macro = true\n", head("m")));
+    dir.write("m/src/lib.rs", include_str!("types/made/placed_macros.rs.txt"));
+    dir.write("dep/Cargo.toml", &format!("{}[dependencies]\nm.path = \"../m\"\n", head("dep")));
+    let through = "pub use m;\n#[macro_export]\nmacro_rules! through {\n    ($($t:tt)*) => { $crate::m::unwrap_at!($($t)*) };\n}\n";
+    dir.write("dep/src/lib.rs", through);
+    let levels = "[lints.clippy]\nunwrap_used = \"warn\"\n\n[workspace.metadata.nagz]\npreview = [\"clippy::unwrap_used\"]\n";
+    dir.write("in/Cargo.toml", &format!("{}[dependencies]\ndep.path = \"../dep\"\n\n{levels}", head("in")));
+    dir.write("in/src/lib.rs", "pub fn f(o: Option<u8>) {\n    dep::through!(o);\n}\n");
+    is_clippys(&Dir(dir.0.join("in")), 1);
+}
+
+/// A pattern at the call has its path at the macro's function for rust-analyzer: the call is around the same offsets of another file.
+#[test]
+fn a_pattern_at_a_call_isn_t_compared_with_the_macro_s_file() {
+    let levels = "[lints.clippy]\nunneeded_struct_pattern = \"warn\"\n\n[workspace.metadata.nagz]\npreview = [\"clippy::unneeded_struct_pattern\"]\n";
+    let lib = format!("pub fn f(x: u8) {{\n    m::none! {{ x {} }}\n}}\n", " ".repeat(2000));
+    let dir = with_proc_macros("placed-pattern", levels, &lib);
+    let none = "use proc_macro::{Group, Span, TokenStream, TokenTree};\n\
+                fn put(ts: TokenStream, span: Span) -> TokenStream {\n    ts.into_iter().map(|t| match t {\n        \
+                TokenTree::Group(g) => { let mut n = Group::new(g.delimiter(), put(g.stream(), span)); n.set_span(span); TokenTree::Group(n) }\n        \
+                mut t => { t.set_span(span); t }\n    }).collect()\n}\n\
+                #[proc_macro]\npub fn none(i: TokenStream) -> TokenStream {\n    \
+                let span = Span::call_site().resolved_at(i.into_iter().next().unwrap().span());\n    \
+                put(\"match Some(1) { None {} => {} _ => {} }\".parse().unwrap(), span)\n}\n";
+    dir.write("m/src/lib.rs", none);
+    is_clippys(&dir, 0);
+}
+
+/// What came by a `$e:expr` is a group for a proc macro, and rustc has that in the definition. rust-analyzer says that it is where the tokens in it
+/// are, so there is no answer for what is put there, and that is said where the lint is on.
+#[test]
+fn what_a_proc_macro_puts_at_a_group_is_said() {
+    let lib = "macro_rules! through {\n    ($e:expr) => { m::unwrap_at!($e) };\n}\npub fn f(o: Option<u8>) {\n    through!(o);\n}\n\
+               #[allow(clippy::unwrap_used)]\npub fn g(o: Option<u8>) {\n    through!(o);\n}\n";
+    let levels = "[lints.clippy]\nunwrap_used = \"warn\"\n\n[workspace.metadata.nagz]\npreview = [\"clippy::unwrap_used\"]\n";
+    let dir = with_proc_macros("placed-group", levels, lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out), clippy(&dir)), (Some(4), Findings::new(), Findings::new()), "{err}");
+    let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, ["5"], "{err}");
 }
 
 /// A call that a macro that can't be expanded was given has no answer, and one that only a build without `cfg(test)` gives a macro has a
@@ -1128,6 +1212,65 @@ fn a_map_that_is_unwrapped_is_clippys() {
     assert!(out.matches("help: use `map_or(<a>, <f>)` instead").count() > 15, "{out}");
 }
 
+/// `--fix` writes what clippy does for a receiver whose type another file gives, and leaves another type's `map` alone.
+#[test]
+fn a_map_that_is_unwrapped_is_fixed_as_clippy_does() {
+    let make = |name: &str| {
+        let dir = alone(
+            name,
+            "map_unwrap_or",
+            "pub mod far;\npub fn f() -> u8 {\n    far::row().map(|x| x + 1).unwrap_or(0)\n}\npub fn g() -> u8 {\n    far::Own.map(|x| x + 1).unwrap_or(0)\n}\n",
+        );
+        let far = "pub fn row() -> Option<u8> {\n    None\n}\npub struct Own;\nimpl Own {\n    pub fn map(self, _: fn(u8) -> u8) -> Own {\n        self\n    }\n    pub fn unwrap_or(self, x: u8) -> u8 {\n        x\n    }\n}\n";
+        dir.write("src/far.rs", far);
+        dir
+    };
+    let read = |dir: &Dir| ["src/lib.rs", "src/far.rs"].map(|f| std::fs::read_to_string(dir.0.join(f)).expect("a file"));
+    let (theirs, ours) = (make("fixed-by-clippy"), make("fixed"));
+    let mut clippy = Command::new("cargo");
+    clippy.args(["clippy", "--fix", "--allow-no-vcs", "--allow-dirty", "--all-targets", "--target-dir", "target/clippy"]);
+    let out = clippy.current_dir(&theirs.0).output().expect("cargo runs");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let fixes = ["--types", "--fix", "--allow-no-vcs"];
+    // Without types the file doesn't say what `row` gives.
+    let out = ours.nagz(&["--fix", "--allow-no-vcs"]);
+    assert_eq!((out.status.code(), read(&ours)), (Some(0), read(&make("not-fixed"))), "{}", stderr(&out));
+    for flags in [&[][..], &["--lib"]] {
+        let ours = make("fixed-with-types");
+        let out = ours.nagz(&[&fixes[..], flags].concat());
+        assert_eq!((out.status.code(), nagz(&out).len()), (Some(0), 0), "{}", stderr(&out));
+        assert!(stderr(&out).contains("fixed src/lib.rs (1 fix)"), "{}", stderr(&out));
+        assert_eq!(read(&ours), read(&theirs));
+        assert!(read(&ours)[0].contains("far::row().map_or(0, |x| x + 1)"), "{}", read(&ours)[0]);
+    }
+}
+
+/// rust-analyzer has a text without a byte order mark and each `\r`, and the edits are to the file.
+#[test]
+fn a_file_with_a_mark_and_returns_is_fixed_where_the_call_is() {
+    let code = "pub mod far;\npub fn f() -> u8 {\n    // The row, or nothing: see far.rs for what gives it and why.\n    far::row().map(|x| {\n        x + 1\n    }).unwrap_or(0)\n}\n";
+    let fixed = code.replace(".map(|x|", ".map_or(0, |x|").replace("}).unwrap_or(0)", "})");
+    for (name, mark, end) in [("plain", "", "\n"), ("mark", "\u{feff}", "\n"), ("returns", "", "\r\n"), ("both", "\u{feff}", "\r\n")] {
+        let dir = alone(&format!("fixed-{name}"), "map_unwrap_or", "");
+        // Lines above the call, so that a place without them is far from the right one.
+        let text = |code: &str| {
+            let head = format!("#![allow(clippy::all)]\n#![warn(clippy::map_unwrap_or)]\n{}", "// é\n".repeat(35));
+            format!("{mark}{}", format!("{head}{code}").replace('\n', end))
+        };
+        dir.write("src/far.rs", "pub fn row() -> Option<u8> {\n    None\n}\n").write("src/lib.rs", &text(code));
+        let json = String::from_utf8(dir.nagz(&["--types", "--message-format", "json"]).stdout).expect("utf-8");
+        let line: serde_json::Value = serde_json::from_str(json.lines().next().expect("a finding")).expect("json");
+        let spans = line["children"].as_array().expect("children").iter().flat_map(|c| c["spans"].as_array().expect("spans"));
+        let at = |span: &serde_json::Value, key: &str| usize::try_from(span[key].as_u64().expect("a place")).expect("a size");
+        let whole = text(code);
+        let replaced: Vec<&str> = spans.map(|s| &whole[at(s, "byte_start")..at(s, "byte_end")]).collect();
+        assert!(replaced.contains(&"map") && replaced.contains(&".unwrap_or(0)"), "{name}: {replaced:?}");
+        let out = dir.nagz(&["--types", "--fix", "--allow-no-vcs"]);
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", stderr(&out));
+        assert_eq!(std::fs::read_to_string(dir.0.join("src/lib.rs")).expect("a file"), text(&fixed), "{name}");
+    }
+}
+
 /// One whose receiver has no type has no answer, and neither has one that a macro was given that can't be expanded. No `msrv` below 1.98 asks for
 /// that of an `unwrap_or_default`, and what clippy leaves alone for its text needs none.
 #[test]
@@ -1171,6 +1314,114 @@ fn a_build_script_that_fails_is_said() {
     assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
 }
 
+/// The findings of `found` in what a build script wrote, by the file's name there: each tool has an `OUT_DIR` of its own.
+fn written(found: &Findings) -> Findings {
+    let mut out = Findings::new();
+    for (place, times) in found {
+        let Some((said, at)) = place.split_once(" at ") else { continue };
+        if let Some((_, name)) = at.split_once("/out/") {
+            *out.entry(format!("{said} at {name}")).or_default() += times;
+        }
+    }
+    out
+}
+
+/// A crate whose build script writes most of it.
+fn with_a_script(name: &str) -> Dir {
+    let dir = Dir::new(name);
+    let lib = "include!(concat!(env!(\"OUT_DIR\"), \"/items.rs\"));\n\n\
+               macro_rules! load {\n    ($name:literal) => {\n        include! { concat!(env!(\"OUT_DIR\"), \"/\", $name, \".rs\") }\n    };\n}\n\n\
+               #[allow(clippy::unwrap_used)]\npub mod quiet {\n    include!(concat!(env!(\"OUT_DIR\"), \"/quiet.rs\"));\n}\n\n\
+               pub mod by_macro {\n    load!(\"by_macro\");\n}\n\n\
+               pub mod nested {\n    #![allow(clippy::modulo_one)]\n    include!(concat!(env!(\"OUT_DIR\"), \"/nested.rs\"));\n}\n\n\
+               pub mod mods {\n    include!(concat!(env!(\"OUT_DIR\"), \"/mods.rs\"));\n}\n\n\
+               pub fn value() -> i32 {\n    include!(concat!(env!(\"OUT_DIR\"), \"/value.rs\"))\n}\n\n\
+               #[allow(clippy::unwrap_used)]\npub fn value_quiet() -> i32 {\n    include!(concat!(env!(\"OUT_DIR\"), \"/value_quiet.rs\"))\n}\n\n\
+               pub fn value_by_macro() -> i32 {\n    load!(\"value_by_macro\")\n}\n\n\
+               #[cfg(test)]\npub mod in_tests {\n    include!(concat!(env!(\"OUT_DIR\"), \"/in_tests.rs\"));\n}\n";
+    let lints = ["approx_constant", "disallowed_types", "modulo_one", "unwrap_used"];
+    let levels: String = lints.iter().map(|lint| format!("{lint} = \"warn\"\n")).collect();
+    let preview: Vec<String> = lints.iter().map(|lint| format!("\"clippy::{lint}\"")).collect();
+    let tables = format!("[lints.clippy]\n{levels}\n[workspace.metadata.nagz]\npreview = [{}]\n", preview.join(", "));
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{tables}")).write("src/lib.rs", lib);
+    dir.write("clippy.toml", "allow-unwrap-in-tests = true\ndisallowed-types = [\"std::collections::HashMap\"]\n");
+    dir.write("build.rs", include_str!("types/written.rs.txt"));
+    dir
+}
+
+/// What a build script writes to `OUT_DIR` is linted where a crate loads it, at the levels there.
+#[test]
+fn the_files_of_a_build_script_are_clippys() {
+    let dir = with_a_script("written");
+    let clippys = written(&clippy(&dir));
+    for args in [&["--types"][..], &["--types", "--workspace", "--all-targets"]] {
+        let out = dir.nagz(args);
+        assert_eq!(written(&nagz(&out)), clippys, "{args:?}: {}", stderr(&out));
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+    }
+    assert!(clippys.len() >= 14, "{clippys:#?}");
+}
+
+/// Also where cargo's `target` is outside of the directory: by its whole path then.
+#[test]
+fn a_build_script_may_write_outside_of_the_directory() {
+    let (dir, target) = (with_a_script("written-far"), Dir::new("written-far-target"));
+    let out =
+        Command::new(env!("CARGO_BIN_EXE_nagz")).arg(&dir.0).arg("--types").env("CARGO_TARGET_DIR", &target.0).output().expect("nagz runs");
+    let found = nagz(&out);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let far = format!(" at {}/", target.0.display());
+    assert!(found.keys().filter(|place| place.contains("/out/")).all(|place| place.contains(&far)), "{found:#?}");
+    assert_eq!(written(&found), written(&nagz(&dir.nagz(&["--types"]))));
+    assert!(written(&found).len() >= 14, "{found:#?}");
+}
+
+/// `--fix` edits the source and not what a build script wrote, which has the same finding.
+#[test]
+fn what_a_build_script_writes_is_not_fixed() {
+    let code = "pub fn f(o: Option<u8>) -> u8 {\n    o.map(|x| x + 1).unwrap_or(0)\n}\n";
+    let dir = alone(
+        "written-fix",
+        "map_unwrap_or",
+        &format!("{code}pub mod made {{\n    include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\"));\n}}\n"),
+    );
+    dir.write("made.txt", code);
+    dir.write(
+        "build.rs",
+        "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap_or_default();\n    \
+         let _ = std::fs::copy(\"made.txt\", format!(\"{out}/made.rs\"));\n    println!(\"cargo:rerun-if-changed=build.rs\");\n}\n",
+    );
+    let out = dir.nagz(&["--types", "--fix", "--allow-dirty", "--allow-no-vcs"]);
+    let found = nagz(&out);
+    let [place] = found.keys().collect::<Vec<_>>()[..] else { panic!("{found:#?} {}", stderr(&out)) };
+    let file = place.split_once(" at ").and_then(|(_, at)| at.split_once(':')).expect("a place").0;
+    assert!(file.ends_with("/out/made.rs"), "{place}");
+    let text = |path: &str| std::fs::read_to_string(dir.0.join(path)).expect("a file");
+    assert_eq!(text(file), code);
+    assert!(text("src/lib.rs").contains("map_or(0, "), "{}", text("src/lib.rs"));
+}
+
+/// What has no type there is said, by the path of the file, in one that is included and in one that a `mod` there loads.
+#[test]
+fn what_a_build_script_writes_without_an_answer_is_said() {
+    let dir = Dir::library("written-gaps", "include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\"));\n");
+    let gap = "pub fn f() {\\n    missing::thing().unwrap();\\n}\\n";
+    dir.write(
+        "build.rs",
+        &format!(
+            "fn main() {{\n    let out = std::env::var(\"OUT_DIR\").unwrap_or_default();\n    \
+             let _ = std::fs::write(format!(\"{{out}}/made.rs\"), \"pub mod more;\\n{gap}\");\n    \
+             let _ = std::fs::write(format!(\"{{out}}/more.rs\"), \"{gap}\");\n}}\n"
+        ),
+    );
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(4), "{err}");
+    for place in ["/out/made.rs wasn't checked: line 3:", "/out/more.rs wasn't checked: line 2:"] {
+        assert!(err.contains(place), "{place}: {err}");
+    }
+}
+
 /// rust-analyzer would take minutes for it, or the whole stack.
 #[test]
 fn a_file_that_nests_too_deep_loads_nothing() {
@@ -1211,6 +1462,32 @@ fn other_modes_and_directories_are_refused() {
     assert!(stderr(&inner).contains("no Cargo.toml"), "{}", stderr(&inner));
 }
 
+/// A run over its limit on memory has no findings, rather than some, and one under it has all.
+#[test]
+fn a_run_over_its_memory_is_said() {
+    let dir = Dir::library("memory", "pub fn f() {\n    Some(1).unwrap();\n}\n");
+    // rust-analyzer has more than this once std is read.
+    let over = dir.nagz(&["--types", "--max-memory", "16"]);
+    assert_eq!(over.status.code(), Some(4), "{}", stderr(&over));
+    assert!(stderr(&over).contains("over the 16 MiB of --max-memory, so nothing was checked"), "{}", stderr(&over));
+    assert!(over.stdout.is_empty(), "{}", String::from_utf8_lossy(&over.stdout));
+    let configured = dir.nagz(&["--types", "--workspace", "--max-memory", "16"]);
+    assert_eq!(configured.status.code(), Some(4), "{}", stderr(&configured));
+    assert!(configured.stdout.is_empty(), "{}", String::from_utf8_lossy(&configured.stdout));
+    let under = dir.nagz(&["--types", "--max-memory", "100000"]);
+    assert_eq!((under.status.code(), nagz(&under).len()), (Some(0), 1), "{}", stderr(&under));
+}
+
+#[test]
+fn a_limit_on_memory_that_would_not_hold_is_refused() {
+    let dir = Dir::library("memory-refused", "pub fn f() {}\n");
+    for args in
+        [&["--max-memory", "4096"][..], &["--types", "--max-memory", "0"], &["--types", "--max-memory", "4G"], &["--types", "--max-memory"]]
+    {
+        assert_eq!(dir.nagz(args).status.code(), Some(2), "{args:?}");
+    }
+}
+
 /// What clippy.toml's `disallowed-methods` names, by what a receiver's type and a path say.
 const DISALLOWED: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::disallowed_methods\"]\n";
 
@@ -1224,6 +1501,27 @@ fn what_disallowed_paths_name_is_clippys() {
     dir.write("src/lib.rs", include_str!("types/disallowed/names.rs.txt"))
         .write("clippy.toml", include_str!("types/disallowed/names.toml"));
     is_clippys(&dir, 45);
+}
+
+/// #138: a type alias of another crate is one that only types follow, so with them nothing is left unchecked.
+#[test]
+fn types_answer_what_a_crate_may_hand_on() {
+    let dir = Dir::new("disallowed-alias");
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n");
+    dir.write("dep/Cargo.toml", &head("dep")).write("dep/src/lib.rs", "pub type Instant = std::time::Instant;\n");
+    dir.write("Cargo.toml", &format!("{}[workspace]\n\n{DISALLOWED}\n[dependencies]\ndep.path = \"dep\"\n", head("alias")));
+    dir.write("src/lib.rs", "pub fn f() {\n    let _ = dep::Instant::now();\n}\n");
+    dir.write("clippy.toml", "disallowed-methods = [\"std::time::Instant::now\"]\n");
+    for (args, code, found) in [(&["-D", "warnings"][..], 4, false), (&["-D", "warnings", "--types"], 1, true)] {
+        let out = dir.nagz(args);
+        let [found_there, err] = [&out.stdout, &out.stderr].map(|text| String::from_utf8_lossy(text).into_owned());
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {err}");
+        assert_eq!(
+            (found_there.contains("src/lib.rs:2:13"), err.contains("`dep::Instant::now` is the disallowed")),
+            (found, !found),
+            "{err}"
+        );
+    }
 }
 
 /// A workspace whose members have lists of their own: calls in macros of each kind, in items of blocks, and in each build; std that a

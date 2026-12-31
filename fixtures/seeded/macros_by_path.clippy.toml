@@ -1,0 +1,2 @@
+# The default, for a crate of its own: a `#[macro_use]` in one with the other fixtures would hand on their macros named as std's.
+too-many-arguments-threshold = 7

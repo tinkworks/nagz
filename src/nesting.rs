@@ -10,7 +10,9 @@
 //!   [`MOST_SCOPES`] lists of items or statements, is refused before anything walks it. `a.b().c()` and `a + b + c` make a
 //!   tree as deep as they are long.
 
-use ra_ap_syntax::{Edition, NodeOrToken, Parse, SourceFile, SyntaxKind};
+use ra_ap_parser::{LexedStr, StrStep, TopEntryPoint};
+use ra_ap_syntax::{AstNode, Edition, GreenNode, NodeOrToken, Parse, SourceFile, SyntaxKind, SyntaxNode};
+use rowan::{GreenNodeBuilder, GreenNodeData};
 use std::cell::Cell;
 use std::thread;
 
@@ -43,9 +45,6 @@ const MOST_STACK: usize = 1 << 30;
 
 /// A text this short is parsed where it is: with a level at each byte it takes 1 MiB.
 const SHORT: usize = (1 << 20) / PER_LEVEL;
-
-/// The parser drops its trees on a thread of its own, with 2 MiB, which a tree with this many nodes in each other fits.
-const MOST_DROPPED: usize = 2 * MOST_NODES;
 
 /// The stack of a [`worker`]: a thread for each parse made a run a third longer.
 const ROOM: usize = 128 << 20;
@@ -82,13 +81,36 @@ pub(crate) fn worker<'s, R: Send + 's>(
 
 /// The tree of a file's `text`, as edition 2024 reads it; `None` when it nests too deep.
 pub(crate) fn tree(text: &str) -> Option<SourceFile> {
-    parse(text, Edition::Edition2024).map(|p| p.tree())
+    tree_of(text, Edition::Edition2024)
 }
 
 /// The tree of a file's `text` in the edition `year` (2015, 2018, 2021 or 2024; a later one is read as 2024), where `gen`,
 /// and before 2018 `async`, `await`, `dyn` and `try`, may be names; `None` when it nests too deep.
 pub(crate) fn tree_in(text: &str, year: u16) -> Option<SourceFile> {
-    parse(text, edition(year)).map(|p| p.tree())
+    tree_of(text, edition(year))
+}
+
+/// The tree of `text` without its errors, freed as soon as nothing has it. Dropping a [`Parse`] sends its tree to one thread that frees what
+/// it was sent and then sleeps for 100 ms, and until then every tree that the workers made stays: on one GitHub runner the peak of 45 runs on simee
+/// with 4 threads was 215 to 325 MB with that and 194 to 205 MB without (2026-12-28, `ru_maxrss`, `--preview all`).
+fn tree_of(text: &str, edition: Edition) -> Option<SourceFile> {
+    let green = with_room(text, &|| fits(text, green(text, edition), |green| green, drop))?;
+    SourceFile::cast(SyntaxNode::new_root(green))
+}
+
+/// What [`SourceFile::parse`] makes, less the errors.
+fn green(text: &str, edition: Edition) -> GreenNode {
+    let lexed = LexedStr::new(edition, text);
+    let parsed = TopEntryPoint::SourceFile.parse(&lexed.to_input(edition));
+    let mut builder = GreenNodeBuilder::new();
+    let kind = |kind: SyntaxKind| rowan::SyntaxKind(kind.into());
+    lexed.intersperse_trivia(&parsed, &mut |step| match step {
+        StrStep::Token { kind: of, text } => builder.token(kind(of), text),
+        StrStep::Enter { kind: of } => builder.start_node(kind(of)),
+        StrStep::Exit => builder.finish_node(),
+        StrStep::Error { .. } => {}
+    });
+    builder.finish()
 }
 
 /// The parser's edition for the year of a `Cargo.toml`'s `edition`.
@@ -121,14 +143,24 @@ pub(crate) fn parses_as_2024(text: &str, year: u16) -> bool {
     })
 }
 
-/// The parse of `text`; `None` when it nests too deep.
+/// The parse of `text`, of a macro's arguments and such; `None` when it nests too deep. A file's tree is [`tree_in`]'s.
 pub(crate) fn parse(text: &str, edition: Edition) -> Option<Parse<SourceFile>> {
+    with_room(text, &|| {
+        let parse = SourceFile::parse(text, edition);
+        let root = parse.syntax_node();
+        // Dropped, a tree this deep would overflow the 2 MiB of the thread that a `Parse` sends it to: its memory is lost.
+        fits(text, (parse, root), |(_, root)| root.green(), std::mem::forget).map(|(parse, _)| parse)
+    })
+}
+
+/// What `parse` makes of `text`, where there is room for it; `None` when it nests too deep.
+fn with_room<R: Send>(text: &str, parse: &(dyn Fn() -> Option<R> + Sync)) -> Option<R> {
     let parsed = if text.len() <= SHORT {
-        measured(text, edition)
+        parse()
     } else {
         tokens(text).and_then(|n| match n.saturating_mul(PER_LEVEL) {
-            needs if needs <= FREE.get() => measured(text, edition),
-            needs => with_stack(needs.clamp(2 << 20, MOST_STACK), &|| measured(text, edition)),
+            needs if needs <= FREE.get() => parse(),
+            needs => with_stack(needs.clamp(2 << 20, MOST_STACK), parse),
         })
     };
     if parsed.is_none() {
@@ -136,6 +168,29 @@ pub(crate) fn parse(text: &str, edition: Edition) -> Option<Parse<SourceFile>> {
     }
     parsed
 }
+
+/// What a byte is to [`tokens`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Word,
+    Blank,
+    Other,
+}
+
+const CLASSES: [Class; 256] = {
+    let mut classes = [Class::Other; 256];
+    let mut byte = 0;
+    while byte < classes.len() {
+        let of = byte.to_le_bytes()[0];
+        if of.is_ascii_alphanumeric() || of == b'_' || !of.is_ascii() {
+            classes[byte] = Class::Word;
+        } else if of.is_ascii_whitespace() {
+            classes[byte] = Class::Blank;
+        }
+        byte += 1;
+    }
+    classes
+};
 
 /// At least as many tokens as `text` has; `None` when they may nest so deep that a parse would take too much memory.
 fn tokens(text: &str) -> Option<usize> {
@@ -146,7 +201,14 @@ fn tokens(text: &str) -> Option<usize> {
     // Of the byte before: whether it is in a word, and what it is.
     let (mut in_word, mut last) = (false, 0);
     for byte in text.bytes() {
-        let word = byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii();
+        // Each file is read by this, and most of its bytes are in a word or blank: those change nothing else.
+        let class = CLASSES[usize::from(byte)];
+        let goes_on = class == Class::Blank || class == Class::Word && in_word;
+        in_word = class == Class::Word;
+        if goes_on {
+            last = byte;
+            continue;
+        }
         match byte {
             // Of `<<`, none is open.
             b'<' if last == b'<' => open = open.saturating_sub(1),
@@ -155,13 +217,11 @@ fn tokens(text: &str) -> Option<usize> {
             b'>' if !matches!(last, b'-' | b'=') => open = open.saturating_sub(1),
             _ => {}
         }
-        if !(byte.is_ascii_whitespace() || (word && in_word)) {
-            (tokens, row) = (tokens + 1, row + 1);
-        }
+        (tokens, row) = (tokens + 1, row + 1);
         if matches!(byte, b';' | b',' | b'}') {
             row = 0;
         }
-        (in_word, last) = (word, byte);
+        last = byte;
         if open > MOST_OPEN || row > MOST_IN_A_ROW {
             return None;
         }
@@ -178,18 +238,16 @@ fn with_stack<R: Send>(size: usize, work: &(dyn Fn() -> Option<R> + Sync)) -> Op
     })
 }
 
-/// The parse of `text`, unless its tree is too deep.
-fn measured(text: &str, edition: Edition) -> Option<Parse<SourceFile>> {
-    let parse = SourceFile::parse(text, edition);
+/// `parsed`, the parse of `text`, unless the tree that `green` finds in it is too deep: `refuse` gets it then, on the stack that had room for the parse,
+/// which takes more than a drop.
+fn fits<P>(text: &str, parsed: P, green: impl Fn(&P) -> &GreenNodeData, refuse: impl FnOnce(P)) -> Option<P> {
     // A node takes a byte.
     if text.len() <= MOST_NODES {
-        return Some(parse);
+        return Some(parsed);
     }
     let scopes = [SyntaxKind::ASSOC_ITEM_LIST, SyntaxKind::ITEM_LIST, SyntaxKind::STMT_LIST].map(u16::from);
-    let root = parse.syntax_node();
-    let green = root.green();
     // The nodes around the next one, each with its children to come and how many scopes it is in.
-    let mut around = vec![(green.children(), 0usize)];
+    let mut around = vec![(green(&parsed).children(), 0usize)];
     let (mut deepest, mut most_scopes) = (1, 0);
     while let Some((children, within)) = around.last_mut() {
         let Some(node) = children.find_map(NodeOrToken::into_node) else {
@@ -199,22 +257,43 @@ fn measured(text: &str, edition: Edition) -> Option<Parse<SourceFile>> {
         let within = *within + usize::from(scopes.contains(&node.kind().0));
         around.push((node.children(), within));
         (deepest, most_scopes) = (deepest.max(around.len()), most_scopes.max(within));
-        if deepest > MOST_DROPPED {
-            // Its memory is lost, some times that of the text.
+        if deepest > MOST_NODES {
             drop(around);
-            std::mem::forget(root);
-            std::mem::forget(parse);
+            refuse(parsed);
             return None;
         }
     }
     drop(around);
-    drop(root);
-    (deepest <= MOST_NODES && most_scopes <= MOST_SCOPES).then_some(parse)
+    (most_scopes <= MOST_SCOPES).then_some(parsed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`green`] is written after the parser's own `parse_text` and `build_tree`, which aren't public: a new version may change them.
+    #[test]
+    fn a_tree_built_here_is_the_parsers_own() {
+        let whole = "//! A.\nuse a::{b, c};\nasync fn f<'a>(x: &'a str) -> u8 { g!(x, 1.0.0); if x < 1 { 'b' } else { r#gen } }\n";
+        let mut texts: Vec<&str> = (0..=whole.len()).map(|end| &whole[..end]).collect();
+        texts.extend([
+            "\u{feff}fn f() {}",
+            "#!/bin/sh\nfn f() {}",
+            "---\na\n---\nfn f() {}",
+            "\"",
+            "/*",
+            "r#\"",
+            "}",
+            "\0",
+            "fn f() { a.0.1 }",
+            "gen!{ dyn try }",
+        ]);
+        for text in texts {
+            for edition in [2015, 2018, 2021, 2024].map(edition) {
+                assert!(*SourceFile::parse(text, edition).syntax_node().green() == *green(text, edition), "{edition:?}: {text}");
+            }
+        }
+    }
     use crate::crate_lints::lint_alone;
     use crate::modtree::View;
     use crate::source::{Crates, lint_syntax};
@@ -250,12 +329,7 @@ mod tests {
                     // Some lints are for an older edition, and one is off without a threshold.
                     for edition in [2024, 2021] {
                         (config.edition, config.flow.edition, config.flow.nesting_threshold) = (edition, edition, 1);
-                        let _ = lint_syntax(
-                            &text,
-                            &file,
-                            &[Crates { config: &config, views: vec![view.clone()], seen: true }],
-                            &StdNames::default(),
-                        );
+                        let _ = lint_syntax(&text, &file, &[Crates::new(&config, vec![view.clone()], true)], &StdNames::default(), &[]);
                     }
                     let _ = lint_alone(&text, &file, &config, &Inherited::default());
                 }
@@ -277,6 +351,10 @@ mod tests {
         ("fn f() {", "return ", "x", "", "}"),
         ("fn f() {", "a = ", "x", "", "}"),
         ("fn f() {", "|a| ", "x", "", "}"),
+        // The walk of `shadow_*` leaves out a function that binds no name twice.
+        ("fn f(a: A) { let a = a; ", "[a; ", "a", "]", "}"),
+        ("fn f(a: A) { let a = a; ", "if ", "a", " {}", "}"),
+        ("fn f(a: A) { let a = a; ", "match a { a if |a| ", "a", " => a }", "}"),
         ("fn f() {", "match ", "x", "", "}"),
         ("fn f() {", "match {", "x", "} { _ => {} }", "}"),
         ("fn f() {", "if a { ", "x", "}", "}"),

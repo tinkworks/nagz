@@ -1,0 +1,97 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::str_to_string)]
+
+struct S {
+    a: &'static str,
+    b: Option<&'static str>,
+}
+
+impl S {
+    fn name(&self) -> &str {
+        self.a
+    }
+
+    fn found(&self) {
+        self.a.to_string(); //~ clippy::str_to_string
+        self.name().to_string(); //~ clippy::str_to_string
+        self.b.unwrap().to_string(); //~ clippy::str_to_string
+        self.b.map(ToString::to_string); //~ clippy::str_to_string
+    }
+}
+
+const NAME: &str = "a";
+
+trait Shown {
+    fn shown(&self) -> String;
+}
+
+impl Shown for str {
+    fn shown(&self) -> String {
+        self.to_string() //~ clippy::str_to_string
+    }
+}
+
+fn found(a: &str, b: String, c: &mut str) {
+    "a".to_string(); //~ clippy::str_to_string
+    a.to_string(); //~ clippy::str_to_string
+    (a).to_string(); //~ clippy::str_to_string
+    c.to_string(); //~ clippy::str_to_string
+    NAME.to_string(); //~ clippy::str_to_string
+    b.as_str().to_string(); //~ clippy::str_to_string
+    a.trim().to_string(); //~ clippy::str_to_string
+    b.trim_start().to_string().len(); //~ clippy::str_to_string
+    (&b[1..]).to_string(); //~ clippy::str_to_string
+    b[1..].to_string();
+    concat!("a", "b").to_string(); //~ clippy::str_to_string
+    stringify!(a).to_string(); //~ clippy::str_to_string
+    println!("{}", a.to_string()); //~ clippy::str_to_string
+    let d = a;
+    d.to_string(); //~ clippy::str_to_string
+    let e = if true { "a".to_string() } else { a.to_owned() }; //~ clippy::str_to_string
+    a // //~ clippy::str_to_string
+        .to_string();
+    #[allow(clippy::str_to_string)]
+    a.to_string();
+}
+
+fn found_in_an_iterator(a: &str, b: String, c: Option<&str>) {
+    let _: Vec<String> = a.lines().map(|l| l.to_string()).collect(); //~ clippy::str_to_string
+    let _: Vec<String> = b.split(',').map(str::trim).map(|l| l.to_string()).collect(); //~ clippy::str_to_string
+    let _: Vec<String> = a.split_whitespace().map(ToString::to_string).collect(); //~ clippy::str_to_string
+    let _: Vec<String> = a.split(' ').filter(|s| !s.is_empty()).map(str::to_string).collect(); //~ clippy::str_to_string
+    let _: Vec<String> = a.split(' ').filter(|s| s.to_string() == "a").map(|s| { s.to_string() }).collect(); //~ clippy::str_to_string
+    c.map(ToString::to_string); //~ clippy::str_to_string
+    c.map(str::to_string); //~ clippy::str_to_string
+    c.map(std::string::ToString::to_string); //~ clippy::str_to_string
+    c.map(|c| c.to_string()); //~ clippy::str_to_string
+    c.map_or(String::new(), ToString::to_string); //~ clippy::str_to_string
+    c.map_or_else(String::new, |c| c.to_string()); //~ clippy::str_to_string
+    c.map_or_else(|| "a".to_string(), str::to_string); //~ clippy::str_to_string
+}
+
+fn mapper<F: Fn(&str) -> String>(f: F) -> String {
+    f("a")
+}
+
+fn found_in_a_call() {
+    mapper(str::to_string); //~ clippy::str_to_string
+    let f = str::to_string;
+}
+
+fn not_found(a: String, b: &String, c: u8, d: &&str, e: &[&str], f: Box<str>, g: char) {
+    a.to_string();
+    b.to_string();
+    c.to_string();
+    d.to_string();
+    f.to_string();
+    g.to_string();
+    "a".to_owned();
+    ToString::to_string("a");
+    str::to_string("a");
+    let _: Vec<String> = e.iter().map(|s| s.to_string()).collect();
+    let _: Vec<String> = e.iter().map(ToString::to_string).collect();
+    let _: Vec<String> = [1, 2].iter().map(ToString::to_string).collect();
+    let _: Vec<String> = "a".chars().map(|s| s.to_string()).collect();
+    Some(1).map(|s| s.to_string());
+}

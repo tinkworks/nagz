@@ -1,0 +1,7 @@
+#![macro_use]
+
+macro_rules! sm_replaced {
+    ($name:ident) => {
+        pub const $name: u32 = 777;
+    };
+}

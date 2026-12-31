@@ -31,6 +31,7 @@ mod textual;
 mod tree;
 mod uses;
 
+use crate::types::included::macro_calls;
 use crate::{Dir, Files, Level};
 use bodies::InBodies;
 use docs::{Docs, Source};
@@ -268,7 +269,7 @@ fn check(workspace: &load::Workspace, private_items: bool) -> Result<Report, Err
         };
         report.crates += 1;
         let mut gaps = BTreeSet::new();
-        let calls = macro_calls(db, krate.krate);
+        let calls = macro_calls(db, hir::crate_def_map(db, krate.krate.into()));
         unresolved(db, workspace, krate.krate, &calls, &mut gaps);
         let bodies = InBodies::of(db, krate.krate, &calls);
         let unread =
@@ -481,23 +482,6 @@ fn unresolved(db: &RootDatabase, workspace: &load::Workspace, krate: hir::Crate,
         let node = call.loc(db).to_node(db);
         gaps.insert(format!("{}: macro not expanded: {}: {}", at(node.file_id), text(&node.value), why.lines().next().unwrap_or("")));
     }
-}
-
-/// The macro calls among the items of `krate`, those in its impls and traits too.
-fn macro_calls(db: &RootDatabase, krate: hir::Crate) -> Vec<MacroCallId> {
-    let mut out = Vec::new();
-    for module in krate.modules(db) {
-        let id = hir::ModuleId::from(module);
-        let scope = &id.def_map(db)[id].scope;
-        out.extend(scope.all_macro_calls());
-        scope.impls().for_each(|i| out.extend(ImplItems::of(db, i).0.macro_calls().map(|(_, call)| call)));
-        for def in module.declarations(db) {
-            if let hir::ModuleDef::Trait(t) = def {
-                out.extend(TraitItems::query_with_diagnostics(db, t.into()).0.macro_calls().map(|(_, call)| call));
-            }
-        }
-    }
-    out
 }
 
 fn name_of(db: &RootDatabase, module: hir::Module) -> String {

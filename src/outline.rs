@@ -1,18 +1,28 @@
 //! A file's outline: the items whose place in the crate decides a finding, for the lints that no single file
 //! answers ([`crate::krate`]). It depends on the file's bytes alone, so the cache keeps it by their hash.
 
+use crate::Config;
 use crate::cfg;
+use crate::expansion::Expanded;
+use crate::exported_items;
 use crate::gated::{self, Gate, Implemented, Pending, Via};
+use crate::lints::Within;
 use crate::modtree::{module_name, squeeze};
 use crate::nesting;
 use crate::safety_doc::{self, Docs};
-use crate::source::{LineIndex, head_start};
+use crate::source::{LineIndex, head_start, own_attrs};
+use crate::syntax::exported_docs;
 use crate::syntax::flow::loops::{self, over_one};
+use crate::syntax::is_rewritten;
+use crate::syntax::walk::nodes;
+use crate::unused_imports::{self, Unused};
 use crate::work::counted;
-use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
-use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::ast::{self, HasAttrs, HasGenericParams, HasModuleItem, HasName, HasVisibility, VisibilityKind};
+use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 /// A line and a column, 1-based.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -84,6 +94,9 @@ pub(crate) enum Item {
         attrs: Attrs,
         undocumented: Option<Undocumented>,
         methods: Vec<Undocumented>,
+        /// Whether it has a lifetime among its parameters.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lifetimes: bool,
     },
     /// An inherent `impl`, with the path of its type.
     Impl {
@@ -99,6 +112,9 @@ pub(crate) enum Item {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cfg: Vec<String>,
         alias: Vec<String>,
+        /// Whether it has a lifetime among its parameters.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lifetimes: bool,
     },
     /// A constant, a static, a foreign function or the constructor of a tuple or unit struct: a name that hides
     /// a glob's.
@@ -128,8 +144,16 @@ pub(crate) enum Item {
         /// Whether its tokens may give a module's file by its path (`path = ".."`).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         paths: bool,
+        /// The predicates of its `#[cfg(..)]`s; none where another of its attributes may be a macro, which may keep it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cfg: Vec<String>,
+        /// Whether it is of a `macro_rules!` of the same file that is seen to load no file, whatever it is given: the crate may have another
+        /// of the name ([`Item::MacroDef`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        plain: bool,
     },
-    /// A `macro_rules!` whose body writes a `use` or a `mod`, or calls a macro: a call of it may export what its arguments name.
+    /// A `macro_rules!` whose body writes a `use`, a `mod` or an attribute, or calls a macro: a call of it may export what its arguments
+    /// name, and an attribute may be a macro that writes anything.
     MacroDef {
         name: String,
         in_use: Vec<String>,
@@ -149,6 +173,8 @@ pub(crate) enum Item {
     Gated(Pending),
     /// An `impl` of a trait that a finding may wait to hear isn't there ([`Gate::Lacks`]).
     Implements(Implemented),
+    /// A `use` or an item with a name that nothing in the file asks for ([`crate::unused_imports`]).
+    Unused(Unused),
 }
 
 /// A module.
@@ -161,6 +187,12 @@ pub(crate) struct Mod {
     pub start: At,
     /// Where clippy points: after them.
     pub head: At,
+    /// Whether it has docs, those inside an inline one too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub docs: bool,
+    /// Where its name is, when that isn't in snake case and the module is in a file of its own: `non_snake_case` has the levels of that file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub odd_name: Option<At>,
     /// Its `#[path]`s in order, each with the predicate of the `cfg_attr` it is in.
     pub paths: Vec<(Option<String>, String)>,
     /// The items of an inline module; `None` for one in another file.
@@ -183,6 +215,21 @@ pub(crate) struct Use {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Outline {
     pub attrs: Attrs,
+    /// Where the file's own docs start, if their first paragraph is too long for the page of a module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long_docs: Option<At>,
+    /// Whether something in it has a `#[deprecated]` ([`crate::deprecated`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deprecates: bool,
+    /// The names of std's macros that a macro defined in it has ([`crate::deprecated::own_macros`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_macros: Vec<String>,
+    /// Whether a macro defined in it writes a glob ([`crate::unused_imports::writes_a_glob`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub writes_globs: bool,
+    /// The names of the macros that it may call, but for std's ([`crate::library_macros::names_called`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<String>,
     pub items: Vec<Item>,
 }
 
@@ -299,16 +346,45 @@ pub(crate) fn outline(text: &str, year: u16) -> Outline {
 
 /// [`outline`] of a text that is parsed already.
 pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
-    let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline::default() };
+    let calls = crate::library_macros::names_called(text).into_iter().map(String::from).collect();
+    let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline { calls, ..Outline::default() } };
+    Outline { calls, ..outline_with(text, file, attrs, None) }
+}
+
+/// The [`Outline`] of a file's text with the candidates of [`crate::exported_items`] and of `absolute_paths` in the place of the others, which the cache doesn't keep.
+/// `others` are for [`exported_items::written`].
+#[must_use]
+pub(crate) fn demanded(text: &str, config: &Config, others: &BTreeSet<String>) -> Outline {
+    let with = |file: SourceFile| Some(outline_with(text, &file, attrs_of(metas(file.syntax()))?, Some((config, others))));
+    nesting::tree_in(text, config.edition).and_then(with).unwrap_or_default()
+}
+
+fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<(&Config, &BTreeSet<String>)>) -> Outline {
     // Only an `impl` or a trait in a function's body can be a finding, so other files' bodies aren't read.
     let calls_main = text.contains("main(") || text.contains("main (") || text.contains("main as ");
+    let lines = LineIndex::new(text);
+    // The outline with the demanded candidates is read for those alone.
+    let (imports, writes_globs) = if demanded.is_some() {
+        (Vec::new(), false)
+    } else {
+        crate::work::metered("unused_imports", || {
+            (unused_imports::unused(text, file.syntax(), &lines), unused_imports::writes_a_glob(text, file.syntax()))
+        })
+    };
+    let written = demanded.map_or_default(|(config, others)| exported_items::written(text, file.syntax(), config, others));
     let reader = Reader {
         text,
-        lines: LineIndex::new(text),
+        lines,
+        calls: Rc::new(written.iter().map(|made| (made.of.clone(), made)).collect()),
+        made: None,
+        imports: RefCell::new(imports),
+        rules: OnceCell::new(),
         bodies: may_need_safety_docs(text),
         calls_main,
         has_async: text.contains("async"),
         has_unsafe: text.contains("unsafe"),
+        may_have_sections: safety_doc::names_safety(text),
+        demanded: demanded.map(|(config, _)| config),
         paths: given_paths(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
         keys: given_keys(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
         loops: over_one(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
@@ -317,7 +393,10 @@ pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
     for item in file.items() {
         reader.item(&item, &mut items);
     }
-    Outline { attrs, items }
+    let long_docs = crate::work::metered("exported_docs", || exported_docs::too_long(file.syntax()));
+    let (deprecates, own_macros) =
+        crate::work::metered("deprecated", || (crate::deprecated::deprecates(text, file.syntax()), crate::deprecated::own_macros(text)));
+    Outline { attrs, long_docs: long_docs.map(|at| reader.at(at)), deprecates, own_macros, writes_globs, calls: Vec::new(), items }
 }
 
 /// An attribute that applies to `node`, with the predicate of the `cfg_attr` around it when a clippy run doesn't
@@ -372,11 +451,27 @@ pub(crate) fn metas(node: &SyntaxNode) -> Vec<Meta> {
     out
 }
 
+/// How [`given_cfg`] ends. It holds nowhere, and nobody writes it.
+const GIVEN: &str = ",any())";
+
+/// The predicate that a `cfg_attr(when, cfg(predicate))` puts on an item. It ends in a way that tells it from one that is written out,
+/// since clippy looks at the `cfg` that is left after expansion.
+fn given_cfg(when: &str, predicate: &str) -> String {
+    format!("any(not({when}),{predicate}{GIVEN}")
+}
+
+/// The `when` and the `predicate` of [`given_cfg`].
+pub(crate) fn cfg_given(text: &str) -> Option<(&str, &str)> {
+    let mut parts = cfg::split(text.strip_suffix(GIVEN)?.strip_prefix("any(")?).into_iter();
+    let when = parts.next()?.strip_prefix("not(")?.strip_suffix(')')?;
+    parts.next().filter(|_| parts.next().is_none()).map(|predicate| (when, predicate))
+}
+
 /// The attributes that [`Attrs`] keeps something of.
 const HANDED_DOWN: &[&str] = &["allow", "cfg", "deny", "doc", "expect", "forbid", "test", "warn"];
 
 /// What `metas` hand down; `None` when a `cfg` among them is off in every clippy run.
-fn attrs_of(metas: Vec<Meta>) -> Option<Attrs> {
+pub(crate) fn attrs_of(metas: Vec<Meta>) -> Option<Attrs> {
     let mut out = Attrs::default();
     for meta in metas {
         let Meta::Attr(when, meta) = meta else { continue };
@@ -388,7 +483,7 @@ fn attrs_of(metas: Vec<Meta>) -> Option<Attrs> {
         let text = squeeze(meta.syntax());
         if let Some(predicate) = text.strip_prefix("cfg(").and_then(|t| t.strip_suffix(')')) {
             let predicate = match when {
-                Some(w) => format!("any(not({w}),{predicate})"),
+                Some(w) => given_cfg(&w, predicate),
                 None => predicate.to_string(),
             };
             match cfg::known(&predicate) {
@@ -425,7 +520,7 @@ pub(crate) fn attrs_between(node: &SyntaxNode, said: &mut HashMap<SyntaxNode, Op
     })
 }
 
-fn vis(item: &impl HasVisibility) -> Vis {
+pub(crate) fn vis(item: &impl HasVisibility) -> Vis {
     match item.visibility().map(|v| v.kind()) {
         Some(VisibilityKind::Pub) => Vis::Public,
         None | Some(VisibilityKind::PubSelf) => Vis::Private,
@@ -443,6 +538,32 @@ fn constructor(s: &ast::Struct, cfg: &[String]) -> Option<Item> {
     Some(Item::Value { name: name(s), vis: fields.unwrap_or(Vis::Public).min(vis(s)), cfg: cfg.to_vec() })
 }
 
+/// The items of the `extern` block `b`, which has the attributes `attrs`.
+fn foreign(b: &ast::ExternBlock, attrs: &Attrs, out: &mut Vec<Item>) {
+    for item in b.extern_item_list().into_iter().flat_map(|l| l.extern_items()) {
+        let Some(own) = attrs_of(metas(item.syntax())) else { continue };
+        let cfg = attrs.then(&own).cfg;
+        match &item {
+            ast::ExternItem::Fn(f) => out.push(Item::Value { name: name(f), vis: vis(f), cfg }),
+            ast::ExternItem::Static(s) => out.push(Item::Value { name: name(s), vis: vis(s), cfg }),
+            ast::ExternItem::TypeAlias(t) => {
+                out.push(type_item(t, cfg, Vec::new()));
+            }
+            ast::ExternItem::MacroCall(_) => {}
+        }
+    }
+}
+
+/// Has `item` a lifetime among its parameters?
+fn has_lifetimes(item: &impl HasGenericParams) -> bool {
+    item.generic_param_list().is_some_and(|list| list.lifetime_params().next().is_some())
+}
+
+/// A type of the predicates `cfg`, another name for `alias`.
+fn type_item(item: &(impl HasGenericParams + HasName + HasVisibility), cfg: Vec<String>, alias: Vec<String>) -> Item {
+    Item::Type { name: name(item), vis: vis(item), cfg, alias, lifetimes: has_lifetimes(item) }
+}
+
 fn name(item: &impl HasName) -> String {
     item.name().map_or_default(|n| bare(n.text()))
 }
@@ -453,7 +574,7 @@ fn bare(name: &str) -> String {
 }
 
 /// `a::b::<T>::c` as `a`, `b`, `c`; a leading `::` is an empty first name. `None` for `<T as Trait>::c`.
-fn segments(path: &ast::Path) -> Option<Vec<String>> {
+pub(crate) fn segments(path: &ast::Path) -> Option<Vec<String>> {
     let mut out = match path.qualifier() {
         Some(q) => segments(&q)?,
         None => Vec::new(),
@@ -510,6 +631,12 @@ fn uses(tree: &ast::UseTree, above: &[String], vis: Vis, cfg: &[String], out: &m
 struct Reader<'a> {
     text: &'a str,
     lines: LineIndex,
+    /// What the calls of the file's own macros write, by the call, where it is looked for ([`demanded`]).
+    calls: Rc<HashMap<SyntaxNode, &'a Expanded>>,
+    /// The `macro_rules!` by their names, each with where it is in scope and whether it loads no file: read for the first call of one name.
+    rules: OnceCell<HashMap<String, Vec<(TextRange, bool)>>>,
+    /// What a call writes, when that is the text, with the file's own.
+    made: Option<(&'a Expanded, &'a str, &'a LineIndex)>,
     /// Whether to look at methods and for items in blocks: something in the file may need safety docs.
     bodies: bool,
     /// Whether the file may call `main`, or a name that a `use` gives it: it has the text of a call or of a rename.
@@ -518,12 +645,18 @@ struct Reader<'a> {
     has_async: bool,
     /// The file has the word `unsafe`.
     has_unsafe: bool,
+    /// Whether it has a word of a safety section's heading.
+    may_have_sections: bool,
+    /// The options of the lints whose candidates [`demanded`] has, where they are looked for.
+    demanded: Option<&'a Config>,
     /// Where the file may give a module's file by its path.
     paths: Vec<TextSize>,
     /// Where it has an attribute whose key a macro's call gives.
     keys: Vec<TextSize>,
     /// Where it may have a `for` over one element, which `single_element_loop` may leave to the crate.
     loops: Vec<TextSize>,
+    /// Its `use`s and items with names that nothing in it asks for, the last first, until the items that have them are read.
+    imports: RefCell<Vec<(SyntaxNode, Unused)>>,
 }
 
 /// Those of `places`, which are in order, that are in `node`.
@@ -600,7 +733,15 @@ impl Reader<'_> {
             self.block(node, attrs, out);
         }
         if paths.any(|path| gives_a_file(&path, walked)) || (!keys.is_empty() && by_key()) {
-            let anywhere = Item::Macro { name: String::new(), in_use: Vec::new(), words: Vec::new(), mods: Vec::new(), paths: true };
+            let anywhere = Item::Macro {
+                name: String::new(),
+                in_use: Vec::new(),
+                words: Vec::new(),
+                mods: Vec::new(),
+                paths: true,
+                cfg: Vec::new(),
+                plain: false,
+            };
             out.push(Item::Block { attrs: attrs.clone(), items: vec![anywhere] });
         }
     }
@@ -625,33 +766,194 @@ impl Reader<'_> {
     }
 
     fn item(&self, item: &ast::Item, out: &mut Vec<Item>) {
+        self.item_under(item, &Attrs::default(), out);
+    }
+
+    /// The [`Item::Macro`] of `call`.
+    fn macro_call(&self, call: &ast::MacroCall, attrs: Attrs) -> Item {
+        let node = call.syntax();
+        let (in_use, words) = macro_words(node);
+        let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map_or_else(String::new, |n| bare(n.text()));
+        let (mods, paths) = (out_of_line_mods(node), names_a_path(node));
+        let cfg = if attrs.cfg.is_empty() || crate::syntax::impls::has_a_macro(node) { Vec::new() } else { attrs.cfg };
+        let plain = self.is_plain(call, &name);
+        Item::Macro { name, in_use, words, mods, paths, cfg, plain }
+    }
+
+    /// Whether `call`, of a macro `name`, is seen to load no file: a `macro_rules!` before it, which it is in the scope of, has the name, and
+    /// neither what any of that name in the file writes nor what the call gives has a `mod`, another call or an attribute. No attribute of
+    /// the call itself may be a macro, which may write anything.
+    fn is_plain(&self, call: &ast::MacroCall, name: &str) -> bool {
+        let is_told = |node: &SyntaxNode| {
+            let mut tokens = node.descendants_with_tokens().filter_map(NodeOrToken::into_token);
+            !tokens.any(|t| matches!(t.text(), "mod" | "!" | "#"))
+        };
+        let read = || {
+            let mut all: HashMap<String, Vec<(TextRange, bool)>> = HashMap::new();
+            let root = call.syntax().ancestors().last().filter(|_| self.text.contains("macro_rules"));
+            let rules = root.into_iter().flat_map(|root| nodes(&root, |kind| kind == SyntaxKind::MACRO_RULES).collect::<Vec<_>>());
+            for rules in rules.filter_map(ast::MacroRules::cast) {
+                let (Some(name), Some(around)) = (rules.name(), rules.syntax().parent()) else { continue };
+                let scope = TextRange::new(rules.syntax().text_range().end(), around.text_range().end());
+                // One that some build lacks leaves the name to a macro of another crate there.
+                let is_there = !own_attrs(rules.syntax()).any(|a| a.starts_with("cfg"));
+                let plain = is_there && rules.token_tree().is_some_and(|body| is_told(body.syntax()));
+                all.entry(bare(name.text())).or_default().push((scope, plain));
+            }
+            all
+        };
+        let is_one_name = call.path().is_some_and(|path| path.qualifier().is_none());
+        let at = call.syntax().text_range();
+        let of_name = || self.rules.get_or_init(read).get(name);
+        is_one_name
+            && of_name().is_some_and(|all| all.iter().all(|(_, plain)| *plain) && all.iter().any(|(scope, _)| scope.contains_range(at)))
+            && call.token_tree().is_some_and(|given| is_told(given.syntax()))
+            && !crate::syntax::impls::has_a_macro(call.syntax())
+    }
+
+    /// `item`, under the attributes `above` of the macro's call that writes it.
+    fn item_under(&self, item: &ast::Item, above: &Attrs, out: &mut Vec<Item>) {
         let node = item.syntax();
-        let Some(attrs) = attrs_of(metas(node)) else { return };
+        let Some(attrs) = attrs_of(metas(node)).map(|own| above.then(&own)) else { return };
+        // The file of a module that a macro writes isn't among those that are outlined again.
+        if self.made.is_some() && matches!(item, ast::Item::Module(m) if m.item_list().is_none()) {
+            return;
+        }
         let before = out.len();
         self.item_of(item, &attrs, out);
         if !matches!(item, ast::Item::Module(_) | ast::Item::MacroCall(_) | ast::Item::MacroRules(_)) {
             self.path_in_a_body(node, &attrs, out);
         }
-        crate::work::metered("exports", || self.gated(node, &attrs, before, out));
+        let meter = if self.demanded.is_some() { "exported_items" } else { "exports" };
+        crate::work::metered(meter, || self.gated(node, &attrs, before, out));
+        if !self.calls.is_empty() {
+            self.written(item, &attrs, before, out);
+        }
+        // Those of a module are its items', which took them.
+        if node.kind() != SyntaxKind::MODULE && !self.imports.borrow().is_empty() {
+            self.imports_in(node, &attrs, out);
+        }
+    }
+
+    /// What the calls of the file's own macros write that are `item`, or in the braces of it when it is an `impl` or a trait: read as if it
+    /// were where the call is. The item has the attributes `attrs`, and `before` of `out` are before it.
+    fn written(&self, item: &ast::Item, attrs: &Attrs, before: usize, out: &mut Vec<Item>) {
+        if !gated::in_modules(item.syntax()) {
+            return;
+        }
+        let list = match item {
+            ast::Item::MacroCall(call) => {
+                let Some(reader) = self.of_call(call.syntax()) else { return };
+                // The call's own `cfg`s are what it writes has too. Its levels are gone with it.
+                let own = attrs_of(metas(call.syntax())).map_or(0, |own| own.levels.len());
+                let mut attrs = attrs.clone();
+                attrs.levels.truncate(attrs.levels.len() - own);
+                for item in reader.made.iter().flat_map(|(made, ..)| made.root.children()).filter_map(ast::Item::cast) {
+                    reader.item_under(&item, &attrs, out);
+                }
+                return;
+            }
+            ast::Item::Impl(of) => of.assoc_item_list(),
+            ast::Item::Trait(of) => of.assoc_item_list(),
+            _ => return,
+        };
+        for call in list.into_iter().flat_map(|l| counted(l.syntax().children())).filter(|n| n.kind() == SyntaxKind::MACRO_CALL) {
+            let Some(reader) = self.of_call(&call) else { continue };
+            let Some(own) = attrs_of(metas(&call)) else { continue };
+            let attrs = attrs.then(&Attrs { levels: Vec::new(), ..own });
+            // The head of the `impl` or the trait is around what the call writes.
+            for item in reader.made.iter().flat_map(|(made, ..)| made.root.children()).filter_map(ast::Item::cast) {
+                reader.gated(item.syntax(), &attrs, before, out);
+                reader.written(&item, &attrs, before, out);
+            }
+        }
+    }
+
+    /// A reader of what `call` writes, when it is a call of one of the file's own macros that can be expanded. `None` where an attribute of
+    /// the call, or of what is around it, may rewrite it: what it writes is in a tree of its own, which doesn't have them.
+    fn of_call(&self, call: &SyntaxNode) -> Option<Reader<'_>> {
+        let made = *self.calls.get(call).filter(|_| !is_rewritten(call))?;
+        let (text, lines) = self.made.map_or((self.text, &self.lines), |(_, text, lines)| (text, lines));
+        Some(Reader {
+            text: &made.text,
+            lines: LineIndex::new(&made.text),
+            calls: Rc::clone(&self.calls),
+            made: Some((made, text, lines)),
+            imports: RefCell::default(),
+            rules: OnceCell::new(),
+            // Only what the crate exports is asked of it.
+            bodies: false,
+            calls_main: false,
+            has_async: false,
+            has_unsafe: false,
+            may_have_sections: false,
+            demanded: self.demanded,
+            paths: Vec::new(),
+            keys: Vec::new(),
+            loops: Vec::new(),
+        })
+    }
+
+    /// Where the file has the finding of `c`. `None` when a macro writes what it is on and rustc's place for it isn't known.
+    fn place(&self, c: &gated::Candidate) -> Option<At> {
+        let Some((made, text, lines)) = self.made else { return Some(self.at(c.start)) };
+        // Only the file's own macros are expanded here, so the place is in the file.
+        let (_, start) = made.place(&c.node, c.start, c.lint).filter(|_| made.has(&c.node, Within::Written))?;
+        let (line, column) = lines.position(text, start);
+        Some(At { line, column })
+    }
+
+    /// The `use`s and items in `node`, an item with the attributes `attrs`, or itself, that no item in it took.
+    fn imports_in(&self, node: &SyntaxNode, attrs: &Attrs, out: &mut Vec<Item>) {
+        let range = node.text_range();
+        // The last in the file is the first here, and the items are read in order.
+        let mut imports = self.imports.borrow_mut();
+        let from_on = |at: TextSize| move |(u, _): &(SyntaxNode, Unused)| u.text_range().start() >= at;
+        let (from, to) = (imports.partition_point(from_on(range.end())), imports.partition_point(from_on(range.start())));
+        let mut said: HashMap<SyntaxNode, Option<Attrs>> = HashMap::new();
+        for (u, unused) in imports.drain(from..to).rev() {
+            let mut between: Vec<SyntaxNode> = u.ancestors().take_while(|a| a != node).collect();
+            between.reverse();
+            let own = between.into_iter().try_fold(attrs.clone(), |all, around| {
+                let more = said.entry(around).or_insert_with_key(|around| attrs_of(metas(around)));
+                Some(all.then(more.as_ref()?))
+            });
+            out.extend(own.map(|attrs| Item::Unused(Unused { attrs, ..unused })));
+        }
+    }
+
+    /// The candidates of `node`: those of every run, or those that are looked for where something turns their lints on.
+    fn candidates(&self, node: &SyntaxNode) -> Vec<gated::Candidate> {
+        if let Some(config) = self.demanded {
+            let mut out = Vec::new();
+            exported_items::candidates(node, &mut out);
+            if self.made.is_none() {
+                crate::work::metered("absolute_paths", || crate::syntax::absolute_paths::candidates(node, config, &mut out));
+            }
+            return out;
+        }
+        let mut out = gated::candidates(node);
+        exported_docs::candidates(node, self.may_have_sections, false, &mut out);
+        if self.calls_main {
+            crate::main_recursion::candidates(node, &mut out);
+        }
+        if self.has_async {
+            crate::syntax::uses::unused_async::candidates(node, &mut out);
+        }
+        if self.has_unsafe {
+            crate::metavars::candidates(node, &mut out);
+        }
+        // Those of a module's items are theirs.
+        if node.kind() != SyntaxKind::MODULE && !those_in(&self.loops, node).is_empty() {
+            loops::candidates(node, &mut out);
+        }
+        out
     }
 
     /// The candidates of `node` that wait for what the crate exports, after the items that it made.
     fn gated(&self, node: &SyntaxNode, attrs: &Attrs, before: usize, out: &mut Vec<Item>) {
         let exportable = gated::may_export(node);
-        let mut candidates = gated::candidates(node);
-        if self.calls_main {
-            crate::main_recursion::candidates(node, &mut candidates);
-        }
-        if self.has_async {
-            crate::syntax::uses::unused_async::candidates(node, &mut candidates);
-        }
-        if self.has_unsafe {
-            crate::metavars::candidates(node, &mut candidates);
-        }
-        // Those of a module's items are theirs.
-        if node.kind() != SyntaxKind::MODULE && !those_in(&self.loops, node).is_empty() {
-            loops::candidates(node, &mut candidates);
-        }
+        let candidates = self.candidates(node);
         // What each node between says, once for all the candidates in it: a long body has many.
         let mut said: HashMap<SyntaxNode, Option<Attrs>> = HashMap::new();
         for c in candidates {
@@ -666,6 +968,7 @@ impl Reader<'_> {
                 Via::Jumps(calls) => Gate::Jumps(calls.clone()),
                 Via::Expands { name, public } => Gate::Expands { name: name.clone(), public: *public },
                 // What nothing exports waits for its traits, if it has any.
+                Via::Never if c.asks.is_some() => Gate::Never,
                 _ if !c.traits.is_empty() || !c.hides.is_empty() => Gate::Never,
                 _ => continue,
             };
@@ -677,18 +980,28 @@ impl Reader<'_> {
                 let more = said.entry(around).or_insert_with_key(|around| attrs_of(metas(around)));
                 own = own.and_then(|own| more.as_ref().map(|more| own.then(more)));
             }
-            let Some(attrs) = own else { continue };
+            let (Some(attrs), Some(at)) = (own, self.place(&c)) else { continue };
+            // An edit of a definition would be one of all its calls.
+            let (suggestion, message) = if c.lint.suggests() && self.made.is_none() {
+                let (config, docs) = (crate::Config::default(), crate::suggest::Docs::default());
+                crate::suggest::beside(c.lint, self.text, (&c.node, c.start), c.message, &config, &docs)
+            } else {
+                (None, c.message)
+            };
             out.push(Item::Gated(Pending {
                 lint: c.lint,
-                at: self.at(c.start),
-                message: c.message,
+                at,
+                message,
+                suggestion,
                 attrs,
                 when: c.when,
                 gate,
                 traits: c.traits,
                 hides: c.hides,
+                asks: c.asks,
                 unbuilt: c.unbuilt,
                 spare: c.spare,
+                unless: self.demanded.map_or_else(Vec::new, |_| exported_items::spared_under(c.lint, &c.node)),
             }));
         }
     }
@@ -709,7 +1022,15 @@ impl Reader<'_> {
                 let first = node.children_with_tokens().find(|c| !comment(c.kind()));
                 let start = self.at(first.map_or(node.text_range().start(), |c| c.text_range().start()));
                 let head = self.at(crate::source::head_start(node));
-                out.push(Item::Mod(Mod { name: module_name(m).unwrap_or_default(), vis: vis(m), attrs, start, head, paths, items }));
+                let is_doc = |m: &Meta| match m {
+                    Meta::Doc(_) => true,
+                    Meta::Attr(_, m) => m.syntax().first_token().is_some_and(|t| t.text() == "doc"),
+                };
+                let docs = metas(node).iter().any(is_doc);
+                let name = module_name(m).unwrap_or_default();
+                let is_odd = items.is_none() && !crate::syntax::cases::is_snake_case(&name);
+                let odd_name = m.name().filter(|_| is_odd).map(|n| self.at(n.syntax().text_range().start()));
+                out.push(Item::Mod(Mod { name, vis: vis(m), attrs, start, head, docs, odd_name, paths, items }));
             }
             ast::Item::Use(u) => {
                 if let Some(tree) = u.use_tree() {
@@ -724,7 +1045,14 @@ impl Reader<'_> {
                 let undocumented = t.unsafe_token().and_then(|_| self.undocumented(node, &attrs, vis(t) == Vis::Public));
                 let mut blocks = Vec::new();
                 let methods = self.methods(t.assoc_item_list(), &mut blocks);
-                out.push(Item::Trait { name: name(t), vis: vis(t), attrs: attrs.clone(), undocumented, methods });
+                out.push(Item::Trait {
+                    name: name(t),
+                    vis: vis(t),
+                    attrs: attrs.clone(),
+                    undocumented,
+                    methods,
+                    lifetimes: has_lifetimes(t),
+                });
                 if !blocks.is_empty() {
                     out.push(Item::Block { attrs, items: blocks });
                 }
@@ -742,7 +1070,7 @@ impl Reader<'_> {
                 }
             }
             ast::Item::Struct(s) => {
-                out.push(Item::Type { name: name(s), vis: vis(s), cfg: attrs.cfg.clone(), alias: Vec::new() });
+                out.push(type_item(s, attrs.cfg.clone(), Vec::new()));
                 out.extend(constructor(s, &attrs.cfg));
             }
             ast::Item::ExternCrate(c) => {
@@ -750,22 +1078,15 @@ impl Reader<'_> {
                 let name = c.rename().map_or_else(|| of.clone(), |r| name(&r));
                 out.push(Item::Use(Use { vis: vis(c), path: vec![String::new(), of], name: Some(name), cfg: attrs.cfg }));
             }
-            ast::Item::ExternBlock(b) => {
-                for item in b.extern_item_list().into_iter().flat_map(|l| l.extern_items()) {
-                    let Some(own) = attrs_of(metas(item.syntax())) else { continue };
-                    let cfg = attrs.then(&own).cfg;
-                    match &item {
-                        ast::ExternItem::Fn(f) => out.push(Item::Value { name: name(f), vis: vis(f), cfg }),
-                        ast::ExternItem::Static(s) => out.push(Item::Value { name: name(s), vis: vis(s), cfg }),
-                        ast::ExternItem::TypeAlias(t) => out.push(Item::Type { name: name(t), vis: vis(t), cfg, alias: Vec::new() }),
-                        ast::ExternItem::MacroCall(_) => {}
-                    }
-                }
+            ast::Item::ExternBlock(b) => foreign(b, &attrs, out),
+            ast::Item::Enum(e) => {
+                out.push(type_item(e, attrs.cfg.clone(), Vec::new()));
             }
-            ast::Item::Enum(e) => out.push(Item::Type { name: name(e), vis: vis(e), cfg: attrs.cfg.clone(), alias: Vec::new() }),
-            ast::Item::Union(u) => out.push(Item::Type { name: name(u), vis: vis(u), cfg: attrs.cfg.clone(), alias: Vec::new() }),
+            ast::Item::Union(u) => {
+                out.push(type_item(u, attrs.cfg.clone(), Vec::new()));
+            }
             ast::Item::TypeAlias(t) => {
-                out.push(Item::Type { name: name(t), vis: vis(t), cfg: attrs.cfg.clone(), alias: type_path(t.ty()) });
+                out.push(type_item(t, attrs.cfg.clone(), type_path(t.ty())));
             }
             ast::Item::Const(c) => {
                 out.push(Item::Value { name: name(c), vis: vis(c), cfg: attrs.cfg.clone() });
@@ -776,12 +1097,7 @@ impl Reader<'_> {
                 self.block(node, &attrs, out);
             }
             // What a macro may export, for the lints that wait for the crate's exports.
-            ast::Item::MacroCall(call) => crate::work::metered("exports", || {
-                let (in_use, words) = macro_words(call.syntax());
-                let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map_or_else(String::new, |n| bare(n.text()));
-                let (mods, paths) = (out_of_line_mods(call.syntax()), names_a_path(call.syntax()));
-                out.push(Item::Macro { name, in_use, words, mods, paths });
-            }),
+            ast::Item::MacroCall(call) => out.push(crate::work::metered("exports", || self.macro_call(call, attrs))),
             ast::Item::MacroRules(rules) => crate::work::metered("exports", || {
                 out.extend(macro_def(rules));
                 out.extend(crate::syntax::impls::written_by(rules).into_iter().map(Item::Implements));
@@ -810,7 +1126,7 @@ fn gives_a_file(path: &SyntaxToken, walked: bool) -> bool {
     trees.peek().is_some() && (names_a_file || trees.any(in_an_attribute))
 }
 
-/// The [`Item::MacroDef`] of a `macro_rules!`, when its body writes a `use` or a `mod`, or calls a macro.
+/// The [`Item::MacroDef`] of a `macro_rules!`, when its body writes a `use`, a `mod` or an attribute, or calls a macro.
 fn macro_def(rules: &ast::MacroRules) -> Option<Item> {
     let (in_use, _) = macro_words(rules.syntax());
     let body = rules.token_tree()?;
@@ -824,7 +1140,8 @@ fn macro_def(rules: &ast::MacroRules) -> Option<Item> {
     calls.sort_unstable();
     calls.dedup();
     let (mods, paths) = (!out_of_line_mods(rules.syntax()).is_empty(), writes && names_a_path(rules.syntax()));
-    let name = rules.name().filter(|_| writes || !calls.is_empty())?;
+    let has_an_attribute = || tokens.iter().any(|t| t.kind() == SyntaxKind::POUND);
+    let name = rules.name().filter(|_| writes || !calls.is_empty() || has_an_attribute())?;
     Some(Item::MacroDef { name: bare(name.text()), in_use, writes, calls, mods, paths })
 }
 
@@ -939,7 +1256,7 @@ mod tests {
     #[test]
     fn a_predicate_has_one_spelling() {
         let cfg = |text: &str| match outline(&format!("#[cfg({text})]\nuse a;\n"), 2024).items.as_slice() {
-            [Item::Use(u)] => u.cfg.clone(),
+            [Item::Use(u), ..] => u.cfg.clone(),
             other => panic!("{other:?}"),
         };
         assert_eq!(cfg("all(// for a, b\nunix, /* ) */ feature = \"a\")"), ["all(unix,feature=\"a\")"]);

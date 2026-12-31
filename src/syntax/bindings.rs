@@ -75,7 +75,7 @@ type Constants = (SyntaxNode, HashMap<SyntaxNode, Rc<HashSet<String>>>);
 
 /// Does a scope around `node`, up to its module, have a constant, a static or a unit or tuple struct called `name`, which an
 /// identifier pattern means instead of a new binding? A module doesn't see the names around it.
-fn names_a_constant(node: &SyntaxNode, name: &str) -> bool {
+pub(super) fn names_a_constant(node: &SyntaxNode, name: &str) -> bool {
     thread_local! {
         static LAST: RefCell<Option<Constants>> = const { RefCell::new(None) };
     }
@@ -211,6 +211,7 @@ mod tests {
         let text = "fn f(r#gen: u8, _gen: u8, r#async: u8, _async: u8) {}\n";
         for (edition, columns) in [(2015, &[6, 27][..]), (2018, &[6]), (2021, &[6]), (2024, &[])] {
             let mut config = crate::Config::default();
+            config.set(crate::Lint::DeadCode, crate::Level::Allow);
             config.edition = edition;
             config.set(Lint::DuplicateUnderscoreArgument, crate::Level::Warn);
             let found: Vec<u32> = crate::lint_source(text, &config).iter().map(|f| f.column).collect();
@@ -227,9 +228,15 @@ mod tests {
         assert_eq!(places(Lint::ToplevelRefArg, "trait T { fn f(ref a: u8); }\nfn g() { let _ = |ref a: u8| 1; }\n"), []);
     }
 
+    /// How many findings `toplevel_ref_arg` has in `text`, which is on.
+    fn found_of(text: &str, config: &crate::Config) -> usize {
+        crate::lint_source(text, config).iter().filter(|f| f.lint == Lint::ToplevelRefArg).count()
+    }
+
     #[test]
     fn ref_patterns_takes_the_sites_of_toplevel_ref_arg() {
-        let on = |attr: &str| places(Lint::ToplevelRefArg, &format!("{attr}\nfn f(ref a: u8) {{}}\n")).is_empty();
+        // What `ref_patterns` itself finds there is its own.
+        let on = |attr: &str| found_of(&format!("{attr}\nfn f(ref a: u8) {{}}\n"), &crate::Config::default()) == 0;
         assert!(on("#![warn(clippy::ref_patterns)]"));
         assert!(on("#![expect(clippy::ref_patterns)]"));
         assert!(on("#![warn(clippy::restriction)]"));
@@ -239,6 +246,6 @@ mod tests {
         assert!(on("#![cfg_attr(not(docsrs), warn(clippy::ref_patterns))]"));
         let mut config = crate::Config::default();
         config.apply_manifest("[lints.clippy]\nref_patterns = \"warn\"\n", false).expect("valid");
-        assert_eq!(crate::lint_source("fn f(ref a: u8) {}\n", &config).len(), 0);
+        assert_eq!(found_of("fn f(ref a: u8) {}\n", &config), 0);
     }
 }

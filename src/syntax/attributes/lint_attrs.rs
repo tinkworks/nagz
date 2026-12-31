@@ -80,37 +80,19 @@ fn is_semver(text: &str) -> bool {
 
 /// `#[allow(..)]` on a `use` or an `extern crate`, where it does nothing for the lints it doesn't name.
 pub(super) fn useless(list: &List, owner: &SyntaxNode, is_use: bool, sink: &mut Sink<'_>) {
-    let skip_unused_imports = list.entries.iter().any(|e| matches!(e, Entry::Attr { meta, .. } if meta.has_name("macro_use")));
-    for entry in &list.entries {
+    let is_macro_use = |meta: &Meta| meta.has_name("macro_use");
+    let skip_unused_imports = list.entries.iter().any(|e| matches!(e, Entry::Attr { meta, .. } if is_macro_use(meta)))
+        || list.undecided.iter().any(|(_, meta)| is_macro_use(meta));
+    // Clippy stops at the first that an item like this may have, so nothing is said after one that may be there.
+    let ends = |meta: &Meta| ends_the_check(meta, is_use, skip_unused_imports);
+    let sure = list.undecided.iter().find(|(_, meta)| ends(meta)).map_or(list.entries.len(), |(before, _)| *before);
+    for entry in &list.entries[..sure] {
         let Entry::Attr { start, meta, class: Class::Kept, .. } = entry else { continue };
-        let Some(lints) = meta.list() else { continue };
-        if !meta.ident().is_some_and(is_lint_level) {
+        if meta.list().is_none() || !meta.ident().is_some_and(is_lint_level) {
             continue;
         }
-        for lint in lints {
-            if is_use {
-                let (namespace, name) = match lint {
-                    Inner::Meta(m) => match m.path.as_slice() {
-                        [name] => (None, Some(name.as_str())),
-                        [namespace, name] => (Some(namespace.as_str()), Some(name.as_str())),
-                        _ => (None, None),
-                    },
-                    Inner::Lit(_) => (None, None),
-                };
-                let (None | Some("clippy"), Some(name)) = (namespace, name) else { return };
-                let allowed = match namespace {
-                    None => USE_RUSTC.contains(&name),
-                    _ => USE_CLIPPY.contains(&name),
-                };
-                if allowed {
-                    return;
-                }
-            } else {
-                let word = |name: &str| matches!(lint, Inner::Meta(m) if is_word(m, name));
-                if (word("unused_imports") && skip_unused_imports) || word("unused_extern_crates") {
-                    return;
-                }
-            }
+        if ends(meta) {
+            return;
         }
         if let Some(line) = first_line(owner, *start)
             && line.text.contains("#[")
@@ -118,6 +100,26 @@ pub(super) fn useless(list: &List, owner: &SyntaxNode, is_use: bool, sink: &mut 
             sink(Lint::UselessAttribute, owner, line.start, "useless lint attribute".into());
         }
     }
+}
+
+/// Does the attribute `meta` set the level of a lint that a `use`, or an `extern crate`, may have for itself?
+fn ends_the_check(meta: &Meta, is_use: bool, skip_unused_imports: bool) -> bool {
+    if !meta.ident().is_some_and(is_lint_level) {
+        return false;
+    }
+    meta.list().into_iter().flatten().any(|lint| {
+        if !is_use {
+            let word = |name: &str| matches!(lint, Inner::Meta(m) if is_word(m, name));
+            return (word("unused_imports") && skip_unused_imports) || word("unused_extern_crates");
+        }
+        // A name that clippy doesn't read as a lint's ends it too.
+        let Inner::Meta(m) = lint else { return true };
+        match m.path.as_slice() {
+            [name] => USE_RUSTC.contains(&name.as_str()),
+            [namespace, name] => namespace != "clippy" || USE_CLIPPY.contains(&name.as_str()),
+            _ => true,
+        }
+    })
 }
 
 fn is_word(meta: &Meta, name: &str) -> bool {

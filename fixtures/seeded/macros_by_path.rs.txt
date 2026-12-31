@@ -1,0 +1,47 @@
+// Calls of a macro of the crate by a path, or after a `use` that names it (src/shared_macros/paths.rs). A definition has its findings in
+// its own file, at the levels of the call.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::restriction)]
+#![warn(clippy::needless_return, clippy::unreadable_literal, clippy::unwrap_used, clippy::zero_prefixed_literal)]
+
+mod mp_calls;
+mod mp_defs;
+
+// The one of the root, after a definition, for the modules before it too.
+macro_rules! mp_root {
+    ($name:ident) => {
+        pub const $name: u32 = 0777; //~ clippy::zero_prefixed_literal
+    };
+}
+pub(crate) use mp_root;
+
+// By `$crate`, from a macro that is called by its name alone.
+macro_rules! mp_through {
+    ($name:ident) => {
+        $crate::mp_exported!($name);
+    };
+}
+mp_through!(THROUGH);
+
+// It is exported, so the root has it, whichever module it is in.
+crate::mp_in_root!(IN_ROOT);
+
+pub mod mp_inline {
+    macro_rules! mp_of_inline {
+        ($name:ident) => {
+            pub const $name: u32 = 0555; //~ clippy::zero_prefixed_literal
+        };
+    }
+    pub(crate) use mp_of_inline;
+}
+use mp_inline::mp_of_inline;
+mp_of_inline!(OF_INLINE);
+
+pub mod mp_below {
+    use super::*;
+    // The `use` of the module around it.
+    mod inner {
+        use super::super::mp_defs::mp_keep;
+        mp_keep! { pub const INNER: u32 = 01; } //~ clippy::zero_prefixed_literal
+    }
+    mp_of_inline!(BELOW);
+}

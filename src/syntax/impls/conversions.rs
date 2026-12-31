@@ -46,7 +46,19 @@ pub(super) fn lacks(of: &str, adt: &SyntaxNode, imp: &SyntaxNode) -> Option<Via>
 /// The finding of `lint` on `node`.
 pub(super) fn candidate(lint: Lint, node: &SyntaxNode, message: String, when: When, via: Via) -> Candidate {
     let start = head_start(node);
-    Candidate { lint, node: node.clone(), start, message, when, via, traits: Vec::new(), hides: Vec::new(), unbuilt: None, spare: true }
+    Candidate {
+        lint,
+        node: node.clone(),
+        start,
+        message,
+        when,
+        via,
+        traits: Vec::new(),
+        hides: Vec::new(),
+        asks: None,
+        unbuilt: None,
+        spare: true,
+    }
 }
 
 /// Is the `#[clippy::msrv = ".."]` around `node`, if there is one, of a Rust with `impl From<Local> for Foreign`?

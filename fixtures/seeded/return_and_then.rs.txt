@@ -1,0 +1,228 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::return_and_then)]
+
+struct S {
+    a: Option<u8>,
+    b: Result<u8, String>,
+}
+
+fn next(a: u8) -> Option<u8> {
+    a.checked_add(1)
+}
+
+fn made(a: u8) -> Option<u8> {
+    Some(a)
+}
+
+fn first(a: Option<u8>) -> Option<u8> {
+    a.and_then(|x| next(x)) //~ clippy::return_and_then
+}
+
+fn in_a_block(a: Option<u8>) -> Option<u8> {
+    let b = 1;
+    a.and_then(|x| { //~ clippy::return_and_then
+        let y = x + b;
+        next(y)
+    })
+}
+
+fn results(a: Result<u8, String>) -> Result<u8, String> {
+    a.and_then(|x| if x > 1 { Ok(x) } else { Err("a".to_string()) }) //~ clippy::return_and_then
+}
+
+fn of_a_call() -> Option<u8> {
+    made(1).and_then(|x| next(x)) //~ clippy::return_and_then
+}
+
+fn of_a_chain(a: Option<u8>) -> Option<u8> {
+    a.map(|x| x + 1).and_then(|x| next(x)) //~ clippy::return_and_then
+}
+
+fn of_a_method(a: u8) -> Option<u8> {
+    a.checked_sub(1).and_then(|x| next(x)) //~ clippy::return_and_then
+}
+
+fn returned(a: Option<u8>, b: bool) -> Option<u8> {
+    if b {
+        return a.and_then(|x| next(x)); //~ clippy::return_and_then
+    }
+    None
+}
+
+fn in_branches(a: Option<u8>, b: u8) -> Option<u8> {
+    match b {
+        1 => a.and_then(|x| next(x)), //~ clippy::return_and_then
+        2 => {
+            if b > 1 {
+                a.and_then(|x| next(x)) //~ clippy::return_and_then
+            } else {
+                Some(1)
+            }
+        }
+        3 => loop {
+            break a.and_then(|x| next(x)); //~ clippy::return_and_then
+        },
+        4 => 'out: {
+            break 'out a.and_then(|x| next(x)); //~ clippy::return_and_then
+        }
+        5 => unsafe { a.and_then(|x| next(x)) }, //~ clippy::return_and_then
+        _ => (a.and_then(|x| next(x))), //~ clippy::return_and_then
+    }
+}
+
+fn in_a_closure(a: Option<u8>) {
+    let f = || a.and_then(|x| next(x)); //~ clippy::return_and_then
+    let g = || {
+        f();
+        a.and_then(|x| next(x)) //~ clippy::return_and_then
+    };
+}
+
+fn with_a_pattern(a: Option<(u8, u8)>) -> Option<u8> {
+    a.and_then(|(x, _)| next(x)) //~ clippy::return_and_then
+}
+
+fn unused(a: Option<u8>, b: bool) -> Option<u8> {
+    if b {
+        return a.and_then(|_| next(1)); //~ clippy::return_and_then
+    }
+    a.and_then(|_| None)
+}
+
+impl S {
+    fn field(&self) -> Option<u8> {
+        self.a.and_then(|x| next(x)) //~ clippy::return_and_then
+    }
+    fn cloned(self) -> Result<u8, String> {
+        self.b.clone().and_then(|x| if x > 1 { Ok(x) } else { Err("a".into()) }) //~ clippy::return_and_then
+    }
+    fn some_of_them(&self) -> Option<u8> {
+        self.a.and_then(|x| if x > 1 { Some(x) } else { panic!() }) //~ clippy::return_and_then
+    }
+    fn returns(&self) -> Option<u8> {
+        self.a.and_then(|x| { //~ clippy::return_and_then
+            if x > 1 {
+                return None;
+            }
+            Some(x)
+        })
+    }
+}
+
+fn of_a_reference(a: Option<&str>) -> Option<u8> {
+    a.and_then(|x| x.parse().ok()) //~ clippy::return_and_then
+}
+
+fn of_a_reference_in_a_call(a: &str) -> Option<u8> {
+    a.strip_prefix("a").and_then(|x| x.parse().ok()) //~ clippy::return_and_then
+}
+
+fn of_a_reference_in_text(a: String) -> Option<u8> {
+    a.strip_prefix("a").and_then(|x| x.parse().ok()) //~ clippy::return_and_then
+}
+
+fn with_a_question_mark(a: Option<u8>, b: u8) -> Option<u8> {
+    match b {
+        1 => a.and_then(|x| Some(next(x)?)), //~ clippy::return_and_then
+        2 => a.and_then(|x| { //~ clippy::return_and_then
+            let y = next(x)?;
+            Some(y)
+        }),
+        _ => a.and_then(|x| {
+            let f = |y: u8| next(y)?.checked_add(1);
+            Some(x)
+        }),
+    }
+}
+
+fn of_an_element(a: &[u8], b: &std::collections::HashMap<u8, u8>, c: bool) -> Option<u8> {
+    if c {
+        return a.get(0).and_then(|x| next(*x)); //~ clippy::return_and_then
+    }
+    if a.is_empty() {
+        return a.iter().max().and_then(|x| next(*x)); //~ clippy::return_and_then
+    }
+    b.get(&1).and_then(|x| next(*x))
+}
+
+struct Texts {
+    all: std::collections::HashMap<String, String>,
+}
+
+fn text(a: &str) -> &str {
+    a
+}
+
+fn number(a: u8) -> u8 {
+    a
+}
+
+impl Texts {
+    fn at(&self, a: &str) -> Option<&str> {
+        None
+    }
+    fn nth(&self, a: u8) -> Option<&str> {
+        None
+    }
+    fn of_a_name(&self, a: &str) -> Option<u8> {
+        self.at(a).and_then(|x| x.parse().ok()) //~ clippy::return_and_then
+    }
+    fn of_a_text(&self) -> Option<u8> {
+        self.at("a").and_then(|x| x.parse().ok())
+    }
+    fn of_a_given_reference(&self, a: &str) -> Option<u8> {
+        self.at(text(a)).and_then(|x| x.parse().ok())
+    }
+    fn of_a_number(&self) -> Option<u8> {
+        self.nth(1).and_then(|x| x.parse().ok()) //~ clippy::return_and_then
+    }
+    fn of_a_given_number(&self) -> Option<u8> {
+        self.nth(number(1)).and_then(|x| x.parse().ok()) //~ clippy::return_and_then
+    }
+    fn of_a_key(&self) -> Option<u8> {
+        self.all.get("a").and_then(|x| x.parse().ok())
+    }
+    fn of_a_text_alone(&self) -> Option<u8> {
+        Some("a").and_then(|x| x.parse().ok()) //~ clippy::return_and_then
+    }
+    fn of_a_text_or_another(&self, a: Option<&str>) -> Option<u8> {
+        a.or(Some("a")).and_then(|x| x.parse().ok())
+    }
+}
+
+async fn in_an_async_one(a: Option<u8>) -> Option<u8> {
+    a.and_then(|x| next(x))
+}
+
+fn in_an_async_block(a: Option<u8>) {
+    let b = async move { a.and_then(|x| next(x)) }; //~ clippy::return_and_then
+}
+
+fn of_a_temporary() -> Option<u8> {
+    String::from("a1").strip_prefix("a").and_then(|x| x.parse().ok())
+}
+
+fn not_found(a: Option<u8>, b: &Option<u8>, c: u8) -> Option<u8> {
+    let d = a.and_then(|x| next(x));
+    a.and_then(|x| next(x)).map(|x| x + 1);
+    a.and_then(|x| next(x));
+    if c == 1 {
+        return a.and_then(next);
+    }
+    if c == 2 {
+        return a.and_then(|x| Some(x + 1));
+    }
+    if c == 3 {
+        return a.and_then(|x| if x > 1 { Some(x) } else { Some(2) });
+    }
+    if c == 4 {
+        return b.and_then(|x| next(x));
+    }
+    if let Some(e) = a.and_then(|x| next(x)) {}
+    if c == 5 {
+        #[allow(clippy::return_and_then)]
+        return a.and_then(|x| next(x));
+    }
+    Some(a.and_then(|x| next(x))?)
+}

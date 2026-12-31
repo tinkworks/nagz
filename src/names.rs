@@ -349,7 +349,13 @@ fn named(item: &Item) -> Option<(&str, Vis)> {
         | Item::Trait { name, vis, .. }
         | Item::Type { name, vis, .. }
         | Item::Value { name, vis, .. } => Some((name, *vis)),
-        Item::Impl { .. } | Item::Block { .. } | Item::Macro { .. } | Item::MacroDef { .. } | Item::Gated(_) | Item::Implements(_) => None,
+        Item::Impl { .. }
+        | Item::Block { .. }
+        | Item::Macro { .. }
+        | Item::MacroDef { .. }
+        | Item::Gated(_)
+        | Item::Implements(_)
+        | Item::Unused(_) => None,
     }
 }
 
@@ -370,7 +376,7 @@ fn cfg_of(item: &Item) -> &[String] {
         Item::Mod(Mod { attrs, .. }) | Item::Trait { attrs, .. } | Item::Impl { attrs, .. } | Item::Block { attrs, .. } => &attrs.cfg,
         Item::Use(Use { cfg, .. }) | Item::Fn { cfg, .. } | Item::Type { cfg, .. } | Item::Value { cfg, .. } => cfg,
         // None has a name.
-        Item::Macro { .. } | Item::MacroDef { .. } | Item::Gated(_) | Item::Implements(_) => &[],
+        Item::Macro { .. } | Item::MacroDef { .. } | Item::Gated(_) | Item::Implements(_) | Item::Unused(_) => &[],
     }
 }
 
@@ -464,6 +470,12 @@ impl<'c, 'a> Names<'c, 'a> {
         }
     }
 
+    /// Whether [`Names::reach`] isn't [`Reach::Private`], without the plain reading that tells its other two answers apart: that one
+    /// costs as much as all the names of the crate.
+    fn may_be_exported(&self, m: usize, i: usize) -> bool {
+        self.exported.contains(&(m, i)) || self.macro_names(m, i)
+    }
+
     /// [`Names::reach`] in the build here with `cfg(test)`, or without, as `test` says, where `known` says which predicates hold: a name
     /// under a `cfg` that is off hides nothing, and one under a `cfg` that is on hides as any other. An item that this build
     /// lacks is [`Reach::Unknown`].
@@ -483,6 +495,54 @@ impl<'c, 'a> Names<'c, 'a> {
         } else {
             Reach::Private
         }
+    }
+
+    /// The modules whose `pub` names other crates may have: those that are exported, or may be, and what a `pub` glob of one of them is of.
+    pub(crate) fn open_modules(&self) -> Vec<bool> {
+        let mut open = vec![false; self.krate.modules.len()];
+        let items = self.krate.modules.iter().enumerate().flat_map(|(m, module)| module.children.iter().map(move |(i, of)| (m, *i, of)));
+        let mut todo: Vec<usize> = items.filter(|(m, i, _)| self.may_be_exported(*m, *i)).flat_map(|(.., of)| of).copied().collect();
+        todo.extend((!open.is_empty()).then_some(0));
+        while let Some(m) = todo.pop() {
+            if !std::mem::replace(&mut open[m], true) {
+                todo.extend(self.globs[m].targets.iter().filter(|(_, vis)| **vis == Vis::Public).map(|(target, _)| *target));
+            }
+        }
+        open
+    }
+
+    /// The modules whose names the globs of `from`, some modules, may give, one through another too: `None` where one can't be told. What one
+    /// of std's gives, or one of an enum's variants, is nothing of the crate's modules. `is_std` says which paths lead to std.
+    pub(crate) fn given_from(&self, from: &[usize], is_std: impl Fn(&[String]) -> bool) -> Option<BTreeSet<usize>> {
+        let is_elsewhere = |m: usize, i: usize| {
+            let Item::Use(u) = &self.krate.modules[m].items[i] else { return false };
+            let is_an_enum = |(m, i): Place| matches!(&self.krate.modules[m].items[i], Item::Type { alias, .. } if alias.is_empty());
+            is_std(&u.path) || self.only(m, &u.path, false, true).is_some_and(is_an_enum)
+        };
+        // One that names a module may name something else in another build, which `targets` lacks.
+        let may_be_another = |m: usize, i: usize| {
+            let Item::Use(u) = &self.krate.modules[m].items[i] else { return false };
+            let is_a_glob = u.name.is_none() && self.gives(m, i) && !self.globs[m].foreign_items.contains(&i);
+            is_a_glob && {
+                let found = self.resolve(m, &u.path, Space::Type, true);
+                found.more || !found.elsewhere.is_empty()
+            }
+        };
+        let (mut given, mut todo, mut done) = (BTreeSet::new(), from.to_vec(), BTreeSet::new());
+        while let Some(m) = todo.pop() {
+            if !done.insert(m) {
+                continue;
+            }
+            // A macro may write a glob.
+            let has_a_macro = self.krate.modules[m].items.iter().any(|item| matches!(item, Item::Macro { .. }));
+            let is_told = || self.globs[m].foreign_items.iter().all(|&i| is_elsewhere(m, i));
+            if has_a_macro || !is_told() || (0..self.krate.modules[m].items.len()).any(|i| may_be_another(m, i)) {
+                return None;
+            }
+            given.extend(self.globs[m].targets.keys());
+            todo.extend(self.globs[m].targets.keys());
+        }
+        Some(given)
     }
 
     /// What the build that `known` is of exports.
@@ -1049,6 +1109,58 @@ impl<'c, 'a> Names<'c, 'a> {
     /// The functions and values that `path` names from `m`, in the crate.
     pub(crate) fn values(&self, m: usize, path: &[String]) -> Vec<Place> {
         self.resolve(m, path, Space::Value, false).places.into_iter().map(|way| way.place).collect()
+    }
+
+    /// May `path`, whose last name is `Result`, name std's from `m`? What the crate has by it is to be aliases that end in a `Result`
+    /// of another crate, which is taken for std's or an alias of it.
+    pub(crate) fn may_be_a_result(&self, m: usize, path: &[String]) -> bool {
+        let mut todo = vec![(m, path)];
+        let mut done = HashSet::new();
+        while let Some((m, path)) = todo.pop() {
+            let places = self.resolve(m, path, Space::Type, false).places;
+            if places.is_empty() && path.last().is_none_or(|name| name != "Result") {
+                return false;
+            }
+            for Way { place, .. } in places {
+                if !done.insert(place) {
+                    continue;
+                }
+                match &self.krate.modules[place.0].items[place.1] {
+                    Item::Type { alias, .. } if !alias.is_empty() => todo.push((place.0, alias)),
+                    _ => return false,
+                }
+            }
+        }
+        true
+    }
+
+    /// Is `path` from `m` one to types and traits of the crate, none of which has a lifetime among its parameters?
+    pub(crate) fn lack_a_lifetime(&self, m: usize, path: &[String]) -> bool {
+        let places = self.resolve(m, path, Space::Type, false).places;
+        let lacks = |way: &Way| {
+            !matches!(
+                self.krate.modules[way.place.0].items[way.place.1],
+                Item::Type { lifetimes: true, .. } | Item::Trait { lifetimes: true, .. }
+            )
+        };
+        !places.is_empty() && places.iter().all(lacks)
+    }
+
+    /// The one item of the crate that `path` names from `m`, in the space of values or of types: none also when that
+    /// can't be told, as a `cfg`, a name of another crate or a macro may give another. `import` says it is a `use`'s.
+    pub(crate) fn only(&self, m: usize, path: &[String], value: bool, import: bool) -> Option<Place> {
+        let found = self.resolve(m, path, if value { Space::Value } else { Space::Type }, import);
+        if found.more || !found.elsewhere.is_empty() {
+            return None;
+        }
+        let places: BTreeSet<Place> = found.places.iter().map(|way| way.place).collect();
+        // What a macro writes in the module hides what a glob gives.
+        let by_glob = |name: &String| !self.index[m].contains_key(name.as_str());
+        let has_a_macro = || self.krate.modules[m].items.iter().any(|item| matches!(item, Item::Macro { .. }));
+        if !places.is_empty() && matches!(path, [name] if by_glob(name)) && has_a_macro() {
+            return None;
+        }
+        places.first().copied().filter(|_| places.len() == 1)
     }
 
     /// The types and traits `path` names from `m`, through type aliases.

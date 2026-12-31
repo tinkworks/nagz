@@ -105,6 +105,10 @@ pub(crate) enum Fix {
         len: usize,
         markers: String,
     },
+    /// `[]` goes after the `[label]` there, of as many bytes.
+    Label {
+        len: usize,
+    },
     /// As many spaces more go after the `len` bytes there.
     Indent {
         len: usize,
@@ -218,7 +222,7 @@ const KEEPING: &[&str] =
 /// Whether an attribute of `node` (an item) can be a macro that gets its tokens, and so rewrite the docs: as
 /// [`may_be_rewritten`](super::items::may_be_rewritten), but an attribute that is a helper of a derive on the same item is
 /// not, nor is one of the macros that keep the docs.
-fn may_be_rewritten(node: &SyntaxNode, even_if_kept: bool) -> bool {
+pub(super) fn may_be_rewritten(node: &SyntaxNode, even_if_kept: bool) -> bool {
     if !ast::Item::can_cast(node.kind()) {
         return false;
     }
@@ -242,6 +246,11 @@ fn may_be_rewritten(node: &SyntaxNode, even_if_kept: bool) -> bool {
         }
         None => empty_lines::kind(a).may_be_a_macro() && !keeps(a),
     })
+}
+
+/// Whether an attribute of `node`, or of what is around it, may be a macro that rewrites it.
+pub(crate) fn is_rewritten(node: &SyntaxNode) -> bool {
+    node.ancestors().any(|n| may_be_rewritten(&n, true))
 }
 
 /// Whether clippy reads the docs of what is of this kind. An expression has them as a statement, and a macro's call is
@@ -415,7 +424,12 @@ impl Reader<'_> {
                     if let Some((next, next_range)) = events.peek() {
                         let next_start = if matches!(next, Event::End(TagEnd::BlockQuote)) { next_range.end } else { next_range.start };
                         if let Some(refdef) = self.refdef(range.start..next_start) {
-                            (self.report)(Lint::DocNestedRefdefs, refdef.1, "link reference defined in quote", Fix::None);
+                            (self.report)(
+                                Lint::DocNestedRefdefs,
+                                refdef.1,
+                                "link reference defined in quote",
+                                Fix::Label { len: refdef.0.len() },
+                            );
                         }
                     }
                 }
@@ -503,7 +517,7 @@ impl Reader<'_> {
         let Some((next, next_range)) = next else { return 0 };
         let next_start = if matches!(next, Event::End(TagEnd::Item)) { next_range.end } else { next_range.start };
         if let Some((refdef, at)) = self.refdef(range.start..next_start) {
-            (self.report)(Lint::DocNestedRefdefs, at, "link reference defined in list item", Fix::None);
+            (self.report)(Lint::DocNestedRefdefs, at, "link reference defined in list item", Fix::Label { len: refdef.len() });
             return refdef.start - range.start;
         }
         let mut start = next_range.start;

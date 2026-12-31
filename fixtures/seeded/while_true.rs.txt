@@ -1,0 +1,45 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(while_true)]
+
+fn loops(b: bool) {
+    while true { //~ while_true
+        break;
+    }
+    while (true) { //~ while_true
+        break;
+    }
+    'a: while ((true)) { //~ while_true
+        break 'a;
+    }
+    let x = || {
+        while true {} //~ while_true
+    };
+}
+
+fn others(b: bool) {
+    while !false {
+        break;
+    }
+    while true && b {}
+    while b == true {}
+    while { true } {
+        break;
+    }
+    loop {
+        break;
+    }
+    #[allow(while_true)]
+    while true {
+        break;
+    }
+}
+
+fn in_arguments() {
+    assert!({
+        while true { //~ while_true
+            break;
+        }
+        1 == 1
+    });
+}

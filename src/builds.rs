@@ -36,11 +36,11 @@
 
 use crate::cfg::{self, ANY_NAME, OLD_CLIPPY, asked_for, built_for, of_cfg, unsure_of};
 use crate::conf::CARGO;
-use crate::files::{Files, lexical, normalize};
+use crate::files::{Files, named_in, normalize};
 use crate::manifest;
 use crate::modtree::inside;
 use crate::needed::{Members, Whole, listed};
-use crate::setters::{build_targets, by_configuration, by_table, is_of_a_profile};
+use crate::setters::{Assertions, build_targets, by_configuration, by_table, is_of_a_profile};
 use crate::source::{cfg_attr, predicate};
 use crate::targets::{Builds, scripts};
 use std::collections::{BTreeMap, BTreeSet};
@@ -237,10 +237,14 @@ pub(crate) fn enabled(files: &Whole<'_>) -> BTreeMap<PathBuf, Features> {
     }
     let from_outside = asked_from_outside(files, &docs, &in_run);
     let mut configured = configured(files);
-    // Without cargo's flags what a profile decides isn't known anyway.
-    configured.retain(|name| !is_of_a_profile(name));
-    for profiles in roots(files, &docs).filter_map(|(_, doc)| doc.get("profile")?.as_table()) {
-        by_table(profiles, &mut configured);
+    // Cargo reads the profile in the root of the workspace, which has to be the root here for it to be known.
+    let root = docs.get(files.root()).filter(|_| !files.members.any).filter(|doc| is_top(files, doc));
+    let assertions = root.and_then(|doc| Assertions::of(doc.get("profile").and_then(Value::as_table), "dev", &mut configured));
+    if assertions.is_none() {
+        configured.retain(|name| !is_of_a_profile(name));
+        for profiles in roots(files, &docs).filter_map(|(_, doc)| doc.get("profile")?.as_table()) {
+            by_table(profiles, &mut configured);
+        }
     }
     let mut names = BTreeSet::new();
     let named = docs
@@ -270,6 +274,11 @@ pub(crate) fn enabled(files: &Whole<'_>) -> BTreeMap<PathBuf, Features> {
             names.insert(asked_for("*"));
         }
         let own = |key: &str| doc.get("package").and_then(|p| p.get(key)).and_then(Value::as_str);
+        // A package may be built for this machine alone or for the target too, and one that isn't in the run has a profile of its own.
+        let differs = |a: &Assertions| a.host_differs || own("name").is_none_or(|name| a.differ_in(name, files.members.has(dir)));
+        if !in_run.contains(*dir) || assertions.as_ref().is_some_and(differs) {
+            names.insert(of_cfg("debug_assertions"));
+        }
         // Which of the two another package asks isn't followed.
         if own("name").is_some_and(|name| twice.contains(name)) {
             names.insert(unsure_of("*"));
@@ -373,6 +382,11 @@ pub(crate) fn configured(files: &Whole<'_>) -> Features {
     out
 }
 
+/// Whether the root, whose manifest is `doc`, is that of its workspace: cargo looks above it for one, and where it says.
+fn is_top(files: &Whole<'_>, doc: &Table) -> bool {
+    doc.contains_key("workspace") || !(doc.get("package").is_some_and(|p| p.get("workspace").is_some()) || files.in_a_workspace_above())
+}
+
 /// The manifests whose `[patch]` and `[profile]` cargo reads: the root's, or any where that has none.
 fn roots<'a>(files: &Whole<'_>, docs: &'a BTreeMap<&Path, Table>) -> impl Iterator<Item = (&'a Path, &'a Table)> {
     let (any, root) = (files.members.any, files.root().to_path_buf());
@@ -385,7 +399,7 @@ fn patches(files: &Whole<'_>, docs: &BTreeMap<&Path, Table>) -> Vec<PathBuf> {
         // `[patch.crates-io]` has a table for each registry, and `[replace]` is one.
         let of_registries = doc.get("patch").and_then(Value::as_table).into_iter().flat_map(Table::values);
         let all = of_registries.chain(doc.get("replace")).filter_map(Value::as_table).flat_map(Table::values);
-        all.filter_map(|with| with.get("path")?.as_str()).map(|path| lexical(&dir.join(path)))
+        all.filter_map(|with| with.get("path")?.as_str()).map(|path| named_in(dir, path))
     });
     patches.collect()
 }
@@ -397,7 +411,7 @@ pub(crate) fn asked_by_patches(files: &Whole<'_>, docs: &BTreeMap<&Path, Table>)
         let Some(doc) = docs.get(dir.as_path()).filter(|_| !out.contains(&dir)) else { continue };
         let (root, of_root) = workspace(docs, &dir).unwrap_or((&dir, &empty));
         let paths = manifest::path_dependencies(doc, of_root).into_iter();
-        todo.extend(paths.map(|(path, from_root)| lexical(&if from_root { root } else { &dir }.join(path))));
+        todo.extend(paths.map(|(path, from_root)| named_in(if from_root { root } else { &dir }, path)));
         out.insert(dir);
     }
     out
@@ -422,7 +436,7 @@ fn asked_from_outside<'a>(files: &Whole<'_>, docs: &'a BTreeMap<&Path, Table>, i
         let Some(doc) = docs.get(dir) else { return Vec::new() };
         let (root, of_root) = workspace(docs, dir).unwrap_or((dir, &empty));
         let paths = manifest::path_dependencies(doc, of_root).into_iter();
-        paths.map(|(path, from_root)| lexical(&if from_root { root } else { dir }.join(path))).collect()
+        paths.map(|(path, from_root)| named_in(if from_root { root } else { dir }, path)).collect()
     };
     let mut todo = patches(files, docs);
     let mut leads = todo.iter().cloned().chain(in_run.iter().flat_map(|dir| by_path(dir)));
@@ -461,7 +475,7 @@ fn in_run(docs: &BTreeMap<&Path, Table>, members: &Members) -> BTreeSet<PathBuf>
         }
         let (root, of_root) = workspace(docs, &dir).unwrap_or((&dir, &empty));
         let paths = manifest::path_dependencies(doc, of_root).into_iter();
-        todo.extend(paths.map(|(path, from_root)| lexical(&if from_root { root } else { &dir }.join(path))));
+        todo.extend(paths.map(|(path, from_root)| named_in(if from_root { root } else { &dir }, path)));
     }
     out
 }
@@ -554,6 +568,7 @@ fn turned_on_in(packages: &[Package<'_>], tested: &dyn Fn(&Path) -> bool) -> BTr
 mod tests {
     use super::*;
     use crate::Memory;
+    use crate::cfg::DEBUG_ASSERTIONS;
 
     /// What a crate's builds say under `cfg` with the features `on`: the one without `cfg(test)`, then the one with it.
     fn may(cfg: &str, on: &[&str]) -> (bool, bool) {
@@ -626,11 +641,16 @@ mod tests {
         on.into_iter().map(|(dir, features)| (dir.to_string_lossy().into_owned(), features)).collect()
     }
 
-    /// Those of [`of_files`] that are on, without what isn't known of them.
+    /// Whether `name` says what is known of `debug_assertions`, or which names aren't known where the profile's aren't.
+    fn of_assertions(name: &str) -> bool {
+        name == DEBUG_ASSERTIONS || ["debug_assertions", "overflow_checks", "panic", "target_feature"].iter().any(|n| name == of_cfg(n))
+    }
+
+    /// Those of [`of_files`] that are on, without what isn't known of them and what the profile has.
     fn on_in(files: &[(&str, &str)]) -> BTreeMap<String, Features> {
         let mut on = of_files(files);
         for names in on.values_mut() {
-            names.retain(|name| !name.starts_with("cfg:feature="));
+            names.retain(|name| !name.starts_with("cfg:feature=") && !of_assertions(name));
         }
         on.retain(|_, names| !names.is_empty());
         on
@@ -795,13 +815,30 @@ mod tests {
                 ("a/Cargo.toml", &format!("[package]\nname = \"a\"\n{a}")),
                 ("b/Cargo.toml", &b),
             ]);
-            let got: Vec<&String> = all["a"].iter().filter(|name| name.starts_with("cfg:")).collect();
+            let got: Vec<&String> = all["a"].iter().filter(|name| name.starts_with("cfg:") && !of_assertions(name)).collect();
             assert_eq!(got, marked, "{a}{b}");
             assert!(all["a"].contains("x"), "{a}{b}");
         }
         // Of a package that no run over the workspace builds, nothing is known.
         let excluded = of_files(&[("Cargo.toml", "[workspace]\nexclude = [\"a\"]\n"), ("a/Cargo.toml", "[package]\nname = \"a\"\n")]);
-        assert_eq!(excluded.get("a"), Some(&Features::from([unsure_of("*")])));
+        let unknown = Features::from([unsure_of("*"), DEBUG_ASSERTIONS.to_string(), of_cfg("debug_assertions")]);
+        assert_eq!(excluded.get("a"), Some(&unknown));
+    }
+
+    /// `package."*"` is for what a member depends on and that is no member, and `build-override` for what may be built for this machine.
+    #[test]
+    fn a_profile_for_some_packages_leaves_debug_assertions_unknown_in_them() {
+        let known = |profile: &str| {
+            let root = format!("[workspace]\nmembers = [\"a\"]\nexclude = [\"x\"]\n[profile.dev.{profile}]\ndebug-assertions = false\n");
+            let a = "[package]\nname = \"a\"\n[dependencies]\nx = { path = \"../x\" }\n";
+            let all = of_files(&[("Cargo.toml", &root), ("a/Cargo.toml", a), ("x/Cargo.toml", "[package]\nname = \"x\"\n")]);
+            ["a", "x"].map(|dir| cfg::holds_here("debug_assertions", false, &all[dir], None))
+        };
+        assert_eq!(known("package.\"*\""), [Some(true), None]);
+        assert_eq!(known("package.a"), [None, Some(true)]);
+        assert_eq!(known("package.\"path+file:///x#0.0.0\""), [Some(true), None]);
+        assert_eq!(known("build-override"), [None, None]);
+        assert_eq!(known("package.other"), [Some(true); 2]);
     }
 
     #[test]

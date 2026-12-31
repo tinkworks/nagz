@@ -86,3 +86,82 @@ pub struct AllowedField {
     pub _a: u8,
     pub _b: u8, //~ clippy::pub_underscore_fields
 }
+
+mod named {
+    pub struct Named {
+        pub _a: u8, //~ clippy::pub_underscore_fields
+    }
+    pub struct NotNamed {
+        pub _a: u8,
+    }
+    pub struct Renamed {
+        pub _a: u8, //~ clippy::pub_underscore_fields
+    }
+}
+pub use named::{Named, Renamed as Other};
+
+mod taken {
+    pub struct Taken {
+        pub _a: u8, //~ clippy::pub_underscore_fields
+    }
+    pub(crate) struct OfTheCrate {
+        pub _a: u8,
+    }
+    pub struct Documented {
+        pub _a: u8,
+    }
+    pub mod inside {
+        pub struct Inside {
+            pub _a: u8, //~ clippy::pub_underscore_fields
+        }
+    }
+    mod closed {
+        pub struct Closed {
+            pub _a: u8,
+        }
+    }
+    mod handed {
+        pub struct HandedOn {
+            pub _a: u8, //~ clippy::pub_underscore_fields
+        }
+    }
+    pub use self::handed::HandedOn;
+}
+pub use self::taken::*;
+
+mod used_here {
+    pub struct UsedHere {
+        pub _a: u8,
+    }
+    pub struct UsedInTheCrate {
+        pub _a: u8,
+    }
+}
+use used_here::UsedHere;
+pub(crate) use used_here::*;
+
+mod around {
+    mod within {
+        pub struct Within {
+            pub _a: u8,
+        }
+    }
+    pub use self::within::*;
+}
+
+pub mod open {
+    pub use super::from_open::FromOpen;
+}
+mod from_open {
+    pub struct FromOpen {
+        pub _a: u8, //~ clippy::pub_underscore_fields
+    }
+}
+
+mod off {
+    pub struct OfNoBuild {
+        pub _a: u8,
+    }
+}
+#[cfg(any())]
+pub use off::*;

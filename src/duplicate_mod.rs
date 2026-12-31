@@ -6,8 +6,9 @@
 //! left is no finding. Targets are crates of their own: a file that two of them load is no duplicate.
 //!
 //! Loads under different `cfg`s, one of which a feature or a target decides, are a finding only where every build that has the
-//! first has a second one with it, and the other way round: `#[cfg(windows)] mod a;` beside `mod b;` is a duplicate on Windows
-//! alone. Two loads under one such `cfg` are reported. A load that is known to be off here doesn't count, unless `check-cfg-off` is set.
+//! first has a second one with it, and the other way round: `#[cfg(target_feature = "avx")] mod a;` beside `mod b;` is a duplicate
+//! only where that is on. Two loads under one such `cfg` are reported. A `cfg` that is known to be on here decides nothing
+//! ([`Config::built_here`]), and a load that is known to be off here doesn't count, unless `check-cfg-off` is set.
 
 use crate::builds::may_have;
 use crate::krate::{Crate, Load};
@@ -68,7 +69,7 @@ fn check_build(krate: &Crate<'_>, config: &Config, root: &Path, test: bool, out:
                 continue;
             }
             // Where one may be on without the other, whether there is a duplicate, or which load is the first, isn't known.
-            let sure = again.iter().any(|&j| same_builds(first, loads[j], test));
+            let sure = again.iter().any(|&j| same_builds(first, loads[j], test, config));
             for j in again {
                 counted[j] = true;
             }
@@ -78,20 +79,24 @@ fn check_build(krate: &Crate<'_>, config: &Config, root: &Path, test: bool, out:
             let At { line, column } = first.at;
             let message = format!("file is loaded as a module multiple times: `{shown}`");
             crate::work::found(Lint::DuplicateMod);
-            out.push((first.from.clone(), Finding { lint: Lint::DuplicateMod, level, line, column, message, suggestion: None }));
+            let suggestion = crate::suggest::always_of(Lint::DuplicateMod);
+            out.push((first.from.clone(), Finding { lint: Lint::DuplicateMod, level, line, column, message, suggestion }));
         }
     }
 }
 
 /// Whether each build with `cfg(test)`, or without it, as `test` says, has both loads or neither.
-fn same_builds(a: &Load, b: &Load, test: bool) -> bool {
-    let (a, b) = (&a.attrs.cfg, &b.attrs.cfg);
+fn same_builds(a: &Load, b: &Load, test: bool, config: &Config) -> bool {
+    // What is on in this build leaves nothing out of it.
+    let open =
+        |load: &Load| -> Vec<String> { load.attrs.cfg.iter().filter(|cfg| config.built_here(cfg, test) != Some(true)).cloned().collect() };
+    let (a, b) = (open(a), open(b));
     let build = if test { "test" } else { "not(test)" };
     let implies = |one: &[String], other: &[String]| {
         let premise: Vec<&str> = one.iter().map(String::as_str).chain([build]).collect();
         cfg::implies(&premise, &other.iter().map(String::as_str).collect::<Vec<_>>(), &Cell::new(usize::MAX))
     };
-    a == b || (implies(a, b) && implies(b, a))
+    a == b || (implies(&a, &b) && implies(&b, &a))
 }
 
 #[cfg(test)]
@@ -144,24 +149,23 @@ mod tests {
         assert_eq!(two("unix", "windows"), 0);
         assert_eq!(two("feature = \"a\"", "not(feature = \"a\")"), 0);
         assert_eq!(two("docsrs", "unix"), 0);
-        // On some targets: which, nagz can't know.
-        assert_eq!(two("test", "unix"), 0);
+        // On some processors: which, nagz can't know.
+        assert_eq!(two("test", "target_feature = \"avx\""), 0);
         assert_eq!(two("unix", "target_os = \"wasi\""), 0);
     }
 
-    /// #42 (7): with `windows`, clippy 1.100.1 on a Mac reports nothing for the first pair below, and the second of the three
-    /// (2026-12-23). nagz can't know that it is a Mac, and leaves both.
+    /// #42 (7): what decides these isn't known here, so whether there is a duplicate, and at which load, isn't either.
     #[test]
-    fn a_load_that_a_target_or_a_feature_decides_makes_no_duplicate_with_one_that_it_does_not() {
+    fn a_load_that_something_unknown_decides_makes_no_duplicate_with_one_that_it_does_not() {
         let of = |cfgs: &[&str]| {
             let load = |(i, cfg): (usize, &&str)| format!("#[cfg({cfg})]\n#[path = \"x.rs\"]\nmod m{i};\n");
             let root: String = cfgs.iter().enumerate().map(load).collect();
             duplicates(&[("src/lib.rs", &root), ("src/x.rs", "")])
         };
-        for undecided in ["windows", "unix", "feature = \"a\"", "not(feature = \"a\")", "any(windows, feature = \"a\")"] {
+        for undecided in ["target_feature = \"avx\"", "not(target_feature = \"avx\")", "panic = \"abort\""] {
             assert_eq!(of(&[undecided, "all()"]), [""; 0], "{undecided}");
             assert_eq!(of(&["all()", undecided]), [""; 0], "{undecided}");
-            // On its target the first is the one that clippy names, elsewhere the second.
+            // Where it is on the first is the one that clippy names, elsewhere the second.
             assert_eq!(of(&[undecided, "all()", "all()"]), [""; 0], "{undecided}");
             // These are a duplicate everywhere, and the first is always there.
             assert_eq!(of(&["all()", undecided, "all()"]), ["src/lib.rs:1"], "{undecided}");
@@ -169,9 +173,16 @@ mod tests {
             assert_eq!(of(&[undecided, undecided]), ["src/lib.rs:1"], "{undecided}");
         }
         // A test build has both, and the other neither or one.
-        assert_eq!(of(&["any(test, windows)", "all()"]), ["src/lib.rs:1"]);
-        assert_eq!(of(&["any(test, windows)", "test"]), ["src/lib.rs:1"]);
-        assert_eq!(of(&["any(not(test), windows)", "test"]), [""; 0]);
+        assert_eq!(of(&["any(test, target_feature = \"avx\")", "all()"]), ["src/lib.rs:1"]);
+        assert_eq!(of(&["any(test, target_feature = \"avx\")", "test"]), ["src/lib.rs:1"]);
+        assert_eq!(of(&["any(not(test), target_feature = \"avx\")", "test"]), [""; 0]);
+        // Of a target and a feature it is known.
+        let on = if cfg!(unix) { "unix" } else { "windows" };
+        for on in [on, "not(feature = \"a\")"] {
+            assert_eq!(of(&[on, "all()"]), ["src/lib.rs:1"], "{on}");
+            assert_eq!(of(&["all()", on]), ["src/lib.rs:1"], "{on}");
+            assert_eq!(of(&[on, "target_feature = \"avx\""]), [""; 0], "{on}");
+        }
     }
 
     /// An example has no build with `cfg(test)`, and an integration test no other.

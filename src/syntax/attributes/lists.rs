@@ -3,8 +3,8 @@
 
 use super::list::{Class, Entry, List};
 use super::meta::Meta;
-use crate::Lint;
 use crate::syntax::Sink;
+use crate::{Config, Lint};
 use ra_ap_syntax::{SyntaxNode, TextSize};
 use std::collections::HashSet;
 
@@ -44,6 +44,21 @@ fn check(meta: &Meta, at: TextSize, parent: &mut Vec<String>, seen: &mut HashSet
     } else {
         emit(format!("{}:{name}", parent.join(":")));
     }
+}
+
+/// The levels that the inner attributes of the whole file `file` set in the build here that `test` says, as `allow:dead_code`, each with its place.
+pub(crate) fn levels_of_file(file: &SyntaxNode, test: bool, config: &Config) -> Vec<(String, TextSize)> {
+    let list = super::list::here(file, test, config);
+    let mut out = Vec::new();
+    for entry in &list.entries {
+        if let Entry::Attr { meta, class: Class::Kept, .. } = entry
+            && let (Some(name), Some(items)) = (meta.ident(), meta.list())
+        {
+            let lints = items.iter().filter_map(super::meta::Inner::meta).filter(|item| item.is_word());
+            out.extend(lints.map(|lint| (format!("{name}:{}", lint.path.join("::")), lint.range.start())));
+        }
+    }
+    out
 }
 
 /// What kind an attribute is when clippy compares inner and outer ones.

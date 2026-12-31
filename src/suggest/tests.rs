@@ -7,15 +7,16 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 fn only(lint: Lint) -> Config {
     let mut config = Config::default();
+    config.set(Lint::DeadCode, Level::Allow);
     config.set(lint, Level::Warn);
     config
 }
 
-/// What the findings of `lint` in `text` suggest, and how many have nothing to suggest.
+/// What the findings of `lint` in `text` suggest, and how many have no edit to suggest.
 fn suggested(lint: Lint, text: &str, config: &Config) -> (Vec<Suggestion>, usize) {
     let found: Vec<_> = lint_source(text, config).into_iter().filter(|f| f.lint == lint).collect();
     let all = found.len();
-    let suggestions: Vec<Suggestion> = found.into_iter().filter_map(|f| f.suggestion).collect();
+    let suggestions: Vec<Suggestion> = found.into_iter().filter_map(|f| f.suggestion).filter(|s| !s.edits.is_empty()).collect();
     let none = all - suggestions.len();
     (suggestions, none)
 }
@@ -513,6 +514,9 @@ fn a_suggestion_writes_what_clippy_does() {
         (Lint::NeedlessReturn, "fn f() -> u8 { if a { return 1 ; } else { 2 }; }", "fn f() -> u8 { if a { 1} else { 2 }}"),
         (Lint::NeedlessReturn, "fn f() -> u8 { return if a { 1 } else { 2 } + 1; }", "fn f() -> u8 { (if a { 1 } else { 2 } + 1)}"),
         (Lint::NeedlessReturn, "fn f() { match a { 1 => return, _ => {} } }", "fn f() { match a { 1 => (), _ => {} } }"),
+        (Lint::NeedlessReturn, "fn f() { g(|| { return 1; }); h(); }", "fn f() { g(|| { 1}); h(); }"),
+        (Lint::NeedlessReturn, "fn f() { g(async { return 1; }); h(); }", "fn f() { g(async { 1}); h(); }"),
+        (Lint::NeedlessReturn, "fn f() { g(|| return); h(); }", "fn f() { g(|| {}); h(); }"),
         (Lint::Precedence, "fn f() { let a = 1 << 2 + 3; }", "fn f() { let a = 1 << (2 + 3); }"),
         (Lint::Precedence, "fn f() { let a = || b().c(); }", "fn f() { let a = || b().c(); }"),
         (Lint::PrecedenceBits, "fn f() { let a = x & y << 8; }", "fn f() { let a = x & (y << 8); }"),
@@ -672,4 +676,377 @@ fn fixed_to_the_end(path: &std::path::Path, text: &str, lint: Lint) -> usize {
         text = after;
     }
     applied
+}
+
+/// Each was compared with what clippy 1.100.1 suggests, as every fixture is (`scripts/scoreboard.py fixtures`). `--fix` leaves them alone.
+#[test]
+fn what_clippy_only_shows_is_what_it_does() {
+    let cases = [
+        (Lint::AlmostCompleteRange, "fn f() { let a = 'a'..('z'); }", "fn f() { let a = 'a'..=('z'); }"),
+        (Lint::AlmostCompleteRange, "fn f() { assert!(matches!(a, 'a'..'z')); }", "fn f() { assert!(matches!(a, 'a'..='z')); }"),
+        (Lint::BorrowedBox, "fn f(x: &'a Box<(dyn A + Send)>) {}", "fn f(x: &'a (dyn A + Send)) {}"),
+        (Lint::BorrowedBox, "fn f(x: &'_ (Box<impl A>)) {}", "fn f(x: &impl A) {}"),
+        (Lint::DocNestedRefdefs, "/// - [a]: http://x\nfn f() {}\n", "/// - [a][]: http://x\nfn f() {}\n"),
+        (Lint::DocSuspiciousFootnotes, "/// a[^1]\nfn f() {}\n", "/// a[^1]\n///\n/// [^1]: <!-- description -->\nfn f() {}\n"),
+        (Lint::DocSuspiciousFootnotes, "/** a[^1] */\nfn f() {}\n", "/** a[^1] */\n/** [^1]: <!-- description --> */\nfn f() {}\n"),
+        (Lint::ExtraUnusedTypeParameters, "fn f<'b: 'a, T: A, U>(u: U) { g() }", "fn f<'b: 'a, U>(u: U) { g() }"),
+        (Lint::ExtraUnusedTypeParameters, "fn f<U, S, T: Clone,>(u: U) { g() }", "fn f<U,>(u: U) { g() }"),
+        (Lint::ExtraUnusedTypeParameters, "fn f<S, T>() { g() }", "fn f() { g() }"),
+        (Lint::InconsistentDigitGrouping, "const A: f64 = 1_23_4_E1_0;", "const A: f64 = 1_234_E10;"),
+        (Lint::LargeDigitGroups, "const A: u64 = 1_23456u64;", "const A: u64 = 123_456_u64;"),
+        (
+            Lint::ManualNonExhaustive,
+            "mod m {\n    pub struct S;\n}\n\tpub struct S(pub u8, ());",
+            "mod m {\n    pub struct S;\n}\n\t#[non_exhaustive]\n\tpub struct S(pub u8, ());",
+        ),
+        (Lint::MistypedLiteralSuffixes, "const A: u8 = 0x1_64;", "const A: u8 = 0x0001_i64;"),
+        (Lint::MistypedLiteralSuffixes, "const A: u8 = 2147483648_32;", "const A: u8 = 2_147_483_648_u32;"),
+        (Lint::NonMinimalCfg, "#[cfg(any(a = \"b\" , ))]\nfn f() {}\n", "#[cfg(a = \"b\")]\nfn f() {}\n"),
+        (Lint::OnlyUsedInRecursion, "fn f(r#type: u8) { f(r#type) }", "fn f(_type: u8) { f(r#type) }"),
+        (Lint::RefOptionRef, "fn f(x: &'a (Option<(&u8)>)) {}", "fn f(x: Option<&u8>) {}"),
+        (
+            Lint::ReserveAfterInitialization,
+            "fn f() { let mut v: Vec<u8> = vec![]; v.reserve(1); v.reserve(a + 2); g() }",
+            "fn f() { let mut v: Vec<u8> = Vec::with_capacity(a + 2); g() }",
+        ),
+        (
+            Lint::ShouldPanicWithoutExpect,
+            "#[test]\n#[should_panic]\nfn f() {}\n",
+            "#[test]\n#[should_panic(expected = /* panic message */)]\nfn f() {}\n",
+        ),
+        (Lint::SomeFilter, "fn f() { let a = Some(b).filter(|_| { !c }); }", "fn f() { let a = (!c).then_some(b); }"),
+        (Lint::SomeFilter, "fn f() { let a = Some(b).filter(|_| { /* d */ c }); }", "fn f() { let a = { /* d */ c }.then_some(b); }"),
+        (Lint::SuspiciousDocComments, "///! a\n/// b\n/**! c */\nfn f() {}\n", "//! a\n/// b\n/*! c */\nfn f() {}\n"),
+        (
+            Lint::SuspiciousOpenOptions,
+            "use std::fs::OpenOptions;\nfn f() { OpenOptions::new().create(true).write(true).open(a); }",
+            "use std::fs::OpenOptions;\nfn f() { OpenOptions::new().create(true).truncate(true).write(true).open(a); }",
+        ),
+        (Lint::TabsInDocComments, "/// a\t\tb\nfn f() {}\n", "/// a        b\nfn f() {}\n"),
+        (Lint::UnnecessarySelfImports, "use a::{b::{self as c}, d};", "use a::{b as c, d};"),
+        (Lint::UnreadableLiteral, "const A: u64 = 0x1234567;", "const A: u64 = 0x0123_4567;"),
+        (
+            Lint::UnusedAsyncTraitImpl,
+            "impl T for S { async  fn f(&self) -> u8 { 1 } }",
+            "impl T for S { fn f(&self) -> impl Future<Output = u8> { std::future::ready(1) } }",
+        ),
+        (Lint::UnusualByteGroupings, "const A: u8 = 0b1_0000_000;", "const A: u8 = 0b1000_0000;"),
+        (Lint::UpperCaseAcronyms, "struct r#HTTP;", "struct Http;"),
+        (Lint::UselessAttribute, "#[allow(a)] // b\nuse c;\nfn f() {}\n", "#![allow(a)] // b\nuse c;\nfn f() {}\n"),
+        (Lint::VerboseBitMask, "fn f() { let a = (-b & 0b111) == 0; }", "fn f() { let a = (-b).trailing_zeros() >= 3; }"),
+    ];
+    for (lint, before, after) in cases {
+        let (all, none) = suggested(lint, before, &only(lint));
+        let [one] = all.as_slice() else { panic!("{lint:?}: {} findings and {none} with nothing in {before}", all.len()) };
+        assert_ne!(one.applicability, Applicability::MachineApplicable, "{lint:?}");
+        assert_eq!(apply(before, &all).0, after, "{lint:?}");
+    }
+}
+
+/// The text after each of the suggestions for the one finding.
+fn each_way(lint: Lint, text: &str, config: &Config) -> Vec<(String, String)> {
+    let (all, none) = suggested(lint, text, config);
+    assert_eq!((all.len(), none), (1, 0), "{lint:?}: one finding, with a suggestion, in {text}");
+    all[0].all().map(|s| (s.help.to_string(), apply(text, std::slice::from_ref(s)).0)).collect()
+}
+
+#[test]
+fn a_finding_has_each_of_clippys_suggestions() {
+    let of = |lint, text: &str| each_way(lint, text, &only(lint)).into_iter().map(|(_, text)| text).collect::<Vec<_>>();
+    assert_eq!(of(Lint::ZeroPrefixedLiteral, "const A: i64 = 0_17_i64;"), ["const A: i64 = 17_i64;", "const A: i64 = 0o17_i64;"]);
+    // No octal digit.
+    assert_eq!(of(Lint::ZeroPrefixedLiteral, "const A: u8 = 09;"), ["const A: u8 = 9;"]);
+    assert_eq!(of(Lint::OctalEscapes, r#"const A: &str = "\0334";"#), [r#"const A: &str = "\x1b4";"#, r#"const A: &str = "\x00334";"#]);
+    assert_eq!(
+        of(Lint::NoMangleWithRustAbi, "#[unsafe(no_mangle)]\npub unsafe fn f() {}\n"),
+        ["#[unsafe(no_mangle)]\npub unsafe extern \"C\" fn f() {}\n", "#[unsafe(no_mangle)]\npub unsafe extern \"Rust\" fn f() {}\n"]
+    );
+    let assigned = each_way(Lint::MisrefactoredAssignOp, "fn f() { a -= a - b; }", &only(Lint::MisrefactoredAssignOp));
+    assert_eq!(assigned[0].0, "did you mean `a = a - b` or `a = a - (a - b)`? Consider replacing it with");
+    assert_eq!((assigned[0].1.as_str(), assigned[1].1.as_str()), ("fn f() { a -= b; }", "fn f() { a = a - (a - b); }"));
+}
+
+/// clippy goes to the outermost `if`, or to the first `while` around.
+#[test]
+fn a_scrutinee_in_a_block_is_bound_before_the_statement() {
+    let lint = Lint::BlockScrutinee;
+    let mut config = only(lint);
+    config.flow.edition = 2021;
+    let of = |text: &str| each_way(lint, text, &config);
+    let found = of("fn f() {\n    match { a.b() } { _ => 1 }\n}\n");
+    assert_eq!(found[0].1, "fn f() {\n    match a.b() { _ => 1 }\n}\n");
+    assert_eq!(found[1].1, "fn f() {\n    let res = a.b();\n    match res { _ => 1 }\n}\n");
+    let found = of("fn f() {\n    if a {\n        if let Some(b) = { c } {}\n    }\n}\n");
+    assert_eq!(found[1].1, "fn f() {\n    let res = c;\n    if a {\n        if let Some(b) = res {}\n    }\n}\n");
+    let found = of("fn f() { while a { if let Some(b) = { c } {} } }");
+    assert_eq!(found[0].0, "to drop temporaries after the surrounding `while let`, remove the block");
+}
+
+#[test]
+fn empty_lines_go_or_say_what_they_are_for() {
+    let docs = Lint::EmptyLineAfterDocComments;
+    let of = |lint, text: &str| each_way(lint, text, &only(lint));
+    let found = of(docs, "mod m {\n    /// a\n\n    /// b\n    fn f() {}\n}\n");
+    let texts: Vec<&str> = found.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "mod m {\n    /// a\n    /// b\n    fn f() {}\n}\n",
+            "mod m {\n    //! a\n\n    /// b\n    fn f() {}\n}\n",
+            "mod m {\n    /// a\n    ///\n    /// b\n    fn f() {}\n}\n",
+        ]
+    );
+    let found = of(docs, "fn g() {}\n/** a */\n\n// struct A;\n\nstruct r#B;\n");
+    assert_eq!(found[0].0, "if the empty lines are unintentional, remove them");
+    assert_eq!(
+        found[1],
+        (
+            "if the doc comment should not document struct `B` then comment it out".to_string(),
+            "fn g() {}\n/* a */\n\n// struct A;\n\nstruct r#B;\n".to_string(),
+        )
+    );
+    let attrs = Lint::EmptyLineAfterOuterAttr;
+    let found = of(attrs, "mod m {\n    #[allow(a)]\n    #[inline]\n\n    fn f() {}\n}\n");
+    assert_eq!(found[1].1, "mod m {\n    #![allow(a)]\n    #[inline]\n\n    fn f() {}\n}\n");
+    // Whether an item before it is there is up to the build, and whether the file is a whole crate isn't said.
+    for text in ["mod m {\n#[cfg(unix)]\nfn g() {}\n#[allow(a)]\n\nfn f() {}\n}\n", "#[allow(a)]\n\nfn f() {}\n"] {
+        assert_eq!(suggested(attrs, text, &only(attrs)), (Vec::new(), 1), "{text}");
+    }
+}
+
+#[test]
+fn what_is_only_shown_is_no_guess_either() {
+    let cases = [
+        // Clippy has the edit in the comment.
+        (Lint::NoMangleWithRustAbi, "#[unsafe(no_mangle)]\nfn /* a fn */ f() {}\n"),
+        // A where-clause would be left with nothing to bound.
+        (Lint::ExtraUnusedTypeParameters, "fn f<T>() where T: Clone { g() }"),
+        // Each `return` has an edit, also one that a macro makes.
+        (Lint::UnusedAsyncTraitImpl, "impl T for S { async fn f(&self) -> u8 { if a { return 2; } 1 } }"),
+        (Lint::SomeFilter, "fn f() { let a = Some(vec![1]).filter(|_| b); }"),
+    ];
+    for (lint, text) in cases {
+        let (found, _) = suggested(lint, text, &only(lint));
+        assert_eq!(found, Vec::new(), "{lint:?} in {text}");
+    }
+}
+
+/// What the findings of `lint` in `text` say in a help without an edit, one after the other.
+fn helps(lint: Lint, text: &str, config: &Config) -> Vec<String> {
+    let of = |s: Suggestion| {
+        let alone = s.edits.is_empty().then(|| s.help.to_string());
+        s.before.iter().map(ToString::to_string).chain(alone).collect::<Vec<_>>()
+    };
+    let found = lint_source(text, config).into_iter().filter(|f| f.lint == lint);
+    found.filter_map(|f| f.suggestion).flat_map(of).collect()
+}
+
+/// Each was compared with what clippy 1.100.1 says.
+#[test]
+fn a_help_without_an_edit_is_clippys() {
+    let raw = "use a normal string literal instead of a raw one to escape the character";
+    let cases: &[(Lint, &str, &[&str])] = &[
+        (Lint::BoxCollection, "fn f(a: Box<Vec<u8>>) {}", &["`Vec<..>` is already on the heap, `Box<Vec<..>>` makes an extra allocation"]),
+        (
+            Lint::DecimalBitwiseOperands,
+            "fn f() { let a = b & 1_00u32; }",
+            &["use binary (0b110_0100_u32), hex (0x0064_u32), or octal (0o144_u32) notation for better readability"],
+        ),
+        (Lint::DocMarkdown, "/// a ` b\nfn f() {}\n", &["a backtick may be missing a pair"]),
+        (Lint::DocMarkdown, "/// a_b\nfn f() {}\n", &[]),
+        (
+            Lint::EnumVariantNames,
+            "enum E { FooAlpha, FooBeta, FooGamma }",
+            &["remove the prefixes and use full paths to the variants instead of glob imports"],
+        ),
+        // The name of the enum, of which clippy says nothing more.
+        (Lint::EnumVariantNames, "enum A { AB, C }", &[]),
+        (Lint::ExtraUnusedTypeParameters, "fn f<T>() where T: Clone { g() }", &["consider removing the parameter"]),
+        (Lint::ExtraUnusedTypeParameters, "fn f<T, U>() where T: Clone { g() }", &["consider removing the parameters"]),
+        (Lint::FourForwardSlashes, "//// a\r b\nfn f() {}\n", &["make this a doc comment by removing one `/`"]),
+        (Lint::IndexingSlicing, "fn f(v: &[u8]) { let a = &v[..=n]; }", &["consider using `.get(..n)`or `.get_mut(..n)` instead"]),
+        (Lint::InvisibleCharacters, "fn f() { g(r\"a\u{200B}\") }", &[raw]),
+        (Lint::NonAsciiLiteral, "fn f() { g(r#\"\u{e9}\"#) }", &[raw]),
+        (Lint::NonAsciiLiteral, "fn f() { g(\"\u{e9}\") }", &[]),
+        (Lint::LegacyNumericConstants, "use std::u32;", &["remove this import"]),
+        (Lint::LegacyNumericConstants, "use std::u32::MAX as _;", &["remove this import"]),
+        (
+            Lint::LegacyNumericConstants,
+            "use std::{f32::{NAN as N}};",
+            &["remove this import and use the associated constant `f32::NAN` from the primitive type instead"],
+        ),
+        (
+            Lint::LegacyNumericConstants,
+            "use core::i8::*;",
+            &["remove this import and use associated constants `i8::<CONST>` from the primitive type instead"],
+        ),
+        (Lint::MixedCaseHexLiterals, "const A: u8 = 0xA_bu8;", &["consider using `0xa_b_u8` or `0xA_B_u8`"]),
+        (Lint::MustUseUnit, "/// a\n#[must_use]\nfn f() {}\n", &["remove `must_use`"]),
+        // Whether a macro leaves the other one there isn't known.
+        (Lint::MustUseUnit, "#[must_use]\n#[a::b]\nfn f() {}\n", &[]),
+        (
+            Lint::OptionOption,
+            "fn f(a: Option<Option<(u8)>>) {}",
+            &["consider using `Option<(u8)>`, or a custom enum if you need to distinguish all 3 cases"],
+        ),
+        (Lint::PartialPubFields, "struct S(u8, pub (crate::T));", &["consider using private field here"]),
+        (Lint::PartialPubFields, "struct S(pub u8, pub(crate) u8);", &["consider using public field here"]),
+        (Lint::PartialPubFields, "struct S(pub u8, pub(in a::b) u8);", &["consider using public field here"]),
+        (Lint::SingleComponentPathImports, "use {a, b::c};", &["remove this import"]),
+        (
+            Lint::SuspiciousUnaryOpFormatting,
+            "fn f() { let a = b &&! c; }",
+            &["put a space between `&&` and `!` and remove the space after `!`"],
+        ),
+        // Only the last has it.
+        (Lint::UnneededFieldPattern, "fn f() { let a::r#S { b: _, c: 1, d, e: _ } = g; }", &["try with `S { c: 1, d, .. }`"]),
+        (Lint::UnneededFieldPattern, "fn f() { let a::S { b: _ } = g; }", &["try with `S { .. }` instead"]),
+    ];
+    for (lint, text, want) in cases {
+        assert_eq!(helps(*lint, text, &only(*lint)), *want, "{lint:?} in {text}");
+        assert!(lint.suggests(), "{lint:?}");
+    }
+}
+
+#[test]
+fn every_lint_with_help_alone_is_in_one_list() {
+    let (alone, with_edits) = (super::helps::ALONE, LINTS);
+    assert!(alone.is_sorted_by_key(|lint| lint.name()) && alone.iter().all(|lint| !with_edits.contains(lint)));
+}
+
+#[test]
+fn an_unwrap_is_told_of_expect_only_where_that_is_allowed() {
+    let text = "fn f(a: Option<u8>) { a.unwrap(); }\nfn g(a: Result<u8, u8>) { a.unwrap_err(); }\n#[warn(clippy::expect_used)]\nfn h(a: Option<u8>) { a.unwrap(); }\n";
+    let mut config = only(Lint::UnwrapUsed);
+    let help = |suffix| format!("consider using `expect{suffix}()` to provide a better panic message");
+    assert_eq!(helps(Lint::UnwrapUsed, text, &config), [help(""), help("_err")]);
+    config.set(Lint::ExpectUsed, Level::Warn);
+    assert_eq!(helps(Lint::UnwrapUsed, text, &config), [""; 0]);
+}
+
+#[test]
+fn an_empty_loop_has_no_help_where_the_crate_may_have_no_std() {
+    let mut config = only(Lint::EmptyLoop);
+    let text = "fn f() { loop {} }";
+    assert_eq!(helps(Lint::EmptyLoop, text, &config).len(), 1);
+    config.allow_from_crate_root("#![cfg_attr(not(test), no_std)]\n");
+    assert_eq!(helps(Lint::EmptyLoop, text, &config), [""; 0]);
+}
+
+#[test]
+fn the_lines_of_a_finding_have_each_help_once() {
+    let lines = |lint, text: &str| {
+        let found = lint_source(text, &only(lint)).into_iter().filter(|f| f.lint == lint);
+        found.filter_map(|f| f.suggestion).flat_map(|s| s.lines().collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    // Clippy gives this edit to tools alone, as the help says the same.
+    let breaks = "/// a  \n/// b\nfn f() {}\n";
+    assert_eq!(lines(Lint::DocCommentDoubleSpaceLinebreaks, breaks), ["replace this double space with a backslash: `\\`"]);
+    let quote = "/// > a\n/// b\nfn f() {}\n";
+    assert_eq!(
+        lines(Lint::DocLazyContinuation, quote),
+        ["if this not intended to be a quote at all, escape it with `\\>`", "add markers to start of line: `>`"]
+    );
+    let two = lines(
+        Lint::PermissionsSetReadonlyFalse,
+        "fn f() { let mut p = std::fs::metadata(a).unwrap().permissions(); p.set_readonly(false); }",
+    );
+    assert!(two[0].contains("see\n          https://"), "{two:?}");
+}
+
+/// Each was compared with what clippy 1.100.1 suggests.
+#[test]
+fn an_into_is_written_the_other_way_round_as_clippy_does() {
+    let cases = [
+        (
+            "impl Into<u8> for S { fn into(mut self) -> u8 { self.0 += 1; self.0 } }",
+            "impl From<S> for u8 { fn from(mut val: S) -> Self { val.0 += 1; val.0 } }",
+        ),
+        (
+            "impl std::convert::Into<()> for S { fn into(self: Self) { let Self(a) = self; } }",
+            "impl std::convert::From<S> for () { fn from(val: S) { let S(a) = val; } }",
+        ),
+        (
+            "impl Into<String> for S { fn into(self) -> String { format!(\"{self}{self:?}{}\", self.0) } }",
+            "impl From<S> for String { fn from(val: S) -> Self { format!(\"{val}{val:?}{}\", val.0) } }",
+        ),
+        (
+            "impl Into<u8> for G<u8> { fn into(self) -> u8 { let a: Vec<Self> = Vec::<Self>::new(); fn f(val: u8) {} 1 } }",
+            "impl From<G<u8>> for u8 { fn from(val: G<u8>) -> Self { let a: Vec<G<u8>> = Vec::<G<u8>>::new(); fn f(val: u8) {} 1 } }",
+        ),
+    ];
+    for (before, after) in cases {
+        let types = "struct S(u8);\nstruct G<T>(T);\n";
+        assert_eq!(fixed(Lint::FromOverInto, &format!("{types}{before}\n")).0, format!("{types}{after}\n"));
+    }
+}
+
+#[test]
+fn an_into_has_no_edit_where_clippy_has_none_or_it_would_mean_something_else() {
+    let edits = |text: &str| {
+        let text = format!("struct S(u8);\nstruct G<T>(T);\nstruct T1;\n{text}\n");
+        let mut found: Vec<_> =
+            lint_source(&text, &only(Lint::FromOverInto)).into_iter().filter(|f| f.lint == Lint::FromOverInto).collect();
+        assert_eq!(found.len(), 1, "{text}");
+        found.remove(0).suggestion.map(|s| (s.edits.len(), s.lines().last().unwrap_or_default()))
+    };
+    // Clippy has the help alone.
+    let alone = |ty: &str| Some((0, format!("replace the `Into` implementation with `From<{ty}>`")));
+    assert_eq!(edits("impl Into<u8> for S { fn into(self) -> u8 { let val = 1; val } }"), alone("S"));
+    assert_eq!(edits("impl Into<Vec<Self>> for S { fn into(self) -> Vec<Self> { vec![self] } }"), alone("S"));
+    assert_eq!(edits("impl Into<T1> for &str { fn into(self) -> T1 { let a: Self = self; T1 } }"), alone("&str"));
+    let none = [
+        // A macro may do anything with it, or not have it once.
+        "impl Into<u8> for S { fn into(self) -> u8 { m!(self) } }",
+        "impl Into<u8> for S { fn into(self) -> u8 { println!(\"{}\", stringify!(self)); 1 } }",
+        "impl Into<u8> for S { fn into(self) -> u8 { println!(\"{:self$}\", 1); 1 } }",
+        "impl Into<u8> for S { fn into(self) -> u8 { println!(\"{val}\", val = 1); 1 } }",
+        "impl Into<u8> for S { fn into(self) -> u8 { println!(\"{}\", \"{self}\"); 1 } }",
+        // Clippy leaves what a build lacks as it is.
+        "impl Into<u8> for S { fn into(self) -> u8 { #[cfg(a)] { return self.0; } 1 } }",
+        // `G<u8>(a)` isn't Rust.
+        "impl Into<u8> for G<u8> { fn into(self) -> u8 { let Self(a) = self; a } }",
+        // No crate may have `impl<T> From<G<T>> for T`.
+        "impl<T> Into<T> for G<T> { fn into(self) -> T { self.0 } }",
+        "impl<'a, T> Into<&'a T> for G<&'a T> { fn into(self) -> &'a T { self.0 } }",
+        "impl<T> Into<Box<T>> for G<Box<T>> { fn into(self) -> Box<T> { self.0 } }",
+        // `Self` would be the other type.
+        "impl Into<u8> for S where Self: Sized { fn into(self) -> u8 { 1 } }",
+        "impl<T: PartialEq<Self>> Into<u8> for G<T> { fn into(self) -> u8 { 1 } }",
+        // The `self` of a path is the module, and `val::f` is nothing.
+        "fn f() -> u8 { 1 }\nimpl Into<u8> for S { fn into(self) -> u8 { self::f() } }",
+        "fn f() -> u8 { 1 }\nimpl Into<u8> for S { fn into(self) -> u8 { println!(\"{}\", self::f()); 1 } }",
+        "impl Into<u8> for S { fn into(self) -> u8 { let a: self :: S = self; 1 } }",
+        // Another `From`.
+        "trait From<T> {}\nimpl Into<u8> for S { fn into(self) -> u8 { 1 } }",
+        // A type that isn't told.
+        "impl Into<T1> for (u8, a::B) { fn into(self) -> T1 { T1 } }",
+    ];
+    for text in none {
+        assert_eq!(edits(text), None, "{text}");
+    }
+}
+
+#[test]
+fn an_into_for_a_foreign_type_has_a_word_on_the_orphan_rules() {
+    let told = |text: &str| helps(Lint::FromOverInto, &format!("struct S(u8);\nstruct T1;\n{text}\n"), &only(Lint::FromOverInto));
+    let of = |target: &str| told(&format!("impl Into<{target}> for S {{ fn into(self) -> {target} {{ g() }} }}"));
+    for foreign in ["u8", "&'static str", "Vec<T1>", "(T1, T1)"] {
+        assert!(of(foreign).iter().any(|help| help.starts_with("`impl From<Local> for Foreign` is allowed")), "{foreign}");
+    }
+    // Where another file has the type, nothing says whether it is of the crate, but for a path from its root.
+    for other in ["T1", "&'static T1", "crate::T1", "a::B"] {
+        assert_eq!(of(other), [""; 0], "{other}");
+    }
+}
+
+#[test]
+fn a_to_string_is_told_of_display() {
+    let method = "pub fn to_string(&self) -> String { String::new() }";
+    let text = format!("mod m {{ struct S<'a, T = u8>(&'a T);\nimpl S<'_> {{ {method} }} }}\n");
+    let help = "implement trait `Display` for type `m::S<'_>` instead";
+    assert_eq!(helps(Lint::InherentToString, &text, &only(Lint::InherentToString)), [help]);
+    let text = format!("struct S;\nimpl S {{ {method} }}\nimpl std::fmt::Display for S {{}}\n");
+    let help = "remove the inherent method from type `S`";
+    assert_eq!(helps(Lint::InherentToStringShadowDisplay, &text, &only(Lint::InherentToStringShadowDisplay)), [help]);
 }

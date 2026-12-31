@@ -8,7 +8,7 @@ use super::attributes::is_item_kind;
 use super::items::{is_no_item, visibility};
 use super::literals::{is_expression, suffix};
 use super::scan::{Demand, wanted};
-use super::{Place, Sink};
+use super::{Place, Sink, leading};
 use crate::source::{cfg_attr, head_start, own_attrs, predicate};
 use crate::work::counted;
 use crate::{Config, Lint};
@@ -93,9 +93,9 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     }
 }
 
-/// Is `node` in a build with the package's features, whatever its target is, with the macro calls that it is in the arguments of?
+/// Is `node` known to be in a build here, with the macro calls that it is in the arguments of?
 /// Not when a `cfg_attr` on it or around it gives a `cfg`: whether that one is on isn't asked.
-fn is_built(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>) -> bool {
+pub(super) fn is_built(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>) -> bool {
     let calls = std::iter::successors(outside, |p| p.outside).map(|p| p.call);
     std::iter::once(node).chain(calls).all(|n| {
         let mut predicates = Vec::new();
@@ -105,8 +105,33 @@ fn is_built(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>) -> 
             }
             predicates.extend(predicate(&attribute).map(str::to_string));
         }
-        crate::cfg::surely_built(predicates.iter(), &config.features)
+        config.surely_built(predicates.iter())
     })
+}
+
+/// Does a `cfg` on `node` itself leave it out of the build here with `cfg(test)`, or without it, as `test` says? Where that isn't known, no.
+pub(super) fn is_left_out(node: &SyntaxNode, config: &Config, test: bool) -> bool {
+    // Nearly none has an attribute: the green tree says so without a node made.
+    leading(node).next().is_some() && own_attrs(node).any(|a| predicate(&a).is_some_and(|p| config.surely_here(p, test) == Some(false)))
+}
+
+/// Is `node` known to be in no build here, by a `cfg` on itself?
+pub(super) fn is_in_no_build(node: &SyntaxNode, config: &Config) -> bool {
+    [false, true].iter().all(|&test| is_left_out(node, config, test))
+}
+
+/// Has `node` an attribute or a doc comment before it? Those of a statement that is an expression are the expression's.
+pub(super) fn has_attributes(node: &SyntaxNode) -> bool {
+    leading(node).next().is_some() || inner_of_a_statement(node).is_some_and(|e| leading(&e).next().is_some())
+}
+
+/// As [`is_left_out`], for a statement, or the value at the end of a block.
+pub(super) fn is_statement_left_out(node: &SyntaxNode, config: &Config, test: bool) -> bool {
+    is_left_out(node, config, test) || inner_of_a_statement(node).is_some_and(|e| is_left_out(&e, config, test))
+}
+
+fn inner_of_a_statement(node: &SyntaxNode) -> Option<SyntaxNode> {
+    node.first_child().filter(|_| node.kind() == SyntaxKind::EXPR_STMT)
 }
 
 /// Is the attribute `cfg_attr(a, cfg(b))`? `cfg_attr(a, doc(cfg(b)))` isn't.
@@ -173,7 +198,7 @@ fn number(node: &SyntaxNode, sink: &mut Sink<'_>) {
 }
 
 /// Is a field of `node` always there when `node` is? A `cfg_attr` may give it a `cfg`.
-fn is_kept(field: &SyntaxNode, node: &SyntaxNode, config: &Config) -> bool {
+pub(super) fn is_kept(field: &SyntaxNode, node: &SyntaxNode, config: &Config) -> bool {
     let mut has_cfg = false;
     for attribute in own_attrs(field) {
         if gives_a_cfg(&attribute) {
@@ -286,21 +311,21 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
             "code that a macro writes, and that in the arguments of a macro that isn't std's; code under a `cfg` that nagz can't tell to be off here, which is reported"
         }
         Lint::FieldScopedVisibilityModifiers => {
-            "a field or a struct under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, and a \
+            "a field or a struct under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, and a \
              field under one that `test` decides, which are left alone; a struct in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an attribute macro \
              rewrites, which is reported as it is written"
         }
         Lint::PartialPubFields => {
-            "a struct that is under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, or that has \
+            "a struct that is under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, or that has \
              a field under one of those or under one that `test` decides, which is left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an \
              attribute macro rewrites, which is reported as it is written"
         }
         Lint::UnneededFieldPattern => {
-            "a pattern that is under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, or that has \
+            "a pattern that is under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, or that has \
              a field under one of those or under one that `test` decides, which is left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         _ => {
-            "code under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, which is left alone; code \
+            "code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code \
              in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; code that a macro writes, which clippy reports where it is \
              written, and that in the arguments of a macro that isn't std's; code that an attribute macro rewrites, which is reported as \
              it is written"
@@ -340,7 +365,8 @@ mod tests {
         assert_eq!(places(Lint::PartialPubFields, "struct S {\n a: u8,\n b: u8,\n /// d\n pub c: u8,\n pub d: u8 }"), [(5, 2)]);
         assert_eq!(places(Lint::PartialPubFields, "struct S(pub u8, pub(crate) u8, u8);"), [(1, 18)]);
         assert_eq!(places(Lint::PartialPubFields, "struct S(u8, pub(crate) u8);\nunion U { a: u8, pub b: u8 }"), []);
-        assert_eq!(places(Lint::PartialPubFields, "struct S { a: u8, #[cfg(unix)] pub b: u8 }"), []);
+        assert_eq!(places(Lint::PartialPubFields, "struct S { a: u8, #[cfg(target_feature = \"neon\")] pub b: u8 }"), []);
+        assert_eq!(places(Lint::PartialPubFields, "struct S { a: u8, #[cfg(any(unix, windows))] pub b: u8 }"), [(1, 46)]);
         assert_eq!(places(Lint::PartialPubFields, "struct S { a: u8, #[cfg(not(any()))] pub b: u8 }"), [(1, 38)]);
     }
 
@@ -350,8 +376,8 @@ mod tests {
         assert_eq!(places(Lint::FieldScopedVisibilityModifiers, text), [(1, 12), (1, 47)]);
         assert_eq!(places(Lint::FieldScopedVisibilityModifiers, "enum E { A { a: u8 } }\nstruct S(pub (crate::T));"), []);
         // What a `cfg` says of one field says nothing of the others.
-        let text = "struct S { #[cfg(unix)] pub(crate) a: u8, pub(crate) b: u8, #[cfg_attr(x, cfg(y))] pub(crate) c: u8, #[cfg_attr(x, allow(y))] pub(crate) d: u8 }";
-        assert_eq!(places(Lint::FieldScopedVisibilityModifiers, text), [(1, 43), (1, 127)]);
+        let text = "struct S { #[cfg(x)] pub(crate) a: u8, pub(crate) b: u8, #[cfg_attr(x, cfg(y))] pub(crate) c: u8, #[cfg_attr(x, allow(y))] pub(crate) d: u8 }";
+        assert_eq!(places(Lint::FieldScopedVisibilityModifiers, text), [(1, 40), (1, 124)]);
     }
 
     #[test]
@@ -386,21 +412,23 @@ mod tests {
         assert_eq!(at("S { a: _, b, c: _ }"), [(1, 18, one.clone()), (1, 27, one)]);
         assert_eq!(at("S { a, .. }"), []);
         assert_eq!(at("S { a: (_), b }"), []);
-        assert_eq!(at("S { a: _, #[cfg(unix)] b }"), []);
+        assert_eq!(at("S { a: _, #[cfg(target_feature = \"neon\")] b }"), []);
         assert_eq!(places(Lint::UnneededFieldPattern, "fn f() { matches!(s, S { a: _, .. }) }"), [(1, 22)]);
     }
 
     #[test]
     fn code_that_the_build_may_not_have_is_left_alone() {
         let count = |text: &str| places(Lint::PubUse, text).len();
-        assert_eq!(count("#[cfg(unix)]\npub use a::b;"), 0);
+        assert_eq!(count("#[cfg(target_feature = \"neon\")]\npub use a::b;"), 0);
+        assert_eq!(count("#[cfg(unix)]\npub use a::b;"), usize::from(cfg!(unix)));
+        assert_eq!(count("#[cfg(all(any(unix, windows), feature = \"x\"))]\npub use a::b;"), 0);
         assert_eq!(count("#[cfg(feature = \"x\")]\nmod m { pub use a::b; }"), 0);
         assert_eq!(count("#[cfg(test)]\nmod m { pub use a::b; }"), 1);
         assert_eq!(count("#[cfg_attr(not(any()), cfg(feature = \"x\"))]\npub use a::b;"), 0);
         assert_eq!(count("#[cfg_attr(not(any()), cfg(feature = \"x\"))]\nmod m { pub use a::b; }"), 0);
         assert_eq!(count("#[cfg_attr(not(any()), doc(hidden))]\npub use a::b;"), 1);
         assert_eq!(count("#[cfg_attr(docsrs, doc(cfg(feature = \"x\")))]\npub use a::b;"), 1);
-        assert_eq!(places(Lint::UnseparatedLiteralSuffix, "#[cfg(windows)]\nfn f() { vec![1u8]; }"), []);
+        assert_eq!(places(Lint::UnseparatedLiteralSuffix, "#[cfg(target_os = \"none\")]\nfn f() { vec![1u8]; }"), []);
     }
 
     /// Nothing turns them on: an attribute in the file does, and so does one for their group.

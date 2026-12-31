@@ -13,9 +13,11 @@
 use super::builds::{Options, Run};
 use super::consts::{self, Consts, Int, No};
 use super::disallowed::{self, Items, Paths, Wanted};
+use super::included::{self, Place};
 use super::made::{self, Made};
+use super::memory::Limit;
 use super::shapes::{has_cfg, may_have, shapes};
-use super::spans::{Spans, expression, has_parens};
+use super::spans::{Expansion, Spans, called_at, expression, has_parens, tokens};
 use super::{
     awaits, bounds, calls, comparisons, constants, listed_macros, listed_types, manual_map, map_unwrap_or, results, stores, struct_pattern,
 };
@@ -35,7 +37,7 @@ use ra_ap_hir_def::{
     AdtId, AssocItemId, CallableDefId, DefWithBodyId, EnumId, ExpressionStoreOwnerId as Owner, GenericDefId, HasModule, Lookup,
     ModuleDefId, VariantId,
 };
-use ra_ap_hir_expand::{HirFileId, InFile, MacroCallKind};
+use ra_ap_hir_expand::{EditionedFileId, HirFileId, InFile, MacroCallKind};
 use ra_ap_hir_ty::InferenceResult;
 
 use ra_ap_hir_ty::method_resolution::CandidateId;
@@ -73,7 +75,8 @@ pub(crate) struct Site {
     pub(crate) verdict: Verdict,
     /// Clippy has the finding only where this is allowed.
     pub(crate) allowing: Option<Aside>,
-    /// What has the levels, when that isn't what is at `range`: an `async` body has those of what it keeps.
+    /// What has the levels, when that isn't what is at `range`: an `async` body has those of what it keeps, and what a proc macro put at a token
+    /// of what it was given has those of the call.
     pub(crate) within: Option<TextRange>,
     /// It runs only when a constant is computed.
     pub(crate) constant: bool,
@@ -166,6 +169,8 @@ pub(super) struct Found {
     /// What couldn't be read of it: where, and why.
     gaps: Vec<(FileId, TextRange, String)>,
     nested: Vec<Owner>,
+    /// What it includes.
+    included: Vec<(FileId, Place)>,
     pub(super) inferred: bool,
 }
 
@@ -197,6 +202,8 @@ pub(crate) struct Answers {
     pub(crate) gaps: Vec<(FileId, TextRange, String)>,
     /// The `cfg`s of the crates that have each file as a module.
     pub(crate) owners: HashMap<FileId, Vec<Arc<Options>>>,
+    /// Where each file that an `include!`, or a `mod` of a crate with a build script, loads is loaded, with the `cfg`s of the crate.
+    pub(crate) included: HashMap<FileId, Vec<(Place, Arc<Options>)>>,
     pub(crate) bodies: usize,
     pub(crate) inferred: usize,
 }
@@ -213,7 +220,12 @@ impl Answers {
                 *file = to(*file)?;
             }
         }
+        let mut included = keys(self.included, &to)?;
+        for (place, _) in included.values_mut().flatten() {
+            place.by = to(place.by)?;
+        }
         Some(Answers {
+            included,
             sites: keys(self.sites, &to)?,
             made,
             looked_at: keys(self.looked_at, &to)?,
@@ -224,7 +236,8 @@ impl Answers {
     }
 
     /// Puts what one body gives with these, and gives the items in it that have code of their own.
-    fn take(&mut self, found: Found) -> Vec<Owner> {
+    fn take(&mut self, found: Found, options: &Arc<Options>) -> Vec<Owner> {
+        self.include(found.included, options);
         self.inferred += usize::from(found.inferred);
         self.gaps.extend(found.gaps);
         for (file, at) in found.looked_at {
@@ -246,6 +259,16 @@ impl Answers {
         found.nested
     }
 
+    /// Puts what a crate with these `options` includes with these.
+    fn include(&mut self, included: Vec<(FileId, Place)>, options: &Arc<Options>) {
+        for (file, place) in included {
+            let places = self.included.entry(file).or_default();
+            if !places.iter().any(|(known, of)| *known == place && Arc::ptr_eq(of, options)) {
+                places.push((place, Arc::clone(options)));
+            }
+        }
+    }
+
     /// Puts `more`, of another build of the same crates, with these.
     pub(super) fn add(&mut self, more: Answers) {
         fn join<T: PartialEq>(to: &mut HashMap<FileId, Vec<T>>, from: HashMap<FileId, Vec<T>>) {
@@ -261,6 +284,7 @@ impl Answers {
         join(&mut self.sites, more.sites);
         join(&mut self.made, more.made);
         join(&mut self.owners, more.owners);
+        join(&mut self.included, more.included);
         for (file, all) in more.looked_at {
             self.looked_at.entry(file).or_default().extend(all);
         }
@@ -270,8 +294,15 @@ impl Answers {
     }
 }
 
-/// Reads every body of `crates` for `lints`, on `threads` threads.
-pub(super) fn read(db: &RootDatabase, crates: &[Crate], run: &Run, lints: &Wanted, threads: usize) -> Answers {
+/// Reads every body of `crates` for `lints`, on `threads` threads. The error is that `limit` has no room for it.
+pub(super) fn read(
+    db: &RootDatabase,
+    crates: &[Crate],
+    run: &Run,
+    lints: &Wanted,
+    threads: usize,
+    limit: &Limit,
+) -> Result<Answers, String> {
     let mut out = Answers::default();
     let mut todo = Vec::new();
     let mut lints = lints.clone();
@@ -279,14 +310,15 @@ pub(super) fn read(db: &RootDatabase, crates: &[Crate], run: &Run, lints: &Wante
     let lints = &lints;
     // A macro of one crate may be called in another.
     let writes = disallowed::is_named_by_others(db, crates, lints)
-        || each(db, crates, threads, |db, krate| macros_may_write(db, *krate, lints)).into_iter().any(|w| w.unwrap_or(true));
-    for (krate, list) in crates.iter().zip(each(db, crates, threads, |db, krate| list_crate(db, *krate, lints, writes))) {
+        || each(db, crates, threads, limit, |db, krate| macros_may_write(db, *krate, lints))?.into_iter().any(|w| w.unwrap_or(true));
+    let options: HashMap<Crate, Arc<Options>> = crates.iter().map(|k| (*k, Arc::new(Options::of(db, *k, run)))).collect();
+    for (krate, list) in crates.iter().zip(each(db, crates, threads, limit, |db, krate| list_crate(db, *krate, lints, writes))?) {
         match list {
-            Ok(List { files, defs, bodies, gaps }) => {
-                let options = Arc::new(Options::of(db, *krate, run));
+            Ok(List { files, defs, bodies, gaps, included }) => {
                 for file in files {
-                    out.owners.entry(file).or_default().push(Arc::clone(&options));
+                    out.owners.entry(file).or_default().push(Arc::clone(&options[krate]));
                 }
+                out.include(included, &options[krate]);
                 out.bodies += bodies;
                 out.gaps.extend(gaps);
                 todo.extend(defs);
@@ -304,10 +336,10 @@ pub(super) fn read(db: &RootDatabase, crates: &[Crate], run: &Run, lints: &Wante
         listed_macros::of_items(db, crate_def_map(db, *krate), &items, lints, &spans, &mut found);
         found
     };
-    for (krate, found) in crates.iter().zip(each(db, crates, threads, uses)) {
+    for (krate, found) in crates.iter().zip(each(db, crates, threads, limit, uses)?) {
         match found {
             Ok(found) => {
-                out.take(found);
+                out.take(found, &options[krate]);
             }
             Err(why) => {
                 let why = format!("rust-analyzer panicked on the `use`s and macros of the crate: {why}");
@@ -317,9 +349,9 @@ pub(super) fn read(db: &RootDatabase, crates: &[Crate], run: &Run, lints: &Wante
     }
     while !todo.is_empty() {
         let mut nested = Vec::new();
-        for (def, found) in todo.iter().zip(each(db, &todo, threads, |db, def| body(db, *def, lints, &items, &spans))) {
+        for (def, found) in todo.iter().zip(each(db, &todo, threads, limit, |db, def| body(db, *def, lints, &items, &spans))?) {
             match found {
-                Ok(found) => nested.extend(out.take(found)),
+                Ok(found) => nested.extend(out.take(found, &options[&def.krate(db)])),
                 Err(why) => {
                     let root = def.krate(db).data(db).root_file_id;
                     let (file, range) = catch_unwind(AssertUnwindSafe(|| written(db, *def))).unwrap_or((root, TextRange::default()));
@@ -329,17 +361,18 @@ pub(super) fn read(db: &RootDatabase, crates: &[Crate], run: &Run, lints: &Wante
         }
         todo = nested;
     }
-    out
+    Ok(out)
 }
 
-/// `work` on each of `items`, on `threads` threads that each have a handle on the database; in the items' order. The error is
-/// the first line of a panic's message.
+/// `work` on each of `items`, on `threads` threads that each have a handle on the database; in the items' order. The error of an
+/// item is the first line of a panic's message, and that of all of them that `limit` has no room for the rest.
 fn each<T: Sync, R: Send>(
     db: &RootDatabase,
     items: &[T],
     threads: usize,
+    limit: &Limit,
     work: impl Fn(&RootDatabase, &T) -> R + Sync,
-) -> Vec<Result<R, String>> {
+) -> Result<Vec<Result<R, String>>, String> {
     /// Neighbors share the parse of their file.
     const RUN: usize = 8;
     /// Inference recurses deeply.
@@ -351,7 +384,7 @@ fn each<T: Sync, R: Send>(
             loop {
                 let start = next.fetch_add(RUN, Ordering::Relaxed);
                 let run = items.iter().enumerate().skip(start).take(RUN);
-                if run.len() == 0 {
+                if run.len() == 0 || limit.has_room().is_err() {
                     break;
                 }
                 mine.extend(run.map(|(i, item)| (i, catch_unwind(AssertUnwindSafe(|| work(&db, item))).map_err(|why| said(&*why)))));
@@ -367,8 +400,10 @@ fn each<T: Sync, R: Send>(
         let workers: Vec<_> = (0..threads.max(1)).map(start).collect();
         workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
     });
+    // What the last items took too: a thread that stopped left some out.
+    limit.look()?;
     done.sort_by_key(|(i, _)| *i);
-    done.into_iter().map(|(_, r)| r).collect()
+    Ok(done.into_iter().map(|(_, r)| r).collect())
 }
 
 fn said(why: &(dyn std::any::Any + Send)) -> String {
@@ -384,26 +419,32 @@ struct List {
     /// How many there are.
     bodies: usize,
     gaps: Vec<(FileId, TextRange, String)>,
+    /// What its items include.
+    included: Vec<(FileId, Place)>,
 }
 
 /// The files of the modules of `map`.
-pub(super) fn files_of(db: &RootDatabase, map: &DefMap) -> HashSet<FileId> {
-    map.modules().map(|(_, m)| m.definition_source(db).file_id.original_file(db).file_id(db)).collect()
+fn files_of_modules(db: &RootDatabase, map: &DefMap) -> HashSet<EditionedFileId> {
+    map.modules().map(|(_, m)| m.definition_source(db).file_id.original_file(db)).collect()
+}
+
+/// The files with the items of `map`: those of its modules, and what they include.
+pub(super) fn files_of(db: &RootDatabase, map: &DefMap) -> HashSet<EditionedFileId> {
+    files_of_modules(db, map).into_iter().chain(included::files(db, map)).collect()
 }
 
 /// Whether `krate` defines a macro that may write something of `lints`.
 fn macros_may_write(db: &RootDatabase, krate: Crate, lints: &Wanted) -> bool {
     let is_definition = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF);
-    crate_def_map(db, krate).modules().any(|(_, module)| {
-        let file = HirFileId::from(module.definition_source(db).file_id.original_file(db));
-        let root = file.parse_or_expand(db);
+    files_of(db, crate_def_map(db, krate)).into_iter().any(|file| {
+        let root = HirFileId::from(file).parse_or_expand(db);
         let text = root.text();
         // Most files define none.
         text.to_string().contains("macro")
             && root.descendants().filter(is_definition).any(|n| {
                 made::may_write(&n, lints) || {
                     let text = n.text().to_string();
-                    lints.is_named_in(&text) || lints.renames_an_end_in(&text)
+                    lints.is_named_in(&text) || lints.renames_an_end_in(&text) || text.contains("include!")
                 }
             })
     })
@@ -419,7 +460,9 @@ fn may_make(file: HirFileId, code: &SyntaxNode, lints: &Wanted, writes: bool) ->
 
 fn list_crate(db: &RootDatabase, krate: Crate, lints: &Wanted, writes: bool) -> List {
     let map = crate_def_map(db, krate);
-    let files = files_of(db, map);
+    let files = files_of_modules(db, map).into_iter().map(|file| file.file_id(db)).collect();
+    let mut included = included::modules(db, krate, map);
+    included.extend(included::places(db, included::macro_calls(db, map)));
     let gaps = unexpanded(db, map, lints);
     let mut defs = Vec::new();
     bodies_of(db, map, &mut defs);
@@ -435,7 +478,7 @@ fn list_crate(db: &RootDatabase, krate: Crate, lints: &Wanted, writes: bool) -> 
                 NodeOrToken::Token(_) => true,
             }
     });
-    List { files: files.into_iter().collect(), defs, bodies, gaps }
+    List { files, defs, bodies, gaps, included }
 }
 
 /// The macro calls among the items of `map` that rust-analyzer can't expand and that may have a call to find.
@@ -462,7 +505,40 @@ fn unexpanded(db: &RootDatabase, map: &DefMap, lints: &Wanted) -> Vec<(FileId, T
 /// Where `range` of `file` is written: of what a macro made, the outermost call.
 pub(super) fn in_file(db: &RootDatabase, file: HirFileId, range: TextRange) -> (FileId, TextRange) {
     let at = InFile::new(file, range).original_node_file_range_rooted(db);
-    (at.file_id.file_id(db), at.range)
+    let at = (at.file_id.file_id(db), at.range);
+    // What a proc macro put at its call.
+    if called_at(db, file, at).is_some() { outermost(db, file).unwrap_or(at) } else { at }
+}
+
+/// What has the levels of all that macros made in `file`, where it is written: the outermost call, the item that an attribute is on, or what is
+/// around the type that a `derive` is on. None for a file that no macro made.
+fn outermost(db: &RootDatabase, file: HirFileId) -> Option<(FileId, TextRange)> {
+    let calls = std::iter::successors(file.macro_file(), |call| call.loc(db).kind.file_id().macro_file());
+    let call = calls.last()?.loc(db);
+    let range = match &call.kind {
+        MacroCallKind::FnLike { ast_id, .. } => ast_id.to_node(db).syntax().text_range(),
+        MacroCallKind::Attr { ast_id, .. } => ast_id.to_node(db).syntax().text_range(),
+        MacroCallKind::Derive { ast_id, .. } => ast_id.to_node(db).syntax().parent()?.text_range(),
+    };
+    Some((call.kind.file_id().original_file(db).file_id(db), range))
+}
+
+/// What has the levels of `node`, which rustc has at `range` of `file`, when a proc macro only says that it is there: the text there is
+/// something else's, and what is around that isn't around this. None for what is written there.
+pub(super) fn within(db: &RootDatabase, node: &InFile<SyntaxNode>, file: FileId, range: TextRange) -> Option<TextRange> {
+    let call = node.file_id.macro_file()?;
+    if (Expansion { db, spans: &Spans::default(), call }).is_there(&node.value, (file, range)) {
+        return None;
+    }
+    outermost(db, node.file_id).filter(|(of, _)| *of == file).map(|(_, range)| range)
+}
+
+/// Whether it can't be told if rustc has `node`, which has [`within`], in a definition.
+pub(super) fn may_be_a_definition_s(db: &RootDatabase, spans: &Spans, node: &InFile<SyntaxNode>) -> bool {
+    let Some(call) = node.file_id.macro_file() else { return false };
+    let by = Expansion { db, spans, call };
+    let ends = [tokens(&node.value).next(), tokens(&node.value).last()];
+    ends.iter().flatten().any(|end| by.writer(end).is_none() && by.may_be_a_group_s(end))
 }
 
 /// What has the levels of what is at `range` of `file`, where it is written: [`in_file`], but for what a `derive` made what is around the type, as
@@ -588,6 +664,7 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
     let of = made::Of { db, def, body, map, spans };
     listed(&of, items, lints, &mut out);
     out.gaps.extend(unexpanded_in(db, map, lints));
+    out.included.extend(included::places(db, map.expansions().map(|(_, call)| *call)));
     // Most types have no constant.
     if body.expr_roots().next().is_none() {
         return out;
@@ -596,6 +673,7 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
         bodies_of(db, scope, &mut out.nested);
         listed_types::uses(db, scope, items, lints, spans, &mut out);
         out.gaps.extend(unexpanded(db, scope, lints));
+        out.included.extend(included::places(db, included::macro_calls(db, scope)));
     }
     let (mut seen, looked_at) = of.read(lints);
     out.looked_at = looked_at;
@@ -622,7 +700,9 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
         let Some((node, file, range)) = written else { continue };
         let Some(key) = key(db, map, &ask, &node, range) else { continue };
         let range = with_parens(db, spans, &node, file, range);
-        asked.push(Asked { id, lint, ask, file, range, key, attrs: attrs(db, node) });
+        let within = within(db, &node, file, range);
+        let is_told = within.is_none() || !may_be_a_definition_s(db, spans, &node);
+        asked.push(Asked { id, lint, ask, file, range, within, is_told, key, attrs: attrs(db, node) });
     }
     if lints.contains(&Lint::UnneededStructPattern) {
         bare_patterns(db, def, (body, map), &mut out);
@@ -651,14 +731,13 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
     // Clippy's `is_inside_const_context` has a `const fn` too.
     let runs_after = LazyCell::new(|| outside_constants(stores::is_const(db, def), def, body));
     let asks_for_both = |lint: Lint| matches!(lint, bounds::LINT | Lint::ManualRangeContains);
-    for made::Seen { lint, expr, node, message, since, place } in seen {
-        let (file, call) = in_file(db, node.file_id, node.value.text_range());
-        let constant = expr.is_some_and(|expr| !(if asks_for_both(lint) { &*runs_after } else { &runs }).contains(&expr));
-        let (attrs, paths) = (attrs(db, node), Paths::default());
-        out.made.push((file, Made { lint, at: place, message, since, call, constant, of_crate: false, attrs, paths }));
+    for one in seen {
+        let is_constant = |expr| !(if asks_for_both(one.lint) { &*runs_after } else { &runs }).contains(&expr);
+        let constant = one.expr.is_some_and(is_constant);
+        out.made.push(leveled_made(db, spans, one, constant));
     }
     // A remainder by a literal has its answer without types, and one by what can't be a constant.
-    for Asked { id, lint, ask, file, range, key, attrs } in asked {
+    for Asked { id, lint, ask, file, range, within, is_told, key, attrs } in asked {
         let infer = if ask.needs_types(body) { stores::infer(db, def, body, id) } else { None };
         out.inferred |= infer.is_some();
         let verdict = match ask {
@@ -684,17 +763,41 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
                 }
             }
         };
-        out.sites.push((file, Site { constant: !runs.contains(&id), attrs, ..Site::of(lint, range, key, verdict) }));
+        let verdict = if is_told || verdict == Verdict::Quiet { verdict } else { Verdict::Unknown };
+        out.sites.push((file, Site { within, constant: !runs.contains(&id), attrs, ..Site::of(lint, range, key, verdict) }));
     }
     out
+}
+
+/// `seen`, with what has its levels and the file of that.
+fn leveled_made(db: &RootDatabase, spans: &Spans, seen: made::Seen, constant: bool) -> (FileId, Made) {
+    let made::Seen { lint, node, message, since, place, .. } = seen;
+    let (file, call) = in_file(db, node.file_id, node.value.text_range());
+    let within = within(db, &node, file, call);
+    // Such a one is there whatever the place is, but this can't say where.
+    let at = place.filter(|_| within.is_none() || !may_be_a_definition_s(db, spans, &node));
+    let (attrs, paths) = (attrs(db, node), Paths::default());
+    (file, Made { lint, at, message, since, call: within.unwrap_or(call), constant, of_crate: false, attrs, paths })
 }
 
 /// The syntax of an expression or a pattern and its place, when it is written in a file. Clippy looks at nothing that a macro's
 /// definition makes, and what lowering made up has no syntax.
 fn place_of(db: &RootDatabase, at: ExprOrPatSource) -> Option<(InFile<SyntaxNode>, FileId, TextRange)> {
     let node = at.map(|ptr| ptr.syntax_node_ptr().to_node(&at.file_id.parse_or_expand(db)));
-    let (range, _) = node.as_ref().original_file_range_opt(db).filter(|(_, context)| context.is_root())?;
-    Some((node, range.file_id.file_id(db), range.range))
+    if let Some(call) = node.file_id.macro_file() {
+        let within = Expansion { db, spans: &Spans::default(), call };
+        let ends = [tokens(&node.value).next()?, tokens(&node.value).last()?];
+        if ends.iter().any(|end| within.writer(end).is_none() && within.by_proc_macro(end).is_some()) {
+            let (file, range) = within.joined(&ends)?;
+            return Some((node, file, range));
+        }
+    }
+    if let Some((range, _)) = node.as_ref().original_file_range_opt(db).filter(|(_, context)| context.is_root()) {
+        return Some((node, range.file_id.file_id(db), range.range));
+    }
+    // rust-analyzer asks for all of it to be from there.
+    let (file, range) = Expansion { db, spans: &Spans::default(), call: node.file_id.macro_file()? }.given_by_a_proc_macro(&node.value)?;
+    Some((node, file, range))
 }
 
 /// Puts the answers of `unneeded_struct_pattern` in `out`. Clippy points at what is after the path.
@@ -702,7 +805,9 @@ fn bare_patterns(db: &RootDatabase, def: Owner, (body, map): (&ExpressionStore, 
     for (pat, verdict) in struct_pattern::patterns(db, def, body) {
         let Some((node, file, range)) = map.pat_syntax(pat).ok().and_then(|at| place_of(db, at)) else { continue };
         let Some(path) = node.value.children().find(|n| ast::Path::can_cast(n.kind())) else { continue };
-        let path = InFile::new(node.file_id, path).as_ref().original_file_range_opt(db).map(|(at, _)| at.range);
+        // It may be in another file: rust-analyzer has what a proc macro put at its call at the macro's function.
+        let path = InFile::new(node.file_id, path).as_ref().original_file_range_opt(db).map(|(at, _)| at);
+        let path = path.filter(|at| at.file_id.file_id(db) == file).map(|at| at.range);
         // What a macro that isn't a `macro_rules!` made may only say that it is from here.
         let Some(braces) = path.and_then(|path| range.contains_range(path).then(|| TextRange::new(path.end(), range.end()))) else {
             continue;
@@ -805,8 +910,11 @@ fn maps_unwrapped(
             Vec::new()
         };
         let (key, range) = (range.end(), with_parens(db, spans, &node, file, range));
+        let within = within(db, &node, file, range);
+        let is_told = within.is_none() || !may_be_a_definition_s(db, spans, &node);
         let attrs = attrs(db, node);
         let site = |verdict: Verdict, since: u32, until: Option<u32>| Site {
+            within,
             attrs: attrs.clone(),
             since,
             until,
@@ -815,7 +923,10 @@ fn maps_unwrapped(
         if answers.is_empty() {
             out.sites.push((file, site(Verdict::Quiet, 0, None)));
         }
-        out.sites.extend(answers.into_iter().map(|a| (file, site(a.verdict, a.since, a.until))));
+        out.sites.extend(answers.into_iter().map(|a| {
+            let verdict = if is_told || a.verdict == Verdict::Quiet { a.verdict } else { Verdict::Unknown };
+            (file, site(verdict, a.since, a.until))
+        }));
     }
 }
 
@@ -868,6 +979,10 @@ struct Asked {
     ask: Ask,
     file: FileId,
     range: TextRange,
+    /// See [`Site::within`].
+    within: Option<TextRange>,
+    /// Whether it is known that rustc has it there: see [`may_be_a_definition_s`].
+    is_told: bool,
     key: TextSize,
     attrs: Vec<String>,
 }

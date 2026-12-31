@@ -19,7 +19,7 @@ mod recursion;
 mod renames;
 mod under;
 pub(crate) mod unused_async;
-mod unused_self;
+pub(crate) mod unused_self;
 
 #[cfg(feature = "types")]
 pub(crate) use disallowed::say as say_disallowed;
@@ -192,10 +192,13 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::DisallowedMethods => {
             "a method call, unless the receiver's type is on the page (a literal, `Type::new()` of std, a binding or parameter of \
              a written type) and the method is the type's own; a path through a type alias or a macro's expansion; paths of the \
-             crate itself (`crate::Instant::now`, where the root has `pub use std::time::Instant`); a path that starts in another crate, whose \
-             `pub use` of std's may be what it names: only a library that a package of edition 2018 or later depends on by a `path` in the tree is \
-             read for its own, and of that not a name by a glob of the package's (`use clock::*`), one whose `cfg` the \
-             common hosts don't agree on, one that may be another crate's or a macro's, or any where the package has a module, an import or an `as` of the library's name; the type of a receiver, or of `<Type>::method`, by such a path; a path in the arguments of a macro that this doesn't read; a `std::` entry in a package whose lib is `#![no_std]`, silent everywhere in it (clippy finds std only where it is linked: its build script, tests and examples do, the lib may); entries that name nothing are ignored where \
+             crate itself (`crate::Instant::now`, where the root has `pub use std::time::Instant`); a path that starts in another crate and that \
+             the crate's `pub use` or type alias makes std's, where the crate's source doesn't say so for sure: by a `cfg` that the common hosts \
+             don't agree on or a feature of a crate outside of the tree, a macro, a type alias, a third crate, or as the source isn't there (the run \
+             names such a call as unchecked, exit 4, but not one of a type under another name in a crate without a source, or of a function that a \
+             crate outside of the tree renames); without a word, one in a package of edition 2015, \
+             by a glob of the package's (`use clock::*`), by a `use self::a::B` of what the crate imports from std by itself, \
+             or any where the package has a module, an import or an `as` of the library's name; the type of a receiver, or of `<Type>::method`, by such a path; a path in the arguments of a macro that this doesn't read; a `std::` entry in a package whose lib is `#![no_std]`, silent everywhere in it (clippy finds std only where it is linked: its build script, tests and examples do, the lib may); entries that name nothing are ignored where \
              clippy reports an error (allow-invalid or not). Where a glob of another crate gives a module of such a library's name, \
              it is taken for the library: a false finding. With `--types` it is as clippy has it, but for what std's macros and `derive`s call"
         }
@@ -263,8 +266,9 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              the macro puts it"
         }
         Lint::UnusedSelf => {
-            "a `pub` method of a `pub` type, or of a type that isn't declared in the file, which is silent where clippy knows the type \
-             isn't exported; a use of `self` that is only in the tokens of a macro, which counts as a use"
+            "a `pub` method of a type that a macro may export, that isn't found in the crate or of another file than its `impl` in \
+             a body, or in a file that no `mod` reaches; a use of `self` that is only in the tokens of a macro, which counts \
+             as a use"
         }
         _ => "",
     }

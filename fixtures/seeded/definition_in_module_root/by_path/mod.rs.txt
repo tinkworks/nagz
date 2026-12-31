@@ -1,0 +1,1 @@
+struct Loaded; //~ clippy::definition_in_module_root

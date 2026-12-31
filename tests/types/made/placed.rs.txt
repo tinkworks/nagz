@@ -1,0 +1,110 @@
+//! What proc macros put at their call, at a token that they were given, and between.
+#![allow(unused, clippy::eq_op)]
+#[m::run]
+pub fn last_semi() -> () {
+    let a = 1;
+    drop(a + 2);
+}
+
+#[m::run]
+pub fn last_expr() -> u8 {
+    let a = 1u8;
+    a.max(4)
+}
+
+#[m::run]
+pub fn last_block() -> bool {
+    let a = 1;
+    if a > 2 {
+        true
+    } else {
+        false
+    }
+}
+
+#[m::run]
+#[allow(clippy::expect_used)]
+pub fn allowed() -> u8 {
+    7
+}
+
+#[m::run]
+pub fn allowed_there() -> () {
+    #[allow(clippy::expect_used, clippy::identity_op, clippy::map_unwrap_or, clippy::zero_ptr)]
+    drop(1);
+}
+
+pub fn bangs(x: Option<u8>) {
+    m::given!(x);
+    m::located!(x);
+    m::resolved!(x);
+    m::there!(x);
+    m::mixed!(x);
+    m::site!(x);
+    m::unwrap!(x);
+    m::unwrap_at!(x);
+}
+
+#[derive(m::Get)]
+pub struct Field {
+    x: Option<u8>,
+}
+
+#[allow(clippy::unwrap_used)]
+#[derive(m::Get)]
+pub struct Beside {
+    x: Option<u8>,
+}
+
+#[allow(clippy::unwrap_used)]
+pub mod around {
+    #[derive(m::Get)]
+    pub struct Within {
+        x: Option<u8>,
+    }
+}
+
+pub fn an_item_in_a_body() {
+    #[m::run]
+    fn inner() {
+        drop((1, 2));
+    }
+    #[derive(m::Get)]
+    struct Inner {
+        y: Option<u8>,
+    }
+}
+
+pub fn alone(x: u8) {
+    m::given!(x);
+}
+
+pub fn at_the_call(x: u8) {
+    m::there!(x);
+}
+
+pub fn a_mix(o: Option<u8>, n: u32) {
+    m::unwrap_at!(o);
+    m::mix!(n, o);
+    m::unwrap_there!(o);
+    m::outer!(o);
+}
+
+macro_rules! through {
+    ($($t:tt)*) => { m::unwrap_at!($($t)*) };
+}
+
+pub fn by_another(o: Option<u8>) {
+    through!(o);
+    m::twice!(o);
+}
+
+#[allow(clippy::unwrap_used)]
+pub fn allowed_calls(o: Option<u8>) {
+    m::unwrap_at!(o);
+    m::unwrap_there!(o);
+}
+
+pub fn a_middle(x: u8) {
+    m::middle!(x);
+}

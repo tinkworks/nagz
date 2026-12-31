@@ -217,10 +217,12 @@ impl Items {
     /// Looks up the paths of `wanted` for `crates`, and puts the other names of their items in it, and those of the proc macros.
     pub(super) fn of(db: &RootDatabase, crates: &[Crate], wanted: &mut Wanted) -> Items {
         let mut out = Items::default();
-        if wanted.has_no_list() {
+        if wanted.is_empty() {
             return out;
         }
-        for &krate in crates {
+        // Without a list only the names of the proc macros are asked for: they may write what any lint looks for.
+        let listing = if wanted.has_no_list() { &[] } else { crates };
+        for &krate in listing {
             let loaded = loaded(db, krate);
             let mut items: HashMap<CallableDefId, Vec<Arc<str>>> = HashMap::new();
             let mut names: HashMap<String, HashSet<Option<AdtId>>> = HashMap::new();
@@ -762,16 +764,16 @@ fn of_path(of: &Of<'_>, known: &Known, id: ExprId, path: &HirPath, out: &mut Fou
     }
 }
 
-/// Whether the `macro_rules!` `definition` of a crate that isn't linted may write one of the names.
+/// Whether a `macro_rules!` of a crate that isn't linted may write one of the names, or call a proc macro, which any lint may have something to say of.
 pub(super) fn is_named_by_others(db: &RootDatabase, crates: &[Crate], wanted: &Wanted) -> bool {
-    if wanted.has_no_list() {
+    if wanted.is_empty() {
         return false;
     }
     let is_definition = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF);
     let all = all_crates(db);
     let others = all.iter().filter(|k| !k.data(db).origin.is_lang() && !crates.contains(k));
     others.flat_map(|k| super::bodies::files_of(db, crate_def_map(db, *k))).any(|file| {
-        let text = db.file_text(file).text(db);
+        let text = db.file_text(file.file_id(db)).text(db);
         // Most files define none, and aren't parsed.
         text.contains("macro_rules")
             && wanted.is_named_in(text)

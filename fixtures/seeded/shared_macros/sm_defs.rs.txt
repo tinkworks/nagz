@@ -1,0 +1,52 @@
+// Definitions that the files after this module call.
+macro_rules! sm_const {
+    ($name:ident) => {
+        pub const $name: u32 = 0123; //~ clippy::zero_prefixed_literal
+    };
+}
+
+macro_rules! sm_keep {
+    ($($t:tt)*) => { $($t)* };
+}
+
+// It takes the name from the one above the module.
+macro_rules! sm_again {
+    () => {
+        pub const SHOWN: u32 = 0777; //~ clippy::zero_prefixed_literal
+    };
+}
+
+// Through another macro of this file.
+macro_rules! sm_outer {
+    ($name:ident) => {
+        sm_inner!($name);
+    };
+}
+macro_rules! sm_inner {
+    ($name:ident) => {
+        pub const $name: u32 = 0456; //~ clippy::zero_prefixed_literal
+    };
+}
+
+// Only called where the lint is allowed.
+macro_rules! sm_quiet {
+    () => {
+        pub const QUIET: u32 = 0777;
+    };
+}
+
+// Never called.
+macro_rules! sm_never {
+    () => {
+        pub const NEVER: u32 = 0777;
+    };
+}
+
+mod sm_private {
+    // Not handed on by a module without the attribute.
+    macro_rules! sm_const {
+        () => {
+            pub const PRIVATE: u32 = 0777;
+        };
+    }
+}

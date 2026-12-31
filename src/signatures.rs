@@ -1,6 +1,6 @@
-//! What the signatures of a crate's items say: `extra_unused_type_parameters` and `box_collection`, ported from clippy
-//! 1.100.1's `extra_unused_type_parameters.rs` and `types/box_collection.rs` (and the pass of `types/mod.rs` that runs it).
-//! Both leave an exported item alone (`avoid-breaking-exported-api`), so an item makes [`Candidate`]s and
+//! What the signatures of a crate's items say: `extra_unused_type_parameters`, `box_collection`, `rc_buffer` and `rc_mutex`, ported
+//! from clippy 1.100.1's `extra_unused_type_parameters.rs` and the files of the others in `types/` (and the pass of `types/mod.rs` that runs
+//! them). They leave an exported item alone (`avoid-breaking-exported-api`), so an item makes [`Candidate`]s and
 //! [`crate::gated`] says when they are findings.
 
 use crate::Lint;
@@ -8,13 +8,14 @@ use crate::complexity;
 use crate::gated::{Candidate, Via, When};
 use crate::outline::type_path;
 use crate::source::head_start;
+use crate::syntax::scan::any_ident;
 use crate::syntax::{Name, Std, resolve, segments, which};
 use ra_ap_syntax::ast::{self, HasGenericArgs, HasGenericParams, HasName, HasTypeBounds};
-use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, TextRange, TextSize};
 use std::collections::HashSet;
 
 pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
-    box_collection(item, out);
+    types(item, out);
     match item.kind() {
         SyntaxKind::FN if item.parent().is_none_or(|p| p.kind() != SyntaxKind::ASSOC_ITEM_LIST) => {
             if let Some(f) = ast::Fn::cast(item.clone()) {
@@ -273,10 +274,46 @@ fn extra_unused_type_parameters(f: &ast::Fn, via: Via, out: &mut Vec<Candidate>)
             via: via.clone(),
             traits,
             hides,
+            asks: None,
             unbuilt: None,
             spare: true,
         });
     }
+}
+
+/// Where the parameters `names` of `f` are, as clippy takes them out: `None` where a where-clause bounds one of them.
+pub(crate) fn places_of_unused(f: &ast::Fn, names: &[&str]) -> Option<Vec<TextRange>> {
+    let list = f.generic_param_list()?;
+    let params: Vec<ast::GenericParam> = list.generic_params().collect();
+    let named = |p: &ast::GenericParam| matches!(p, ast::GenericParam::TypeParam(p) if p.name().is_some_and(|n| names.contains(&n.text())));
+    let extra: Vec<usize> = (0..params.len()).filter(|&i| named(&params[i])).collect();
+    let all: HashSet<String> = names.iter().map(|n| (*n).to_string()).collect();
+    if extra.len() != names.len() || names.iter().any(|name| bound_traits(f, name, &all).1) {
+        return None;
+    }
+    if extra.len() == params.len() {
+        return Some(vec![list.syntax().text_range()]);
+    }
+    // As in [`report_start`].
+    let mut end: Option<usize> = None;
+    let place = |&i: &usize| {
+        let this = span_of(&params[i])?;
+        let (from, to) = match params.get(i + 1) {
+            Some(next) if end != Some(i + 1) => (this.lo, span_of(next)?.lo),
+            _ => {
+                end = Some(i);
+                (span_of(params.get(i.checked_sub(1)?)?)?.hi_with_bounds, this.hi_with_bounds)
+            }
+        };
+        (from <= to).then(|| TextRange::new(from, to))
+    };
+    extra.iter().rev().map(place).collect()
+}
+
+/// Does a where-clause of `f` bound one of its parameters `names`?
+pub(crate) fn is_bound_in_a_where(f: &ast::Fn, names: &[&str]) -> bool {
+    let all: HashSet<String> = names.iter().map(|n| (*n).to_string()).collect();
+    names.iter().any(|name| bound_traits(f, name, &all).1)
 }
 
 /// How many of a function's extra parameters with traits are split between reported and left out, each way a candidate.
@@ -312,7 +349,7 @@ fn report_start(
     }
 }
 
-// --- box_collection ---
+// --- box_collection, rc_buffer and rc_mutex ---
 
 /// The collections whose `Box` is a finding, as clippy names them.
 fn collection(name: &Name) -> Option<(&'static str, bool)> {
@@ -397,8 +434,29 @@ fn stops_the_walk(name: &Name, path: &ast::Path) -> bool {
     }
 }
 
-/// The `Box`es of collections in `ty`, by where each starts and what it says, as clippy's walk of a type finds them.
-fn boxes_in(ty: &ast::Type, found: &mut Vec<(TextSize, String)>) {
+/// What `rc_buffer` or `rc_mutex` says of `path`, a type that `name` names.
+fn shared(name: &Name, path: &ast::Path) -> Option<(Lint, String)> {
+    let rc = match which(name)? {
+        Std::Rc => "Rc",
+        Std::Arc => "Arc",
+        _ => return None,
+    };
+    let Some(ast::Type::PathType(arg)) = type_args(path).into_iter().next() else { return None };
+    let arg = arg.path()?;
+    match which(&resolve(&arg))? {
+        Std::Mutex if rc == "Rc" => Some((Lint::RcMutex, "usage of `Rc<Mutex<_>>`".into())),
+        // What is in the `Vec` is in what clippy writes instead.
+        Std::Vec if type_args(&arg).is_empty() => None,
+        Std::OsString | Std::PathBuf | Std::String | Std::Vec => {
+            Some((Lint::RcBuffer, format!("usage of `{rc}<T>` when `T` is a buffer type")))
+        }
+        _ => None,
+    }
+}
+
+/// The `Box`es of collections in `ty`, and the `Rc`s and `Arc`s of what [`shared`] finds, by where each starts and what is said of it, as clippy's
+/// walk of a type finds them.
+fn pointers_in(ty: &ast::Type, found: &mut Vec<(Lint, TextSize, String)>) {
     match ty {
         ast::Type::PathType(p) => {
             let Some(path) = p.path() else { return };
@@ -411,14 +469,18 @@ fn boxes_in(ty: &ast::Type, found: &mut Vec<(TextSize, String)>) {
                 {
                     let content = if generic { format!("{collection}<..>") } else { collection.to_string() };
                     let message = format!("you seem to be trying to use `Box<{content}>`. Consider using just `{content}`");
-                    found.push((head_start(p.syntax()), message));
+                    found.push((Lint::BoxCollection, head_start(p.syntax()), message));
                 }
                 // The other lints of the pass may look at what is in it.
                 return;
             }
+            if let Some((lint, message)) = shared(&name, &path) {
+                found.push((lint, head_start(p.syntax()), message));
+                return;
+            }
             if !stops_the_walk(&name, &path) {
                 for arg in type_args(&path) {
-                    boxes_in(&arg, found);
+                    pointers_in(&arg, found);
                 }
             }
         }
@@ -430,38 +492,38 @@ fn boxes_in(ty: &ast::Type, found: &mut Vec<(TextSize, String)>) {
                     p.qualifier().is_none() && p.segment().and_then(|s| s.name_ref()).is_some_and(|n| n.text() == "Box") && which(&resolve(&p)) == Some(Std::Box)
                 }));
             if !shared_box {
-                boxes_in(&inner, found);
+                pointers_in(&inner, found);
             }
         }
-        ast::Type::SliceType(t) => t.ty().iter().for_each(|t| boxes_in(t, found)),
-        ast::Type::ArrayType(t) => t.ty().iter().for_each(|t| boxes_in(t, found)),
-        ast::Type::PtrType(t) => t.ty().iter().for_each(|t| boxes_in(t, found)),
-        ast::Type::ParenType(t) => t.ty().iter().for_each(|t| boxes_in(t, found)),
-        ast::Type::TupleType(t) => t.fields().for_each(|t| boxes_in(&t, found)),
+        ast::Type::SliceType(t) => t.ty().iter().for_each(|t| pointers_in(t, found)),
+        ast::Type::ArrayType(t) => t.ty().iter().for_each(|t| pointers_in(t, found)),
+        ast::Type::PtrType(t) => t.ty().iter().for_each(|t| pointers_in(t, found)),
+        ast::Type::ParenType(t) => t.ty().iter().for_each(|t| pointers_in(t, found)),
+        ast::Type::TupleType(t) => t.fields().for_each(|t| pointers_in(&t, found)),
         _ => {}
     }
 }
 
-/// Whether a type may have a `Box` in it: a path with that name.
-fn may_have_a_box(ty: &ast::Type) -> bool {
-    ty.syntax().descendants().filter_map(ast::NameRef::cast).any(|n| n.text() == "Box")
+/// Whether a type may have a `Box`, an `Rc` or an `Arc` in it: a path with that name.
+fn may_have_a_pointer(ty: &ast::Type) -> bool {
+    any_ident(ty.syntax(), |name| matches!(name, "Arc" | "Box" | "Rc"))
 }
 
 /// One type of a signature, a field or a constant: `node` is what sets the level, `parameter` whether it is a parameter's.
 fn position(ty: Option<ast::Type>, parameter: bool, node: &SyntaxNode, via: &Via, out: &mut Vec<Candidate>) {
-    let Some(ty) = ty.filter(may_have_a_box) else { return };
+    let Some(ty) = ty.filter(may_have_a_pointer) else { return };
     let mut found = Vec::new();
-    boxes_in(&ty, &mut found);
+    pointers_in(&ty, &mut found);
     if found.is_empty() {
         return;
     }
     // A type that is too complex is a `type_complexity` finding, and clippy goes no further with it.
     let score = complexity::score(&ty, parameter);
-    for (start, message) in found {
-        // A type that scores too much is looked at no further, in whatever place its `Box` is.
+    for (lint, start, message) in found {
+        // A type that scores too much is looked at no further, in whatever place its pointer is.
         let when = When::ScoreAtMost(score);
         out.push(Candidate {
-            lint: Lint::BoxCollection,
+            lint,
             node: node.clone(),
             start,
             message,
@@ -469,6 +531,7 @@ fn position(ty: Option<ast::Type>, parameter: bool, node: &SyntaxNode, via: &Via
             via: via.clone(),
             traits: Vec::new(),
             hides: Vec::new(),
+            asks: None,
             unbuilt: None,
             spare: true,
         });
@@ -509,7 +572,7 @@ fn is_pub(item: &impl ast::HasVisibility) -> bool {
     matches!(item.visibility().map(|v| v.kind()), Some(ast::VisibilityKind::Pub))
 }
 
-fn box_collection(item: &SyntaxNode, out: &mut Vec<Candidate>) {
+fn types(item: &SyntaxNode, out: &mut Vec<Candidate>) {
     let in_list = item.parent().is_some_and(|p| matches!(p.kind(), SyntaxKind::ASSOC_ITEM_LIST | SyntaxKind::EXTERN_ITEM_LIST));
     match item.kind() {
         SyntaxKind::FN if !in_list => {

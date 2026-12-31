@@ -1,0 +1,74 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::clear_with_drain)]
+
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
+
+struct S {
+    all: Vec<u8>,
+}
+
+fn cleared(mut a: Vec<u8>, mut b: VecDeque<u8>, mut c: String, mut s: S) {
+    a.drain(..); //~ clippy::clear_with_drain
+    a.drain(0..); //~ clippy::clear_with_drain
+    a.drain(..a.len()); //~ clippy::clear_with_drain
+    a.drain(0..a.len()); //~ clippy::clear_with_drain
+    (a.drain(..)); //~ clippy::clear_with_drain
+    (a).drain((..)); //~ clippy::clear_with_drain
+    b.drain(..); //~ clippy::clear_with_drain
+    b.drain(0..b.len()); //~ clippy::clear_with_drain
+    c.drain(..); //~ clippy::clear_with_drain
+    c.drain(0..c.len()); //~ clippy::clear_with_drain
+    s.all.drain(..); //~ clippy::clear_with_drain
+    let mut d = vec![1];
+    d.drain(..); //~ clippy::clear_with_drain
+    let mut e = Vec::<u8>::new();
+    e.drain(..); //~ clippy::clear_with_drain
+}
+
+fn cleared_without_a_range(mut a: HashMap<u8, u8>, mut b: HashSet<u8>, mut c: BinaryHeap<u8>) {
+    a.drain(); //~ clippy::clear_with_drain
+    b.drain(); //~ clippy::clear_with_drain
+    c.drain(); //~ clippy::clear_with_drain
+    let mut d = HashSet::from([1]);
+    d.drain(); //~ clippy::clear_with_drain
+    for x in b.drain() {}
+    let e = a.drain();
+}
+
+fn iterated(mut a: Vec<u8>, mut b: VecDeque<u8>, mut c: String, mut s: S) {
+    for x in a.drain(..) {}
+    for x in b.drain(..) {}
+    let d = a.drain(..);
+    drop(d);
+    let e: Vec<u8> = a.drain(0..a.len()).map(|x| x + 1).collect();
+    a.drain(..).count();
+    println!("{}", a.drain(..).count());
+    for x in c.drain(..) {}
+    for x in s.all.drain(..) {}
+    b.extend(a.drain(0..));
+}
+
+fn at_the_end(mut a: Vec<u8>) {
+    #[allow(clippy::clear_with_drain, clippy::iter_with_drain)]
+    {
+        a.drain(..);
+        for x in a.drain(..) {}
+    }
+    drop(a.drain(..))
+}
+
+fn not_found(a: &mut Vec<u8>, mut b: Vec<u8>, mut c: VecDeque<u8>, mut d: Box<Vec<u8>>, e: &mut HashSet<u8>) {
+    a.drain(..);
+    for x in a.drain(..) {}
+    for x in a.drain(0..a.len()) {}
+    e.drain();
+    b.drain(1..);
+    b.drain(..1);
+    b.drain(..=0);
+    b.drain(0..c.len());
+    b.drain(0..b.len() - 1);
+    for x in b.drain(1..) {}
+    b.clear();
+    d.drain(..);
+}

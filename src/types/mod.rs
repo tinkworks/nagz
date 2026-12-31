@@ -10,12 +10,14 @@
 //! - `builds`: what only a build without `cfg(test)` has;
 //! - `consts`: the value of a divisor, as clippy computes it;
 //! - `disallowed`: what the paths of clippy.toml's `disallowed-methods` name, and what calls it;
+//! - `included`: where the files that a build script wrote are loaded;
 //! - `listed_types`: what names a type or a trait of its `disallowed-types`;
 //! - `listed_macros`: what calls a macro of its `disallowed-macros`;
 //! - `made`: the lints on what macros make;
 //! - `calls`: those of these that look at calls, as `print!` in a macro's arguments;
 //! - `awaits`, `bounds`, `comparisons`, `constants`, `manual_map`, `results` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
 //! - `map_unwrap_or`: that lint, whose receiver the text may not tell;
+//! - `memory`: the most of it that a run may take;
 //! - `same`: whether two expressions are the same to clippy;
 //! - `shapes`: where code looks like a finding of theirs;
 //! - `spans`: where rustc says that what a macro makes is;
@@ -32,12 +34,14 @@ mod comparisons;
 mod constants;
 mod consts;
 pub(crate) mod disallowed;
+pub(crate) mod included;
 mod listed_macros;
 mod listed_types;
 pub(crate) mod load;
 pub(crate) mod made;
 mod manual_map;
 pub(crate) mod map_unwrap_or;
+mod memory;
 mod results;
 mod same;
 pub(crate) mod shapes;
@@ -49,7 +53,9 @@ use crate::builds::NEVER;
 use crate::files::Files;
 use crate::modtree::View;
 use crate::needed::Whole;
-use crate::source::{LineIndex, Sites, lint_typed, predicate};
+use crate::source::{Crates, LineIndex, Sites, lint_syntax, lint_typed, predicate};
+use crate::suggest::Suggestion;
+use crate::syntax::arguments::StdNames;
 use crate::tree::{InCrates, Open, Spot, lint_builds_then, lint_files, on_threads, place_of, with_crates};
 use crate::units::{Built, Part, Units};
 use crate::{Build, Cache, Config, Configuration, Dir, Finding, Level, Lint, Report, cfg, nesting};
@@ -57,6 +63,8 @@ use bodies::Answers;
 use builds::{Options, Run, With};
 use disallowed::Wanted;
 use made::ADDED;
+use memory::Limit;
+pub use memory::Resources;
 use ra_ap_cfg::{CfgAtom, CfgDiff, CfgExpr};
 use ra_ap_hir as hir;
 use ra_ap_ide_db::RootDatabase;
@@ -143,12 +151,19 @@ pub struct Work {
     pub inferred: usize,
 }
 
+/// The most bytes of memory that this process had resident so far, where the system says (Linux).
+#[must_use]
+pub fn peak_memory() -> Option<u64> {
+    memory::peak()
+}
+
 /// [`lint_tree`](crate::lint_tree) with the answers of types for the lints in [`TYPED`], and what those cost: nothing when
 /// none of them is on.
 ///
 /// # Errors
 /// The workspace can't be loaded.
-pub fn lint_tree_typed(root: &Path, base: &Config, cache: &mut Cache, threads: usize) -> Result<(Report, Option<Work>), Error> {
+pub fn lint_tree_typed(root: &Path, base: &Config, cache: &mut Cache, with: &Resources) -> Result<(Report, Option<Work>), Error> {
+    let threads = with.threads;
     let source = Dir::new(root);
     let mut base = base.clone();
     base.types = true;
@@ -165,7 +180,7 @@ pub fn lint_tree_typed(root: &Path, base: &Config, cache: &mut Cache, threads: u
             return Err(Error::Argument(format!("{}: no Cargo.toml in it, which --types needs", root.display())));
         }
         refuse_too_deep(&report)?;
-        let (tier, work) = Tier::read(root, files, &lints, threads)?;
+        let (tier, work) = Tier::read(root, files, &lints, with)?;
         tier.answer(files, &lints, threads, &mut report);
         Ok(Some(work))
     })?;
@@ -185,15 +200,49 @@ pub fn lint_builds_typed(
     base: &Config,
     configurations: &[Configuration],
     cache: &mut Cache,
-    threads: usize,
+    with: &Resources,
 ) -> Result<(InConfigurations, Option<Work>), Error> {
     let mut base = base.clone();
     base.types = true;
-    let mut tiers = Tiers { root: canonical(root)?, threads, workspaces: Vec::new(), last: None, work: None };
+    let threads = with.threads;
+    let mut tiers = Tiers { root: canonical(root)?, with: *with, workspaces: Vec::new(), last: None, work: None };
     let found = lint_builds_then(&Dir::new(root), &base, configurations, cache, threads, &mut |whole, base, build, report| {
         with_crates(whole, base, threads, |files| tiers.answer(whole, build, files, report))
     })?;
     Ok((found, tiers.work))
+}
+
+/// What rust-analyzer leaves out of the text of a file: a byte order mark, and the `\r` of each `\r\n`.
+struct Normal {
+    mark: u32,
+    /// Where in the text without them each `\r` was, in order.
+    returns: Vec<u32>,
+}
+
+impl Normal {
+    fn of(text: &str) -> Normal {
+        let rest = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let size = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let returns = rest.match_indices("\r\n").enumerate().map(|(before, (at, _))| size(at - before)).collect();
+        Normal { mark: size(text.len() - rest.len()), returns }
+    }
+
+    /// Where in the file the place `at` of the text without them is: before the `\r` of the line's end that is there.
+    fn in_file(&self, at: u32) -> u32 {
+        let before = self.returns.partition_point(|&r| r < at);
+        at + self.mark + u32::try_from(before).unwrap_or(u32::MAX)
+    }
+
+    /// Make the edits of `suggestion`, which are to the text without them, edits to the file. What they write ends its lines as the file does.
+    fn put_back(&self, suggestion: &mut Suggestion) {
+        for edit in &mut suggestion.edits {
+            (edit.start, edit.end) = (self.in_file(edit.start), self.in_file(edit.end));
+            if !self.returns.is_empty() {
+                edit.text = edit.text.replace('\n', "\r\n");
+            }
+        }
+        suggestion.or.iter_mut().for_each(|other| self.put_back(other));
+    }
 }
 
 /// rust-analyzer has no limit of its own for nesting: it takes minutes, or the stack.
@@ -209,7 +258,7 @@ fn canonical(root: &Path) -> Result<PathBuf, Error> {
 /// What the types say of the builds of a run with flags of cargo's, one after the other.
 struct Tiers {
     root: PathBuf,
-    threads: usize,
+    with: Resources,
     /// Cargo and the build scripts ran once for each of these.
     workspaces: Vec<(load::Flags, load::Workspace)>,
     /// The last answers, with what was asked, in the same order: a build that hangs on what nagz can't tell is linted twice, and the second time
@@ -241,7 +290,7 @@ impl Tiers {
             let mut found: Vec<BTreeMap<Spot, Finding>> = Vec::new();
             for tier in ways {
                 report.findings.clone_from(&before);
-                tier.answer(files, &asked.lints, self.threads, report);
+                tier.answer(files, &asked.lints, self.with.threads, report);
                 found.push(std::mem::take(&mut report.findings).into_iter().map(|found| (place_of(&found), found.1)).collect());
                 untyped.extend(std::mem::take(&mut report.untyped));
             }
@@ -302,12 +351,12 @@ impl Tiers {
             let at = if let Some(at) = self.workspaces.iter().position(|(of, _)| of == flags) {
                 at
             } else {
-                let build = load::Build { without: &[], tests: true, threads: self.threads, flags: Some(flags.clone()) };
+                let build = load::Build { without: &[], tests: true, threads: self.with.threads, flags: Some(flags.clone()) };
                 self.workspaces.push((flags.clone(), load::workspace(&self.root, &build).map_err(Error::Load)?));
                 self.workspaces.len() - 1
             };
             let load = start.elapsed();
-            let (tier, more) = Tier::of(&self.workspaces[at].1, &self.root, &Selected::Part(part), &asked.lints, self.threads)?;
+            let (tier, more) = Tier::of(&self.workspaces[at].1, &self.root, &Selected::Part(part), &asked.lints, &self.with)?;
             let work = self.work.get_or_insert_default();
             work.load += load + more.load;
             work.infer += more.infer;
@@ -368,7 +417,7 @@ struct Tier {
     files: HashMap<PathBuf, FileId>,
     /// Those outside of it that aren't std's, by their whole paths: a macro may be defined in one.
     outside: HashMap<FileId, PathBuf>,
-    /// What is in the files of the root and in those that have a finding.
+    /// What is in the files of the root, in those that have a finding and in what is included.
     texts: HashMap<FileId, Arc<str>>,
     root: PathBuf,
     /// The crates in the root, by the directories of their packages.
@@ -428,14 +477,15 @@ impl Loaded {
         hir::attach_db(&self.db, || builds::told_apart(&self.db, &self.crates, &self.run))
     }
 
-    fn read(&self, crates: &[Crate], lints: &Wanted, threads: usize) -> Answers {
-        hir::attach_db(&self.db, || bodies::read(&self.db, crates, &self.run, lints, threads))
+    fn read(&self, crates: &[Crate], lints: &Wanted, threads: usize, limit: &Limit) -> Result<Answers, Error> {
+        hir::attach_db(&self.db, || bodies::read(&self.db, crates, &self.run, lints, threads, limit)).map_err(Error::Load)
     }
 
-    /// What is in the files of the root and in those that `answers` has a finding in.
+    /// What is in the files of the root, in those that `answers` has a finding in and in what is included.
     fn texts(&self, answers: &Answers) -> HashMap<FileId, Arc<str>> {
         let made = answers.made.values().flatten().filter_map(|made| Some(made.at?.0));
-        self.files.values().copied().chain(made).map(|file| (file, Arc::from(&**self.db.file_text(file).text(&self.db)))).collect()
+        let all: HashSet<FileId> = self.files.values().copied().chain(made).chain(answers.included.keys().copied()).collect();
+        all.into_iter().map(|file| (file, Arc::from(&**self.db.file_text(file).text(&self.db)))).collect()
     }
 }
 
@@ -468,15 +518,16 @@ fn dir_of(db: &RootDatabase, krate: Crate) -> Option<PathBuf> {
 }
 
 impl Tier {
-    fn read(root: &Path, linted: &[InCrates<'_>], lints: &Wanted, threads: usize) -> Result<(Tier, Work), Error> {
+    fn read(root: &Path, linted: &[InCrates<'_>], lints: &Wanted, with: &Resources) -> Result<(Tier, Work), Error> {
         let start = Instant::now();
         let root = canonical(root)?;
-        let workspace = load::workspace(&root, &load::Build { without: &[], tests: true, threads, flags: None }).map_err(Error::Load)?;
+        let workspace =
+            load::workspace(&root, &load::Build { without: &[], tests: true, threads: with.threads, flags: None }).map_err(Error::Load)?;
         let load = start.elapsed();
         // Cargo doesn't build a target whose `required-features` are off.
         let unbuilt = linted.iter().filter(|f| !f.crates.is_empty() && f.crates.iter().flat_map(|c| &c.views).all(is_unbuilt));
         let unbuilt: BTreeSet<&Path> = unbuilt.map(|f| f.path).collect();
-        let (tier, work) = Tier::of(&workspace, &root, &Selected::AllBut(unbuilt), lints, threads)?;
+        let (tier, work) = Tier::of(&workspace, &root, &Selected::AllBut(unbuilt), lints, with)?;
         Ok((tier, Work { load: work.load + load, ..work }))
     }
 
@@ -485,8 +536,9 @@ impl Tier {
         root: &Path,
         selected: &Selected<'_>,
         lints: &Wanted,
-        threads: usize,
+        with: &Resources,
     ) -> Result<(Tier, Work), Error> {
+        let limit = Limit::new(with.max_memory);
         let start = Instant::now();
         let one = Loaded::of(workspace, With::Test, root, selected)?;
         if one.crates.is_empty() {
@@ -494,7 +546,7 @@ impl Tier {
         }
         let mut load = start.elapsed();
         let start = Instant::now();
-        let answers = one.read(&one.crates, lints, threads);
+        let answers = one.read(&one.crates, lints, with.threads, &limit)?;
         let is_told_apart = !one.told_apart().is_empty();
         let (texts, outside) = (one.texts(&answers), files_outside(&one.db, &one.vfs, root));
         let options = |k: &Crate| Arc::new(Options::of(&one.db, *k, &one.run));
@@ -510,7 +562,7 @@ impl Tier {
             let other = Loaded::of(workspace, With::NoTest, root, selected)?;
             load += start.elapsed();
             let start = Instant::now();
-            let answers = other.read(&other.told_apart(), lints, threads);
+            let answers = other.read(&other.told_apart(), lints, with.threads, &limit)?;
             let texts = other.texts(&answers);
             tier.add(answers, texts, |file| vfs.file_id(other.vfs.file_path(file)).map(|(file, _)| file))?;
             infer += start.elapsed();
@@ -537,14 +589,67 @@ impl Tier {
         Ok(())
     }
 
+    /// The files that build scripts wrote and crates load, by an `include!` in one of `files` or in another of them, or by a `mod` there; each as
+    /// crates have it. They are linted here alone: nothing else knows of them.
+    fn written_by_scripts<'a>(&'a self, files: &[InCrates<'a>]) -> BTreeMap<&'a Path, (FileId, InCrates<'a>)> {
+        let ids: HashMap<FileId, &Path> = self.files.iter().map(|(path, id)| (*id, path.as_path())).collect();
+        let linted: HashMap<&Path, &InCrates<'a>> = files.iter().map(|file| (file.path, file)).collect();
+        let path_of = |id: FileId| ids.get(&id).copied().or_else(|| self.outside.get(&id).map(PathBuf::as_path));
+        let written = self.answers.included.keys().filter_map(|&id| {
+            let path = path_of(id).filter(|path| !linted.contains_key(path))?;
+            let crates = self.crates_that_load(id, &path_of, &linted, &mut Vec::new());
+            let text = self.texts.get(&id).filter(|_| !crates.is_empty())?;
+            Some((path, (id, InCrates { path, text, crates, under: Vec::new() })))
+        });
+        written.collect()
+    }
+
+    /// How crates have the file `id` that a build script wrote: none for another file, and for one that no file of the run loads.
+    /// `within` are the files that this one is asked for.
+    fn crates_that_load<'a>(
+        &self,
+        id: FileId,
+        path_of: &impl Fn(FileId) -> Option<&'a Path>,
+        linted: &HashMap<&Path, &InCrates<'a>>,
+        within: &mut Vec<FileId>,
+    ) -> Vec<Crates<'a>> {
+        let Some(path) = path_of(id).filter(|_| !within.contains(&id)).map(|path| self.root.join(path)) else { return Vec::new() };
+        within.push(id);
+        let mut out = Vec::new();
+        for (place, _) in self.answers.included.get(&id).into_iter().flatten() {
+            if !place.out_dir.as_ref().is_some_and(|dir| path.starts_with(dir)) {
+                continue;
+            }
+            let of_written;
+            let crates = if let Some(by) = path_of(place.by).and_then(|by| linted.get(by)) {
+                &by.crates
+            } else {
+                of_written = self.crates_that_load(place.by, path_of, linted, within);
+                &of_written
+            };
+            out.extend(crates.iter().map(|of| {
+                let views = of.views.iter().map(|view| view.included(&place.of_file, &place.around)).collect();
+                Crates::new(of.config, views, of.seen)
+            }));
+        }
+        within.pop();
+        out
+    }
+
     /// Puts the answers of the types in `report`, in place of the syntax tier's.
     fn answer(&self, files: &[InCrates<'_>], lints: &Wanted, threads: usize, report: &mut Report) {
         let mut findings = std::mem::take(&mut report.findings);
         findings.retain(|(_, f)| !(lints.contains(&f.lint) && TYPED.contains(&f.lint)));
+        if lints.contains(&Lint::DisallowedMethods) {
+            report.maybe_disallowed.clear();
+        }
+        let written = self.written_by_scripts(files);
+        let files: Vec<&InCrates<'_>> = files.iter().chain(written.values().map(|(_, file)| file)).collect();
         let shown: Vec<String> = files.iter().map(|f| f.path.to_string_lossy().into_owned()).collect();
-        let (ids, answers) = (&self.files, &self.answers);
+        let answers = &self.answers;
+        let id_of = |path: &Path| written.get(path).map(|(id, _)| id).or_else(|| self.files.get(path));
         let sites = |path: &Path| {
-            let id = ids.get(path);
+            let id = id_of(path);
             Sites {
                 asked: id.and_then(|id| answers.sites.get(id)).map_or(&[], Vec::as_slice),
                 made: id.and_then(|id| answers.made.get(id)).map_or(&[], Vec::as_slice),
@@ -553,8 +658,8 @@ impl Tier {
         };
         // Sites are places in the text that rust-analyzer has. It is the same but for a byte order mark and
         // `\r\n`, unless the file changed.
-        let read: HashMap<&Path, &str> = files.iter().filter_map(|f| Some((f.path, &**self.texts.get(ids.get(f.path)?)?))).collect();
-        let done = on_threads(files, threads, |file| {
+        let read: HashMap<&Path, &str> = files.iter().filter_map(|f| Some((f.path, &**self.texts.get(id_of(f.path)?)?))).collect();
+        let done = on_threads(&files, threads, |file| {
             let sites = sites(file.path);
             let is_asked = bodies::may_find(file.text, lints) || made::text_has_a_part(file.text, lints);
             if sites.asked.is_empty() && sites.made.is_empty() && !is_asked {
@@ -569,6 +674,15 @@ impl Tier {
             let (answer, too_deep) = nesting::watch(|| {
                 let tree = nesting::tree_in(text, year)?;
                 let mut typed = lint_typed(text, &tree, &file.crates, lints, &sites);
+                if written.contains_key(file.path) {
+                    // The syntax tier read all others.
+                    let more = lint_syntax(text, &tree, &file.crates, &StdNames::default(), &[]);
+                    typed.findings.extend(more.into_iter().filter(|f| ADDED.contains(&f.lint) && lints.contains(&f.lint)));
+                    // An edit there is gone with the next build.
+                    typed.findings.iter_mut().for_each(|f| f.suggestion = None);
+                }
+                let normal = Normal::of(file.text);
+                typed.findings.iter_mut().filter_map(|f| f.suggestion.as_mut()).for_each(|s| normal.put_back(s));
                 let unseen = std::mem::take(&mut typed.unseen).into_iter();
                 let unseen: Vec<_> = unseen.map(|(lint, line, name)| (lint, line, Above::of(&name))).collect();
                 Some((typed.findings, typed.made, typed.unknown, unseen))
@@ -593,12 +707,13 @@ impl Tier {
                 untyped.insert((path.clone(), line, format!("rust-analyzer has no type or no value for what `{}` is about", lint.name())));
             }
             for (lint, line, above) in unseen {
-                if let Some(why) = self.why_unseen(file, &above) {
+                if let Some(why) = self.why_unseen(file, written.get(file.path).map(|(id, _)| id), &above) {
                     untyped.insert((path.clone(), line, format!("{why}, so `{}` has no answer", lint.name())));
                 }
             }
         }
-        let paths: HashMap<FileId, &PathBuf> = self.files.iter().map(|(path, id)| (*id, path)).collect();
+        let mut paths: HashMap<FileId, &Path> = self.files.iter().map(|(path, id)| (*id, path.as_path())).collect();
+        paths.extend(written.iter().map(|(path, (id, _))| (*id, *path)));
         findings.extend(self.in_macros(made, &paths, &findings));
         for (file, range, why) in &self.answers.gaps {
             // One in a file outside of the root is for that file's own workspace.
@@ -614,13 +729,13 @@ impl Tier {
     }
 
     /// The findings `made` in what macros make, but those that the syntax tier has in `known` and those in std.
-    fn in_macros(&self, made: ByPlace, paths: &HashMap<FileId, &PathBuf>, known: &[(String, Finding)]) -> Vec<(String, Finding)> {
+    fn in_macros(&self, made: ByPlace, paths: &HashMap<FileId, &Path>, known: &[(String, Finding)]) -> Vec<(String, Finding)> {
         let place = |path: &str, f: &Finding| (path.to_owned(), f.line, f.column, f.lint, f.level);
         let known: BTreeSet<_> = known.iter().filter(|(_, f)| ADDED.contains(&f.lint)).map(|(path, f)| place(path, f)).collect();
         let mut lines: HashMap<FileId, LineIndex> = HashMap::new();
         let mut out = Vec::new();
         for (file, start, _, lint, level, message) in made {
-            let Some(path) = paths.get(&file).copied().or_else(|| self.outside.get(&file)) else { continue };
+            let Some(path) = paths.get(&file).copied().or_else(|| self.outside.get(&file).map(PathBuf::as_path)) else { continue };
             let Some(text) = self.texts.get(&file) else { continue };
             let (line, column) = lines.entry(file).or_insert_with(|| LineIndex::new(text)).position(text, start);
             let finding = (
@@ -635,9 +750,13 @@ impl Tier {
     }
 
     /// Why the types have no answer for a call in `file` at `above`, or nothing when no build of this machine's target has it:
-    /// clippy doesn't look there.
-    fn why_unseen(&self, file: &InCrates<'_>, above: &Above) -> Option<&'static str> {
+    /// clippy doesn't look there. `written`: the file, when a build script wrote it.
+    fn why_unseen(&self, file: &InCrates<'_>, written: Option<&FileId>, above: &Above) -> Option<&'static str> {
         const NO_BODY: &str = "rust-analyzer has no body with this code";
+        if let Some(id) = written {
+            let mut owners = self.answers.included.get(id).into_iter().flatten();
+            return (!above.in_macro && owners.any(|(_, k)| k.may_have(&above.cfgs).is_some())).then_some(NO_BODY);
+        }
         if let Some(owners) = self.files.get(file.path).and_then(|id| self.answers.owners.get(id)) {
             // A macro may drop its arguments.
             return (!above.in_macro && owners.iter().any(|k| k.may_have(&above.cfgs).is_some())).then_some(NO_BODY);

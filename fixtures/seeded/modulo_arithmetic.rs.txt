@@ -1,0 +1,76 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::modulo_arithmetic)]
+
+const TWO: i32 = 2;
+const MINUS: i32 = -2;
+const ZERO: i32 = 0;
+
+struct S {
+    a: i64,
+    b: f32,
+}
+
+fn found(mut a: i32, b: f32, s: &S, all: &[i8]) {
+    a % 2; //~ clippy::modulo_arithmetic
+    a % -2; //~ clippy::modulo_arithmetic
+    a % a; //~ clippy::modulo_arithmetic
+    a % TWO; //~ clippy::modulo_arithmetic
+    1 % a; //~ clippy::modulo_arithmetic
+    TWO % a; //~ clippy::modulo_arithmetic
+    (a + 1) % 2; //~ clippy::modulo_arithmetic
+    s.a % 2; //~ clippy::modulo_arithmetic
+    s.b % 2.0; //~ clippy::modulo_arithmetic
+    b % 2.0; //~ clippy::modulo_arithmetic
+    all[0] % 2; //~ clippy::modulo_arithmetic
+    a as i64 % 2; //~ clippy::modulo_arithmetic
+    a.abs() % 2; //~ clippy::modulo_arithmetic
+    a %= 2; //~ clippy::modulo_arithmetic
+    a % 2 + 1; //~ clippy::modulo_arithmetic
+    a % 2 == 1; //~ clippy::modulo_arithmetic
+    a % 2 > 0; //~ clippy::modulo_arithmetic
+    a % 2 == ZERO; //~ clippy::modulo_arithmetic
+    b % 2.0 == 0.0; //~ clippy::modulo_arithmetic
+    (a % 2) != 1; //~ clippy::modulo_arithmetic
+    for i in 0..a {
+        i % 3; //~ clippy::modulo_arithmetic
+    }
+    println!("{}", a % 2); //~ clippy::modulo_arithmetic
+    assert_eq!(a % 2, 0); //~ clippy::modulo_arithmetic
+}
+
+fn found_of_constants() {
+    -5 % 2; //~ clippy::modulo_arithmetic
+    5 % -2; //~ clippy::modulo_arithmetic
+    5 % MINUS; //~ clippy::modulo_arithmetic
+    MINUS % TWO; //~ clippy::modulo_arithmetic
+    (1 - 5) % 2; //~ clippy::modulo_arithmetic
+    -5.5 % 2.0; //~ clippy::modulo_arithmetic
+    5.0 % -2.25; //~ clippy::modulo_arithmetic
+    5 % -2 == 1; //~ clippy::modulo_arithmetic
+    i32::MIN % 3; //~ clippy::modulo_arithmetic
+    -5 % i32::MAX; //~ clippy::modulo_arithmetic
+    u8::MAX % 3;
+}
+
+fn not_found(mut a: u32, b: i32, c: &i32) {
+    a % 2;
+    a %= 2;
+    1 % a;
+    5 % 2;
+    -5 % -2;
+    TWO % 3;
+    5.0 % 2.0;
+    b % 2 == 0;
+    b % 2 != 0;
+    0 == b % 2;
+    (b % 2) == 0;
+    b % 2 == 1 - 1;
+    c % 2;
+    b / 2;
+    assert!(b % 2 == 0);
+    #[allow(clippy::modulo_arithmetic)]
+    {
+        b % 2;
+    }
+}

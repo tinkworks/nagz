@@ -102,7 +102,18 @@ impl<'a> Tree<'a> {
     /// The files that the macros of `krate` may load, or `None` when they may be anywhere: a macro has an `include!`, a
     /// `path = ..` or the `mod` of a file that isn't there, or the tree has directories that it doesn't list. `tests` says whether
     /// code that only tests have counts, and `called` that a macro which writes a `mod` is called, whatever the crate's text says.
-    pub(crate) fn hidden(&self, krate: &Crate<'_>, tests: bool, mut called: bool) -> Option<Hidden> {
+    pub(crate) fn hidden(&self, krate: &Crate<'_>, tests: bool, called: bool) -> Option<Hidden> {
+        self.hidden_but(krate, tests, called, &|_| false)
+    }
+
+    /// [`Tree::hidden`], without the calls whose own `cfg`s `is_off` says yes to: those that no build has load nothing.
+    pub(crate) fn hidden_but(
+        &self,
+        krate: &Crate<'_>,
+        tests: bool,
+        mut called: bool,
+        is_off: &dyn Fn(&[String]) -> bool,
+    ) -> Option<Hidden> {
         let files = self.files;
         let mut writes = false;
         let modules = || krate.modules.iter().filter(|m| tests || !m.attrs.test);
@@ -113,6 +124,9 @@ impl<'a> Tree<'a> {
             for item in m.items {
                 // With a `path`, one that is called in a body may load a file too.
                 let anywhere = match item {
+                    Item::Macro { cfg, .. } if !cfg.is_empty() && is_off(cfg) => false,
+                    // One of the name that another file has and that writes something may be what is called.
+                    Item::Macro { name, plain: true, .. } if !own.contains(name.as_str()) => false,
                     Item::Macro { name, words, mods, paths, .. } => {
                         called |= !LOAD_NONE.contains(&name.as_str()) || !mods.is_empty() || own.contains(name.as_str());
                         let there =
@@ -213,13 +227,44 @@ mod tests {
     }
 
     #[test]
+    fn a_call_of_the_files_own_macro_that_writes_no_module_loads_none() {
+        let beside = [("src/a.rs", ""), ("src/bin/b/main.rs", "#[path = \"c.rs\"]\nmod d;\nfn main() {}\n"), ("src/bin/b/c.rs", "")];
+        let of = |head: &str| unused(head, &beside, &[]).len();
+        for told in
+            ["macro_rules! m { () => { pub fn g() {} } }\nm!();", "macro_rules! m { ($n:ident) => { pub fn $n() {} } }\nmod n { m!(g); }"]
+        {
+            assert_eq!(of(told), 1, "{told}");
+        }
+        for not in [
+            "m!();",
+            "m!();\nmacro_rules! m { () => { pub fn g() {} } }",
+            "mod n { macro_rules! m { () => {} } }\nm!();",
+            "macro_rules! m { () => { other::n!(); } }\nm!();",
+            "macro_rules! m { () => { #[other::n] pub struct S; } }\nm!();",
+            "#[cfg(unix)]\nmacro_rules! m { () => {} }\nm!();",
+            "macro_rules! m { () => {} }\nmacro_rules! m { () => { other::n!(); } }\nm!();",
+            "macro_rules! m { () => {} }\nother::m!();",
+            "macro_rules! m { ($($t:tt)*) => { $($t)* } }\nm! { other::n!(); }",
+            "macro_rules! m { () => {} }\n#[other::adds_a_mod]\nm!();",
+        ] {
+            assert_eq!(of(not), 0, "{not}");
+        }
+        // Another file has one of the name that writes something, which the call may be of.
+        for (writes, count) in [("other::n!();", 0), ("#[other::n] pub struct S;", 0), ("pub struct S;", 1)] {
+            let a = format!("macro_rules! m {{ () => {{ {writes} }} }}\n");
+            let other = [&beside[1..], &[("src/a.rs", a.as_str())]].concat();
+            assert_eq!(unused("macro_rules! m { () => {} }\n#[macro_use]\nmod a;\nm!();", &other, &[]).len(), count, "{writes}");
+        }
+    }
+
+    #[test]
     fn a_module_behind_a_link_may_name_anything() {
         let mods = format!("{MODS}mods!(a rt);");
         let there = [("src/a.rs", ""), ("shared/rt/mod.rs", USES)];
         assert_eq!(unused(&mods, &there, &[("src/rt", "../shared/rt")]), [""; 0]);
         assert_eq!(unused("other::all!();", &there, &[("src/rt", "../shared/rt")]), [""; 0]);
-        // A link out of the tree: what is there can't be read.
-        assert_eq!(unused(&mods, &[("src/a.rs", "")], &[("src/rt", "../../rt")]), [""; 0]);
+        // A link out of the tree: what is there can't be read, which a run says of a module that it is seen to be.
+        assert_eq!(unused("other::all!();", &[("src/a.rs", "")], &[("src/rt", "../../rt")]), [""; 0]);
         let deep = [("src/a.rs", "mod rt;\n"), ("shared/rt/mod.rs", USES)];
         assert_eq!(unused(&format!("{MODS}mods!(a);"), &deep, &[("src/a/rt", "../../shared/rt")]), [""; 0]);
         // A linked file is read, and a linked directory without a Rust file is none of the crate's.

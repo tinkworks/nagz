@@ -1,0 +1,59 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::path_buf_push_overwrite)]
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+struct Holds {
+    a: PathBuf,
+}
+
+impl Holds {
+    fn a(&mut self) {
+        self.a.push("/a"); //~ clippy::path_buf_push_overwrite
+        self.a.push("a");
+    }
+}
+
+fn found(x: &mut PathBuf, y: &Path, mut z: Box<PathBuf>) {
+    let mut a = PathBuf::from("/foo");
+    a.push("/bar"); //~ clippy::path_buf_push_overwrite
+    a.push(r"/bar"); //~ clippy::path_buf_push_overwrite
+    a.push(
+        "/bar", //~ clippy::path_buf_push_overwrite
+    );
+    a.push(("/b")); //~ clippy::path_buf_push_overwrite
+    x.push("/"); //~ clippy::path_buf_push_overwrite
+    z.push("//a"); //~ clippy::path_buf_push_overwrite
+    PathBuf::new().push("/c"); //~ clippy::path_buf_push_overwrite
+    y.join("a").push("/d"); //~ clippy::path_buf_push_overwrite
+    let mut b = y.to_path_buf();
+    b.push("/e"); //~ clippy::path_buf_push_overwrite
+    let c = vec![b.push("/f")]; //~ clippy::path_buf_push_overwrite
+    (*x).push("/g"); //~ clippy::path_buf_push_overwrite
+}
+
+fn others(x: &mut PathBuf, y: String) {
+    x.push("a");
+    x.push("a/b");
+    x.push("");
+    x.push(&"/a");
+    x.push(y);
+    x.push(Path::new("/a"));
+    x.join("/a");
+    x.push("\\a");
+    PathBuf::push(x, "/a");
+    let mut a = OsString::new();
+    a.push("/a");
+    let mut b = Vec::new();
+    b.push("/a");
+    let mut c: Vec<&str> = vec![];
+    c.push("/a");
+}
+
+#[allow(clippy::path_buf_push_overwrite)]
+fn allowed(x: &mut PathBuf) {
+    x.push("/a");
+}

@@ -112,12 +112,30 @@ pub(super) fn static_str(at: &At<'_>) -> Option<Suggestion> {
 
 /// `//// a` above an item as `/// a`.
 pub(super) fn doc_comments(at: &At<'_>) -> Option<Suggestion> {
-    let item = head_start(at.node);
-    let mut end = at.text[..usize::from(item)].rfind('\n').map_or(0, |n| n + 1);
-    // A carriage return by itself can't be in a doc comment.
-    if at.text.get(usize::from(at.start)..usize::from(item))?.replace("\r\n", "").contains('\r') {
+    if has_a_bare_return(at) {
         return None;
     }
+    let edits = slashes(at)?;
+    sure(removing_slashes(edits.len()), edits)
+}
+
+/// What clippy says without an edit: a carriage return by itself can't be in a doc comment.
+pub(super) fn slashes_with_a_bare_return(at: &At<'_>) -> Option<&'static str> {
+    has_a_bare_return(at).then(|| slashes(at).map(|edits| removing_slashes(edits.len())))?
+}
+
+fn removing_slashes(lines: usize) -> &'static str {
+    if lines == 1 { "make this a doc comment by removing one `/`" } else { "turn these into doc comments by removing one `/`" }
+}
+
+fn has_a_bare_return(at: &At<'_>) -> bool {
+    let above = at.text.get(usize::from(at.start)..usize::from(head_start(at.node)));
+    above.is_some_and(|above| above.replace("\r\n", "").contains('\r'))
+}
+
+/// Each of the lines with one `/` less.
+fn slashes(at: &At<'_>) -> Option<Vec<super::Edit>> {
+    let mut end = at.text[..usize::from(head_start(at.node))].rfind('\n').map_or(0, |n| n + 1);
     let mut edits = Vec::new();
     // The lines above it, up to one that is no comment, attribute or empty.
     while end > 0 {
@@ -133,8 +151,7 @@ pub(super) fn doc_comments(at: &At<'_>) -> Option<Suggestion> {
         }
         end = start;
     }
-    let one = "make this a doc comment by removing one `/`";
-    sure(if edits.len() == 1 { one } else { "turn these into doc comments by removing one `/`" }, edits)
+    Some(edits)
 }
 
 /// `CStr::from_bytes_with_nul(b"a\0").unwrap()` as `c"a"`.
