@@ -73,24 +73,55 @@ pub(super) fn own_adt(ty: &ast::Type) -> Option<SyntaxNode> {
     }
 }
 
-/// The types of the file that `ty` may name by itself: more than one where `cfg`s pick one of them.
-pub(super) fn own_adts(ty: &ast::Type) -> Vec<SyntaxNode> {
+/// The types of the file that `ty`, the one that `imp` is for, may name by itself: more than one where `cfg`s pick one of them.
+pub(super) fn own_adts(imp: &ast::Impl, ty: &ast::Type) -> Vec<SyntaxNode> {
     let Some((name, path)) = path_of(ty).and_then(|p| Some((single(&p)?, p))) else { return Vec::new() };
     let all = match scope::own(&name, path.syntax()) {
         Own::Item(item) => vec![item],
-        Own::Unclear => scope::picked_by_cfg(&name, path.syntax()),
+        Own::Unclear => {
+            // One that is there whenever the `impl` is leaves none for an import or an alias of another build.
+            let around = super::cfgs_around(imp.syntax());
+            let is_with_it = |item: &SyntaxNode| super::cfgs(item).iter().all(|cfg| around.contains(cfg));
+            let sure = scope::items_of(&name, path.syntax()).into_iter().find(is_with_it);
+            sure.map_or_else(|| scope::picked_by_cfg(&name, path.syntax()), |item| vec![item])
+        }
         _ => Vec::new(),
     };
     if all.iter().all(is_adt) { all } else { Vec::new() }
 }
 
 /// As [`own_adt`], for each build here: the one without `cfg(test)` and the one with it. A `cfg` may pick one of several with the name.
-/// `None` for a build that isn't known to have the one that is meant.
+/// `None` for a build that isn't known to have the one that is meant. An import with the name isn't asked about: rustc takes no two types with one
+/// name in one build, so where the item is there the import is not, or is of something else.
 pub(super) fn own_adt_in(ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>; 2] {
+    let items = own_items_in(ty, config);
+    items.map(|item| item.filter(is_adt))
+}
+
+/// As [`own_adt_in`], where `ty` may also be an alias of the type: one with no parameters, of the type with none.
+pub(super) fn aliased_adt_in(ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>; 2] {
+    let mut found = own_items_in(ty, config);
+    for (build, item) in found.iter_mut().enumerate() {
+        // An alias of itself is an error to rustc, and longer chains are rare.
+        for _ in 0..MOST_ALIASES {
+            let Some(alias) = item.clone().and_then(ast::TypeAlias::cast) else { break };
+            let of = alias.ty().filter(|_| parameters(alias.syntax()).is_empty());
+            *item = of.and_then(|of| own_items_in(&of, config)[build].take());
+        }
+        *item = item.take().filter(is_adt);
+    }
+    found
+}
+
+/// How many aliases a type is followed through.
+const MOST_ALIASES: usize = 8;
+
+/// The item of the file that `ty` names by itself, in each build here.
+fn own_items_in(ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>; 2] {
     let Some((name, path)) = path_of(ty).and_then(|p| Some((single(&p)?, p))) else { return [None, None] };
     let all = match scope::own(&name, path.syntax()) {
         Own::Item(item) => vec![item],
-        Own::Unclear => scope::picked_by_cfg(&name, path.syntax()),
+        Own::Unclear => scope::items_of(&name, path.syntax()),
         _ => return [None, None],
     };
     let has: Vec<[Option<bool>; 2]> = all.iter().map(|item| built_in(item, config)).collect();
@@ -100,7 +131,7 @@ pub(super) fn own_adt_in(ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>
             return None;
         }
         let mut there = all.iter().zip(&has).filter(|(_, h)| h[build] == Some(true)).map(|(item, _)| item);
-        there.next().filter(|item| is_adt(item)).cloned().filter(|_| there.next().is_none())
+        there.next().cloned().filter(|_| there.next().is_none())
     })
 }
 

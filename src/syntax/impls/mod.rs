@@ -267,8 +267,8 @@ fn is_no_macro(attribute: &str) -> bool {
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::DerivedHashWithManualEq | Lint::DeriveOrdXorPartialOrd => {
-            "a type that another file has, or an alias of one; a derive in a `cfg_attr`; a type or an `impl` under a `cfg` \
-             that isn't known to be on or off here; a type whose name an import has in another build; a type with the name of the derive (`struct Hash`); an \
+            "a type that another file has, or an alias of one, or one with parameters by an alias; a derive in a `cfg_attr`; a type or an `impl` under a `cfg` \
+             that isn't known to be on or off here; a type with the name of the derive (`struct Hash`); an \
              `impl` whose generic parameters aren't named as the type's are; an `impl` that a macro writes; either under an attribute that may be a macro"
         }
         Lint::ImplHashBorrowWithStrAndBytes => {
@@ -287,7 +287,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::InherentToString | Lint::InherentToStringShadowDisplay => {
             "a type that another file has, or an alias of `String`; a `String` where a glob of another file of the crate may give the name \
              (`use super::*`); a type with a derive that isn't std's or serde's, or an attribute that may \
-             be a macro, which may give it a `Display`; a type whose `Display` is in a body of another module, is for an alias of it, or is written by a macro; one that has generic \
+             be a macro, which may give it a `Display`; a type whose `Display` is in a body of another module, or is written by a macro; a method in an `impl` for an alias of the type; a type under a `cfg` whose name an import has too, where the `impl` isn't under that `cfg`; one that has generic \
              parameters and a `Display`; a type or a `Display` under a `cfg` that isn't known to be on or off here; a type with the last name of one that has a `Display` elsewhere in the crate, or that a call of a macro names; a crate with a \
              file that isn't found, or whose macros may load one from anywhere"
         }

@@ -1279,13 +1279,41 @@ impl<'c, 'a> Names<'c, 'a> {
             return None;
         }
         let places: BTreeSet<Place> = found.places.iter().map(|way| way.place).collect();
-        // What a macro writes in the module hides what a glob gives.
-        let by_glob = |name: &String| !self.index[m].contains_key(name.as_str());
-        let has_a_macro = || self.krate.modules[m].items.iter().any(|item| matches!(item, Item::Macro { .. }));
-        if !places.is_empty() && matches!(path, [name] if by_glob(name)) && has_a_macro() {
+        if !places.is_empty() && self.may_be_written(m, path) {
             return None;
         }
         places.first().copied().filter(|_| places.len() == 1)
+    }
+
+    /// The one type of the crate that `path` names from `m` in the build that `known` is of, through type aliases: none also when that can't
+    /// be told, as for [`Names::only`].
+    pub(crate) fn only_type_in(&self, m: usize, path: &[String], known: Known<'_>) -> Option<Place> {
+        let (mut m, mut path) = (m, path);
+        let mut done = HashSet::new();
+        loop {
+            let found = self.resolve(m, path, Space::Type, false);
+            let is_off = |way: &Way<'_>| self.is_off(way, known);
+            if found.more || !found.elsewhere.iter().all(is_off) || self.may_be_written(m, path) {
+                return None;
+            }
+            let places: BTreeSet<Place> = found.places.iter().filter(|way| !is_off(way)).map(|way| way.place).collect();
+            let place = places.first().copied().filter(|_| places.len() == 1)?;
+            match &self.krate.modules[place.0].items[place.1] {
+                Item::Type { alias, .. } if !alias.is_empty() => {
+                    if !done.insert(place) {
+                        return None;
+                    }
+                    (m, path) = (place.0, alias);
+                }
+                _ => return Some(place),
+            }
+        }
+    }
+
+    /// May a macro of the module `m` write what `path` names there? That hides what a glob gives.
+    fn may_be_written(&self, m: usize, path: &[String]) -> bool {
+        matches!(path, [name] if !self.index[m].contains_key(name.as_str()))
+            && self.krate.modules[m].items.iter().any(|item| matches!(item, Item::Macro { .. }))
     }
 
     /// The types and traits `path` names from `m`, through type aliases.

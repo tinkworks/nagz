@@ -2293,9 +2293,7 @@ fn code_that_is_on_for_this_target_has_the_findings_of_clippy() {
             let script = script.map(|text| ("build.rs", text.to_string()));
             let files = [("Cargo.toml", manifest.clone()), ("clippy.toml", String::new())].into_iter().chain(code).chain(script);
             let files = files.map(|(path, text)| (path.to_string(), text)).collect();
-            let (mut theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("{cfg} on {form} doesn't compile:\n{e}"));
-            // `Lint::gap`: a `#![cfg(not(test))]`, whoever decides the rest of it.
-            theirs.retain(|(_, line, lint)| (form, *line, lint.as_str()) != ("the file", 1, "clippy::cfg_not_test"));
+            let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("{cfg} on {form} doesn't compile:\n{e}"));
             let only = |a: &BTreeSet<Found>, b: &BTreeSet<Found>| a.difference(b).map(|f| format!("  {f:?}\n")).collect::<String>();
             assert!(ours == theirs, "{cfg} on {form}: nagz only:\n{}clippy only:\n{}", only(&ours, &theirs), only(&theirs, &ours));
             assert!(theirs.len() > snippets::SNIPPETS.len(), "{cfg} on {form}: {}", theirs.len());

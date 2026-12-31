@@ -201,6 +201,19 @@ pub(super) fn picked_by_cfg(name: &str, at: &SyntaxNode) -> Vec<SyntaxNode> {
     })
 }
 
+/// As [`picked_by_cfg`], where an import may have the name too: the items alone.
+pub(super) fn items_of(name: &str, at: &SyntaxNode) -> Vec<SyntaxNode> {
+    let item = |entry: &Entry| match entry {
+        Entry::Here(item) => Some(item.clone()),
+        Entry::Use(_) => None,
+    };
+    with_memo(at, |memo| {
+        let mut scopes =
+            at.ancestors().filter(|s| matches!(s.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE));
+        scopes.find_map(|scope| table_of(memo, &scope).types.get(name).map(|all| all.iter().filter_map(item).collect())).unwrap_or_default()
+    })
+}
+
 /// The import of the name `name` that the code at `at` sees, where no glob gives it: its scope and its path as written. Unlike [`in_scope`] this takes
 /// no macro call for one that may write an item with the name, so it answers for a name in a macro's arguments too.
 pub(super) fn import_of(name: &str, at: &SyntaxNode) -> Option<(SyntaxNode, Vec<String>)> {
