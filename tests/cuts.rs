@@ -70,7 +70,8 @@ fn pieces() -> Vec<String> {
 /// The one of what macros write (#109), of 260 lines, took 5% more.
 /// The eight of the lints on values and the names of traits (#112), a few long functions among them, left the thinnest piece 48 cuts: 3% more.
 /// The nine that ask for the type of a value (#112), of 700 lines, left the thinnest piece 49 cuts: 1.5% more.
-const BUDGET: u64 = 33_600_000;
+/// These together, in main at 8bb9217, left it 49 cuts, and the case of #291 is on top: 0.3% more.
+const BUDGET: u64 = 33_700_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a

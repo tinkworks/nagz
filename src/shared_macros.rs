@@ -72,7 +72,8 @@ pub(crate) fn shared<'a>(
     }
     while let Some(node) = walk.todo.pop_front() {
         let names = Rc::clone(&walk.entry[&node]);
-        walk.follow(node, names, true);
+        // What it hands on is asked below, when each file has its names.
+        let _ = walk.follow(node, names, true);
     }
     let mut out: HashMap<&Path, Vec<Shared<'_>>> = HashMap::new();
     let mut had: HashSet<&Path> = HashSet::new();
@@ -82,8 +83,8 @@ pub(crate) fn shared<'a>(
         let mut found: Vec<Shared<'_>> = names.iter().map(|(name, of)| Shared { name, scope: 0..u32::MAX, of: *of }).collect();
         // Where any name may be another macro's, none is known.
         match walk.follow(node, names, false) {
-            Some(more) => found.extend(more),
-            None => found.clear(),
+            Ok(more) => found.extend(more),
+            Err(more) => found = more,
         }
         if !had.insert(node.0) && out.get(node.0).map_or(&[][..], Vec::as_slice) != found {
             // The two ways that its modules are looked for give it other macros.
@@ -186,7 +187,7 @@ impl<'a> Walk<'a, '_> {
             return None;
         }
         within.push(node);
-        let names = self.over(node, Rc::default(), within, &mut |_, _| {}).map(|(names, _)| names);
+        let names = self.over(node, Rc::default(), within, &mut |_, _| {}).ok().map(|(names, _)| names);
         within.pop();
         let names = names.map(|names| {
             // Some build may not have the file.
@@ -201,8 +202,8 @@ impl<'a> Walk<'a, '_> {
     }
 
     /// Go over the file `node`, which starts with `names`: what its own `#[macro_use] mod`s hand on in it. With `enter`, the files that it
-    /// loads are entered. `None`: any name.
-    fn follow(&mut self, node: Node<'a>, names: Rc<Names<'a>>, enter: bool) -> Option<Vec<Shared<'a>>> {
+    /// loads are entered. The error is that of [`Walk::over`].
+    fn follow(&mut self, node: Node<'a>, names: Rc<Names<'a>>, enter: bool) -> Result<Vec<Shared<'a>>, Vec<Shared<'a>>> {
         let mut loaded = Vec::new();
         let mut named = Vec::new();
         let below = self.below(node);
@@ -220,14 +221,15 @@ impl<'a> Walk<'a, '_> {
     }
 
     /// The names at the end of the file `node`, which starts with `names`, and what its `mod`s hand on in it. `each` gets the names that each
-    /// of these and each `use name;` has. `None` when anything may have been handed on at the file's top.
+    /// of these and each `use name;` has. An error when a `mod` may hand anything on: the names that others handed on before it, and, when
+    /// it has no attribute to say so, those of the file's own macros from there on. Which macros they are then isn't known.
     fn over(
         &mut self,
         node: Node<'a>,
         mut names: Rc<Names<'a>>,
         within: &mut Vec<Node<'a>>,
         each: &mut dyn FnMut(Passed<'a>, &Rc<Names<'a>>),
-    ) -> Option<(Rc<Names<'a>>, Vec<Shared<'a>>)> {
+    ) -> Result<(Rc<Names<'a>>, Vec<Shared<'a>>), Vec<Shared<'a>>> {
         let scopes = self.scopes(node.0);
         let below = self.below(node);
         let mut found: Vec<Shared<'_>> = Vec::new();
@@ -252,11 +254,19 @@ impl<'a> Walk<'a, '_> {
                         continue;
                     }
                     let mut handed: Names<'_> = Names::new();
-                    if files.is_empty() {
-                        return None;
-                    }
-                    for file in files {
-                        let of_file = self.handed(*file, within)?;
+                    let of_files: Option<Vec<_>> = files.iter().map(|file| self.handed(*file, within)).collect();
+                    let Some(of_files) = of_files.filter(|of| !of.is_empty()) else {
+                        let own = scopes.items.iter().filter(|_| !macro_use).filter_map(|item| {
+                            let Scoped::Rules { name, .. } = item else { return None };
+                            Some(Shared { name, scope: *end..u32::MAX, of: None })
+                        });
+                        for one in &mut found {
+                            one.of = None;
+                        }
+                        found.extend(own);
+                        return Err(found);
+                    };
+                    for of_file in of_files {
                         handed.extend(of_file.iter().map(|(name, of)| (*name, of.filter(|_| *sure && files.len() == 1))));
                     }
                     for (name, of) in handed {
@@ -283,7 +293,7 @@ impl<'a> Walk<'a, '_> {
                 }
             }
         }
-        Some((names, found))
+        Ok((names, found))
     }
 }
 
@@ -357,6 +367,75 @@ mod tests {
         let inside = format!("{other}mod i {{ {ONE} mod c; }}\nmod a;\n");
         assert_eq!(zeros(&[("src/lib.rs", &inside), ("src/i/c.rs", ""), a]), [""; 0]);
         assert_eq!(zeros(&[("src/lib.rs", &inside), ("src/i/c.rs", "m!();\n"), a]), ["src/lib.rs:2"]);
+    }
+
+    /// #291, each as clippy 1.100.1 has it, by hand (2026-12-31): the file of a `mod` may say itself that it hands its macros on.
+    #[test]
+    fn a_definition_before_a_mod_that_hands_on_another_is_over() {
+        let other = "macro_rules! m { () => { pub const A: u8 = 2; }; }\n";
+        let inner = format!("#![macro_use]\n{other}");
+        let lib = format!("{ONE}mod b;\nm!();\n");
+        assert_eq!(zeros(&[("src/lib.rs", &lib), ("src/b.rs", &inner)]), [""; 0]);
+        assert_eq!(zeros(&[("src/lib.rs", &lib), ("src/b.rs", &format!("#![cfg_attr(all(), macro_use)]\n{other}"))]), [""; 0]);
+        // Nothing is said where a `cfg` decides it, as clippy's answer is the build's, or where a file isn't there.
+        let unsure = format!("{ONE}#[cfg(windows)]\nmod b;\nm!();\n");
+        assert_eq!(zeros(&[("src/lib.rs", &unsure), ("src/b.rs", &inner)]), [""; 0]);
+        assert_eq!(zeros(&[("src/lib.rs", &lib), ("src/b.rs", "#![macro_use]\n#[macro_use]\nmod gone;\n")]), [""; 0]);
+        // Through a file below, and in what a macro of the file writes.
+        let through = [("src/b.rs", "#![macro_use]\nmod c;\n"), ("src/b/c.rs", &inner)];
+        assert_eq!(zeros(&[&through[..], &[("src/lib.rs", &lib)]].concat()), [""; 0]);
+        let nested = format!("{ONE}macro_rules! own {{ () => {{ m!(); }}; }}\nmod b;\nown!();\n");
+        assert_eq!(zeros(&[("src/lib.rs", &nested), ("src/b.rs", &inner)]), [""; 0]);
+        // These have the first one still.
+        for (lib, b) in [
+            (lib.clone(), other.to_string()),
+            (lib.clone(), format!("#[macro_use]\n{other}")),
+            (lib, "#![macro_use]\nmacro_rules! n { () => {}; }\n".to_string()),
+            (format!("{ONE}m!();\nmod b;\n"), inner.clone()),
+            (format!("{ONE}mod i {{ #[path = \"../b.rs\"]\nmod b; }}\nm!();\n"), inner.clone()),
+        ] {
+            assert_eq!(zeros(&[("src/lib.rs", &lib), ("src/b.rs", &b)]), ["src/lib.rs:1"], "{lib}{b}");
+        }
+        let again = format!("{other}mod b;\n{ONE}m!();\n");
+        assert_eq!(zeros(&[("src/lib.rs", &again), ("src/b.rs", &inner)]), ["src/lib.rs:3"]);
+        // The two crates look for `b` in two places, and one has the first definition.
+        let twice = [("src/lib.rs", "mod a;\n"), ("src/main.rs", "#[path = \"a.rs\"]\nmod a;\nfn main() {}\n"), ("src/b.rs", &inner)];
+        let of_a = format!("{ONE}mod b;\nm!();\n");
+        assert_eq!(zeros(&[&twice[..], &[("src/a.rs", &of_a), ("src/a/b.rs", "")]].concat()), ["src/a.rs:1"]);
+    }
+
+    /// The cache has the answer by what the module hands on.
+    #[test]
+    fn a_module_that_starts_to_hand_on_a_macro_changes_the_answer() {
+        let run = |b: &str, cache: &mut Cache| {
+            let files = [("Cargo.toml", "[package]\nname = \"p\"\n"), ("src/lib.rs", &format!("{ONE}mod b;\nm!();\n")), ("src/b.rs", b)];
+            let files = files.map(|(path, text)| (PathBuf::from(path), text.as_bytes().to_vec()));
+            let report = lint_files(&Memory::new(files), &Config::with_every_preview(), cache, 1);
+            report.findings.iter().filter(|(_, f)| f.lint == Lint::ZeroPrefixedLiteral).count()
+        };
+        let mut cache = Cache::default();
+        let other = "macro_rules! m { () => { pub const A: u8 = 2; }; }\n";
+        assert_eq!([other, &format!("#![macro_use]\n{other}"), other].map(|b| run(b, &mut cache)), [1, 0, 1]);
+    }
+
+    /// The items that a macro writes are of the right one too, for the lints on what a crate exports and for the modules.
+    #[test]
+    fn what_a_definition_that_is_over_would_write_is_no_item() {
+        let m = |of: &str| format!("macro_rules! m {{ () => {{ {of} }}; }}\n");
+        let lib = |of: &str| format!("{}pub mod b;\nm!();\n", m(of));
+        let manifest = ("Cargo.toml", "[package]\nname = \"p\"\n[lints.clippy]\nexhaustive_enums = \"warn\"\n");
+        let enums = |b: &str| found(&[manifest, ("src/lib.rs", &lib("pub enum E { A }")), ("src/b.rs", b)], Lint::ExhaustiveEnums);
+        assert_eq!(enums(&m("")), ["src/lib.rs:1"]);
+        assert_eq!(enums(&format!("#![macro_use]\n{}", m(""))), [""; 0]);
+        // `src/c.rs` is a module only by the first definition: its `allow` is handed down then.
+        let files = |b: String| [("src/lib.rs", lib("#[allow(clippy::zero_prefixed_literal)] mod c;")), ("src/b.rs", b)];
+        let zeros_of = |b: String| {
+            let files = files(b);
+            let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+            zeros(&[&files[..], &[("src/c.rs", "pub const C: u8 = 01;\n")]].concat())
+        };
+        assert_eq!(zeros_of(m("")), [""; 0]);
+        assert_eq!(zeros_of(format!("#![macro_use]\n{}", m("mod c;"))), ["src/c.rs:1"]);
     }
 
     /// Where a build has another macro, none is taken for it.

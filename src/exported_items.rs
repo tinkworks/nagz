@@ -4,7 +4,7 @@
 //! Nearly every `pub` item is a candidate, so the outlines that every run makes and the cache keeps don't have them: a crate in which something
 //! turns one of the lints on has its files outlined again, with them ([`crate::outline::demanded`]).
 
-use crate::expansion::{self, Expanded};
+use crate::expansion::{self, Expanded, HandedOn, defined};
 use crate::gated::{Candidate, Via, When, exportable_method, levels_of};
 use crate::krate::Crate;
 use crate::nesting;
@@ -37,8 +37,33 @@ pub(crate) fn outlines(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>) ->
     if !on.iter().any(reported) && !is_named() {
         return None;
     }
-    let outline = |file: &Path| texts.read(file).map_or_else(Outline::default, |text| demanded(&text, config));
+    let others = handed_on(&files, texts);
+    let none = BTreeSet::new();
+    let outline = |file: &Path| {
+        let of_others = others.get(file).unwrap_or(&none);
+        texts.read(file).map_or_else(Outline::default, |text| demanded(&text, config, of_others))
+    };
     Some(files.into_iter().map(|file| (file.to_path_buf(), outline(file))).collect())
+}
+
+/// For each of the crate's `files`, the macros that any `mod` of it may give the name of to one of another file, where some file has a
+/// `#![macro_use]`: nothing tells here which of them hands on what.
+fn handed_on<'a>(files: &BTreeSet<&'a Path>, texts: &Texts<'_>) -> HashMap<&'a Path, BTreeSet<String>> {
+    let hands_on = |text: &str| text.split("#!").skip(1).any(|attr| attr.split(']').next().is_some_and(|a| a.contains("macro_use")));
+    if !files.iter().any(|file| texts.read(file).is_some_and(|text| hands_on(&text))) {
+        return HashMap::new();
+    }
+    let of = |file: &&'a Path| {
+        let text = texts.read(file)?;
+        Some((*file, defined(&text).map(str::to_string).collect::<BTreeSet<_>>()))
+    };
+    let own: HashMap<&Path, BTreeSet<String>> = files.iter().filter_map(of).collect();
+    let mut times: HashMap<&str, usize> = HashMap::new();
+    for name in own.values().flatten() {
+        *times.entry(name).or_default() += 1;
+    }
+    let shared = |names: &BTreeSet<String>| names.iter().filter(|name| times[name.as_str()] > 1).cloned().collect();
+    own.iter().map(|(file, names)| (*file, shared(names))).collect()
 }
 
 /// Whether an attribute of `text` may set the level of one of the lints: it names one, or their group, and not in a string or a comment of that line.
@@ -64,7 +89,8 @@ fn names_one(text: &str, config: &Config) -> bool {
 }
 
 /// What the calls of the macros that `file` defines write, where this can tell: the items there are the crate's like any others.
-pub(crate) fn written(text: &str, file: &SyntaxNode, config: &Config) -> Vec<Expanded> {
+/// A `mod name;` may give the names `others` to macros of other files.
+pub(crate) fn written(text: &str, file: &SyntaxNode, config: &Config, others: &BTreeSet<String>) -> Vec<Expanded> {
     // Only a call in the place of an item writes one that the crate may export.
     let is_item = |call: &SyntaxNode| {
         call.parent().is_some_and(|p| matches!(p.kind(), SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST | SyntaxKind::ASSOC_ITEM_LIST))
@@ -73,7 +99,11 @@ pub(crate) fn written(text: &str, file: &SyntaxNode, config: &Config) -> Vec<Exp
         return Vec::new();
     }
     let names = StdNames::default();
-    crate::work::metered("exported_items", || expansion::of_file(text, file, &OwnMacros::new(text, file, &names, config.edition)))
+    let handing = nodes(file, |kind| kind == SyntaxKind::MODULE).filter(|m| !others.is_empty() && expansion::is_in_a_file(m));
+    let scopes = handing.filter_map(|m| Some(m.text_range().end().into()..m.parent()?.text_range().end().into()));
+    let handed: Vec<HandedOn> =
+        scopes.flat_map(|scope| others.iter().map(move |name| HandedOn { name: name.clone(), scope: scope.clone() })).collect();
+    crate::work::metered("exported_items", || expansion::of_file(text, file, &OwnMacros::new(text, file, &names, config.edition), &handed))
 }
 
 /// What `item` may have, and the functions in it.
