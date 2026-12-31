@@ -415,14 +415,14 @@ impl<'a> At<'a> {
         let uses = Local::new(bare(name.text()), self.node, &list, &names).paths()?;
         let cx = self.cx();
         // Another trait's, as that of a `Stream`, gives another type.
-        let is_anothers = || {
+        let is_of_another_crate = || {
             let root = super::options::facts::file_root(self.node, self.outside);
             cx.facts.defs.contains_key("peekable")
                 || cx.facts.declares("Peekable")
                 || ["Stream", "StreamExt"].iter().any(|n| has_ident(&root, n))
         };
         let is_used = uses.iter().any(|path| is_peeked(path, &cx));
-        (!is_used && !last.is_some_and(|e| gives_a_peekable(e, &list)) && !is_anothers()).then(|| name.syntax().clone())
+        (!is_used && !last.is_some_and(|e| gives_a_peekable(e, &list)) && !is_of_another_crate()).then(|| name.syntax().clone())
     }
 }
 
