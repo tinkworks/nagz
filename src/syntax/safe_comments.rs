@@ -63,7 +63,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, out
     let (at, what) = match node.kind() {
         SyntaxKind::EXPR_STMT | SyntaxKind::LET_STMT => (node.clone(), "statement"),
         SyntaxKind::STMT_LIST => {
-            let Some(tail) = ast::StmtList::cast(node.clone()).and_then(|l| l.tail_expr()) else { return };
+            let Some(tail) = ast::StmtList::cast(node.clone()).and_then(|l| l.tail_expr()).filter(is_seen_as_a_tail) else { return };
             (tail.syntax().clone(), "expression")
         }
         kind => {
@@ -84,6 +84,22 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, out
     if is_safe && is_checked(&at, config, outside) {
         sink(LINT, &at, start, format!("{what} has unnecessary safety comment").into());
     }
+}
+
+/// Does clippy look above `tail`, the last expression of a block? The compiler writes a `for` and a range anew, with no place that clippy can find the text of: it
+/// takes the first file of the crate for that of a `for`, and so finds one there alone.
+fn is_seen_as_a_tail(tail: &ast::Expr) -> bool {
+    match peel_parens(tail.clone()) {
+        Some(ast::Expr::RangeExpr(_)) | None => false,
+        Some(ast::Expr::ForExpr(_)) => is_the_root(),
+        Some(_) => true,
+    }
+}
+
+/// Is the file that is being linted the root of a crate, and no module of one?
+fn is_the_root() -> bool {
+    let names = names();
+    names.is_module && !names.has_a_mod
 }
 
 /// The lines of a file that a safety comment may be right above, in their order: where each starts and ends.
@@ -142,7 +158,7 @@ fn ends_of_comments(root: &<GreenNode as Deref>::Target) -> Vec<usize> {
                 at += token.text().len();
                 // A doc comment has tokens of another kind.
                 let is_a_comment = token.text().starts_with("//") || token.text().starts_with("/*");
-                if is_a_comment && token.text().to_ascii_uppercase().contains("SAFETY:") {
+                if is_a_comment && token.text().as_bytes().windows(7).any(|w| w.eq_ignore_ascii_case(b"SAFETY:")) {
                     out.push(at);
                 }
             }
@@ -184,8 +200,7 @@ fn floor_of(item: &SyntaxNode) -> Option<Floor> {
                 return Some(Floor::At(head_start(&parent.parent()?)));
             }
             // Before the first item of a crate rustc puts one of its own, with no place in the file.
-            let names = names();
-            (names.is_module && !names.has_a_mod).then_some(Floor::Start)
+            is_the_root().then_some(Floor::Start)
         }
         SyntaxKind::STMT_LIST => block_floor(item),
         _ => None,
@@ -382,6 +397,7 @@ mod tests {
         assert_eq!(places(LINT, "mod a {\n    // SAFETY: a\n    struct B;\n}\n"), [(3, 5)]);
         assert_eq!(places(LINT, "fn f() -> u8 {\n    // SAFETY: a\n    g()\n}\n"), [(3, 5)]);
         assert_eq!(places(LINT, "fn f() -> u8 {\n    // SAFETY: a\n    m!()\n}\n"), []);
+        assert_eq!(places(LINT, "fn f() {\n    // SAFETY: a\n    0..1\n}\n"), []);
         // In docs too, but not in their code.
         assert_eq!(places(LINT, "/// A.\n///\n/// Safety: a\npub fn f() {}\n"), [(4, 1)]);
         assert_eq!(places(LINT, "struct A;\n/** SAFETY: a */\npub fn f() {}\n"), [(3, 1)]);
@@ -396,6 +412,25 @@ mod tests {
         );
         // Not in a trait or an `impl`.
         assert_eq!(places(LINT, "impl A {\n    // SAFETY: a\n    fn f() {}\n}\n"), []);
+    }
+
+    #[test]
+    fn a_for_that_ends_a_block_and_the_first_item_are_found_in_the_root_alone() {
+        use crate::{Cache, Memory, lint_files};
+        use std::path::PathBuf;
+        let text = "// SAFETY: a\nfn f() {\n    // SAFETY: a\n    for _ in 0..1 {}\n}\nfn g() {\n    // SAFETY: a\n    for _ in 0..1 {}\n    g();\n}\n";
+        let files = Memory::new([
+            (PathBuf::from("Cargo.toml"), b"[package]\nname = \"x\"\nedition = \"2024\"\n".to_vec()),
+            (PathBuf::from("src/lib.rs"), format!("#![warn(clippy::unnecessary_safety_comment)]\n{text}mod m;\n").into_bytes()),
+            (PathBuf::from("src/m.rs"), text.into()),
+        ]);
+        let config = Config::with_every_preview();
+        let of = |file: &str| {
+            let run = lint_files(&files, &config, &mut Cache::default(), 1);
+            let found = run.findings.iter().filter(|(path, f)| path.ends_with(file) && f.lint == LINT);
+            found.map(|(_, f)| f.line).collect::<Vec<_>>()
+        };
+        assert_eq!((of("lib.rs"), of("m.rs")), (vec![3, 5, 9], vec![8]));
     }
 
     #[test]

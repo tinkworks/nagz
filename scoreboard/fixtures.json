@@ -1,6 +1,6 @@
 {
   "clippy::absolute_paths": {
-    "both": 380,
+    "both": 382,
     "nagz_only": 0,
     "clippy_only": 4
   },
@@ -180,7 +180,7 @@
     "clippy_only": 0
   },
   "clippy::dbg_macro": {
-    "both": 30,
+    "both": 31,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -555,7 +555,7 @@
     "clippy_only": 0
   },
   "clippy::implicit_return": {
-    "both": 1869,
+    "both": 1870,
     "nagz_only": 0,
     "clippy_only": 9
   },
@@ -785,7 +785,7 @@
     "clippy_only": 0
   },
   "clippy::manual_assert": {
-    "both": 20,
+    "both": 21,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -865,7 +865,7 @@
     "clippy_only": 0
   },
   "clippy::min_ident_chars": {
-    "both": 4968,
+    "both": 4973,
     "nagz_only": 0,
     "clippy_only": 18
   },
@@ -880,7 +880,7 @@
     "clippy_only": 0
   },
   "clippy::missing_assert_message": {
-    "both": 277,
+    "both": 279,
     "nagz_only": 0,
     "clippy_only": 3
   },
@@ -920,7 +920,7 @@
     "clippy_only": 0
   },
   "clippy::mixed_read_write_in_expression": {
-    "both": 39,
+    "both": 40,
     "nagz_only": 0,
     "clippy_only": 3
   },
@@ -1110,7 +1110,7 @@
     "clippy_only": 43
   },
   "clippy::panic": {
-    "both": 60,
+    "both": 61,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1145,7 +1145,7 @@
     "clippy_only": 0
   },
   "clippy::pointer_format": {
-    "both": 49,
+    "both": 55,
     "nagz_only": 0,
     "clippy_only": 3
   },
@@ -1185,7 +1185,7 @@
     "clippy_only": 0
   },
   "clippy::print_stdout": {
-    "both": 551,
+    "both": 554,
     "nagz_only": 0,
     "clippy_only": 2
   },
@@ -1390,7 +1390,7 @@
     "clippy_only": 0
   },
   "clippy::shadow_unrelated": {
-    "both": 776,
+    "both": 777,
     "nagz_only": 0,
     "clippy_only": 0
   },

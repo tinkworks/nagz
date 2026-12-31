@@ -164,3 +164,20 @@ macro_rules! prints {
 fn by_a_macro(a: &u8) {
     prints!(a);
 }
+
+fn nested(a: &u8, c: bool) {
+    assert_eq!("", format!("{:p}", a)); //~ clippy::pointer_format
+    assert_eq!(1, 1, "{}", format!("{:p}", a));
+    assert!(format!("{:p}", a).is_empty()); //~ clippy::pointer_format
+    assert!(c, "{}", format!("{:p}", a)); //~ clippy::pointer_format
+    let b = vec![format!("{:p}", a)];
+    let b = matches!(format!("{:p}", a), _);
+    dbg!(format!("{:p}", a));
+    println!("{}", format!("{:p}", a).len()); //~ clippy::pointer_format
+    println!("{}", (format!("{:p}", a)));
+    println!("{b}", b = format!("{:p}", a));
+    writeln!(format!("{:p}", a), "{}", 1); //~ clippy::pointer_format
+    if c {
+        panic!("{}", format!("{:p}", a)); //~ clippy::pointer_format
+    }
+}

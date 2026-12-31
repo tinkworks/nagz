@@ -262,11 +262,8 @@ impl Text {
         let start = token.text_range().start();
         let starts_a_line =
             start == TextSize::from(0) || token.prev_token().is_some_and(|t| t.kind() == SyntaxKind::WHITESPACE && t.text().contains('\n'));
-        token.kind() == SyntaxKind::COMMENT
-            && text.starts_with("/*")
-            && Some(start) > floor
-            && starts_a_line
-            && text.to_ascii_uppercase().contains("SAFETY:")
+        // One that is a doc comment is of another kind.
+        text.starts_with("/*") && Some(start) > floor && starts_a_line && text.to_ascii_uppercase().contains("SAFETY:")
     }
 }
 

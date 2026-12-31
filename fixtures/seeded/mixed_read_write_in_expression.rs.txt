@@ -423,3 +423,19 @@ fn question(mut x: i32) -> Option<i32> {
     );
     Some(a)
 }
+
+fn let_else(mut x: std::vec::IntoIter<i32>, y: &[i32]) {
+    loop {
+        let Some(a) = x.next() else { //~ clippy::mixed_read_write_in_expression
+            x = y.to_vec().into_iter();
+            break;
+        };
+    }
+}
+
+fn let_else_of_itself(mut x: Option<i32>) {
+    let Some(a) = x else {
+        x = None;
+        return;
+    };
+}

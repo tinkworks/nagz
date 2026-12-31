@@ -3,7 +3,7 @@
 //! Ported from `format_args.rs` in clippy (rust-clippy at `rust-1.100.0`), a late pass. `{:p}` needs no type. For `{:?}` the type of the value is read as far as it is
 //! written ([`super::options::ty`]).
 
-use super::arguments::OwnMacros;
+use super::arguments::{OwnMacros, name_and_tree};
 use super::constructs::is_checked;
 use super::idioms::print::{Shown, is_argument, shown};
 use super::options::ty::{Cx, Ty};
@@ -13,7 +13,7 @@ use crate::source::own_attrs;
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
-use ra_ap_syntax::{GreenNode, NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
+use ra_ap_syntax::{Direction, GreenNode, NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
 use std::ops::Deref;
 
 const LINT: Lint = Lint::PointerFormat;
@@ -86,8 +86,7 @@ pub(super) fn found(
     config: &Config,
     own: &OwnMacros<'_>,
 ) -> Vec<TextSize> {
-    // Whole as an argument of another macro of std's, clippy sees none of it.
-    if own.is_within() || is_argument(call, place.outside) {
+    if own.is_within() || is_hidden(call, place.outside) {
         return Vec::new();
     }
     let is_a_pointer = |ty: Ty, cx: &Cx<'_>| writes_a_pointer(&ty, cx, &mut Vec::new());
@@ -104,6 +103,23 @@ pub(super) fn found(
     };
     let found: Vec<TextSize> = shown(wrapper, format).into_iter().filter_map(|(at, what)| shows_one(what).then_some(at)).collect();
     if found.is_empty() || !is_checked(call, config, place.outside) { Vec::new() } else { found }
+}
+
+/// Is `call`, the whole of an argument of the macro call `outside`, one that clippy sees none of? That is what most of std's macros format or keep: not what an
+/// `assert_eq!` compares or a `write!` writes to, and nothing that `assert!` and `panic!` are given.
+fn is_hidden(call: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
+    if !is_argument(call, outside) {
+        return false;
+    }
+    let Some(place) = outside else { return false };
+    let name = name_and_tree(place.call).map(|(name, _)| bare(name.text()).to_string());
+    if name.is_some_and(|n| matches!(n.as_str(), "assert" | "debug_assert" | "panic")) {
+        return false;
+    }
+    // Which argument it is.
+    let whole = call.ancestors().take_while(|n| n.kind() != SyntaxKind::ARG_LIST).last();
+    let before = whole.filter(|w| w.parent().is_some()).map(|w| counted(w.siblings(Direction::Prev)).skip(1).count());
+    !place.format.zip(before).is_some_and(|(format, before)| before < format)
 }
 
 /// Does the `Debug` of a `ty` write a pointer: is it one, or something made of one whose `Debug` is derived? `seen` has the types of the file that are being looked
@@ -178,6 +194,15 @@ mod tests {
             ("panic!(\"{:p}\", a);", vec![9]),
             ("println!(\"{}\", { println!(\"{:p}\", a); 1 });", vec![28]),
             ("println!(\"{}\", format!(\"{:p}\", a));", vec![]),
+            ("println!(\"{}\", format!(\"{:p}\", a).len());", vec![25]),
+            ("dbg!(format!(\"{:p}\", a));", vec![]),
+            ("vec![format!(\"{:p}\", a)];", vec![]),
+            ("assert_eq!(\"\", format!(\"{:p}\", a));", vec![25]),
+            ("assert_eq!(1, 1, \"{}\", format!(\"{:p}\", a));", vec![]),
+            ("assert!(w, \"{}\", format!(\"{:p}\", a));", vec![27]),
+            ("panic!(\"{}\", format!(\"{:p}\", a));", vec![23]),
+            ("writeln!(format!(\"{:p}\", a), \"{}\", 1);", vec![19]),
+            ("writeln!(w, \"{}\", format!(\"{:p}\", a));", vec![]),
             ("todo!(\"{:p}\", a);", vec![]),
             ("println!(\"{{:p}}\");", vec![]),
             ("println!(\"{}\", a);", vec![]),

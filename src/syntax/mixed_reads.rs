@@ -74,6 +74,14 @@ fn variable_is_set(node: &SyntaxNode, variable: &ast::PathExpr, config: &Config,
             let names = names.get_or_insert_with(|| names_of(node, false));
             found.extend(reads(&name, &around, part.text_range(), names));
         }
+        // Clippy takes the `else` of a `let` for something beside its value.
+        if around.kind() == SyntaxKind::LET_ELSE
+            && let Some(value) = around.parent().and_then(ast::LetStmt::cast).and_then(|l| l.initializer()).and_then(peel_parens)
+            && evaluates_all(value.syntax())
+        {
+            let names = names.get_or_insert_with(|| names_of(node, false));
+            found.extend(reads(&name, value.syntax(), TextRange::default(), names));
+        }
         // The arguments of a call and the fields of a struct are in a list, with the others beside them.
         if ast::Expr::can_cast(around.kind()) {
             part = around;
@@ -290,6 +298,15 @@ mod tests {
             assert_eq!(columns(text), Vec::<u32>::new(), "{text}");
         }
         assert_eq!(places(LINT, "static mut X: u8 = 1;\nfn f() { unsafe { X + { X = 1; 1 } } }\n"), []);
+    }
+
+    #[test]
+    fn what_a_let_takes_apart_is_beside_its_else() {
+        let of = |value: &str| {
+            places(LINT, &format!("fn f(mut x: X) {{ loop {{\nlet Some(a) = {value} else {{ x = b; continue; }};\n}} }}")).len()
+        };
+        assert_eq!((of("x.next()"), of("g(1, x)"), of("(x.next())")), (1, 1, 1));
+        assert_eq!((of("x"), of("g(&x)"), of("y.next()"), of("*x")), (0, 0, 0, 0));
     }
 
     #[test]

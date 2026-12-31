@@ -2681,6 +2681,61 @@ are of a function of another file or crate. `needless_type_cast` and `unused_pee
 **Time**, against main at b32bad9 with the lints off (2026-12-31, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 2a511d1 takes 5,053 M instructions before and 5,058 M after (+0.09%,
 `valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`).
 
+### Sixteenth batch of #112: 5 lints on comments, reads, pointers, names and enums
+
+`mixed_read_write_in_expression`, `pointer_format`, `same_name_method`, `unnecessary_safety_comment` and `wildcard_enum_match_arm` of clippy's `restriction` group.
+Each has a file in `src/syntax/` (`mixed_reads.rs`, `pointers.rs`, `same_names.rs`, `safe_comments.rs`, `wild_enums.rs`), ported from clippy's source at 1.100.0. They are off, as clippy's are, until something turns one on, and in preview.
+
+- `unnecessary_safety_comment` reads comments as `undocumented_unsafe_blocks` does, and does what clippy does by accident too: a `for` that ends a block has a finding in the root file of a crate alone, and a range that ends one has none.
+  The first item of a file has one only where the file is the root of a crate.
+- `mixed_read_write_in_expression` goes up from an assignment through what evaluates all of its parts. A `let a = b.next() else { b = c; .. }` counts, as in clippy.
+- `pointer_format` finds every `{:p}`, but in `todo!`, `unimplemented!` and `unreachable!`, which clippy leaves out. For `{:?}` it needs the type, and looks into a struct or an enum of the file that derives `Debug`.
+- `same_name_method` knows the traits of the file, those that rustc derives, and the functions of std's traits that have a parameter (`params-of-std.txt`).
+- `wildcard_enum_match_arm` knows the enums of the file and a few of std's. Where the `_` is for one variant alone clippy has `match_wildcard_for_single_variants`, which isn't ported.
+
+**`undocumented_unsafe_blocks` has one false finding less**: a `/** SAFETY: a */` above a block counts as a comment, as it does for clippy.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-31, Linux, 4 vCPU, toolchain 1.100.1; with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::mixed_read_write_in_expression` | 40 | 0 | 3 |
+| `clippy::pointer_format` | 55 | 0 | 3 |
+| `clippy::same_name_method` | 30 | 0 | 1 |
+| `clippy::unnecessary_safety_comment` | 66 | 0 | 0 |
+| `clippy::wildcard_enum_match_arm` | 36 | 0 | 2 |
+
+What is missed is in the fixtures without a mark: an assignment in the arguments of `vec!` or `println!`, the error of a `Result` and a parameter that is given a pointer, an `impl` that a macro writes, and an alias of an enum by a path through a module.
+
+**On this repository and on waaagh** at 2a511d1 (`cargo clippy --all-targets` with the five on, 2026-12-31), by line and column:
+
+| lint | both | nagz only: behind the feature `types`, which that run doesn't build | nagz only: the rest | clippy only |
+|---|--:|--:|--:|--:|
+| `unnecessary_safety_comment`, here | 4 | 0 | 0 | 0 |
+| `wildcard_enum_match_arm`, here | 57 | 11 | 0 | 710 |
+| `wildcard_enum_match_arm`, waaagh | 8 | 0 | 0 | 9 |
+
+**`wildcard_enum_match_arm` misses most of what clippy finds**: 710 of 767 here, where nearly every `match` is on an enum of rust-analyzer's, and 301 of 436 on crates.io. The variants of an enum of another file or crate aren't known.
+The other three have no finding in either.
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints <the 5> --work DIR --target DIR --out result.json`, then `table`, on 384 crates of a local cargo registry, without those of rust-analyzer and Windows
+(2026-12-31, Linux, 4 vCPU, clippy 1.100.1); 194 of them build offline.
+
+| lint | both | nagz only: `cfg` off | nagz only: test code | nagz only: file not read | nagz only: unexplained | clippy only |
+|---|--:|--:|--:|--:|--:|--:|
+| `mixed_read_write_in_expression` | 1 | 0 | 0 | 0 | 0 | 0 |
+| `pointer_format` | 38 | 0 | 0 | 0 | 0 | 1 |
+| `same_name_method` | 44 | 3 | 1 | 7 | 0 | 53 |
+| `unnecessary_safety_comment` | 230 | 23 | 0 | 62 | 4 | 8 |
+| `wildcard_enum_match_arm` | 135 | 3 | 7 | 11 | 0 | 301 |
+
+- **The 4 that the script can't explain** are in two versions of mio, in modules that a macro puts under a feature: with `--features net,os-poll` clippy has those of 1.2.6 too.
+- Three things that this showed are fixed, and are in the tests or the fixtures: the false finding on a `for` in hashbrown, the `else` of a `let` in proc-macro2, and `assert_eq!("0x0", format!("{a:p}"))` in either.
+- `same_name_method` misses a trait or an `impl` of another file: 53 of 97.
+
+**Time**, against main at baed0a9 with the lints off (2026-12-31, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 2a511d1 takes 5,168.8 M instructions before and 5,168.9 M after (+0.001%,
+`valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`). The findings are the same.
+
 ### First batch of #113: 8 of rustc's own lints
 
 `ellipsis_inclusive_range_patterns`, `non_camel_case_types`, `non_snake_case`, `non_upper_case_globals`, `redundant_semicolons`, `unused_doc_comments`, `unused_labels` and

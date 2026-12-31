@@ -287,6 +287,16 @@ fn tail_paren() -> u8 {
     (1) //~ clippy::unnecessary_safety_comment
 }
 
+fn tail_for() {
+    // SAFETY: a
+    for i in 0..1 {}
+}
+
+fn tail_range() -> std::ops::Range<u8> {
+    // SAFETY: a
+    0..1
+}
+
 fn tail_macro() -> String {
     // SAFETY: a
     format!("a")
