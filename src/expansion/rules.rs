@@ -110,10 +110,11 @@ fn is_number_type(token: &str) -> bool {
 /// Words that a lint may have something to say of where a call gives them, beside the keywords: names that aren't to be used.
 pub(super) const TELLING: [&str; 3] = ["baz", "foo", "quux"];
 
-/// `text`, which a macro is given, with one sign for every type of integers and one for every type of floats; `None` when a lint may find something in it. A macro that
-/// is given two texts that are the same then writes the same but for those types, unless a rule asks for one of them
+/// `text`, which a macro is given, with one sign for every type of integers; `None` when a lint may find something in it. A macro that
+/// is given two texts that are the same then writes the same but for those, unless a rule asks for one of them
 /// ([`Definition::tells_number_types`]), and no lint that looks there
-/// ([`crate::Lint::within`]) tells one of the first from another, or one of the second: what one of the two writes is enough.
+/// ([`crate::Lint::within`]) tells one of them from another: what one of the two writes is enough. Types of floats stay as they are, as
+/// `lossy_float_literal` is about how much one holds.
 pub(crate) fn but_for_number_types(text: &str) -> Option<String> {
     let mut out = String::new();
     let mut rest = text;
@@ -133,7 +134,7 @@ pub(crate) fn but_for_number_types(text: &str) -> Option<String> {
             word.len() > 1 && first.is_alphabetic() && !TELLING.contains(&word) && SyntaxKind::from_keyword(word, KEYWORDS).is_none();
         if is_number_type(word) {
             any = true;
-            out.push(if first == 'f' { '~' } else { '#' });
+            out.push_str(if first == 'f' { word } else { "#" });
         } else if is_plain || matches!(word, "0" | "1") {
             out.push_str(word);
         } else {

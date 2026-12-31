@@ -1372,7 +1372,7 @@ given by a call as `$e:expr`, `$t:ty`, `$x:tt` and the like, 3,127 crates that c
 A call is expanded when it is by the macro's name alone, after the definition and in its scope, and nothing else in the file has the name, or when a path names the macro (below).
 The levels are those at the call and in what the macro writes. What nagz isn't sure of it leaves alone, without a word: a rule with
 `${..}`, a definition under a `cfg`, a call in the place of a type or a pattern, a fragment that it can't tell the end of. A file's calls may write four times
-its length and 16 KiB, at most 256 KiB, and what comes after that isn't looked at. Of calls that differ only in the types of numbers (`imp!(u8); imp!(u16);`), one is, unless a rule in the file asks for such a type by its name.
+its length and 16 KiB, at most 256 KiB, and what comes after that isn't looked at. Of calls that differ only in the types of integers (`imp!(u8); imp!(u16);`), one is, unless a rule in the file asks for such a type by its name.
 
 A call after a `#[macro_use] mod` that may give the name to another definition is left alone too, and so is a finding on an item or a field that a `$vis` or a
 `$name` begins, which rustc has in the definition at that. After a `mod b;` whose own file has `#![macro_use]` at its top and a macro of the same name, the call is of that one.

@@ -49,6 +49,21 @@ const FOR_A_FILE_OF_LIBRARIES: usize = 1 << 16;
 /// The most calls that are expanded for one file, those in what others write among them.
 const MOST_CALLS: usize = 1 << 12;
 
+/// The lints of [`Within::Written`] on a literal, and on a call of `option_env!`: a definition that goes on after one changes nothing for them.
+const ON_ONE_VALUE: [Lint; 11] = [
+    Lint::ApproxConstant,
+    Lint::DecimalLiteralRepresentation,
+    Lint::LossyFloatLiteral,
+    Lint::MistypedLiteralSuffixes,
+    Lint::MixedCaseHexLiterals,
+    Lint::NeedlessRawStrings,
+    Lint::OctalEscapes,
+    Lint::OptionEnvUnwrap,
+    Lint::SeparatedLiteralSuffix,
+    Lint::UnseparatedLiteralSuffix,
+    Lint::ZeroPrefixedLiteral,
+];
+
 /// The lints that have a finding on a visibility: the others that are on an item start at the `$vis` of the definition.
 const ON_VISIBILITIES: [Lint; 5] = [
     Lint::FieldScopedVisibilityModifiers,
@@ -346,17 +361,32 @@ impl Expanded {
         }
     }
 
-    /// Whether the definition goes on with a value that `given` begins in `node`, as in `$a / 8`.
-    fn is_followed_by_an_operator(&self, node: &SyntaxNode, given: &Piece) -> bool {
-        let Some(end) = given.at.end.checked_sub(1).and_then(|at| TextSize::try_from(at).ok()) else { return false };
-        let last = if node.text_range().contains(end) { node.token_at_offset(end).left_biased() } else { None };
-        let next = std::iter::successors(last.and_then(|t| t.next_token()), SyntaxToken::next_token);
-        let mut next = next.skip_while(|t| t.kind().is_trivia() || self.piece(t.text_range().start().into()).is_none());
-        next.next().is_some_and(|t| {
-            let is_operator = t.kind().is_punct() && !matches!(t.text(), "," | ";" | ")" | "]" | "}" | "{" | "=>" | ":");
-            let is_given = self.piece(t.text_range().start().into()).is_some_and(|p| p.by == 0);
-            !is_given && (is_operator || t.kind() == SyntaxKind::AS_KW)
-        })
+    /// Whether the definition goes on with the value that `first`, a token of what `given` puts there, begins, as in `$a / 8`, so that a finding of
+    /// `lint` there may be about both. It isn't when that ends in a bracket before the argument does, or has the operator that `lint` is about.
+    fn goes_on_after(&self, first: &SyntaxToken, given: &Piece, lint: Lint) -> bool {
+        use SyntaxKind as K;
+        let own: &[&str] = match lint {
+            Lint::AlmostCompleteRange => &[".."],
+            Lint::IntPlusOne => &["<=", ">="],
+            _ => &[],
+        };
+        let mut depth = 0_usize;
+        for token in std::iter::successors(Some(first.clone()), SyntaxToken::next_token).filter(|t| !t.kind().is_trivia()) {
+            let at = usize::from(token.text_range().start());
+            if at < given.at.end {
+                match token.kind() {
+                    K::L_PAREN | K::L_BRACK | K::L_CURLY => depth += 1,
+                    K::R_PAREN | K::R_BRACK | K::R_CURLY if depth == 0 => return false,
+                    K::R_PAREN | K::R_BRACK | K::R_CURLY => depth -= 1,
+                    _ if depth == 0 && own.iter().any(|operator| self.text[at..].starts_with(operator)) => return false,
+                    _ => {}
+                }
+            } else if let Some(piece) = self.piece(at) {
+                let is_operator = token.kind().is_punct() && !matches!(token.text(), "," | ";" | ")" | "]" | "}" | "{" | "=>" | ":");
+                return piece.by != 0 && (is_operator || token.kind() == K::AS_KW);
+            }
+        }
+        false
     }
 
     /// Where the file, or the definition of another one, has a finding on `node` that starts at `start`. What a definition begins is there, whatever `$name` it has in
@@ -392,7 +422,11 @@ impl Expanded {
             return None;
         }
         // In the arguments of a macro of std's there are only tokens: what a definition's operator follows may be one side of a value.
-        if whole.is_none() && first.by == 0 && self.is_followed_by_an_operator(node, first) {
+        if whole.as_ref().is_none_or(|n| n.kind() == SyntaxKind::TOKEN_TREE)
+            && first.by == 0
+            && !ON_ONE_VALUE.contains(&lint)
+            && token.as_ref().is_some_and(|token| self.goes_on_after(token, first, lint))
+        {
             return None;
         }
         // clippy says nothing of an item that a library's macro has a part in, whatever is in a visibility that the call gave, nor of what

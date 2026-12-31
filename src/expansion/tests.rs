@@ -379,12 +379,48 @@ fn floats_and_integers_are_told_apart() {
     }
 }
 
+/// `16777217.0` is lost in an `f32` alone, whichever is called first.
+#[test]
+fn types_of_floats_are_told_apart() {
+    let lint = Lint::LossyFloatLiteral;
+    let rules = "macro_rules! a { ($t:ty) => { const _: $t = 16777217.0; }; }\n";
+    for calls in ["a!(f64); a!(f32);", "a!(f32); a!(f64);"] {
+        assert_eq!(found(&[lint], &format!("{rules}{calls}\n")), [(lint, 1, 45)], "{calls}");
+    }
+}
+
 /// In the arguments of `debug_assert_eq!`, where an expansion has only tokens.
 #[test]
 fn a_value_that_a_definition_goes_on_with_is_left_alone_in_arguments() {
     let lint = Lint::IntegerDivision;
     let rules = "macro_rules! a {\n    ($n:expr) => { fn f(b: u32) { debug_assert_eq!(b, $n / 8); } };\n}\n";
-    assert_eq!(found(&[lint], &format!("{rules}a!(256);\n")), []);
+    for value in ["256", "9", "(9)", "id(9)"] {
+        assert_eq!(found(&[lint], &format!("{rules}a!({value});\n")), [], "{value}");
+    }
     let given = "macro_rules! a {\n    ($($n:tt)*) => { fn f(b: u32) { debug_assert_eq!(b, $($n)*); } };\n}\n";
     assert_eq!(found(&[lint], &format!("{given}a!(256 / 8);\n")), [(lint, 4, 4)]);
+}
+
+/// A finding on what the call gives alone, whatever operator of the definition's is after it.
+#[test]
+fn a_whole_value_in_arguments_is_found_before_an_operator() {
+    for (lint, value, after) in [
+        (Lint::ApproxConstant, "3.14159", "- x < 0.1"),
+        (Lint::ApproxConstant, "3.14159", "== x"),
+        (Lint::ZeroPrefixedLiteral, "012", "== x"),
+        (Lint::ZeroPrefixedLiteral, "012", "as u8 == x"),
+        (Lint::IntPlusOne, "a + 1 <= b", "&& x"),
+        (Lint::AlmostCompleteRange, "'a'..'z'", "== x"),
+        (Lint::OptionEnvUnwrap, "option_env!(\"A\").unwrap()", "== x"),
+    ] {
+        let text = format!("macro_rules! m {{ ($e:expr) => {{ assert!($e {after}) }}; }}\nfn f() {{\n    m!({value});\n}}\n");
+        assert_eq!(found(&[lint], &text), [(lint, 3, 8)], "{value} {after}");
+    }
+    // An operator that is in a call's arguments isn't the value's own.
+    for (value, after) in [("a", "+ 1 <= b"), ("id(a <= c)", "+ 1 <= b")] {
+        let text = format!("macro_rules! m {{ ($e:expr) => {{ assert!($e {after}) }}; }}\nfn f() {{\n    m!({value});\n}}\n");
+        assert_eq!(found(&[Lint::IntPlusOne], &text), [], "{value} {after}");
+    }
+    let pattern = "macro_rules! m { ($p:pat) => { assert!(matches!(x, $p | (2, _))) }; }\nfn f() {\n    m!((1, _));\n}\n";
+    assert_eq!(found(&[Lint::UnnestedOrPatterns], pattern), []);
 }

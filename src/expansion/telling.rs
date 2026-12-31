@@ -14,7 +14,7 @@ const PLAIN_MACROS: [&str; 10] =
 
 /// Methods that a lint is about wherever they are called, a trait that one is about wherever it is implemented, a type of std's that one is about
 /// where its `default` is called, and a keyword that is one only before a name.
-const WORDS: [&str; 7] = ["Empty", "Wake", "expect", "expect_err", "union", "unwrap", "unwrap_err"];
+const WORDS: [&str; 8] = ["Empty", "Wake", "expect", "expect_err", "push_str", "union", "unwrap", "unwrap_err"];
 
 fn in_word(c: char) -> bool {
     c == '_' || c.is_alphanumeric()
@@ -81,6 +81,8 @@ pub(super) fn may_tell(text: &str, names: &[&str], whose: &dyn Fn(&str) -> Optio
                 || TELLING.contains(&word)
                 || names.contains(&word)
                 || WORDS.contains(&word)
+                // `ptr::null()`, and not the `null` of `json!`.
+                || matches!(word, "null" | "null_mut") && next.starts_with(['(', ':'])
                 || SyntaxKind::from_keyword(word, KEYWORDS).is_some() && !PLAIN.contains(&word)
                 || whose(word) == Some(false)
                 || is_call && !PLAIN_MACROS.contains(&word) && whose(word).is_none()
@@ -214,6 +216,9 @@ mod tests {
             "std::iter::Empty::<u8>::default()",
             "std::task::Wake",
             "union A { b: u8 }",
+            "p == std::ptr::null()",
+            "p == std::ptr::null_mut::<u8>()",
+            "s.push_str(&format!(\"{x}\"))",
         ] {
             assert!(tells(text), "{text}");
         }
