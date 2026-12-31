@@ -88,7 +88,7 @@ fn named(item: &Item) -> Option<(&str, Vis)> {
         | Item::Macro { .. }
         | Item::MacroDef { .. }
         | Item::Gated(_)
-        | Item::Implements(_)
+        | Item::Implements { .. }
         | Item::Unused(_) => None,
     }
 }

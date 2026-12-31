@@ -167,6 +167,49 @@ fn a_type_and_an_impl_are_compared_in_each_build_that_has_both() {
 }
 
 #[test]
+fn a_to_string_is_compared_with_the_display_that_each_build_has() {
+    let with = |cfg: &str| DISPLAY.replace("impl", &format!("#[cfg({cfg})]\nimpl")).replace("crate::S", "S");
+    // The `cfg` of the `Display`, and whether each lint has a finding.
+    for (cfg, none, shadows) in [
+        ("all()", 0, 1),
+        ("any(unix, windows)", 0, 1),
+        ("target_os = \"none\"", 1, 0),
+        ("feature = \"off\"", 1, 0),
+        ("test", 1, 1),
+        ("not(test)", 1, 1),
+        ("target_feature = \"avx\"", 0, 0),
+        ("all(test, target_feature = \"avx\")", 1, 0),
+    ] {
+        let apart = format!("mod m;\n{TO_STRING}");
+        let other = with(cfg).replace("for S", "for crate::S");
+        let body = format!("fn f() {{\n{TO_STRING}{}}}\n", with(cfg));
+        let deep = format!("fn f() {{\n{TO_STRING}const _: () = {{\n{}}};\n}}\n", with(cfg));
+        let of = |lint, text: &str| in_crate(&[("src/lib.rs", text), ("src/m.rs", &other)], lint).len();
+        assert_eq!(of(Lint::InherentToString, &format!("{TO_STRING}{}", with(cfg))), none, "{cfg}: beside it");
+        assert_eq!(of(Lint::InherentToStringShadowDisplay, &format!("{TO_STRING}{}", with(cfg))), shadows, "{cfg}: beside it");
+        assert_eq!(of(Lint::InherentToString, &apart), none, "{cfg}: in another file");
+        let on_the_mod = [("src/lib.rs", &*format!("#[cfg({cfg})]\n{apart}")), ("src/m.rs", DISPLAY)];
+        assert_eq!(in_crate(&on_the_mod, Lint::InherentToString).len(), none, "{cfg}: on the `mod`");
+        assert_eq!(places(Lint::InherentToString, &body).len(), none, "{cfg}: in a body");
+        assert_eq!(places(Lint::InherentToStringShadowDisplay, &body).len(), shadows, "{cfg}: in a body");
+        assert_eq!(places(Lint::InherentToString, &deep).len(), none, "{cfg}: in a body's body");
+    }
+    // One of the two is there in each build.
+    let both = format!("{TO_STRING}{}{}", with("test"), with("not(test)"));
+    assert_eq!(in_crate(&[("src/lib.rs", &both)], Lint::InherentToString), Vec::<String>::new());
+    assert_eq!(places(Lint::InherentToStringShadowDisplay, &both), [(3, 5)]);
+    // The method is there only where the `Display` is.
+    let method = TO_STRING.replace("    pub", "    #[cfg(test)]\n    pub");
+    assert_eq!(in_crate(&[("src/lib.rs", &format!("{method}{}", with("test")))], Lint::InherentToString).len(), 0);
+    assert_eq!(in_crate(&[("src/lib.rs", &format!("{method}{}", with("not(test)")))], Lint::InherentToString).len(), 1);
+    // A `cfg` picks the type.
+    let two = TO_STRING.replace("pub struct S;", "#[cfg(test)]\npub struct S;\n#[cfg(not(test))]\npub struct S(u8);");
+    assert_eq!(in_crate(&[("src/lib.rs", &two)], Lint::InherentToString), ["src/lib.rs:6"]);
+    let derived = two.replacen("pub struct", "#[derive(Display)]\npub struct", 1);
+    assert_eq!(in_crate(&[("src/lib.rs", &derived)], Lint::InherentToString).len(), 0);
+}
+
+#[test]
 fn names_that_the_file_does_not_settle_are_silent() {
     // A glob may give another `Hash` to the derive, or another `u8`.
     let hash = |uses: &str| {

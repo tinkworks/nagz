@@ -171,8 +171,13 @@ pub(crate) enum Item {
     /// A finding of the item before it (`back` items before, for its [`Gate`](crate::gated::Gate)) that waits for what
     /// the crate exports.
     Gated(Pending),
-    /// An `impl` of a trait that a finding may wait to hear isn't there ([`Gate::Lacks`]).
-    Implements(Implemented),
+    /// An `impl` of a trait that a finding may wait to hear isn't there ([`Gate::Lacks`]), and the predicates that it is under in its
+    /// module. One that a macro writes has none: where the macro is called isn't looked at.
+    Implements {
+        what: Implemented,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cfg: Vec<String>,
+    },
     /// A `use` or an item with a name that nothing in the file asks for ([`crate::unused_imports`]).
     Unused(Unused),
 }
@@ -1060,7 +1065,8 @@ impl Reader<'_> {
             ast::Item::Impl(i) => {
                 let mut blocks = Vec::new();
                 let methods = self.methods(i.assoc_item_list(), &mut blocks);
-                out.extend(crate::work::metered("exports", || crate::syntax::impls::implemented(i)).map(Item::Implements));
+                let implemented = crate::work::metered("exports", || crate::syntax::impls::implemented(i));
+                out.extend(implemented.map(|what| Item::Implements { what, cfg: attrs.cfg.clone() }));
                 // The trait documents an impl's methods.
                 if i.trait_().is_none() && !methods.is_empty() {
                     out.push(Item::Impl { of: type_path(i.self_ty()), attrs: attrs.clone(), methods });
@@ -1100,7 +1106,7 @@ impl Reader<'_> {
             ast::Item::MacroCall(call) => out.push(crate::work::metered("exports", || self.macro_call(call, attrs))),
             ast::Item::MacroRules(rules) => crate::work::metered("exports", || {
                 out.extend(macro_def(rules));
-                out.extend(crate::syntax::impls::written_by(rules).into_iter().map(Item::Implements));
+                out.extend(crate::syntax::impls::written_by(rules).into_iter().map(|what| Item::Implements { what, cfg: Vec::new() }));
             }),
             _ => {}
         }

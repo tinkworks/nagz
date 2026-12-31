@@ -25,7 +25,7 @@ use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -304,7 +304,7 @@ pub(crate) fn may_export_member(method: &SyntaxNode) -> bool {
 
 /// The findings that files have by themselves and that a macro may take back, by their file, line and column: whether every crate
 /// that asked says so.
-pub(crate) type ByMacro = std::collections::BTreeMap<(PathBuf, u32, u32), bool>;
+pub(crate) type ByMacro = BTreeMap<(PathBuf, u32, u32), bool>;
 
 /// What the macros that `krate` may call say of `wanted`; `tests` says whether code that only tests have counts.
 pub(crate) fn macros_of(
@@ -456,12 +456,14 @@ pub(crate) fn check<'w>(
                     continue;
                 }
             }
-            if let Gate::Lacks(what) = &p.gate
-                && (!surely_built(&module.attrs, &p.attrs, config)
-                    || implemented().is_none_or(|i| i.may_have(what))
-                    || macros().may_use(&what.of, texts))
-            {
-                continue;
+            if let Gate::Lacks(what) = &p.gate {
+                let built = [false, true].map(|test| is_built_in(&module.attrs, &p.attrs, config, test));
+                let Some(lacks) = built.contains(&true).then(|| implemented()?.are_lacking(what, config)).flatten() else { continue };
+                let is_one = |test| counts(test) && built[usize::from(test)] && lacks[usize::from(test)];
+                levels = levels_in(krate, config, p.lint, module, &p.attrs, &is_one);
+                if levels.is_empty() || macros().may_use(&what.of, texts) {
+                    continue;
+                }
             }
             if let Some((enumeration, variant)) = &p.unbuilt
                 && crate::item_names::is_built(krate, enumeration, variant, without_tests(), texts)
@@ -525,22 +527,24 @@ fn taken_back<'m>(
     }
 }
 
-/// Whether a build here has a node with the attributes `own` in a module with `module`'s.
-fn surely_built(module: &Attrs, own: &Attrs, config: &Config) -> bool {
-    config.surely_built(module.cfg.iter().chain(&own.cfg))
+/// Whether the build here with `cfg(test)`, or without it, as `test` says, is known to have a node with the attributes `own` in a module
+/// with `module`'s.
+fn is_built_in(module: &Attrs, own: &Attrs, config: &Config, test: bool) -> bool {
+    module.cfg.iter().chain(&own.cfg).all(|when| config.built_here(when, test) == Some(true))
 }
 
 /// The `impl`s of the traits that [`Gate::Lacks`] asks about, as far as a crate's files say.
 struct Implementations<'k, 't, 'a> {
-    /// Those in modules, and what the `macro_rules!` there write.
-    written: BTreeSet<&'a Implemented>,
+    /// Those in modules, and what the `macro_rules!` there write, each with the predicates that it is under.
+    written: BTreeSet<(&'a Implemented, Vec<&'k str>)>,
     renamed: Renamed,
     /// The words of the macros that are called in the place of an item, each of which may be a type that one implements it for.
     words: BTreeSet<&'a str>,
     /// The texts of the files that a macro may load.
     beside: Vec<String>,
-    /// The crate's files, and what each that was asked has in bodies too: `None` for one that can't be read.
-    own: BTreeSet<&'a Path>,
+    /// The crate's files, each with the predicates of the modules that have it, and what each that was asked has in bodies too: `None` for
+    /// one that can't be read.
+    own: BTreeMap<&'a Path, BTreeSet<Vec<&'k str>>>,
     read: RefCell<HashMap<&'a Path, Option<Rc<Written>>>>,
     texts: &'k Texts<'t>,
     edition: u16,
@@ -548,18 +552,21 @@ struct Implementations<'k, 't, 'a> {
 
 impl<'k, 't, 'a> Implementations<'k, 't, 'a> {
     /// `None` when a file of the crate, which may have one, can't be read or may be anywhere.
-    fn of(krate: &Crate<'a>, tree: &Tree<'_>, texts: &'k Texts<'t>, edition: u16) -> Option<Implementations<'k, 't, 'a>> {
+    fn of(krate: &'k Crate<'a>, tree: &Tree<'_>, texts: &'k Texts<'t>, edition: u16) -> Option<Implementations<'k, 't, 'a>> {
         if krate.lacks_a_file(true) {
             return None;
         }
-        let own: BTreeSet<&Path> = krate.modules.iter().map(|m| m.file).collect();
+        let mut own: BTreeMap<&Path, BTreeSet<Vec<&str>>> = BTreeMap::new();
+        for module in &krate.modules {
+            own.entry(module.file).or_default().insert(texts_of(&module.attrs.cfg).collect());
+        }
         let hidden = tree.hidden(krate, true, false)?;
-        let beside: Option<Vec<_>> = hidden.files().filter(|f| !own.contains(f)).map(|f| texts.read(f).map(Cow::into_owned)).collect();
+        let beside: Option<Vec<_>> = hidden.files().filter(|f| !own.contains_key(f)).map(|f| texts.read(f).map(Cow::into_owned)).collect();
         let (mut written, mut words, mut renamed) = (BTreeSet::new(), BTreeSet::new(), Renamed::new());
-        for item in krate.modules.iter().flat_map(|m| m.items) {
+        for (module, item) in krate.modules.iter().flat_map(|m| m.items.iter().map(move |item| (m, item))) {
             match item {
-                Item::Implements(what) => {
-                    written.insert(what);
+                Item::Implements { what, cfg } => {
+                    written.insert((what, texts_of(&module.attrs.cfg).chain(texts_of(cfg)).collect()));
                 }
                 Item::Type { name, alias: path, .. } | Item::Use(Use { path, name: Some(name), .. }) => {
                     if let Some(of) = path.last().filter(|of| *of != name) {
@@ -573,24 +580,50 @@ impl<'k, 't, 'a> Implementations<'k, 't, 'a> {
         Some(Implementations { written, renamed, words, beside: beside?, own, read: RefCell::default(), texts, edition })
     }
 
-    fn may_have(&self, what: &Implemented) -> bool {
+    /// Whether the build here without `cfg(test)`, and the one with it, are known to have no `impl` that is `what`; `None` where neither is.
+    fn are_lacking(&self, what: &Implemented, config: &Config) -> Option<[bool; 2]> {
+        let under = self.under(what);
+        let lacks = |test| !under.iter().any(|cfgs| crate::syntax::impls::may_be_there(cfgs, test, config));
+        Some([false, true].map(lacks)).filter(|lacks| lacks.contains(&true))
+    }
+
+    /// The predicates that each `impl` which may be `what` is under: a build has it only where none of them is known to be off. An empty
+    /// list is one that every build may have, and then the others aren't looked for.
+    fn under(&self, what: &Implemented) -> Vec<Vec<String>> {
         let names = names_of(&what.ty, &[&self.renamed]);
         let has_one = |text: &str| names.iter().any(|name| text.contains(name));
-        self.written.iter().any(|w| w.of == what.of && names.contains(&w.ty))
-            || names.iter().any(|name| self.words.contains(name.as_str()))
-            || self.beside.iter().any(|t| has_one(t))
-            || self.own.iter().any(|file| {
-                self.texts.read(file).is_none_or(|text| {
-                    // The outlines don't have what is in bodies: a file that names the type is read for them.
-                    has_one(&text) && self.in_file(file, &text).is_none_or(|w| w.may_have(&what.of, &what.ty, &self.renamed))
-                })
-            })
+        let always = || vec![Vec::new()];
+        if names.iter().any(|name| self.words.contains(name.as_str())) || self.beside.iter().any(|t| has_one(t)) {
+            return always();
+        }
+        let is_it = |w: &Implemented| w.of == what.of && names.contains(&w.ty);
+        let in_modules = self.written.iter().filter(|(w, _)| is_it(w));
+        let mut out: Vec<Vec<String>> = in_modules.map(|(_, cfgs)| cfgs.iter().map(ToString::to_string).collect()).collect();
+        for (file, modules) in &self.own {
+            if out.iter().any(Vec::is_empty) {
+                return always();
+            }
+            let Some(text) = self.texts.read(file) else { return always() };
+            // The outlines don't have what is in bodies: a file that names the type is read for them.
+            if !has_one(&text) {
+                continue;
+            }
+            let Some(written) = self.in_file(file, &text) else { return always() };
+            for cfgs in written.under(&what.of, &what.ty, &self.renamed) {
+                out.extend(modules.iter().map(|module| module.iter().map(ToString::to_string).chain(cfgs.iter().cloned()).collect()));
+            }
+        }
+        out
     }
 
     fn in_file(&self, file: &'a Path, text: &str) -> Option<Rc<Written>> {
         let read = || crate::nesting::tree_in(text, self.edition).map(|file| Rc::new(Written::of(file.syntax())));
         self.read.borrow_mut().entry(file).or_insert_with(read).clone()
     }
+}
+
+fn texts_of(cfgs: &[String]) -> impl Iterator<Item = &str> {
+    cfgs.iter().map(String::as_str)
 }
 
 /// The variants that the candidates of `krate` ask for.
