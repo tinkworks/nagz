@@ -819,8 +819,7 @@ fn what_proc_macros_put_in_a_place_is_clippys() {
 /// No text of the workspace's has what the macro writes, and one lint is on: the name of the macro has the body read.
 #[test]
 fn what_a_proc_macro_alone_writes_is_seen_without_a_list() {
-    let levels =
-        "[lints.clippy]\neq_op = \"allow\"\nexpect_used = \"warn\"\n\n[workspace.metadata.nagz]\npreview = [\"clippy::expect_used\"]\n";
+    let levels = "[lints.clippy]\nexpect_used = \"warn\"\nidentity_op = \"allow\"\nzero_ptr = \"allow\"\n\n[workspace.metadata.nagz]\npreview = [\"clippy::expect_used\"]\n";
     let dir = with_proc_macros("placed-alone", levels, "pub fn f(x: u8) {\n    m::one!(x);\n}\n");
     is_clippys(&dir, 1);
     dir.write("src/lib.rs", "pub fn f() {\n    #[m::run]\n    fn g() {\n        drop((1, 2));\n    }\n}\n");
