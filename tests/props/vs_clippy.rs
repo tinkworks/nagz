@@ -1906,6 +1906,82 @@ fn an_attribute_that_is_known_to_be_given_here_is_looked_at_as_any_other() {
     }
 }
 
+/// #42: whether a type has a `Display`, or an `impl<T> From<T>`, is another thing in each build, wherever in the crate the `impl` is.
+#[test]
+fn an_impl_under_a_cfg_takes_a_finding_away_in_the_builds_that_have_it() {
+    let lints = ["inherent_to_string", "inherent_to_string_shadow_display", "from_over_into"];
+    let to_string = "impl ZZ {\n    pub fn to_string(&self) -> String {\n        String::new()\n    }\n}\n";
+    let display = "impl std::fmt::Display for ZZ {\n    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        Ok(())\n    }\n}\n";
+    let from = "impl<T: Copy> From<T> for ZZ<T> {\n    fn from(_: T) -> Self {\n        todo!()\n    }\n}\n";
+    let into = "impl Into<P> for ZZ<u8> {\n    fn into(self) -> P {\n        P\n    }\n}\n";
+    let cfgs =
+        ["unix", "windows", "feature = \"off\"", "not(feature = \"off\")", "test", "not(test)", "any(test, windows)", "debug_assertions"];
+    // The code of a file, and what is apart from it. nagz goes by a type's last name, so each has one of its own, with `file` in it.
+    let code_of = |file: &str| {
+        let (mut code, mut apart) = (String::new(), String::new());
+        for (i, cfg) in cfgs.iter().enumerate() {
+            let shapes = [
+                format!("pub struct ZZ;\n{to_string}#[cfg({cfg})]\n{display}"),
+                format!("pub struct ZZ;\n{to_string}#[cfg({cfg})]\npub mod m {{\nuse super::ZZ;\n{display}}}\n"),
+                format!("pub struct ZZ;\n{to_string}pub fn f() {{\n#[cfg({cfg})]\n{display}}}\n"),
+                format!("pub struct ZZ;\n#[cfg({cfg})]\n{to_string}#[cfg(not({cfg}))]\n{display}"),
+                format!("pub struct ZZ;\n#[cfg({cfg})]\n{to_string}#[cfg(test)]\n{display}"),
+                format!("#[cfg({cfg})]\npub struct ZZ;\n#[cfg(not({cfg}))]\npub struct ZZ(pub u8);\n{to_string}#[cfg({cfg})]\n{display}"),
+                format!("pub struct ZZ;\n{to_string}#[cfg({cfg})]\n{display}#[cfg(not({cfg}))]\n{display}"),
+                format!("pub fn f() {{\npub struct ZZ;\n{to_string}#[cfg({cfg})]\n{display}ZZ.to_string();\n}}\n"),
+                format!("pub fn f() {{\npub struct ZZ;\n{to_string}#[cfg({cfg})]\nconst _: () = {{\n{display}}};\nZZ.to_string();\n}}\n"),
+                format!("pub struct P;\npub struct ZZ<T>(pub T);\n{into}#[cfg({cfg})]\n{from}"),
+                format!("pub struct P;\npub struct ZZ<T>(pub T);\n{into}pub fn f() {{\n#[cfg({cfg})]\n{from}}}\n"),
+                format!("pub struct ZZ;\n{to_string}"),
+            ];
+            let name = |n: usize| format!("S{i}x{n}{file}");
+            for (n, shape) in shapes.iter().enumerate() {
+                code += &format!("pub mod m{i}_{n} {{\n{}}}\n", shape.replace("ZZ", &name(n)));
+            }
+            let last = shapes.len() - 1;
+            apart += &format!("#[cfg({cfg})]\n{}", display.replace("ZZ", &format!("super::m{i}_{last}::{}", name(last))));
+        }
+        (code, apart)
+    };
+    let warned = format!("#![warn({})]\n", lints.map(|l| format!("clippy::{l}")).join(", "));
+    let allowed = |when: &str| format!("#![cfg_attr({when}, allow({}))]\n", lints.map(|l| format!("clippy::{l}")).join(", "));
+    let with_all = |file: &str| {
+        let (code, apart) = code_of(file);
+        format!("{code}pub mod apart {{\n{apart}}}\n")
+    };
+    let (code, apart) = code_of("A");
+    let main = "fn main() {}\n";
+    let files = [
+        ("Cargo.toml", format!("{MANIFEST_2021}[features]\noff = []\n[workspace]\n")),
+        ("src/lib.rs", format!("{warned}pub mod by_tests;\npub mod by_others;\npub mod apart;\n{code}")),
+        ("src/apart.rs", apart.replace("super::", "crate::")),
+        ("src/by_tests.rs", format!("{}{}", allowed("not(test)"), with_all("B"))),
+        ("src/by_others.rs", format!("{}{}", allowed("test"), with_all("C"))),
+        ("src/main.rs", format!("{warned}{}{main}", with_all("D"))),
+        ("tests/it.rs", format!("{warned}{}", with_all("E"))),
+        ("examples/ex.rs", format!("{warned}{}{main}", with_all("F"))),
+    ];
+    let files: std::collections::BTreeMap<String, String> = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    // A `Display` in another module or in a body than the type is a gap of the lint that asks for one (`Lint::gap`).
+    let shape_of = |(file, line, _): &Found| {
+        let text = &files[file];
+        let above = text.lines().take(*line as usize).filter_map(|l| l.strip_prefix("pub mod m")?.strip_suffix(" {")?.split_once('_'));
+        above.last().map_or(0, |(_, n)| n.parse::<usize>().expect("a shape's number"))
+    };
+    for lint in lints {
+        let of = |all: &BTreeSet<Found>| all.iter().filter(|f| f.2 == format!("clippy::{lint}")).cloned().collect::<BTreeSet<_>>();
+        let (theirs, ours) = (of(&theirs), of(&ours));
+        assert_eq!(ours.difference(&theirs).collect::<Vec<_>>(), Vec::<&Found>::new(), "{lint}: nagz only");
+        let missed: BTreeSet<usize> = theirs.difference(&ours).map(shape_of).collect();
+        let gap = if lint == "inherent_to_string_shadow_display" { BTreeSet::from([1, 2, 8, 11]) } else { BTreeSet::new() };
+        assert_eq!(missed, gap, "{lint}: the shapes that clippy only finds");
+        for file in ["src/lib.rs", "src/by_tests.rs", "src/by_others.rs", "src/main.rs", "tests/it.rs", "examples/ex.rs"] {
+            assert!(ours.iter().any(|f| f.0 == file), "{lint} in {file}");
+        }
+    }
+}
+
 /// #124: seed 81118 of the weekly run. The item that is off in clippy's build isn't on the line of the finding.
 #[test]
 fn an_item_that_is_off_after_a_test_module_is_a_known_difference() {

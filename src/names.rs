@@ -354,7 +354,7 @@ fn named(item: &Item) -> Option<(&str, Vis)> {
         | Item::Macro { .. }
         | Item::MacroDef { .. }
         | Item::Gated(_)
-        | Item::Implements(_)
+        | Item::Implements { .. }
         | Item::Unused(_) => None,
     }
 }
@@ -376,7 +376,7 @@ fn cfg_of(item: &Item) -> &[String] {
         Item::Mod(Mod { attrs, .. }) | Item::Trait { attrs, .. } | Item::Impl { attrs, .. } | Item::Block { attrs, .. } => &attrs.cfg,
         Item::Use(Use { cfg, .. }) | Item::Fn { cfg, .. } | Item::Type { cfg, .. } | Item::Value { cfg, .. } => cfg,
         // None has a name.
-        Item::Macro { .. } | Item::MacroDef { .. } | Item::Gated(_) | Item::Implements(_) | Item::Unused(_) => &[],
+        Item::Macro { .. } | Item::MacroDef { .. } | Item::Gated(_) | Item::Implements { .. } | Item::Unused(_) => &[],
     }
 }
 
