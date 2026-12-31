@@ -908,7 +908,14 @@ fn lint_for(
             }
         }
         let finding = |level| Finding { lint, level, line, column, message: message.clone(), suggestion: suggestion.clone() };
-        out.extend(levels.into_iter().map(finding));
+        let found = levels.into_iter().map(finding);
+        if inner.given {
+            // Each build may have it by code of its own, such as two `impl`s for one type: clippy prints it once.
+            let new: Vec<Finding> = found.filter(|f| !out.contains(f)).collect();
+            out.extend(new);
+        } else {
+            out.extend(found);
+        }
     };
     crate::work::metered("names_scan", || {
         // What is on a `mod` has the levels that its file sets too.

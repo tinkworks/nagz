@@ -1738,12 +1738,9 @@ fn a_cfg_that_is_known_here_says_what_is_loaded_twice_ends_a_body_or_ends_a_loop
              pub fn e{i}(x: u8) -> u8 {{\n    #[cfg({cfg})]\n    {{\n        x\n    }}\n    #[cfg({not})]\n    return 3;\n}}\n\
              pub fn h{i}(x: u8) -> u8 {{\n    #[cfg({not})]\n    return 3;\n    #[cfg({cfg})]\n    {{\n        x\n    }}\n    #[cfg({not})]\n    let _z = 1;\n}}\n"
         );
-        // What only one of the two builds has is a gap: a loop is infinite in one of them.
-        if !cfg.contains("test") {
-            root += &format!(
-                "pub fn l{i}(x: u8) {{\n    loop {{\n        g(x);\n        #[cfg({cfg})]\n        if x == 1 {{\n            break;\n        }}\n    }}\n}}\n"
-            );
-        }
+        root += &format!(
+            "pub fn l{i}(x: u8) {{\n    loop {{\n        g(x);\n        #[cfg({cfg})]\n        if x == 1 {{\n            break;\n        }}\n    }}\n}}\n"
+        );
     }
     root += "pub fn g(_: u8) {}\n";
     files.push(("src/lib.rs".to_string(), root));
@@ -1752,6 +1749,67 @@ fn a_cfg_that_is_known_here_says_what_is_loaded_twice_ends_a_body_or_ends_a_loop
     for lint in ["duplicate_mod", "implicit_return", "infinite_loop"] {
         assert_eq!(of(&ours, lint), of(&theirs, lint), "{lint}");
         assert!(of(&theirs, lint).len() > 1, "{lint}: {theirs:?}");
+    }
+}
+
+/// #42: clippy lints the build with `cfg(test)` and the one without it apart, so a loop that has no end or nothing in it, and a type and an `impl`
+/// that don't agree, are found when one of the two has them so: at the level there, and in a target that has that build.
+#[test]
+fn what_one_build_alone_has_is_found_in_the_targets_and_at_the_levels_of_that_build() {
+    let lints =
+        ["infinite_loop", "empty_loop", "derived_hash_with_manual_eq", "derive_ord_xor_partial_ord", "impl_hash_borrow_with_str_and_bytes"];
+    let mut code = "pub fn g(_: u8) {}\n".to_string();
+    let eq = "impl PartialEq for A {\n        fn eq(&self, _: &Self) -> bool {\n            true\n        }\n    }\n";
+    let borrow = |of: &str| {
+        format!("impl std::borrow::Borrow<{of}> for A {{\n        fn borrow(&self) -> &{of} {{\n            todo!()\n        }}\n    }}\n")
+    };
+    let cfgs = ["unix", "windows", "feature = \"off\"", "test", "not(test)", "any(test, windows)"];
+    for (i, cfg) in cfgs.iter().enumerate() {
+        let not = format!("not({cfg})");
+        for (n, body) in [
+            format!("g(1);\n        #[cfg({cfg})]\n        break;"),
+            format!("g(1);\n        #[cfg({cfg})]\n        {{\n            #[cfg({not})]\n            return;\n        }}"),
+            format!("#[cfg({cfg})]\n        break;"),
+            format!("#[cfg({cfg})]\n        println!();\n        #[cfg(windows)]\n        let _a = 1;"),
+            format!("#[cfg({cfg})]\n        g(1);\n        #[cfg({not})]\n        g(2);"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            code += &format!("pub fn l{i}_{n}() {{\n    loop {{\n        {body}\n    }}\n}}\n");
+            code += &format!("#[cfg({cfg})]\npub fn m{i}_{n}() {{\n    loop {{\n        {body}\n    }}\n}}\n");
+        }
+        code += &format!(
+            "pub mod a{i} {{\n    #[cfg({cfg})]\n    #[derive(Hash)]\n    pub struct A;\n    #[cfg({not})]\n    #[derive(Hash)]\n    pub struct A(u8);\n    {eq}}}\n\
+             pub mod b{i} {{\n    #[derive(Hash)]\n    pub struct A;\n    #[cfg({cfg})]\n    {eq}    #[cfg({not})]\n    {eq}}}\n\
+             pub mod c{i} {{\n    #[cfg({cfg})]\n    #[derive(Hash)]\n    pub struct A;\n    #[cfg({not})]\n    pub struct A;\n    #[cfg({cfg})]\n    {eq}}}\n\
+             pub mod d{i} {{\n    #[derive(PartialEq, Eq, PartialOrd)]\n    pub struct A;\n    #[cfg({cfg})]\n    impl Ord for A {{\n        \
+             fn cmp(&self, _: &Self) -> std::cmp::Ordering {{\n            std::cmp::Ordering::Equal\n        }}\n    }}\n}}\n\
+             pub mod e{i} {{\n    #[derive(Hash)]\n    pub struct A;\n    #[cfg({cfg})]\n    {}    {}}}\n",
+            borrow("str"),
+            borrow("[u8]")
+        );
+    }
+    let of = |level: &str| format!("{level}({})", lints.map(|l| format!("clippy::{l}")).join(", "));
+    let warned = format!("#![{}]\n", of("warn"));
+    let main = "fn main() {}\n";
+    let files = [
+        ("Cargo.toml", format!("{MANIFEST_2021}[features]\noff = []\n[workspace]\n")),
+        ("src/lib.rs", format!("{warned}pub mod by_tests;\npub mod by_others;\n{code}")),
+        ("src/by_tests.rs", format!("#![cfg_attr(not(test), {})]\n{code}", of("allow"))),
+        ("src/by_others.rs", format!("#![cfg_attr(test, {})]\n{code}", of("allow"))),
+        ("src/main.rs", format!("{warned}{code}{main}")),
+        ("tests/it.rs", format!("{warned}{code}")),
+        ("examples/ex.rs", format!("{warned}{code}{main}")),
+    ];
+    let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    for lint in lints {
+        let of = |all: &BTreeSet<Found>| all.iter().filter(|f| f.2 == format!("clippy::{lint}")).cloned().collect::<Vec<_>>();
+        assert_eq!(of(&ours), of(&theirs), "{lint}");
+        for file in ["src/lib.rs", "src/by_tests.rs", "src/by_others.rs", "src/main.rs", "tests/it.rs", "examples/ex.rs"] {
+            assert!(of(&theirs).iter().any(|f| f.0 == file), "{lint} in {file}");
+        }
     }
 }
 

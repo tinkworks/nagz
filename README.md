@@ -2274,7 +2274,7 @@ for most of them on this noisy machine; the most memory held rises by 0.5 to 1.1
 `iter_on_empty_collections` and `iter_on_single_items` of its `nursery`, ported from clippy's source at its `rust-1.100.0` tag. They are off, as clippy's are, until something turns one on, and in preview.
 
 - `infinite_loop` (`src/syntax/values.rs`) is clippy's walk over a loop's body: a `break` of an outer loop from a loop in this one doesn't end it, and a `continue` of an outer loop does. A function that returns `!`
-  is known when it is in the file or has the name of one of std's. A loop, or the block of an `if_then_some_else_none`, that calls a macro which is neither std's nor one that logs is left alone.
+  is known when it is in the file or has the name of one of std's. Where a `cfg` leaves what ends the loop out of one of the two builds, with `cfg(test)` or without it, the loop is found in that one. A loop, or the block of an `if_then_some_else_none`, that calls a macro which is neither std's nor one that logs is left alone.
 - `if_then_some_else_none` says `then` or `then_some` as clippy does by what is written. Where only a type decides that, the message may have the other word.
 - `iter_on_*` leave an iterator alone whose type is set by what is around it: an argument of a function, a branch, what is returned.
 - `renamed_function_params` (`src/syntax/trait_names.rs`) knows the traits of the file and std's stable ones (`src/syntax/params-of-std.txt`, read off the source of std 1.100.1). `allow-renamed-params-for` is read.

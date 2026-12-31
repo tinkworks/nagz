@@ -1,10 +1,10 @@
 //! `derived_hash_with_manual_eq`, `derive_ord_xor_partial_ord` and `impl_hash_borrow_with_str_and_bytes`: traits that have to
 //! agree, of which one is derived and the other written.
 
-use super::super::Sink;
 use super::super::std_items::Std;
-use super::types::{derives, own_adt, parameters, std_type, unparen};
-use super::{implements, is_there_with, may_be_rewritten, trait_argument};
+use super::super::{OneBuild, Said, Sink};
+use super::types::{derives, own_adt_in, parameters, std_type, unparen};
+use super::{built_in, implements, may_be_rewritten, trait_argument};
 use crate::modtree::squeeze;
 use crate::source::{head_start, own_attrs};
 use crate::{Config, Lint};
@@ -12,32 +12,47 @@ use ra_ap_syntax::ast::{self, HasGenericArgs};
 use ra_ap_syntax::{AstNode, SyntaxNode};
 
 /// Run the lints on `imp`, an `impl` of `PartialEq`, `PartialOrd` or `Ord`.
-pub(super) fn check(imp: &ast::Impl, config: &Config, sink: &mut Sink<'_>) {
+pub(super) fn check(imp: &ast::Impl, config: &Config, one_build: &OneBuild, sink: &mut Sink<'_>) {
     if own_attrs(imp.syntax()).any(|a| a.contains("automatically_derived")) {
         return;
     }
-    let Some(adt) = imp.self_ty().and_then(|t| own_adt(&t)) else { return };
-    if may_be_rewritten(&adt) {
-        return;
+    let Some(ty) = imp.self_ty() else { return };
+    let [without, with] = types_in_the_builds_of(imp, &ty, config);
+    let says = |adt: &SyntaxNode| disagreement(imp, adt);
+    // Nearly always the two have one type.
+    let of_tests = if with == without { None } else { Some(with.as_ref().and_then(says)) };
+    let of_others = without.as_ref().and_then(says);
+    one_build.report([of_others.clone(), of_tests.unwrap_or(of_others)], sink);
+}
+
+/// The type `ty` that `imp` is for, in each build here that is known to have both: the one without `cfg(test)`, and the one with it.
+fn types_in_the_builds_of(imp: &ast::Impl, ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>; 2] {
+    let [without, with] = own_adt_in(ty, config);
+    if without.is_none() && with.is_none() {
+        return [None, None];
     }
-    // The derived `impl`, which is where the type is, and the written one are both there.
-    if !is_of_the_whole_type(imp, &adt) || !is_there_with(&adt, imp.syntax(), config) || !is_there_with(imp.syntax(), &adt, config) {
-        return;
+    let is_there = built_in(imp.syntax(), config).map(|has| has == Some(true));
+    [without.filter(|_| is_there[0]), with.filter(|_| is_there[1])]
+}
+
+/// What a lint says of `imp` for the type `adt`, where a build has both.
+fn disagreement(imp: &ast::Impl, adt: &SyntaxNode) -> Option<Said> {
+    if may_be_rewritten(adt) || !is_of_the_whole_type(imp, adt) {
+        return None;
     }
     if implements(imp, Std::PartialEq) {
-        if let Some(at) = derives(&adt, Std::Hash) {
-            let message = "you are deriving `Hash` but have implemented `PartialEq` explicitly";
-            sink(Lint::DerivedHashWithManualEq, &adt, at, message.into());
-        }
-    } else if implements(imp, Std::PartialOrd) {
-        if let Some(at) = derives(&adt, Std::Ord) {
-            let message = "you are deriving `Ord` but have implemented `PartialOrd` explicitly";
-            sink(Lint::DeriveOrdXorPartialOrd, &adt, at, message.into());
-        }
-    } else if implements(imp, Std::Ord) && derives(&adt, Std::PartialOrd).is_some() && !allows(&adt, imp.syntax()) {
-        let message = "you are implementing `Ord` explicitly but have derived `PartialOrd`";
-        sink(Lint::DeriveOrdXorPartialOrd, imp.syntax(), head_start(imp.syntax()), message.into());
+        let message = "you are deriving `Hash` but have implemented `PartialEq` explicitly";
+        return Some((Lint::DerivedHashWithManualEq, adt.clone(), derives(adt, Std::Hash)?, message.into()));
     }
+    if implements(imp, Std::PartialOrd) {
+        let message = "you are deriving `Ord` but have implemented `PartialOrd` explicitly";
+        return Some((Lint::DeriveOrdXorPartialOrd, adt.clone(), derives(adt, Std::Ord)?, message.into()));
+    }
+    if implements(imp, Std::Ord) && derives(adt, Std::PartialOrd).is_some() && !allows(adt, imp.syntax()) {
+        let message = "you are implementing `Ord` explicitly but have derived `PartialOrd`";
+        return Some((Lint::DeriveOrdXorPartialOrd, imp.syntax().clone(), head_start(imp.syntax()), message.into()));
+    }
+    None
 }
 
 /// Is `imp` for `adt` as the derives are, with the same parameters, and of the trait for the type itself: `PartialEq`,
@@ -69,28 +84,31 @@ fn allows(adt: &SyntaxNode, imp: &SyntaxNode) -> bool {
 
 /// `impl Hash` for a type that has `Borrow<str>` and `Borrow<[u8]>`. `imp` is an `impl` of `Borrow`: the one of `[u8]`, which few
 /// types have, asks for the others.
-pub(super) fn hash_and_borrow(imp: &ast::Impl, config: &Config, sink: &mut Sink<'_>) {
+pub(super) fn hash_and_borrow(imp: &ast::Impl, config: &Config, one_build: &OneBuild, sink: &mut Sink<'_>) {
     let borrows = |imp: &ast::Impl, of: &str| implements(imp, Std::Borrow) && trait_argument(imp).is_some_and(|t| is(&t, of));
     if !borrows(imp, "[u8]") {
         return;
     }
-    let Some(adt) = imp.self_ty().and_then(|t| own_adt(&t)).filter(|a| parameters(a).is_empty()) else { return };
-    let Some(name) = ast::AnyHasName::cast(adt.clone()).and_then(|n| ast::HasName::name(&n)) else { return };
-    let node = imp.syntax();
-    let with = |other: &SyntaxNode| is_there_with(node, other, config) && is_there_with(other, node, config);
-    let others = |of| super::scope::impls(node, of, super::bare(name.text())).into_iter().filter(|i| with(i.syntax()));
-    if may_be_rewritten(&adt) || !with(&adt) || !others("Borrow").any(|i| borrows(&i, "str")) {
-        return;
-    }
-    let message =
-        "the semantics of `Borrow<T>` around `Hash` can't be satisfied when both `Borrow<str>` and `Borrow<[u8]>` are implemented";
-    if let Some(at) = derives(&adt, Std::Hash) {
-        sink(Lint::ImplHashBorrowWithStrAndBytes, &adt, at, message.into());
-    } else if let Some(hash) = others("Hash").find(|i| implements(i, Std::Hash))
-        && let Some(of) = hash.trait_()
-    {
-        sink(Lint::ImplHashBorrowWithStrAndBytes, hash.syntax(), of.syntax().text_range().start(), message.into());
-    }
+    let Some(ty) = imp.self_ty() else { return };
+    let types = types_in_the_builds_of(imp, &ty, config);
+    let in_build = |build: usize| {
+        let adt = types[build].as_ref().filter(|a| parameters(a).is_empty() && !may_be_rewritten(a))?;
+        let name = ast::AnyHasName::cast(adt.clone()).and_then(|n| ast::HasName::name(&n))?;
+        let is_there = |other: &ast::Impl| built_in(other.syntax(), config)[build] == Some(true);
+        let others = |of| super::scope::impls(imp.syntax(), of, super::bare(name.text())).into_iter().filter(is_there);
+        if !others("Borrow").any(|i| borrows(&i, "str")) {
+            return None;
+        }
+        let message =
+            "the semantics of `Borrow<T>` around `Hash` can't be satisfied when both `Borrow<str>` and `Borrow<[u8]>` are implemented";
+        if let Some(at) = derives(adt, Std::Hash) {
+            return Some((Lint::ImplHashBorrowWithStrAndBytes, adt.clone(), at, message.into()));
+        }
+        let hash = others("Hash").find(|i| implements(i, Std::Hash))?;
+        let start = hash.trait_()?.syntax().text_range().start();
+        Some((Lint::ImplHashBorrowWithStrAndBytes, hash.syntax().clone(), start, message.into()))
+    };
+    one_build.report([0, 1].map(in_build), sink);
 }
 
 /// Is `ty` the primitive type `of`, `str` or `[u8]`?
