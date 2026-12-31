@@ -1,0 +1,120 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::equatable_if_let)]
+
+use std::cmp::Ordering;
+
+const ONE: u8 = 1;
+
+struct Unit;
+
+#[derive(PartialEq)]
+struct Same {
+    a: i32,
+    b: bool,
+}
+
+struct Other {
+    a: i32,
+}
+
+#[derive(PartialEq)]
+enum Kind {
+    None,
+    Some(u8),
+    Named { a: u8 },
+}
+
+mod levels {
+    pub const TWO: u8 = 2;
+}
+
+fn found(a: Option<u8>, b: u8, c: &str, d: (u8, u8), e: Kind, f: Same, g: Other, h: Unit) {
+    if let Some(1) = a {} //~ clippy::equatable_if_let
+    if let None = a {} //~ clippy::equatable_if_let
+    if let 1 = b {} //~ clippy::equatable_if_let
+    if let ONE = b {} //~ clippy::equatable_if_let
+    if let levels::TWO = b {} //~ clippy::equatable_if_let
+    if let "a" = c {} //~ clippy::equatable_if_let
+    if let (1, 2) = d {} //~ clippy::equatable_if_let
+    if let Ordering::Less = b.cmp(&1) {} //~ clippy::equatable_if_let
+    if let Kind::None = e {} //~ clippy::equatable_if_let
+    if let Kind::Some(1) = e {} //~ clippy::equatable_if_let
+    if let Kind::Named { a: 1 } = e {} //~ clippy::equatable_if_let
+    if let Same { a: 1, b: true } = f {} //~ clippy::equatable_if_let
+    if let Other { a: 1 } = g {} //~ clippy::equatable_if_let
+    if let Unit = h {} //~ clippy::equatable_if_let
+    if let -1 = b as i8 {} //~ clippy::equatable_if_let
+    if let (1) = b {} //~ clippy::equatable_if_let
+    if let &1 = &b {} //~ clippy::equatable_if_let
+    if let Some(1) = (a) {} //~ clippy::equatable_if_let
+    if let 1 = { b } {} //~ clippy::equatable_if_let
+    if let Some(1) = vec![1].pop() {} //~ clippy::equatable_if_let
+    if b > 1 && let Some(1) = a {} //~ clippy::equatable_if_let
+    while let Some(1) = a {} //~ clippy::equatable_if_let
+    let i = if let Some(1) = a { 1 } else { 2 }; //~ clippy::equatable_if_let
+    println!("{}", if let Some(1) = a { 1 } else { 2 }); //~ clippy::equatable_if_let
+    if let Some(1) = a { //~ clippy::equatable_if_let
+    } else if let Some(2) = a { //~ clippy::equatable_if_let
+    }
+    let j = || if let 1 = b { 1 } else { 2 }; //~ clippy::equatable_if_let
+}
+
+fn questioned(a: Result<Option<u8>, u8>) -> Result<(), u8> {
+    if let Some(1) = a? {} //~ clippy::equatable_if_let
+    Ok(())
+}
+
+async fn awaited() {
+    if let 1 = async { 1 }.await {} //~ clippy::equatable_if_let
+}
+
+fn references(a: &[char], b: &Option<u8>) {
+    if let Some('i') = a.iter().next() {} //~ clippy::equatable_if_let
+    if let Some(1) = b {} //~ clippy::equatable_if_let
+    if let None = b {} //~ clippy::equatable_if_let
+}
+
+const IN_A_CONSTANT: u8 = if let 1 = ONE { 1 } else { 2 }; //~ clippy::equatable_if_let
+
+const fn in_a_const_fn(a: u8) -> bool {
+    if let 1 = a { true } else { false } //~ clippy::equatable_if_let
+}
+
+fn not_found(a: Option<u8>, b: u8, c: (u8, u8), d: &[u8], e: Kind, f: Same) -> u8 {
+    if let Some(x) = a {}
+    if let Some(_) = a {}
+    if let Some(..) = a {}
+    if let Some(1 | 2) = a {}
+    if let 1 | 2 = b {}
+    if let 1..=2 = b {}
+    if let x @ 1 = b {}
+    if let x = b {}
+    if let (1, _) = c {}
+    if let (1, ..) = c {}
+    if let [1, 2] = d {}
+    if let Kind::Named { a } = e {}
+    if let Kind::Named { .. } = e {}
+    if let Same { a: 1, .. } = f {}
+    if let () = println!() {}
+    if let true = matches!(b, 1) {}
+    match a {
+        Some(1) => {}
+        _ => {}
+    }
+    matches!(a, Some(1));
+    let Some(1) = a else { return 1 };
+    #[allow(clippy::equatable_if_let)]
+    if let Some(1) = a {}
+    2
+}
+
+macro_rules! asks {
+    ($a:expr) => {
+        if let Some(1) = $a {}
+    };
+}
+
+fn in_a_macro(a: Option<u8>) {
+    asks!(a);
+}

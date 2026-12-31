@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 341 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
+lints that need a parse and nothing else (or no more than what the syntax settles), 347 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
 only once it is proven to be as correct as clippy's, as few are yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
@@ -372,6 +372,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::approx_constant` | preview | gap |
 | `clippy::as_conversions` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::as_pointer_underscore` | preview | a corpus compared without it; gap |
+| `clippy::as_ptr_cast_mut` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::as_underscore` | preview | a corpus compared without it; gap |
 | `clippy::await_holding_invalid_type` | preview | gap; nothing generated |
 | `clippy::await_holding_lock` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
@@ -395,6 +396,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::cognitive_complexity` | preview | a difference on a corpus; gap; nothing generated |
 | `clippy::collapsible_else_if` | preview | gap |
 | `clippy::collapsible_if` | preview | gap |
+| `clippy::collection_is_never_read` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::crate_in_macro_def` | preview | gap; nothing generated |
 | `clippy::create_dir` | preview | a corpus compared without it; gap |
 | `clippy::dbg_macro` | preview | gap |
@@ -445,6 +447,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::empty_structs_with_brackets` | preview | a corpus compared without it; gap |
 | `clippy::enum_glob_use` | preview | a difference in the fixtures; a difference on a corpus; gap; known: import |
 | `clippy::enum_variant_names` | preview | gap |
+| `clippy::equatable_if_let` | preview | a corpus compared without it; gap |
 | `clippy::erasing_op` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::error_impl_error` | preview | a corpus compared without it; gap |
 | `clippy::excessive_nesting` | preview | gap; nothing generated |
@@ -574,6 +577,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `non_camel_case_types` | preview | a corpus compared without it; gap |
 | `non_snake_case` | preview | a corpus compared without it; gap |
 | `non_upper_case_globals` | preview | a corpus compared without it; gap |
+| `clippy::non_zero_suggestions` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::nonsensical_open_options` | preview | gap |
 | `clippy::nonstandard_macro_braces` | preview | gap |
 | `clippy::octal_escapes` | preview | gap |
@@ -606,6 +610,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::question_mark_used` | preview | a corpus compared without it; gap |
 | `clippy::rc_buffer` | preview | a corpus compared without it; gap; known: glob-in-module |
 | `clippy::rc_mutex` | preview | a corpus compared without it; gap; known: glob-in-module |
+| `clippy::read_zero_byte_vec` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::redundant_at_rest_pattern` | preview | gap |
 | `clippy::redundant_comparisons` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::redundant_field_names` | preview | gap |
@@ -641,6 +646,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::single_char_lifetime_names` | preview | a difference on a corpus; gap |
 | `clippy::single_component_path_imports` | preview | gap; nothing generated |
 | `clippy::single_element_loop` | preview | gap |
+| `clippy::single_option_map` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::some_filter` | preview | gap; nothing generated |
 | `clippy::str_to_string` | preview | a corpus compared without it; gap |
 | `clippy::string_add` | preview | a corpus compared without it; gap |
@@ -851,7 +857,7 @@ kind of machine):
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 341 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 347 lints,
 nearly all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -1459,7 +1465,7 @@ targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
 nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 196
-(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 292 of the 341 have a finding in 1,000 generated crates,
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 298 of the 347 have a finding in 1,000 generated crates,
 at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
@@ -2556,6 +2562,46 @@ The two that are missed are an `insert` in an `assert!`, and `a.powf(20_000_000.
 
 **Time**, against main at 936421c with the lints off (2026-12-31, 4 vCPU Intel Xeon @ 2.10GHz, 16 GB, Linux 6.18): with no cache on one thread, waaagh at a127110 takes 3,286 M instructions with both (-0.01%,
 `valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4` on this repository and on the crate `cc` 1.15.0 finds no metric slower, no real difference for 10, and can't tell for 6. The findings are the same.
+
+### Fourteenth batch of #112: 6 lints on how a value is handled
+
+`non_zero_suggestions` of clippy's `restriction` group, `as_ptr_cast_mut`, `collection_is_never_read`, `equatable_if_let`, `read_zero_byte_vec` and `single_option_map` of its `nursery`.
+They are in `src/syntax/handling.rs`, ported from clippy's source at 1.100.0. They are off, as clippy's are, until something turns one on, and in preview.
+
+- **The types** are read with `Cx::exact` of `src/syntax/options/ty.rs`, as for the batch before. It knows a `NonZero` and a `LinkedList` now, and so `integer_division` finds `a / b` of a `NonZero` too.
+- `equatable_if_let` needs no type to say where: every `let` in a condition whose pattern matches one value alone has a finding. The type only says whether the message is of `==` or of `matches!`, and it is `==` where the type isn't known.
+- `read_zero_byte_vec` has a finding where clippy's walk over the block does: at the last `read` that is a statement by itself, or the first in any, and none in a block after a statement that is a macro's call (`println!();`).
+- `collection_is_never_read` and `read_zero_byte_vec` read the names of a file once, into an index by name, and ask it for the uses of each variable, so that a long block isn't read again for each of its `let`s.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-31, Linux, 4 vCPU, toolchain 1.100.1; with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::as_ptr_cast_mut` | 17 | 0 | 2 |
+| `clippy::collection_is_never_read` | 71 | 0 | 7 |
+| `clippy::equatable_if_let` | 57 | 0 | 0 |
+| `clippy::non_zero_suggestions` | 19 | 0 | 4 |
+| `clippy::read_zero_byte_vec` | 13 | 0 | 1 |
+| `clippy::single_option_map` | 10 | 0 | 1 |
+
+What is missed is in the fixtures without a mark: a cast to `_`, the `as_ptr` of a `CStr`, a collection that `write!` writes to or that gets its type later, a function that isn't an integer's own `from`, a `read` in the arguments of `println!`, and an `Option` in a pattern.
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints <the 6> --work DIR --target DIR --out result.json`, then `table`, on the 206 crates of a local cargo registry
+(2026-12-31, Linux, 4 vCPU, clippy 1.100.1); 117 of them build offline.
+
+| lint | both | nagz only: `cfg` off | nagz only: test code | nagz only: file not read | nagz only: unexplained | clippy only |
+|---|--:|--:|--:|--:|--:|--:|
+| `as_ptr_cast_mut` | 0 | 0 | 0 | 0 | 0 | 1 |
+| `equatable_if_let` | 4 | 1 | 2 | 5 | 6 | 6 |
+| `single_option_map` | 0 | 0 | 0 | 1 | 0 | 0 |
+
+- **The 6 of `equatable_if_let` on each side are the same 6 places**: clippy says `matches!` there and nagz `==`, for a type of another file or an `Option` of a reference that a method gives.
+- The one that is missed is `self.as_ptr() as *mut T` in triomphe, by a method of its own.
+- `collection_is_never_read`, `non_zero_suggestions` and `read_zero_byte_vec` have no finding there: for those only the fixtures and the property tests speak.
+- On waaagh at a127110 (`--all-targets`) both have the same 2 findings.
+
+**Time**, against main at 90911d1 with the lints off (2026-12-31, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at a127110 takes 3,288 M instructions with both (+0.01%,
+`valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4` on this repository and on the crate `cc` 1.11.3 finds no metric slower, no real difference for 6, and can't tell for 10: the machine was too noisy.
 
 ### First batch of #113: 8 of rustc's own lints
 

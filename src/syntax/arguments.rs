@@ -1003,7 +1003,7 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
 }
 
 /// Which of the families that [`of_a_family`] asks are on, in its order.
-fn families_on(config: &Config) -> [bool; 16] {
+fn families_on(config: &Config) -> [bool; 17] {
     let any_on = |lints: &[Lint]| lints.iter().any(|lint| config.on.has(*lint));
     [
         super::restrictions::is_on(),
@@ -1018,6 +1018,7 @@ fn families_on(config: &Config) -> [bool; 16] {
         super::arithmetic::is_on(),
         super::flops::is_on(),
         super::shortcuts::is_on(),
+        super::handling::is_on(),
         any_on(super::cases::LINTS),
         any_on(super::leftovers::LINTS),
         any_on(super::unused::LINTS),
@@ -1026,7 +1027,7 @@ fn families_on(config: &Config) -> [bool; 16] {
 }
 
 /// May `token` matter to a family that is `on`? `last` is the token before it, and `solid` the one before that is no space.
-fn of_a_family(on: [bool; 16], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
+fn of_a_family(on: [bool; 17], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
     let (kind, text) = (token.kind(), token.text());
     let [
         restricted,
@@ -1041,6 +1042,7 @@ fn of_a_family(on: [bool; 16], token: &SyntaxToken, last: SyntaxKind, solid: Syn
         numbers,
         floats,
         shortcuts,
+        handling,
         cases,
         leftovers,
         unused,
@@ -1058,6 +1060,7 @@ fn of_a_family(on: [bool; 16], token: &SyntaxToken, last: SyntaxKind, solid: Syn
         || (numbers && super::arithmetic::may_matter(kind, text))
         || (floats && super::flops::may_matter(kind, text))
         || (shortcuts && super::shortcuts::may_matter(kind, text, solid))
+        || (handling && super::handling::may_matter(kind, text))
         || (cases && super::cases::may_matter(kind, text, solid))
         || (leftovers && super::leftovers::may_matter(kind, text, last, solid))
         || (unused && super::unused::may_matter(token, solid))
