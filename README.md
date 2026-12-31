@@ -871,8 +871,9 @@ And what to know of nagz itself before it gates anything:
 - A level in a `cfg_attr` that a feature or a target decides (`cfg_attr(unix, allow(..))`) counts as in a `cargo clippy --workspace
   --all-targets` on the machine that nagz runs on, or in the run that cargo's flags name.
   Where nagz can't tell, it sets no level: "Lint levels" below says when. The lints about attributes go by the same: `#[cfg_attr(unix, allow(..))]`
-  is an `allow` to them on Linux and on a Mac, and one that nagz can't tell of is left alone. The lints on docs still leave alone all docs that such a
-  `cfg_attr` may add to, but for `doc_suspicious_footnotes`, `needless_doctest_main` and `test_attr_in_doctest`.
+  is an `allow` to them on Linux and on a Mac, and one that nagz can't tell of is left alone. So do six of the lints on docs: `doc_link_code`,
+  `doc_paragraphs_missing_punctuation`, `doc_suspicious_footnotes`, `needless_doctest_main`, `suspicious_doc_comments` and `test_attr_in_doctest`. The
+  others still leave alone all docs that such a `cfg_attr` may add to.
 - `duplicate_mod` leaves two loads of a file alone when a `cfg` that nagz can't tell of here may leave out one and keep the other
   (`mod a;` and `#[cfg(target_feature = "avx")] mod b;`). Where it can tell, as for `cfg(unix)`, it goes by that.
 - `missing_safety_doc` reports an item unless nagz proves that it is hidden in every build that has it (the rule is at the

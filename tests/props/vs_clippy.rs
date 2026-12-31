@@ -1808,6 +1808,8 @@ fn an_attribute_that_is_known_to_be_given_here_is_looked_at_as_any_other() {
         "allow_attributes_without_reason",
         "blanket_clippy_restriction_lints",
         "deprecated_semver",
+        "doc_link_code",
+        "doc_paragraphs_missing_punctuation",
         "doc_suspicious_footnotes",
         "duplicated_attributes",
         "ignore_without_reason",
@@ -1817,6 +1819,7 @@ fn an_attribute_that_is_known_to_be_given_here_is_looked_at_as_any_other() {
         "needless_doctest_main",
         "repr_packed_without_abi",
         "should_panic_without_expect",
+        "suspicious_doc_comments",
         "test_attr_in_doctest",
         "useless_attribute",
     ];
@@ -1851,6 +1854,11 @@ fn an_attribute_that_is_known_to_be_given_here_is_looked_at_as_any_other() {
              #[cfg_attr({cfg}, doc = \"```\\nfn main() {{\\n    a();\\n}}\\n```\")]\npub fn q{i}() {{}}\n\
              #[cfg_attr({cfg}, doc = \"A note[^1].\")]\npub fn t{i}() {{}}\n\
              #[cfg_attr({cfg}, doc = \"```\\n#[test]\\nfn a() {{}}\\n```\")]\npub fn u{i}() {{}}\n\
+             #[cfg_attr({cfg}, doc = \"a\")]\npub fn v{i}() {{}}\n\
+             /// a\n#[cfg_attr({cfg}, doc = \"b.\")]\npub fn w{i}() {{}}\n\
+             #[cfg_attr({cfg}, doc = \"[`Vec`]`<u8>` is a list.\")]\npub fn aa{i}() {{}}\n\
+             /// A list, [`Vec`]\n#[cfg_attr({cfg}, doc = \"`<u8>`\")]\npub fn ab{i}() {{}}\n\
+             #[cfg_attr({cfg}, doc = \"a.\")]\n///! b.\npub fn ac{i}() {{}}\n\
              #[test]\n#[cfg_attr({cfg}, ignore)]\n#[cfg_attr({cfg}, should_panic)]\nfn r{i}() {{\n    panic!();\n}}\n"
         );
         code += &format!("#[cfg({not})]\npub mod s{i} {{\n    #[cfg_attr({cfg}, allow(dead_code))]\n    pub fn s() {{}}\n}}\n");

@@ -93,7 +93,7 @@ pub(in crate::syntax) fn in_build(node: &SyntaxNode, test: bool, on: &Features) 
 
 /// [`in_build`], where what a `cfg_attr` for a feature or a target gives is there when the run here is known to have it.
 pub(in crate::syntax) fn here(node: &SyntaxNode, test: bool, config: &Config) -> List {
-    let known = |when: &str| config.surely_here(when, test);
+    let known = |when: &str| config.gives_here(when, test);
     list_with(node, Build { test: Some(test), on: &config.features, known: Some(&known) })
 }
 

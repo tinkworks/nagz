@@ -9,6 +9,7 @@ use crate::levels::{after_attribute, after_flag, reported, warnings_level};
 use crate::preview::{self, LintSet};
 use crate::targets::Builds;
 use crate::{Lint, Rustflags, cfg, manifest};
+use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -220,6 +221,9 @@ pub struct Config {
     pub check_cfg_off: bool,
     /// Whether that is left to clippy: neither the caller nor the codebase asked for it.
     pub(crate) only_built: bool,
+    /// For the lints on one file or module: whether the build here without `cfg(test)`, and the one with it, surely lacks it by what is above it,
+    /// where it is checked all the same. What this run says of a `cfg_attr` counts for nothing in such code.
+    pub(crate) off_above: [bool; 2],
     /// Which names a `cfg` may have in the package, for `unexpected_cfgs`. Without it, as for a text by itself, that says nothing.
     pub(crate) check_cfg: Option<Arc<CheckCfg>>,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`. A later `warnings`
@@ -351,6 +355,7 @@ impl Default for Config {
             host: None,
             check_cfg_off: false,
             only_built: false,
+            off_above: [false; 2],
             check_cfg: None,
             deny_warnings: false,
             conf_dir: None,
@@ -694,9 +699,22 @@ impl Config {
     }
 
     /// Whether a `cfg_attr` with the predicate `when` gives what it holds in that build: by what every run of clippy settles, or else by
-    /// what this one does.
+    /// what this one does, unless it has no such code ([`Config::off_above`]).
     pub(crate) fn gives_here(&self, when: &str, test: bool) -> Option<bool> {
-        cfg::holds_in(when, test, &self.features).or_else(|| self.surely_here(when, test))
+        let here = || if self.off_above[usize::from(test)] { None } else { self.surely_here(when, test) };
+        cfg::holds_in(when, test, &self.features).or_else(here)
+    }
+
+    /// This for code that `views` have, each with the attributes above it: with [`Config::off_above`] where none of them is in the build.
+    pub(crate) fn under<'a, V: Iterator<Item = &'a String>>(&self, views: impl Iterator<Item = V> + Clone) -> Cow<'_, Config> {
+        if self.only_built || views.clone().next().is_none() {
+            return Cow::Borrowed(self);
+        }
+        let off_above = [false, true].map(|test| {
+            let known = |when: &str| self.surely_here(when, test);
+            views.clone().all(|mut attrs| attrs.any(|text| crate::source::keeps(text, &known) == Some(false)))
+        });
+        if off_above == [false; 2] { Cow::Borrowed(self) } else { Cow::Owned(Config { off_above, ..self.clone() }) }
     }
 
     /// [`Config::surely_here`] for code that is only looked at where it is known to be there: a feature that is on is one, whatever

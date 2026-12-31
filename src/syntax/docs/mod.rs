@@ -6,7 +6,8 @@
 //! read from the attributes and ends the reading when it finds something; the others are read from the markdown.
 //! `doc_include_without_cfg`, `doc_link_code` and `doc_paragraphs_missing_punctuation` (#112) are looked for only where something turns
 //! them on ([`wanted`]), and [`exported`] has the two on docs that wait for what the crate exports.
-//! Docs that nagz can't read, from `include_str!` or from a `cfg_attr` that is on in some builds, are left alone.
+//! Docs that nagz can't read, from `include_str!` or from a `cfg_attr` of which it can't tell whether the run here
+//! has it, are left alone.
 
 mod doctests;
 pub(crate) mod exported;
@@ -95,7 +96,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::DocIncludeWithoutCfg => "an attribute that a macro writes or that is on the call of one",
         Lint::DocLinkCode | Lint::DocParagraphsMissingPunctuation => {
-            "docs that have an `include_str!` or another macro, or a `cfg_attr` that a feature or the target decides, and those of an item with an \
+            "docs that have an `include_str!` or another macro, or a `cfg_attr` of which nagz can't tell whether the run here has it, and those of an item with an \
              attribute macro that nagz doesn't know, which are left alone; the docs on a `mod` and those in its file, which clippy reads as one; docs \
              that a macro writes"
         }

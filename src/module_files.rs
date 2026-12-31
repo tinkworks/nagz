@@ -226,6 +226,8 @@ fn duplicated(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, add: &mut A
         let Some(parent) = module.parent.map(|parent| &krate.modules[parent]) else { continue };
         let item = parent.children.iter().find(|(_, children)| children.contains(&load.module)).map(|(item, _)| &parent.items[*item]);
         let Some(Item::Mod(m)) = item.filter(|item| matches!(item, Item::Mod(m) if !m.attrs.levels.is_empty())) else { continue };
+        let cfgs: Vec<String> = module.attrs.cfg.iter().map(|cfg| format!("cfg({cfg})")).collect();
+        let config = &*config.under(std::iter::once(cfgs.iter()));
         let own = &load.attrs.levels[load.attrs.levels.len() - load.own_levels..];
         let repeated = [false, true].map(|test| {
             let (on_mod, in_file) = (levels_set(&m.attrs.levels, test, config), levels_set(own, test, config));

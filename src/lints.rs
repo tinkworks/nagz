@@ -2216,7 +2216,9 @@ impl Lint {
             Lint::MixedAttributesStyle => {
                 "an item with an attribute that may be a macro, which is left alone; an item under a `cfg` that nagz can't tell to be off here, which is reported"
             }
-            Lint::SuspiciousDocComments => "a doc comment that a `macro_rules!` body writes",
+            Lint::SuspiciousDocComments => {
+                "a doc comment that a `macro_rules!` body writes, and docs from `include_str!` or from a `cfg_attr` of which nagz can't tell whether the run here has it, which are left alone"
+            }
             Lint::BlockScrutinee => "a scrutinee that a macro writes; an edition that a target sets for itself, which is the package's",
             Lint::BlocksInConditions => {
                 "a condition that is one expression in braces is left alone when a call's result in it is a receiver, a macro is called in it \
