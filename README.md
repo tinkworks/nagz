@@ -1083,7 +1083,7 @@ without:
     `file!`, `line!`;
   - a link to a method of a raw pointer, which rustdoc refuses by its own rule;
   - an example, test or benchmark with `doc = true`, which `cargo doc` documents and nagz doesn't;
-  - a link that rustdoc 1.100.1 crashes on: in the docs of an `extern` block, which it gives to each item in the block, when
+  - a link that rustdoc 1.101.0 crashes on: in the docs of an `extern` block, which it gives to each item in the block, when
     private items aren't documented and no other docs in the module have the link, or in the `#[deprecated]` note of a glob
     `pub use` of another crate's module (rustdoc gets through it when that crate is in the workspace; nagz says this too);
   - in an impl inside a body, a link that names something else there than in the module around it, or docs with a link when

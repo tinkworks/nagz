@@ -199,7 +199,7 @@ impl Written {
         vec![Part { item: self, module, body, text: outer }, Part { item: self, module: self.module, body: self.body, text: inner }]
     }
 
-    fn note<'a>(&'a self, text: String) -> Part<'a> {
+    fn note(&self, text: String) -> Part<'_> {
         let (module, body) = self.outer.unwrap_or((self.module, self.body));
         Part { item: self, module, body, text }
     }
@@ -337,7 +337,7 @@ fn check(workspace: &load::Workspace, private_items: bool) -> Result<Report, Err
             }
             for path in known.lacks(db, &seen, w) {
                 let file = w.nodes.first().map_or_default(|n| workspace.name_of(n.file_id));
-                let why = "rustdoc 1.100.1 crashes on this link in the docs of an `extern` block or the deprecation note of a glob";
+                let why = "rustdoc 1.101.0 crashes on this link in the docs of an `extern` block or the deprecation note of a glob";
                 reporter.gaps.insert(format!("{file}: [{path}]: {why}"));
             }
         }
