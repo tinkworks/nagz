@@ -42,7 +42,7 @@ fn a_build_script_prints_to_cargo_and_the_rest_of_the_package_doesn_t() {
 
 #[test]
 fn pedantic_in_a_manifest_turns_on_its_lints_by_priority() {
-    let text = "fn f() -> u64 { 1234567 }\n";
+    let text = "pub fn f() -> u64 { 1234567 }\n";
     let lints = |lints: &str| {
         let manifest = manifest(lints);
         found(&[("Cargo.toml", &manifest), ("src/lib.rs", text)], &Config::with_every_preview()).len()
@@ -56,7 +56,7 @@ fn pedantic_in_a_manifest_turns_on_its_lints_by_priority() {
 
 #[test]
 fn the_command_line_comes_after_the_manifest_and_before_attributes() {
-    let text = "#[allow(clippy::unreadable_literal, reason = \"x\")]\nfn f() -> u64 { 1234567 }\nfn g() -> u64 { 1234567 }\n";
+    let text = "#[allow(clippy::unreadable_literal, reason = \"x\")]\npub fn f() -> u64 { 1234567 }\npub fn g() -> u64 { 1234567 }\n";
     let manifest = manifest("[lints.clippy]\nunreadable_literal = \"allow\"\n");
     let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", text)];
     let lines = |config: &Config| found(&files, config).into_iter().map(|(_, line, _)| line).collect::<Vec<_>>();

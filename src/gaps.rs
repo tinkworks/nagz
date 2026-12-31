@@ -16,6 +16,35 @@ macro_rules! exports {
     };
 }
 
+/// The gap of one of the lints that say what an exported item lacks.
+pub(crate) fn of_exported(lint: Lint) -> &'static str {
+    match lint {
+        Lint::ExhaustiveEnums | Lint::ExhaustiveStructs => {
+            concat!(
+                "an item that a macro of another file or crate writes, or one that starts with a `$vis` or a `$name` that the call gives (`$v fn f()`), or one with an argument in it that a call in another macro writes; one that an attribute may rewrite; a private field under a `cfg` that is off, which counts here; a `non_exhaustive` that a `cfg_attr` gives under a predicate that isn't known here (`debug_assertions`, a name that a build script may set) counts; a `pub` item in a file that no `mod` \
+             reaches has no finding",
+                exports!()
+            )
+        }
+        Lint::MissingErrorsDoc => {
+            concat!(
+                "a function that a macro writes, or whose docs a macro may give or change; an alias of `Result` that has another name, and a function that returns a future of one \
+             without being an `async fn`; a type `Result` of another crate, or one that a macro writes, is taken for std's or an alias of it; with `check-private-items`, a function that nothing can export and that returns a \
+             `Result` which its file alone doesn't show to be std's; a `pub` item in a file that no `mod` reaches has no finding",
+                exports!()
+            )
+        }
+        Lint::MissingInlineInPublicItems => {
+            concat!(
+                "a function that a macro of another file or crate writes, or one that starts with a `$vis` or a `$name` that the call gives (`$v fn f()`), or one with an argument in it that a call in another macro writes; one that an attribute may rewrite, and one in an `impl` in a function's body; an `inline` that a `cfg_attr` gives under a predicate that isn't known here (`debug_assertions`, a name that a build script may set) counts; an `impl` of a trait for a type that such a macro \
+             writes; a `pub` item in a file that no `mod` reaches has no finding",
+                exports!()
+            )
+        }
+        _ => "",
+    }
+}
+
 /// The gap of one of the lints that name items, their names or their `impl`s.
 pub(crate) fn of(lint: Lint) -> &'static str {
     match lint {
@@ -25,6 +54,14 @@ pub(crate) fn of(lint: Lint) -> &'static str {
              `Rc<Box<T>>` when it is sized), which this takes for none, or leaves out when it can't tell; an alias, or a name that a \
              path into the crate leads to; a file with a glob of the crate (`use super::*`) has none, since the glob may give the \
              name of the type, which this doesn't look for; a `pub` item in a file that no `mod` reaches has no finding; a file that `include!` loads in another crate, a build script, where its `pub` items aren't exported",
+                exports!()
+            )
+        }
+        Lint::RcBuffer | Lint::RcMutex => {
+            concat!(
+                "an alias, or a name that a path into the crate or an import by another name leads to; a file with a glob of the crate (`use super::*`) has none, \
+             since the glob may give the name of the type; a type in another that this can't tell of, at which another lint of clippy's pass over types may stop; a `pub` item in a \
+             file that no `mod` reaches has no finding; a file that `include!` loads in another crate, a build script, where its `pub` items aren't exported",
                 exports!()
             )
         }
@@ -85,7 +122,8 @@ pub(crate) fn of(lint: Lint) -> &'static str {
              crate that writes the `unsafe` block, and one in an `async fn`'s or an `impl Trait`'s result"
         }
         Lint::PartialeqNeImpl | Lint::ToStringTraitImpl => {
-            "an `impl` that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; a trait that a glob \
+            "an `impl` that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; for `partialeq_ne_impl` one that a \
+             `cfg_attr` for a feature or a target may give `automatically_derived`; a trait that a glob \
              of the crate (`use super::*`) or a path into the crate (`use crate::prelude::ToString`) leads to, which this takes for \
              another: a file with a glob of the crate has no finding, since the glob may give the name"
         }

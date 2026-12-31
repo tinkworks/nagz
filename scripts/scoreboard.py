@@ -62,7 +62,26 @@ import argparse, concurrent.futures, difflib, json, os, pathlib, posixpath, re, 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 TOOLCHAIN = tomllib.loads((REPO / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
 # rustc lints beside clippy's that nagz ports.
-RUSTC_LINTS = {"unsafe_code"}
+RUSTC_LINTS = {
+    "dead_code",
+    "deprecated",
+    "ellipsis_inclusive_range_patterns",
+    "non_camel_case_types",
+    "non_snake_case",
+    "non_upper_case_globals",
+    "path_statements",
+    "redundant_semicolons",
+    "unexpected_cfgs",
+    "unsafe_code",
+    "unused_attributes",
+    "unused_braces",
+    "unused_doc_comments",
+    "unused_imports",
+    "unused_labels",
+    "unused_macros",
+    "unused_parens",
+    "while_true",
+}
 # The fixtures whose module isn't `pub`: clippy doesn't look for `single_component_path_imports` in a `pub` one. A
 # `pub use` exports their items all the same, which `missing_safety_doc` needs.
 PRIVATE = {"single_component_path_imports", "violations"}
@@ -440,7 +459,15 @@ def fixtures(args):
             m = re.search(r"//~(\^*) (\S+)\s*$", l)
             if m:
                 marks.setdefault(f.name.removesuffix(".rs.txt"), set()).add((i - len(m[1]), m[2]))
-    lints = sorted({m for ms in marks.values() for _, m in ms})
+    # The marks in the files that a fixture loads: some lints are only about those.
+    loaded = {}
+    for f in files:
+        for x in sorted(f.with_name(f.name.removesuffix(".rs.txt")).rglob("*.rs.txt")):
+            at = str(x.relative_to(f.with_name(f.name.removesuffix(".rs.txt")))).removesuffix(".txt")
+            for i, l in enumerate(x.read_text().splitlines(), 1):
+                if m := re.search(r"//~(\^*) (\S+)\s*$", l):
+                    loaded.setdefault(f, set()).add((at, i - len(m[1]), m[2]))
+    lints = sorted({m for ms in marks.values() for _, m in ms} | {m for ms in loaded.values() for _, _, m in ms})
     clip, ngz, want = set(), set(), set()
     suggested, wrong, missing, unhelped = set(), [], set(), set()
     binary = nagz_binary()
@@ -463,6 +490,7 @@ def fixtures(args):
             # Only the lints that nagz has: rustc's own say things too.
             unhelped |= {(re.sub(r"^g\d+_", "", pathlib.Path(at[0]).name), at[3]) for at in none if at[3] in lints}
         want |= {(f"src/bin/{n}.rs" if n in programs else f"src/{n}.rs", line, lint) for f, n in zip(members, names) for line, lint in marks.get(f.name.removesuffix(".rs.txt"), ())}
+        want |= {(f"src/{n}/{at}", line, lint) for f, n in zip(members, names) for at, line, lint in loaded.get(f, ())}
     if want - clip:
         for x in sorted(want - clip): print("marked, clippy silent:", x)
         sys.exit("a fixture disagrees with real clippy: fix the fixture (marks are what clippy does)")
@@ -495,9 +523,9 @@ def fixtures(args):
         marks[name] = {(line, lint) for _, line, lint in want_m}
     same, differ = compare_fixes(files, marks, suggested, missing, binary)
     print(f"suggestions: {len(suggested)} lints; {len(wrong)} that aren't clippy's; none where clippy has one in {len(missing)} fixtures: "
-          + ", ".join(sorted(f"{lint.split('::')[1]} in {name}" for name, lint in missing)))
+          + ", ".join(sorted(f"{lint.split('::')[-1]} in {name}" for name, lint in missing)))
     print(f"help without an edit: none where clippy has one in {len(unhelped)} fixtures: "
-          + ", ".join(sorted(f"{lint.split('::')[1]} in {name}" for name, lint in unhelped)))
+          + ", ".join(sorted(f"{lint.split('::')[-1]} in {name}" for name, lint in unhelped)))
     print(f"--fix: {same} fixtures as `cargo clippy --fix` writes them, {len(differ)} not")
     for x in wrong + differ: print(x)
     result = table(clip, ngz)

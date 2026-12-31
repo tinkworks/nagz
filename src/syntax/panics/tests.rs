@@ -218,10 +218,10 @@ fn panic_any_is_std_s() {
 #[test]
 fn a_lint_that_only_an_attribute_or_a_group_turns_on_is_found() {
     let lines = |text: &str| lint_source(text, &Config::default()).into_iter().map(|f| (f.lint, f.line)).collect::<Vec<_>>();
-    assert_eq!(lines("fn f(v: &[u8]) { v[0]; }\n"), []);
-    assert_eq!(lines("#[warn(clippy::indexing_slicing)]\nfn f(v: &[u8]) { v[0]; }\n"), [(Lint::IndexingSlicing, 2)]);
-    assert_eq!(lines("#[deny(clippy::expect_used)]\nfn f(o: Option<u8>) { vec![o.expect(\"a\")]; }\n"), [(Lint::ExpectUsed, 2)]);
-    assert!(lines("#[warn(clippy::restriction)]\nfn f(v: &[u8]) { v[0]; }\n").contains(&(Lint::IndexingSlicing, 2)));
+    assert_eq!(lines("pub fn f(v: &[u8]) { v[0]; }\n"), []);
+    assert_eq!(lines("#[warn(clippy::indexing_slicing)]\npub fn f(v: &[u8]) { v[0]; }\n"), [(Lint::IndexingSlicing, 2)]);
+    assert_eq!(lines("#[deny(clippy::expect_used)]\npub fn f(o: Option<u8>) { vec![o.expect(\"a\")]; }\n"), [(Lint::ExpectUsed, 2)]);
+    assert!(lines("#[warn(clippy::restriction)]\npub fn f(v: &[u8]) { v[0]; }\n").contains(&(Lint::IndexingSlicing, 2)));
     let mut config = Config::default();
     assert!(!config.may_report(Lint::Panic, std::iter::empty()));
     assert!(config.may_report(Lint::Panic, [&"#![warn(clippy::restriction)]".to_string()].into_iter()));

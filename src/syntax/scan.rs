@@ -38,51 +38,112 @@ pub(crate) struct Names {
     /// `Option as ..` is somewhere: an import that gives `Option` another name.
     pub(crate) option_renamed: bool,
     /// Which of [`ON_DEMAND`] the file names, a bit for each: an attribute that sets the level of one does.
-    on_demand: u32,
+    on_demand: u128,
     /// Four slashes are in a token: every comment that starts with them, which nearly no file has, and some strings.
     pub(crate) four_slashes: bool,
+    /// The name of a constant isn't in upper case, which few files have.
+    pub(crate) odd_constant: bool,
+    /// A crate is seen to have the file as a module. Any other may be in one by an `include!`, where names come from what is around that.
+    pub(crate) is_module: bool,
+    /// A crate is seen to load the file by a `mod`: it isn't only the root of the crates that have it.
+    pub(crate) has_a_mod: bool,
 }
 
 /// Lints that are off unless something turns them on and that look at much that most files have, such as every index: they
 /// don't look where nothing does ([`wanted`]).
 pub(crate) const ON_DEMAND: &[Lint] = &[
+    Lint::AbsolutePaths,
     Lint::AsConversions,
+    Lint::AsPointerUnderscore,
     Lint::AsUnderscore,
+    Lint::BigEndianBytes,
     Lint::CfgNotTest,
+    Lint::CreateDir,
+    Lint::DebugAssertWithMutCall,
     Lint::DecimalLiteralRepresentation,
+    Lint::DefaultUnionRepresentation,
+    Lint::DocIncludeWithoutCfg,
+    Lint::DocLinkCode,
+    Lint::DocParagraphsMissingPunctuation,
     Lint::ElseIfWithoutElse,
+    Lint::EmptyDrop,
+    Lint::EmptyEnumVariantsWithBrackets,
+    Lint::EmptyEnums,
+    Lint::EmptyStructsWithBrackets,
+    Lint::ErrorImplError,
     Lint::ExpectUsed,
+    Lint::FallibleImplFrom,
     Lint::FieldScopedVisibilityModifiers,
+    Lint::FiletypeIsFile,
+    Lint::FormatPushString,
+    Lint::HostEndianBytes,
+    Lint::IfThenSomeElseNone,
     Lint::ImplTraitInParams,
+    Lint::ImplicitReturn,
     Lint::IndexingSlicing,
+    Lint::InfiniteLoop,
     Lint::InlineTraitBounds,
+    Lint::IterOnEmptyCollections,
+    Lint::IterOnSingleItems,
+    Lint::LetUnderscoreUntyped,
+    Lint::LittleEndianBytes,
+    Lint::MapErrIgnore,
+    Lint::MapWithUnusedArgumentOverRanges,
+    Lint::MinIdentChars,
+    Lint::MissingAssertMessage,
+    Lint::MissingErrorsDoc,
+    Lint::MutexAtomic,
+    Lint::MutexInteger,
     Lint::Panic,
     Lint::PanicInResultFn,
     Lint::PartialPubFields,
+    Lint::PathBufPushOverwrite,
+    Lint::PathbufInitThenPush,
     Lint::PrecedenceBits,
     Lint::PubUse,
     Lint::PubWithShorthand,
     Lint::PubWithoutShorthand,
     Lint::QuestionMarkUsed,
+    Lint::RedundantTestPrefix,
     Lint::RefPatterns,
+    Lint::RenamedFunctionParams,
     Lint::SemicolonInsideBlock,
     Lint::SemicolonOutsideBlock,
     Lint::SeparatedLiteralSuffix,
+    Lint::ShadowReuse,
+    Lint::ShadowSame,
+    Lint::ShadowUnrelated,
     Lint::SingleCharLifetimeNames,
+    Lint::StringLitAsBytes,
+    Lint::StringLitCharsAny,
     Lint::StringSlice,
+    Lint::SuspiciousOperationGroupings,
+    Lint::SuspiciousXorUsedAsPow,
+    Lint::TestsOutsideTestModule,
+    Lint::TooLongFirstDocParagraph,
+    Lint::TrailingEmptyArray,
+    Lint::TraitDuplicationInBounds,
+    Lint::TryErr,
+    Lint::TypeRepetitionInBounds,
     Lint::Unimplemented,
+    Lint::UnnecessarySafetyDoc,
     Lint::UnnecessarySelfImports,
     Lint::UnneededFieldPattern,
     Lint::Unreachable,
     Lint::UnseparatedLiteralSuffix,
+    Lint::UnusedResultOk,
     Lint::UnusedRounding,
+    Lint::UnwrapInResult,
+    Lint::UseDebug,
+    Lint::UselessLetIfSeq,
+    Lint::VerboseFileReads,
 ];
 
 /// All of [`ON_DEMAND`].
-const ALL_ON_DEMAND: u32 = on_demand(ON_DEMAND);
+const ALL_ON_DEMAND: u128 = on_demand(ON_DEMAND);
 
 /// The bits of `lints`. One that isn't in [`ON_DEMAND`] doesn't compile where this is a constant.
-const fn on_demand(lints: &[Lint]) -> u32 {
+const fn on_demand(lints: &[Lint]) -> u128 {
     let mut bits = 0;
     let mut i = 0;
     while i < lints.len() {
@@ -98,7 +159,7 @@ const fn on_demand(lints: &[Lint]) -> u32 {
 
 /// Some of [`ON_DEMAND`], to ask of all of them at once: a constant.
 #[derive(Clone, Copy)]
-pub(crate) struct Demand(u32);
+pub(crate) struct Demand(u128);
 
 impl Demand {
     pub(crate) const fn of(lints: &[Lint]) -> Demand {
@@ -113,7 +174,7 @@ impl Demand {
 
 thread_local! {
     /// The names of the file that is being linted on this thread; all of them, where none is.
-    static CURRENT: Cell<Names> = const { Cell::new(Names { exit: true, cognitive_complexity: true, option_renamed: true, four_slashes: true, on_demand: ALL_ON_DEMAND }) };
+    static CURRENT: Cell<Names> = const { Cell::new(Names { exit: true, cognitive_complexity: true, option_renamed: true, four_slashes: true, odd_constant: true, is_module: true, has_a_mod: true, on_demand: ALL_ON_DEMAND }) };
     /// How many times a file was entered on this thread.
     static ENTERED: Cell<u64> = const { Cell::new(0) };
 }
@@ -126,9 +187,9 @@ pub(crate) fn file_number() -> u64 {
 
 /// Read the names of the file `root` once, for the nodes in it that ask [`names`]: a lint that needs them looks at many nodes,
 /// and walking up the tree to the file for each would cost more than the lint does.
-/// `on` says whether something outside the file may report one of [`ON_DEMAND`] in it.
-pub(crate) fn enter(root: &SyntaxNode, on: impl Fn(Lint) -> bool) {
-    let mut names = read(root);
+/// `is_module` is [`Names::is_module`], `has_a_mod` is [`Names::has_a_mod`], and `on` says whether something outside the file may report one of [`ON_DEMAND`] in it.
+pub(crate) fn enter(root: &SyntaxNode, (is_module, has_a_mod): (bool, bool), on: impl Fn(Lint) -> bool) {
+    let mut names = Names { is_module, has_a_mod, ..read(root) };
     names.on_demand |= ON_DEMAND.iter().enumerate().filter(|(_, l)| on(**l)).fold(0, |bits, (i, _)| bits | 1 << i);
     CURRENT.with(|c| c.set(names));
     ENTERED.with(|n| n.set(n.get() + 1));
@@ -140,9 +201,9 @@ pub(crate) fn wanted(lint: Lint) -> bool {
 }
 
 /// Which of [`ON_DEMAND`] `word` names after `clippy::`.
-fn named_on_demand(word: &str) -> u32 {
+fn named_on_demand(word: &str) -> u128 {
     // The groups that they are in.
-    if matches!(word, "nursery" | "restriction") {
+    if matches!(word, "nursery" | "pedantic" | "restriction") {
         return ALL_ON_DEMAND;
     }
     let word = crate::old_names::bare(word);
@@ -155,7 +216,16 @@ pub(crate) fn names() -> Names {
 }
 
 fn read(root: &SyntaxNode) -> Names {
-    let mut names = Names { exit: false, cognitive_complexity: false, option_renamed: false, four_slashes: false, on_demand: 0 };
+    let mut names = Names {
+        exit: false,
+        cognitive_complexity: false,
+        option_renamed: false,
+        four_slashes: false,
+        odd_constant: false,
+        is_module: true,
+        has_a_mod: true,
+        on_demand: 0,
+    };
     // The last word that is not trivia is `Option`, so that an `as` after it renames it.
     let mut after_option = false;
     // The last name is `clippy`: a lint's may follow.
@@ -168,7 +238,10 @@ fn read(root: &SyntaxNode) -> Names {
             continue;
         };
         match child {
-            NodeOrToken::Node(n) => stack.push(n.children()),
+            NodeOrToken::Node(n) => {
+                names.odd_constant |= n.kind().0 == SyntaxKind::CONST as u16 && super::cases::is_odd_constant(n);
+                stack.push(n.children());
+            }
             NodeOrToken::Token(t) => {
                 let kind = SyntaxKind::from(t.kind().0);
                 if kind == SyntaxKind::AS_KW && after_option {

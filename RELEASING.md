@@ -75,13 +75,32 @@ Beside steps 6 and 7, once the GitHub release is out, two jobs update the tool's
 - `formula` renders it with `release-plan brew` from the published archives' checksums, with the description in the
   tap's README and the license in C's `Cargo.toml`, and runs the tap's `scripts/check.sh names` on it. A tool the tap
   doesn't have gets a warning and no formula: its first one is a pull request in the tap.
-- `homebrew` pushes it to the tap's `main`, with the token from the environment `release`. It leaves a formula
-  of a newer version alone, and pushes nothing when the tap has this one already.
+- `homebrew` pushes it to the tap's `main`. Only this job has the tap's token, from the environment `release`. It
+  leaves a formula of a newer version alone, and pushes nothing when the tap has this one already.
 
 The release doesn't depend on them: when one fails, the run is green all the same, with an error on the job.
 
 The lock stays until `main` carries a version above the released one. Merge the bump pull request; the next
 dispatch sees that and deletes the lock. A release whose bump changes nothing deletes it at once.
+
+## Sizing the limits
+
+GitHub keeps one running and one waiting CI run on `main`, and a newer push cancels the waiting one. So when
+merges come faster than CI finishes, one commit gets a verdict per CI duration, however many merge. Just before
+a run finishes, the newest commit with a verdict is up to two CI durations old, and each red run in a row adds
+one more.
+
+- `RELEASE_MAX_HOURS`: at least (2 + the red runs in a row you accept) × the CI duration.
+- `RELEASE_MAX_COMMITS`: at least the merges per hour × `RELEASE_MAX_HOURS`, so the hours decide.
+
+For example, with a CI of 100 minutes, 18 merges an hour and two red runs in a row accepted, that is
+4 × 100 minutes, so 7 hours, and 18 × 7 = 126 commits. The default of 10 commits is 33 minutes of merges there,
+less than one CI run, so it would almost never find a green commit.
+
+In a busy repository, rely on the hours: they bound how old a release can be, while a number of commits means
+less time the faster `main` moves. In a quiet one, the defaults do. Wider limits only accept older evidence; a
+shorter CI gives newer. `pick` reads one CI run per commit it walks, so a very high commit limit costs API calls
+while `main` is red.
 
 ## The green branch
 
@@ -126,7 +145,7 @@ names the run keeps the lock. A dispatch that finds another run's lock asks `loc
   hasn't merged: merge it, or raise the version on `main`.
 - **A failure after the tag** (the GitHub release, crates.io or the bump): the version is out, or partly. Re-run
   the failed jobs of that run (`gh run rerun <run id> --failed`), or dispatch again, which does the same. The tag
-  step counts a tag that names its run as done, the GitHub release gets its files again, and crates.io skips a
+  step counts a tag that names its run as done, a published GitHub release keeps its files, and crates.io skips a
   version it has.
 - **`formula` or `homebrew` failed:** the release is out and the tap still has the version before. The run counts as
   passed, so the next dispatch doesn't run the job again. Fix the cause and re-run that job:
@@ -167,7 +186,8 @@ Once, by the owner:
    makes annotated tags; don't tag a version by hand.
 4. Add an environment called `crates-io` that only `main` can use.
 5. Pin release-plan 0.4.9 or later in `ci/tools.txt` (`releases.py pin`).
-6. Optional: the repository variables `RELEASE_MAX_COMMITS` (10) and `RELEASE_MAX_HOURS` (24).
+6. Optional: the repository variables `RELEASE_MAX_COMMITS` (10) and `RELEASE_MAX_HOURS` (24). See "Sizing the
+   limits".
 7. Merge the release files with version 0.1.0 and dispatch Release. It makes the GitHub release, and only warns
    about crates.io: trusted publishing can't create a crate.
 8. Publish that commit by hand, with a crates.io token that can only publish new crates and expires in a day.
@@ -175,9 +195,9 @@ Once, by the owner:
 9. In the crate's settings on crates.io, add a trusted publisher: this repository, workflow `release.yml`,
    environment `crates-io`. Then turn on "Require trusted publishing for all new versions", so that a leaked token
    can't publish.
-10. For Homebrew, add an environment called `release` that only `main` can use (not `v*` tags: anybody who can
-    push can make one, on a commit with a changed workflow), without required reviewers or a wait timer: the run would wait for them, and the next dispatch refuses until it has finished. Put
-    the secret `HOMEBREW_TAP_TOKEN` in it, a fine-grained token with contents read and write on
-    tinkworks/homebrew-tap only, and not in the repository's or the organization's secrets, which a workflow on any
-    branch can read. Then add the first formula and its README row to the tap with a pull request there. Releases
-    update it from then on.
+10. For Homebrew, add an environment called `release` that only `main` can use (not `v*` tags: anybody who can push
+    can make one, on a commit with a changed workflow), without required reviewers or a wait timer: the run would
+    wait for them, and the next dispatch refuses until it has finished. Put the secret `HOMEBREW_TAP_TOKEN` in it, a
+    fine-grained token with contents read and write on tinkworks/homebrew-tap only, and not in the repository's or
+    the organization's secrets, which a workflow on any branch can read. Then add the first formula and its README
+    row to the tap with a pull request there. Releases update it from then on.

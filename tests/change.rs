@@ -58,6 +58,21 @@ const BODIES: &[&str] = &[
     "pub struct Instant;\nimpl Instant {\n    pub fn now() {}\n}\n",
     "pub mod p { pub struct Instant; }\n",
     "pub fn t() { p::Instant::now(); println!(\"{:?}\", p::x::Instant::now()); }\n",
+    // What one file defines and another calls by the name alone: a finding in the first.
+    "macro_rules! lead { ($($t:tt)*) => { pub const Z: u8 = 01; $($t)* } }\n",
+    "macro_rules! lead { ($($t:tt)*) => { pub const Z: u8 = 1; $($t)* } }\n",
+    "lead! { pub fn l(o: Option<u8>) -> u8 { return o.unwrap(); } }\n",
+    // And by a path.
+    "macro_rules! lead { ($($t:tt)*) => { pub const Z: u8 = 03; $($t)* } }\npub(crate) use lead;\n",
+    "macro_rules! lead { ($($t:tt)*) => { pub const Z: u8 = 3; $($t)* } }\npub(crate) use lead;\n",
+    "crate::x::lead! { pub fn l(o: Option<u8>) -> u8 { return o.unwrap(); } }\n",
+    "use crate::x::*;\nlead! { pub fn l(o: Option<u8>) -> u8 { return o.unwrap(); } }\n",
+    "#[macro_export]\nmacro_rules! tail { () => { pub const Y: u8 = 04; } }\n",
+    "crate::tail!();\n",
+    // What writes a `mod`, for this file or another: what the file below inherits hangs on the definition.
+    "macro_rules! hand { ($($i:item)*) => { $(#[allow(clippy::unwrap_used)] $i)* }; }\nmacro_rules! name { ($n:ident) => { mod $n; }; }\n",
+    "macro_rules! hand { ($($i:item)*) => { $(#[cfg(test)] $i)* }; }\nmacro_rules! name { ($n:ident) => { #[allow(clippy::todo)] mod $n; }; }\n",
+    "macro_rules! hand { ($($i:item)*) => { $($i)* }; }\npub(crate) use hand;\n",
     // What a build script may turn on, for a lint that says nothing where it doesn't.
     OLD,
 ];
@@ -86,6 +101,14 @@ const MODS: &[&str] = &[
     "mod x;\npub use x::*;\n",
     "mod x;\n#[path = \"x.rs\"]\nmod again;\n",
     "mod common;\n",
+    "macro_rules! lead { ($($t:tt)*) => { pub const Z: u8 = 02; $($t)* } }\nmod x;\nmod y;\n",
+    "#[macro_use]\nmod x;\nmod y;\n",
+    // By a macro of this file, of one before it, or by a path.
+    "macro_rules! hand { ($($i:item)*) => { $(#[allow(clippy::unwrap_used)] $i)* }; }\nhand! { mod x; mod y; }\n",
+    "#[macro_use]\nmod x;\nhand! { mod y; }\n",
+    "#[macro_use]\nmod y;\nname!(x);\n",
+    "hand! { mod x; }\n",
+    "mod y;\ncrate::y::hand! { mod x; }\n",
     "#[path = \"../../src/y/x.rs\"]\nmod up;\n",
     "#[path = \"../src/p.rs\"]\nmod p;\n",
     "#[cfg(unix)]\nmod x;\n",
@@ -675,7 +698,7 @@ fn with_macros(files: &[(&str, &str)]) -> BTreeMap<PathBuf, String> {
     let mut all: BTreeMap<PathBuf, String> = [
         (
             "a/Cargo.toml",
-            package("a", "[dependencies]\next.path = \"../ext\"\npm.path = \"../pm\"\n[lints.clippy]\nunused_async = \"warn\"\n"),
+            package("a", "[dependencies]\next.path = \"../ext\"\npm.path = \"../pm\"\n[lints.clippy]\nunused_async = \"warn\"\n[lints.rust]\ndead_code = \"allow\"\n"),
         ),
         ("ext/Cargo.toml", package("ext", "[dependencies]\ninner.path = \"../inner\"\n")),
         ("inner/Cargo.toml", package("inner", "")),
@@ -964,5 +987,70 @@ fn the_levels_in_a_module_s_file_reach_the_file_of_its_mod() {
         };
         assert_eq!(both_ways(&of(allow), &of("")), [["src/lib.rs:clippy::allow_attributes"]; 2], "{path}");
         assert_eq!(both_ways(&of(""), &of(allow)), [[""; 0]; 2], "{path}, back");
+    }
+}
+
+/// A macro of another file that writes something else adds a finding in its own file, or in the one that calls it, which didn't change.
+#[test]
+fn a_macro_of_another_file_that_changes_adds_the_findings_of_its_calls() {
+    let package = "[package]\nname = \"p\"\nedition = \"2024\"\n";
+    let macros = |rules: &str| format!("macro_rules! m {{ {rules} }}\n");
+    let of = |rules: &str, calls: &str| -> BTreeMap<PathBuf, String> {
+        let lib = "#[macro_use]\nmod macros;\nmod calls;\nmod quiet;\n".to_string();
+        let files = [
+            ("Cargo.toml", package.to_string()),
+            ("src/lib.rs", lib),
+            ("src/macros.rs", macros(rules)),
+            ("src/calls.rs", calls.to_string()),
+            ("src/quiet.rs", "#![allow(clippy::zero_prefixed_literal)]\nm!();\n".to_string()),
+        ];
+        files.into_iter().map(|(path, text)| (PathBuf::from(path), text)).collect()
+    };
+    let (clean, writes, drops) =
+        ("($($t:tt)*) => { $($t)* };", "($($t:tt)*) => { const A: u8 = 01; $($t)* };", "($($t:tt)*) => { const A: u8 = 1; };");
+    let call = "m!(fn f(a: u8) -> u8 { return a; });\n";
+    let none: [&str; 0] = [];
+    for (was, now, added) in [
+        ((clean, "m!();\n"), (writes, "m!();\n"), &["src/macros.rs:clippy::zero_prefixed_literal"][..]),
+        ((drops, call), (clean, call), &["src/calls.rs:clippy::needless_return"]),
+        ((writes, ""), (writes, call), &["src/calls.rs:clippy::needless_return", "src/macros.rs:clippy::zero_prefixed_literal"]),
+        // It had that finding by a call that is gone, or has it by one that didn't change.
+        ((writes, call), (writes, ""), &none),
+        ((writes, "m!();\n"), (writes, "m!();\nm!();\n"), &none),
+    ] {
+        let [scoped, full] = both_ways(&of(was.0, was.1), &of(now.0, now.1));
+        assert_eq!(scoped, full, "{was:?} {now:?}");
+        assert_eq!(full, added, "{was:?} {now:?}");
+    }
+}
+
+/// A macro that writes a `mod` decides what the module's file inherits, which neither that file nor the one with the call shows.
+#[test]
+fn a_macro_that_hands_down_something_else_adds_the_findings_of_the_modules_it_writes() {
+    let of = |hands: &str, call: &str| -> BTreeMap<PathBuf, String> {
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"p\"\nedition = \"2024\"\n".to_string()),
+            ("src/lib.rs", "#[macro_use]\nmod macros;\nmod calls;\n".to_string()),
+            ("src/macros.rs", format!("macro_rules! hand {{ ($($n:ident)*) => {{ $({hands} mod $n;)* }}; }}\n")),
+            ("src/calls.rs", call.to_string()),
+            ("src/calls/a.rs", "mod b;\nconst A: u8 = 01;\n".to_string()),
+            ("src/calls/a/b.rs", "const B: u8 = 02;\n".to_string()),
+        ];
+        files.into_iter().map(|(path, text)| (PathBuf::from(path), text)).collect()
+    };
+    let (allows, call) = ("#[allow(clippy::zero_prefixed_literal)]", "hand!(a);\n");
+    let both = ["src/calls/a.rs:clippy::zero_prefixed_literal", "src/calls/a/b.rs:clippy::zero_prefixed_literal"];
+    for (was, now, added) in [
+        ((allows, call), ("", call), &both[..]),
+        (("", call), (allows, call), &[]),
+        // The call is by another name, of a plain `mod` or of none.
+        ((allows, call), (allows, "mod a;\n"), &both),
+        (("", "mod a;\n"), ("", call), &[]),
+    ] {
+        let [scoped, full] = both_ways(&of(was.0, was.1), &of(now.0, now.1));
+        assert_eq!(scoped, full, "{was:?} {now:?}");
+        // Others hang on what the crate has now, such as `dead_code`.
+        let literals: Vec<&String> = full.iter().filter(|found| found.ends_with("zero_prefixed_literal")).collect();
+        assert_eq!(literals, added, "{was:?} {now:?}");
     }
 }

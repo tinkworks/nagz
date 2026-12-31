@@ -43,10 +43,14 @@ pub(in crate::syntax) enum Ty {
     Ref(Box<Ty>, bool),
     /// The one struct, enum or union of this name in the file.
     Adt(String),
+    DirEntry,
     OpenOptions,
     File,
+    FileType,
     Metadata,
     Permissions,
+    Path,
+    PathBuf,
 }
 
 /// The length of an array, as written.
@@ -89,6 +93,8 @@ pub(in crate::syntax) struct Cx<'a> {
     /// The node the question is about, which names are looked up from.
     at: SyntaxNode,
     fuel: Rc<Cell<u32>>,
+    /// Is a `file_type()` of an unknown type taken for a `DirEntry`'s ([`Cx::guessing_file_types`])?
+    guesses_file_types: bool,
 }
 
 /// What a name written as a local is.
@@ -100,7 +106,13 @@ enum Local {
 
 impl<'a> Cx<'a> {
     pub(in crate::syntax) fn new(at: &SyntaxNode, outside: Option<&'a Place<'a>>) -> Cx<'a> {
-        Cx { facts: facts(at, outside), outside, at: at.clone(), fuel: Rc::new(Cell::new(FUEL)) }
+        Cx { facts: facts(at, outside), outside, at: at.clone(), fuel: Rc::new(Cell::new(FUEL)), guesses_file_types: false }
+    }
+
+    /// The same place, where what a `file_type()` of an unknown type gives is taken for the `Result<FileType, _>` of std's `DirEntry`. Only for a question about
+    /// the `FileType` in it: that of another crate may be an `Option`, as `ignore`'s is, or the `FileType` itself.
+    pub(in crate::syntax) fn guessing_file_types(self) -> Cx<'a> {
+        Cx { guesses_file_types: true, ..self }
     }
 
     /// The same place, for a question about the node `at`.
@@ -112,6 +124,7 @@ impl<'a> Cx<'a> {
             outside: if same_tree { self.outside } else { None },
             at: at.clone(),
             fuel: Rc::clone(&self.fuel),
+            guesses_file_types: self.guesses_file_types,
         }
     }
 
@@ -184,13 +197,14 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// The type of a value that is one of `branches`: they have one type, so the first that is settled to be an `Option` or a
-    /// `Result` says it. Of another type a branch may be coerced to that of the rest.
+    /// The type of a value that is one of `branches`: they have one type, so the first that is settled to be an `Option`, a
+    /// `Result` or a `PathBuf` says it. Of another type a branch may be coerced to that of the rest.
     fn branches(&self, mut branches: impl Iterator<Item = ast::Expr>) -> Ty {
-        let settled = |t: &Ty| matches!(t, Ty::Option(_) | Ty::Result(_));
+        let settled = |t: &Ty| matches!(t, Ty::Option(_) | Ty::Result(_) | Ty::PathBuf);
         // What is inside may be known in another branch only.
         match branches.find_map(|e| Some(self.expr(&e)).filter(settled)) {
             Some(Ty::Option(_)) => Ty::Option(Box::new(Ty::Unknown)),
+            Some(Ty::PathBuf) => Ty::PathBuf,
             Some(_) => Ty::Result(Box::new(Ty::Unknown)),
             None => Ty::Unknown,
         }
@@ -374,7 +388,7 @@ impl<'a> Cx<'a> {
         let name = bare(name.text()).to_string();
         let mut on = self.expr(&receiver).peeled();
         // Neither a pointer nor a guard has a `get` or a `lock` of its own.
-        while matches!(name.as_str(), "get" | "get_mut" | "first" | "last" | "lock" | "read" | "write")
+        while matches!(name.as_str(), "get" | "get_mut" | "first" | "join" | "last" | "lock" | "read" | "to_path_buf" | "write")
             && let Ty::Owner(inner) = on
         {
             on = inner.peeled();
@@ -403,7 +417,16 @@ impl<'a> Cx<'a> {
                 "try_clone" => Ty::Result(Box::new(Ty::File)),
                 _ => Ty::Unknown,
             },
+            Ty::DirEntry if name == "file_type" => Ty::Result(Box::new(Ty::FileType)),
             Ty::Metadata if name == "permissions" => Ty::Permissions,
+            Ty::Metadata if name == "file_type" => Ty::FileType,
+            // Taken for that of a `DirEntry`. A guess, which `std_values::gap` names: another type's may give something else.
+            Ty::Unknown | Ty::Named if self.guesses_file_types && name == "file_type" && !self.facts.defs.contains_key("file_type") => {
+                Ty::Result(Box::new(Ty::FileType))
+            }
+            on @ (Ty::Path | Ty::PathBuf) => path_method(&name, &on),
+            // A guess, which `pushes::gap` names: camino's `Utf8Path` has one too, which gives a `Utf8PathBuf`.
+            Ty::Unknown if name == "to_path_buf" && !self.facts.defs.contains_key("to_path_buf") => Ty::PathBuf,
             Ty::Adt(adt) => {
                 let found = self.methods_of(&adt, &name);
                 if found.is_empty() { Ty::Unknown } else { self.agree(&found) }
@@ -551,7 +574,12 @@ impl<'a> Cx<'a> {
             match name {
                 "Self" => return self.self_type(at),
                 "Option" | "Result" => return self.wrapper(name, has_arguments, &argument),
-                "File" | "OpenOptions" | "Metadata" | "Permissions" => {
+                "File" | "FileType" | "OpenOptions" | "Metadata" | "Path" | "PathBuf" | "Permissions" => {
+                    let wanted = |p: &[String]| std_type(p).is_some();
+                    return std_path(path, Ns::Type, at, self.outside, &wanted).and_then(|p| std_type(&p));
+                }
+                // One of the file's own is an [`Ty::Adt`].
+                "DirEntry" if !self.facts.defs.contains_key(name) => {
                     let wanted = |p: &[String]| std_type(p).is_some();
                     return std_path(path, Ns::Type, at, self.outside, &wanted).and_then(|p| std_type(&p));
                 }
@@ -589,7 +617,7 @@ impl<'a> Cx<'a> {
                 }
                 Some(wrapped(&last, &argument))
             }
-            "File" | "OpenOptions" | "Metadata" | "Permissions" => {
+            "DirEntry" | "File" | "FileType" | "OpenOptions" | "Metadata" | "Path" | "PathBuf" | "Permissions" => {
                 let wanted = |p: &[String]| std_type(p).is_some();
                 std_path(path, Ns::Type, at, self.outside, &wanted).and_then(|p| std_type(&p))
             }
@@ -840,8 +868,15 @@ fn is_prim(path: &ast::Path) -> bool {
 /// The `std` types of this module's lints, by their paths.
 fn std_type(path: &[String]) -> Option<Ty> {
     match path {
+        [a, b, c] if a == "std" && b == "path" => match c.as_str() {
+            "Path" => Some(Ty::Path),
+            "PathBuf" => Some(Ty::PathBuf),
+            _ => None,
+        },
         [a, b, c] if a == "std" && b == "fs" => match c.as_str() {
+            "DirEntry" => Some(Ty::DirEntry),
             "File" => Some(Ty::File),
+            "FileType" => Some(Ty::FileType),
             "OpenOptions" => Some(Ty::OpenOptions),
             "Metadata" => Some(Ty::Metadata),
             "Permissions" => Some(Ty::Permissions),
@@ -862,12 +897,16 @@ fn std_function(path: &[String]) -> Option<Ty> {
         [
             "std",
             "fs",
-            "read_to_string" | "read" | "read_dir" | "read_link" | "canonicalize" | "copy" | "remove_file" | "remove_dir"
-            | "remove_dir_all" | "create_dir" | "create_dir_all" | "rename" | "write" | "set_permissions",
+            "read_to_string" | "read" | "read_dir" | "copy" | "remove_file" | "remove_dir" | "remove_dir_all" | "create_dir"
+            | "create_dir_all" | "rename" | "write" | "set_permissions",
         ]
-        | ["std", "env", "var" | "current_dir" | "current_exe"]
+        | ["std", "env", "var"]
         | ["std", "str", "from_utf8"]
         | ["std", "string", "String", "from_utf8" | "from_utf16"] => result(Ty::Unknown),
+        ["std", "env", "current_dir" | "current_exe"] | ["std", "fs", "canonicalize" | "read_link"] => result(Ty::PathBuf),
+        ["std", "env", "home_dir"] => Some(Ty::Option(Box::new(Ty::PathBuf))),
+        ["std", "env", "temp_dir"] | ["std", "path", "PathBuf", "default" | "from" | "new" | "with_capacity"] => Some(Ty::PathBuf),
+        ["std", "path", "Path", "new"] => Some(Ty::Ref(Box::new(Ty::Path), false)),
         ["std", "env", "var_os"] | ["std", "char", "from_u32" | "from_digit"] => Some(Ty::Option(Box::new(Ty::Unknown))),
         _ => None,
     }
@@ -912,6 +951,16 @@ fn part_method(name: &str, on: Ty) -> Ty {
         ("as_bytes", Ty::Str | Ty::String) => part(Ty::Slice(Box::new(Ty::Prim))),
         ("as_slice", Ty::Vec(of) | Ty::Array(of, _)) => part(Ty::Slice(of)),
         ("to_vec", Ty::Slice(of) | Ty::Vec(of) | Ty::Array(of, _)) => Ty::Vec(of),
+        _ => Ty::Unknown,
+    }
+}
+
+/// The type of `on.name(..)` for a path, for the methods that make another.
+fn path_method(name: &str, on: &Ty) -> Ty {
+    match name {
+        "join" | "to_owned" | "to_path_buf" | "with_extension" | "with_file_name" => Ty::PathBuf,
+        "canonicalize" | "read_link" => Ty::Result(Box::new(Ty::PathBuf)),
+        "clone" if *on == Ty::PathBuf => Ty::PathBuf,
         _ => Ty::Unknown,
     }
 }

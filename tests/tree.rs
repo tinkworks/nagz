@@ -290,12 +290,15 @@ fn a_crate_root_s_forbid_beats_an_allow_on_an_item() {
 #[test]
 fn a_group_in_the_manifest_sets_its_lints_in_priority_order() {
     // clippy::restriction holds unwrap_used: the group turns it on, and the lint's own entry, later by priority, off.
-    // clippy tells of the group on the command line too, once for each crate: `blanket_clippy_restriction_lints` is allowed.
-    let d = one_package("restriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\n");
+    // clippy tells of the group on the command line too, once for each crate: `blanket_clippy_restriction_lints` is allowed, and
+    // so are `implicit_return`, `min_ident_chars` and `missing_inline_in_public_items`, which the code has findings of too.
+    let d = one_package(
+        "restriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\nimplicit_return = \"allow\"\nmin_ident_chars = \"allow\"\nmissing_inline_in_public_items = \"allow\"\n",
+    );
     d.write("a/src/lib.rs", UNWRAP);
     assert_eq!(found(&d), [("a/src/lib.rs".to_string(), Lint::UnwrapUsed)]);
     let d = one_package(
-        "restriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\nunwrap_used = \"allow\"\n",
+        "restriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\nimplicit_return = \"allow\"\nmin_ident_chars = \"allow\"\nmissing_inline_in_public_items = \"allow\"\nunwrap_used = \"allow\"\n",
     );
     d.write("a/src/lib.rs", UNWRAP);
     assert_eq!(found(&d), []);
@@ -307,7 +310,7 @@ fn allow_unwrap_in_tests_in_clippy_toml_spares_test_code_only() {
     d.write("clippy.toml", "allow-unwrap-in-tests = true\n");
     d.write(
         "a/src/lib.rs",
-        "#[test]\nfn t() { Some(1u8).unwrap(); }\nfn helper() { Some(1u8).unwrap(); }\n#[cfg(test)]\nmod tests { fn h() { Some(1u8).unwrap(); } }\n",
+        "#[test]\nfn t() { Some(1u8).unwrap(); }\npub fn helper() { Some(1u8).unwrap(); }\n#[cfg(test)]\nmod tests { pub fn h() { Some(1u8).unwrap(); } }\n",
     );
     let report = lint_tree(d.path(), &Config::with_every_preview(), &mut Cache::default(), 2);
     let lines: Vec<u32> = report.findings.iter().map(|(_, f)| f.line).collect();

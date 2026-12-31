@@ -12,6 +12,8 @@ pub(super) mod list;
 mod lists;
 pub(super) mod meta;
 
+pub(crate) use lists::levels_of_file;
+
 use super::docs;
 use crate::work::metered;
 use crate::{Config, Lint};
@@ -207,7 +209,7 @@ mod tests {
         // The one build has the first two, the other the last two.
         let both = "#[cfg_attr(test, allow(dead_code))]\n#[allow(dead_code)]\n#[cfg_attr(not(test), allow(dead_code))]\n";
         assert_eq!(duplicated(both), [(2, 9), (3, 29)]);
-        assert_eq!(places(Lint::BlanketClippyRestrictionLints, "#[cfg_attr(test, warn(clippy::restriction))]\nmod a {}\n"), [(1, 23)]);
+        assert_eq!(places(Lint::BlanketClippyRestrictionLints, "#[cfg_attr(test, warn(clippy::restriction))]\nstruct Named;\n"), [(1, 23)]);
         let useless = |attrs: &str| places(Lint::UselessAttribute, &format!("{attrs}\nuse std::io;\n"));
         assert_eq!(useless("#[cfg_attr(test, allow(foo))]"), [(1, 1)]);
         // An `allow` that a `use` may have ends the check, in the builds that have it.
@@ -215,11 +217,33 @@ mod tests {
         assert_eq!(useless("#[cfg_attr(test, allow(unused))]\n#[cfg_attr(not(test), allow(unused))]\n#[allow(foo)]"), []);
     }
 
+    /// #42: what clippy 1.100.1 reports where the predicate holds is nothing (2026-12-30).
     #[test]
-    fn a_meta_item_deeper_than_rustc_reads_is_left_alone() {
+    fn an_attribute_that_may_be_there_leaves_nothing_sure() {
+        let useless = |attrs: &str| places(Lint::UselessAttribute, &format!("{attrs}\nuse std::io;\n"));
+        assert_eq!(useless("#[cfg_attr(unix, deny(dead_code))]\n#[allow(foo)]"), []);
+        assert_eq!(useless("#[cfg_attr(unix, cfg_attr(windows, inline, expect(unused)))]\n#[allow(foo)]"), []);
+        // Only what comes after it, and only if it may be there and ends the check.
+        assert_eq!(useless("#[allow(foo)]\n#[cfg_attr(unix, deny(dead_code))]"), [(1, 1)]);
+        assert_eq!(useless("#[cfg_attr(unix, deny(bar))]\n#[allow(foo)]"), [(2, 1)]);
+        assert_eq!(useless("#[cfg_attr(unix, cfg_attr(any(), allow(unused)))]\n#[allow(foo)]"), [(2, 1)]);
+        assert_eq!(useless("#[cfg_attr(all(test, unix), allow(unused))]\n#[allow(foo)]"), [(2, 1)]);
+        let crate_ = |attrs: &str| places(Lint::UselessAttribute, &format!("{attrs}\nextern crate alloc;\n")).len();
+        assert_eq!(crate_("#[allow(unused_imports)]\n#[cfg_attr(unix, macro_use)]"), 0);
+        assert_eq!(crate_("#[cfg_attr(unix, allow(unused_extern_crates))]\n#[allow(foo)]"), 0);
+        let packed = |attrs: &str| places(Lint::ReprPackedWithoutAbi, &format!("{attrs}\nstruct S(u8);\n")).len();
+        assert_eq!(packed("#[repr(packed)]\n#[cfg_attr(unix, repr(C))]"), 0);
+        assert_eq!(packed("#[cfg_attr(unix, repr(Rust))]\n#[repr(packed)]"), 0);
+        assert_eq!(packed("#[repr(packed)]\n#[cfg_attr(unix, derive(Debug))]"), 1);
+        assert_eq!(packed("#[repr(packed)]\n#[cfg_attr(all(test, unix), repr(C))]"), 1);
+        assert_eq!(packed("#[cfg_attr(unix, repr(packed))]"), 0);
+    }
+
+    #[test]
+    fn a_meta_item_is_read_however_deep_it_is() {
         let deep = |n: usize| format!("#[cfg({}unix{})]\nfn f() {{}}\n", "all(".repeat(n), ")".repeat(n));
         assert_eq!(places(Lint::NonMinimalCfg, &deep(10)).len(), 10);
-        assert_eq!(places(Lint::NonMinimalCfg, &deep(100)), []);
+        assert_eq!(places(Lint::NonMinimalCfg, &deep(300)).len(), 300);
     }
 
     #[test]

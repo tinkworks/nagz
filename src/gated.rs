@@ -1,6 +1,6 @@
 //! The lints whose finding depends on what the crate exports: `enum_variant_names`, `upper_case_acronyms`,
 //! `manual_non_exhaustive` and `module_inception`, and the lints of `signatures` that clippy spares in an exported item
-//! (`avoid-breaking-exported-api`), and `unused_async` on a function that another file may name as a value. A finding of
+//! (`avoid-breaking-exported-api`), `unused_async` on a function that another file may name as a value, and `unused_self`. A finding of
 //! `single_element_loop` waits for what the macros in the loop write.
 //!
 //! Whether an item is exported is for [`crate::names`] to say, from every file of the crate. So a file's candidates,
@@ -13,7 +13,9 @@ use crate::krate::{Crate, Module};
 use crate::macros::Macros;
 use crate::names::{Names, Reach};
 use crate::outline::{At, Attrs, Item, Use};
+use crate::syntax::exported_docs;
 use crate::syntax::impls::{Renamed, Written, names_of};
+use crate::syntax::scan::wanted as is_wanted;
 use crate::syntax::uses::mentions::Scan;
 use crate::syntax::uses::unused_async::Values;
 use crate::texts::{Texts, Wanted};
@@ -41,6 +43,8 @@ pub(crate) enum When {
     ScoreAtMost(u64),
     /// Unless `msrv` is before the Rust in which `impl From<Local> for Foreign` is allowed.
     FromForForeign,
+    /// Only with `avoid-breaking-exported-api`: without it the file reports it by itself.
+    AvoidsBreaking,
 }
 
 impl When {
@@ -51,6 +55,7 @@ impl When {
             When::Variants(n) => u64::try_from(n).is_ok_and(|n| n >= config.items.enum_variant_name_threshold),
             When::NonExhaustive => !config.items.no_non_exhaustive,
             When::FromForForeign => !config.msrv_before(41),
+            When::AvoidsBreaking => config.items.avoid_breaking_exported_api,
             When::ScoreAtMost(score) => score <= config.type_complexity_threshold,
         }
     }
@@ -117,6 +122,46 @@ pub(crate) enum Via {
     Expands { name: String, public: bool },
 }
 
+/// What a type, by its path from the module of the item, is to be if a finding is to be one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Asks {
+    /// None of the crate's own, but std's `Result` or an alias of it.
+    Result(Vec<String>),
+    /// One of the crate's own that has no lifetime among its parameters.
+    NoLifetime(Vec<String>),
+}
+
+impl Asks {
+    /// Is it so of the type, from the module `m`?
+    fn hold(&self, names: &Names<'_, '_>, m: usize) -> bool {
+        match self {
+            Asks::Result(path) => names.may_be_a_result(m, path),
+            Asks::NoLifetime(path) => names.lack_a_lifetime(m, path),
+        }
+    }
+}
+
+/// Is `p`, the item `i` of the module `m`, about the function that the program starts at? Nothing calls it, so its docs need no `# Errors`:
+/// but in the test build, which starts at the harness's own, it is a function like any other.
+fn is_the_start(krate: &Crate<'_>, p: &Pending, (m, i): (usize, usize)) -> bool {
+    let is_main = |back: usize| matches!(&krate.modules[m].items[i - back], Item::Fn { name, .. } if name == "main");
+    p.lint == Lint::MissingErrorsDoc && krate.entry && m == 0 && matches!(p.gate, Gate::Item { back } if is_main(back))
+}
+
+/// May `p`, the item `i` of the module `m`, be a finding in the build with `cfg(test)`, or in the one without, as `test` says?
+///
+/// One that no build here has (`check-cfg-off`) is under a predicate that doesn't hold, so what a `cfg_attr` gives there can't be asked of this
+/// build: it counts as given.
+fn is_for_build(krate: &Crate<'_>, p: &Pending, place: (usize, usize), config: &Config, test: bool) -> bool {
+    // To clippy a proc macro exports its functions in its test build alone.
+    let of_tests = krate.proc_macro && p.lint == Lint::MissingInlineInPublicItems;
+    let holds = |when: &String| crate::cfg::holds_here(when, test, &config.features, config.build_target.as_deref());
+    let is_here = || krate.modules[place.0].attrs.cfg.iter().chain(&p.attrs.cfg).all(|when| holds(when) != Some(false));
+    (test || !of_tests)
+        && ((test && krate.harness) || !is_the_start(krate, p, place))
+        && (p.unless.is_empty() || (is_here() && p.unless.iter().all(|when| holds(when) == Some(false))))
+}
+
 /// A finding that waits for the exports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Pending {
@@ -135,10 +180,21 @@ pub(crate) struct Pending {
     /// Parameters that the finding leaves out because a trait that bounds them isn't exported, each with its traits: for each,
     /// one of them has to be one of the crate's that isn't exported.
     pub hides: Vec<Vec<Vec<String>>>,
+    /// What a type that it names has to be, if the finding is to be one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<Box<Asks>>,
     /// An enum and one of its variants, which no code of the crate builds, if the finding is to be one.
     pub unbuilt: Option<(String, String)>,
     /// Reported when the item isn't exported (or `avoid-breaking-exported-api` is off); else when it is.
     pub spare: bool,
+    /// The predicates of the `cfg_attr`s that give what the finding says is missing: there is one only in a build where none of them holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unless: Vec<String>,
+}
+
+/// Is `lint` for what a crate exports, and for the rest too with `check-private-items`?
+fn is_for_all(lint: Lint, config: &Config) -> bool {
+    config.check_private_items && exported_docs::LINTS.contains(&lint)
 }
 
 /// A finding that an item may have, before the exports are asked.
@@ -155,17 +211,20 @@ pub(crate) struct Candidate {
     pub traits: Vec<Vec<String>>,
     /// As in [`Pending`].
     pub hides: Vec<Vec<Vec<String>>>,
+    /// As in [`Pending`].
+    pub asks: Option<Box<Asks>>,
     /// An enum and one of its variants, which no code of the crate builds, if the finding is to be one.
     pub unbuilt: Option<(String, String)>,
     pub spare: bool,
 }
 
-/// The candidates of an item, by lint.
+/// The candidates of an item, by lint, but for those of its docs ([`exported_docs::candidates`]).
 pub(crate) fn candidates(item: &SyntaxNode) -> Vec<Candidate> {
     let mut out = Vec::new();
     crate::item_names::candidates(item, &mut out);
     crate::signatures::candidates(item, &mut out);
     crate::syntax::impls::candidates(item, &mut out);
+    crate::syntax::uses::unused_self::candidates(item, &mut out);
     out
 }
 
@@ -183,7 +242,7 @@ pub(crate) fn in_modules(node: &SyntaxNode) -> bool {
 
 /// The kinds of node that [`direct`] is for.
 pub(crate) fn wants(kind: SyntaxKind) -> bool {
-    kind == SyntaxKind::MODULE || is_exported_kind(kind)
+    matches!(kind, SyntaxKind::MACRO_RULES | SyntaxKind::MODULE) || is_exported_kind(kind)
 }
 
 /// The kinds of item that a crate may export and a lint here is for.
@@ -205,11 +264,12 @@ fn is_exported_kind(kind: SyntaxKind) -> bool {
 /// Report what `item`, which is read by itself, has already, when it can't be exported: the lint of one file.
 pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Lint, &SyntaxNode, TextSize, String)) {
     crate::item_names::inception_in_a_body(item, config, sink);
-    if !is_exported_kind(item.kind()) {
-        return;
-    }
     let exportable = may_export(item);
-    for c in candidates(item) {
+    let mut found = if is_exported_kind(item.kind()) { candidates(item) } else { Vec::new() };
+    if exported_docs::LINTS.iter().any(|&lint| is_wanted(lint)) {
+        exported_docs::candidates(item, true, true, &mut found);
+    }
+    for c in found {
         // A method is exported through its `impl`'s type, which only the crate knows, when it is `pub`.
         let waits = match &c.via {
             Via::Item => exportable,
@@ -220,7 +280,13 @@ pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Li
         if crate::syntax::impls::has(c.lint) && !crate::syntax::impls::is_built(&c.node, config) {
             continue;
         }
-        if !waits && c.traits.is_empty() && c.hides.is_empty() && c.spare && !matches!(c.via, Via::Entry(_)) && c.when.holds(config) {
+        if !waits
+            && c.traits.is_empty()
+            && c.hides.is_empty()
+            && (c.spare || is_for_all(c.lint, config))
+            && !matches!(c.via, Via::Entry(_))
+            && c.when.holds(config)
+        {
             sink(c.lint, &c.node, c.start, c.message);
         }
     }
@@ -232,7 +298,7 @@ pub(crate) fn exportable_method(method: &SyntaxNode) -> bool {
         && may_export_member(method)
 }
 
-fn may_export_member(method: &SyntaxNode) -> bool {
+pub(crate) fn may_export_member(method: &SyntaxNode) -> bool {
     ast::AnyHasVisibility::cast(method.clone()).is_some_and(|v| matches!(v.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub)))
 }
 
@@ -241,7 +307,7 @@ fn may_export_member(method: &SyntaxNode) -> bool {
 pub(crate) type ByMacro = std::collections::BTreeMap<(PathBuf, u32, u32), bool>;
 
 /// What the macros that `krate` may call say of `wanted`; `tests` says whether code that only tests have counts.
-fn macros_of(
+pub(crate) fn macros_of(
     krate: &Crate<'_>,
     texts: &Texts<'_>,
     tree: &Tree<'_>,
@@ -297,6 +363,9 @@ fn spared<'n, 'c: 'n, 'a: 'c>(
     {
         return yes();
     }
+    if is_for_all(p.lint, config) {
+        return Spared::No;
+    }
     // Clippy reports exported items too with this option off, so there is nothing to know.
     if matches!(p.gate, Gate::Entry(_)) || (p.spare && !config.items.avoid_breaking_exported_api) {
         return Spared::No;
@@ -317,13 +386,15 @@ fn spared<'n, 'c: 'n, 'a: 'c>(
 /// Every finding of the crate that waits for its exports, with its file.
 ///
 /// `tree` gives the files that its macros may load, and `wanted` the names that the files of its package are searched for
-/// ([`unnamed`]). They are asked only when a candidate depends on them.
+/// ([`unnamed`]). They are asked only when a candidate depends on them. With `only`, the findings are those of its lints alone.
+#[expect(clippy::too_many_arguments, reason = "what a crate's findings wait for")]
 pub(crate) fn check<'w>(
     krate: &Crate<'_>,
     config: &Config,
     texts: &Texts<'_>,
     tree: &Tree<'_>,
     wanted: &dyn Fn() -> &'w Wanted,
+    only: Option<&[Lint]>,
     out: &mut Vec<(PathBuf, Finding)>,
     by_macro: &mut ByMacro,
 ) {
@@ -348,11 +419,19 @@ pub(crate) fn check<'w>(
         for (i, item) in module.items.iter().enumerate() {
             let Item::Gated(p) = item else { continue };
             // Those of a macro are for `metavars::check`.
-            if !p.when.holds(config) || matches!(p.gate, Gate::Expands { .. }) {
+            if !p.when.holds(config) || matches!(p.gate, Gate::Expands { .. }) || only.is_some_and(|lints| !lints.contains(&p.lint)) {
                 continue;
             }
-            let mut levels = levels_of(krate, config, p.lint, module, &p.attrs);
+            let counts = |test: bool| is_for_build(krate, p, (m, i), config, test);
+            let mut levels = levels_in(krate, config, p.lint, module, &p.attrs, &counts);
             if levels.is_empty() {
+                continue;
+            }
+            // Docs that aren't shown need no section, and none is one too many.
+            if matches!(p.lint, Lint::MissingErrorsDoc | Lint::UnnecessarySafetyDoc)
+                && !config.check_private_items
+                && (module.attrs.hidden || p.attrs.hidden)
+            {
                 continue;
             }
             if let Some(taken) = taken_back(p, module.file, texts, &macros, &more_values) {
@@ -389,11 +468,14 @@ pub(crate) fn check<'w>(
             {
                 continue;
             }
+            if !p.asks.as_ref().is_none_or(|asks| asks.hold(names(), m)) {
+                continue;
+            }
             match spared(p, (m, i), &names, config, None) {
                 Spared::No => {}
                 // A run that checks what no build here has, too, is for no build.
                 Spared::Open if config.only_built => {
-                    let is_one = |test| spared(p, (m, i), &names, config, Some(test)) == Spared::No;
+                    let is_one = |test| counts(test) && spared(p, (m, i), &names, config, Some(test)) == Spared::No;
                     levels = levels_in(krate, config, p.lint, module, &p.attrs, &is_one);
                     if levels.is_empty() {
                         continue;
@@ -541,7 +623,7 @@ pub(crate) fn levels_of(krate: &Crate<'_>, config: &Config, lint: Lint, module: 
 }
 
 /// [`levels_of`] in the builds that `counts` says yes to, by whether they have `cfg(test)`.
-fn levels_in(
+pub(crate) fn levels_in(
     krate: &Crate<'_>,
     config: &Config,
     lint: Lint,

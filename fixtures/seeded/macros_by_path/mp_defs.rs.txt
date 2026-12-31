@@ -1,0 +1,72 @@
+// Definitions that the crate's other files have by a path.
+macro_rules! mp_const {
+    ($name:ident) => {
+        pub const $name: u32 = 0123; //~ clippy::zero_prefixed_literal
+    };
+}
+pub(crate) use mp_const;
+
+macro_rules! mp_keep {
+    ($($t:tt)*) => { $($t)* };
+}
+pub(crate) use mp_keep;
+
+// By another name.
+macro_rules! _mp_hidden {
+    ($name:ident) => {
+        pub const $name: u32 = 0222; //~ clippy::zero_prefixed_literal
+    };
+}
+pub(crate) use _mp_hidden as mp_renamed;
+
+#[macro_export]
+macro_rules! mp_exported {
+    ($name:ident) => {
+        pub const $name: u32 = 0333; //~ clippy::zero_prefixed_literal
+    };
+}
+
+#[macro_export]
+macro_rules! mp_in_root {
+    ($name:ident) => {
+        pub const $name: u32 = 0444; //~ clippy::zero_prefixed_literal
+    };
+}
+
+// The last definition before the `use` is the one that it names.
+macro_rules! mp_twice {
+    ($name:ident) => {
+        pub const $name: u32 = 0666; //~ clippy::zero_prefixed_literal
+    };
+}
+pub(crate) use mp_twice;
+macro_rules! mp_twice {
+    ($name:ident) => {
+        pub const $name: u32 = 0777;
+    };
+}
+
+// Only called where the lint is allowed.
+macro_rules! mp_quiet {
+    ($name:ident) => {
+        pub const $name: u32 = 0777;
+    };
+}
+pub(crate) use mp_quiet;
+
+// Never called.
+macro_rules! mp_never {
+    ($name:ident) => {
+        pub const $name: u32 = 0777;
+    };
+}
+pub(crate) use mp_never;
+
+// What another module defines is handed on, by its name and with a `*`.
+mod mp_more;
+pub(crate) use mp_more::mp_handed;
+pub(crate) mod prelude {
+    pub(crate) use super::mp_more::*;
+}
+// The file's own calls are of its own macro, though a `use` has the name.
+mp_const!(OWN);

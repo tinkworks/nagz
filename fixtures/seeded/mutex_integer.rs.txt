@@ -1,0 +1,72 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::mutex_integer)]
+
+use std::sync::{Arc, Mutex};
+
+type Id = u32;
+type Counter = Mutex<Id>;
+
+static C: Mutex<u8> = Mutex::new(5); //~ clippy::mutex_integer
+static D: Mutex<Id> = Mutex::new(5); //~ clippy::mutex_integer
+static G: Counter = Mutex::new(1); //~ clippy::mutex_integer
+static I: Mutex<u64> = made(); //~ clippy::mutex_integer
+static J: Mutex<u128> = Mutex::new(1);
+static K: Mutex<f32> = Mutex::new(1.0);
+static L: Mutex<()> = Mutex::new(());
+static M: Mutex<String> = Mutex::new(String::new());
+const O: Mutex<u8> = Mutex::new(1);
+
+struct S {
+    b: Mutex<u8>,
+}
+
+const fn made() -> Mutex<u64> {
+    Mutex::new(1)
+}
+
+fn found() {
+    let _ = Mutex::new(0); //~ clippy::mutex_integer
+    let _ = Mutex::new(-1); //~ clippy::mutex_integer
+    let _ = Mutex::new(0u32); //~ clippy::mutex_integer
+    let _ = Mutex::new(0i64); //~ clippy::mutex_integer
+    let _ = Mutex::new(u8::MAX); //~ clippy::mutex_integer
+}
+
+fn found_by_a_type(x: &mut u32, y: u64) {
+    let _ = Mutex::new(y as u8); //~ clippy::mutex_integer
+    let _ = Mutex::<u16>::new(1); //~ clippy::mutex_integer
+    let _: Mutex<i16> = Mutex::new(0); //~ clippy::mutex_integer
+    let _: Mutex<_> = Mutex::new(3); //~ clippy::mutex_integer
+    let _: Counter = Mutex::new(3); //~ clippy::mutex_integer
+    let _ = std::sync::Mutex::new({ 1 }); //~ clippy::mutex_integer
+    #[allow(clippy::mutex_integer)]
+    let _ = Mutex::new(1);
+}
+
+fn not_found(x: &mut u32, z: &u32) {
+    let _ = Mutex::new(0f32);
+    let _ = Mutex::new(1.0);
+    let _ = Mutex::new(1u128);
+    let _: Mutex<i128> = Mutex::new(1);
+    let _ = Mutex::new("a");
+    let _ = Mutex::new('a');
+    let _ = Mutex::new(());
+    let _ = Mutex::new((1, 2));
+    let _ = Mutex::new(Some(1));
+    let _ = Mutex::new(vec![1]);
+    let _: Mutex<*const u32> = Mutex::new(z);
+    let _ = Mutex::new(x);
+    let _ = Arc::new(Mutex::new(1));
+    let _ = &Mutex::new(1);
+    let _ = Some(Mutex::new(1));
+    Mutex::new(true);
+}
+
+mod own {
+    struct Mutex<T>(T);
+
+    fn f() {
+        let _: Mutex<u8> = Mutex(1);
+    }
+}

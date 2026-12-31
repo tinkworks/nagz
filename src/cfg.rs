@@ -116,6 +116,15 @@ fn eval(cfg: &Cfg<'_>, value: &dyn Fn(&str) -> Option<bool>) -> Option<bool> {
     }
 }
 
+/// Whether the predicate holds, where `value` says it of a name and its value, if it has one.
+pub(crate) fn with_names(text: &str, value: &dyn Fn(&str, Option<&str>) -> Option<bool>) -> Option<bool> {
+    eval(&parse(&read(text)), &|atom| match atom {
+        "false" | "true" => Some(atom == "true"),
+        _ if !is_read(atom) => None,
+        _ => value(key(atom), atom.contains('=').then(|| value_of(atom))),
+    })
+}
+
 /// Whether the predicate holds in a build with or without `cfg(test)`, when that is the same for every target and
 /// feature.
 pub(crate) fn holds(text: &str, test: bool) -> Option<bool> {
@@ -170,7 +179,11 @@ pub(crate) fn on_hosts<'a>(texts: impl IntoIterator<Item = &'a str>, on: &BTreeS
     let mut hosts = table.targets.iter().filter(|(name, _)| HOSTS.contains(name)).map(|(_, names)| {
         let value = |atom: &str| match atom.split_once('=') {
             _ if of_the_profile(atom).is_some() => of_the_profile(atom),
-            Some(("feature", name)) => Some(on.contains(name.trim_matches('"'))),
+            Some(("feature", name)) => {
+                let name = name.trim_matches('"');
+                let unsure = || on.contains(&unsure_of("*")) || on.contains(&unsure_of(name));
+                if on.contains(name) { Some(true) } else { (!unsure()).then_some(false) }
+            }
             _ if table.keys.contains(key(atom)) => Some(names.contains(atom)),
             Some(_) => None,
             None if !is_read(atom) => None,
@@ -731,7 +744,7 @@ pub(crate) fn plain(text: &str) -> String {
 }
 
 /// The value of the string literal that `text` starts with, and how many bytes it takes.
-fn literal(text: &str) -> Option<(String, usize)> {
+pub(crate) fn literal(text: &str) -> Option<(String, usize)> {
     if let Some(raw) = text.strip_prefix('r') {
         let hashes = raw.bytes().take_while(|b| *b == b'#').count();
         let body = raw[hashes..].strip_prefix('"')?;

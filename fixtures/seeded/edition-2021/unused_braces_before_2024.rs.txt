@@ -1,0 +1,25 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+// Before edition 2024 a block's temporaries live as long as those around it, so more braces do nothing.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(unused_braces)]
+
+pub struct Pair {
+    pub a: u8,
+}
+
+fn one(a: u8) -> u8 {
+    a
+}
+fn any<T>(_: T) {}
+
+pub fn braces(x: u8, pair: Pair) {
+    for i in { 0..1 } {} //~ unused_braces
+    any({ one(1) }); //~ unused_braces
+    any({ pair.a }); //~ unused_braces
+    any({ x.max(1) }); //~ unused_braces
+    any({ vec![1] }); //~ unused_braces
+    any({ (one(1), 1) }); //~ unused_braces
+    x.max({ x }); //~ unused_braces
+    any({ Pair { a: 1 } }); //~ unused_braces
+    any({ one(1); });
+}

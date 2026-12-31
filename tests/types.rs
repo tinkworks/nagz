@@ -764,7 +764,9 @@ fn calls_that_macros_make_are_clippys() {
     let without = nagz(&dir.nagz(&[]));
     // `unwrap` has another message there.
     let mut calls = without.keys().filter(|f| !f.ends_with("clippy::unwrap_used"));
-    assert!(without.len() < clippys.len() / 4 && calls.all(|f| clippys.contains_key(f)), "{without:#?}");
+    assert!(calls.all(|f| clippys.contains_key(f)), "{without:#?}");
+    // It has those that a call of the file's own macros gives, and none of what a definition or another crate's macro makes.
+    assert!(without.len() < clippys.len() / 2, "{} of {}: {without:#?}", without.len(), clippys.len());
 }
 
 /// The same with the macros in other crates, one of them of proc macros, and with an edition that has no `c".."`.
@@ -1461,6 +1463,27 @@ fn what_disallowed_paths_name_is_clippys() {
     dir.write("src/lib.rs", include_str!("types/disallowed/names.rs.txt"))
         .write("clippy.toml", include_str!("types/disallowed/names.toml"));
     is_clippys(&dir, 45);
+}
+
+/// #138: a type alias of another crate is one that only types follow, so with them nothing is left unchecked.
+#[test]
+fn types_answer_what_a_crate_may_hand_on() {
+    let dir = Dir::new("disallowed-alias");
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n");
+    dir.write("dep/Cargo.toml", &head("dep")).write("dep/src/lib.rs", "pub type Instant = std::time::Instant;\n");
+    dir.write("Cargo.toml", &format!("{}[workspace]\n\n{DISALLOWED}\n[dependencies]\ndep.path = \"dep\"\n", head("alias")));
+    dir.write("src/lib.rs", "pub fn f() {\n    let _ = dep::Instant::now();\n}\n");
+    dir.write("clippy.toml", "disallowed-methods = [\"std::time::Instant::now\"]\n");
+    for (args, code, found) in [(&["-D", "warnings"][..], 4, false), (&["-D", "warnings", "--types"], 1, true)] {
+        let out = dir.nagz(args);
+        let [found_there, err] = [&out.stdout, &out.stderr].map(|text| String::from_utf8_lossy(text).into_owned());
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {err}");
+        assert_eq!(
+            (found_there.contains("src/lib.rs:2:13"), err.contains("`dep::Instant::now` is the disallowed")),
+            (found, !found),
+            "{err}"
+        );
+    }
 }
 
 /// A workspace whose members have lists of their own: calls in macros of each kind, in items of blocks, and in each build; std that a

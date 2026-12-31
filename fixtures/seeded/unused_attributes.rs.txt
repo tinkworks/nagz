@@ -1,0 +1,242 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, useless_deprecated, unsafe_code, clippy::all)]
+#![warn(unused_attributes)]
+
+macro_rules! given {
+    ($($t:tt)*) => { $($t)* };
+}
+
+// On what it can't be on.
+#[cold] //~ unused_attributes
+struct Cold {
+    #[cold] //~ unused_attributes
+    a: u8,
+    #[must_use] //~ unused_attributes
+    b: u8,
+    #[inline] //~ unused_attributes
+    c: u8,
+}
+
+#[must_use] //~ unused_attributes
+mod must {
+    #[must_use]
+    pub struct Used;
+    #[must_use] //~ unused_attributes
+    pub type Alias = u8;
+    #[must_use]
+    pub trait Taken {
+        #[must_use]
+        fn read(&self) -> u8;
+        #[cold] //~ unused_attributes
+        fn rare(&self);
+        #[cold]
+        fn rare_with_a_body(&self) {}
+        #[inline] //~ unused_attributes
+        fn small(&self);
+        #[inline] //~ unused_attributes
+        const N: u8;
+        #[deprecated]
+        type Of;
+    }
+    impl Taken for Used {
+        #[must_use] //~ unused_attributes
+        fn read(&self) -> u8 {
+            1
+        }
+        #[cold]
+        fn rare(&self) {}
+        fn small(&self) {}
+        const N: u8 = 1;
+        #[deprecated] //~ unused_attributes
+        type Of = u8;
+    }
+    #[automatically_derived] //~ unused_attributes
+    impl Used {
+        #[must_use]
+        pub fn new() -> Self {
+            Self
+        }
+    }
+    #[automatically_derived]
+    impl Clone for Used {
+        fn clone(&self) -> Self {
+            Self
+        }
+    }
+}
+
+#[ignore] //~ unused_attributes
+#[should_panic] //~ unused_attributes
+enum Tested {
+    #[cold] //~ unused_attributes
+    A,
+}
+
+#[ignore]
+#[should_panic]
+fn not_a_test() {}
+
+#[macro_use] //~ unused_attributes
+use std::fmt;
+
+#[macro_export] //~ unused_attributes
+#[path = "a.rs"] //~ unused_attributes
+#[link(name = "a")] //~ unused_attributes
+const PLACED: u8 = 1;
+
+#[link(name = "c")] //~ unused_attributes
+unsafe extern "Rust" {}
+
+#[link(name = "c")]
+unsafe extern "C" {
+    #[link_name = "abs"]
+    fn first(a: i32) -> i32;
+    #[link_name = "abs"]
+    #[link_name = "labs"] //~ unused_attributes
+    fn second(a: i32) -> i32;
+    #[inline] //~ unused_attributes
+    fn third(a: i32) -> i32;
+    #[unsafe(no_mangle)] //~ unused_attributes
+    static FOURTH: u8;
+}
+
+// Of a crate alone.
+#[no_std] //~ unused_attributes
+#[recursion_limit = "128"] //~ unused_attributes
+fn of_a_crate() {
+    #![no_main] //~ unused_attributes
+}
+
+#[allow(non_ascii_idents)] //~ unused_attributes
+#[allow(dead_code, uncommon_codepoints)]
+fn first_of_a_crate_s_lints() {}
+
+#[warn(text_direction_codepoint_in_comment)]
+#[deny(text_direction_codepoint_in_comment)] //~ unused_attributes
+fn last_level() {}
+
+// cargo sets this one for the whole build.
+#[allow(unused_crate_dependencies)]
+fn of_cargo_s() {}
+
+#[allow(rust_2024_compatibility)] //~ unused_attributes
+fn of_a_group() {}
+
+// Once more.
+#[inline]
+#[inline] //~ unused_attributes
+fn inline_twice() {}
+
+#[must_use]
+#[must_use = "a"] //~ unused_attributes
+fn must_use_twice() -> u8 {
+    1
+}
+
+#[non_exhaustive]
+#[cfg_attr(all(), non_exhaustive)] //~ unused_attributes
+struct Twice;
+
+#[macro_use]
+#[macro_use] //~ unused_attributes
+mod with_macros {}
+
+#[doc(alias = "one", alias = "two")]
+#[doc(alias("three", "one"))] //~ unused_attributes
+struct Named;
+
+#[repr(C)]
+#[repr(align(8))]
+struct TwoReprs(u8);
+
+// With nothing in it.
+#[allow()] //~ unused_attributes
+#[expect(reason = "none")] //~ unused_attributes
+#[repr()] //~ unused_attributes
+struct Nothing(#[deny()] u8); //~ unused_attributes
+
+#[cfg_attr(all(),)] //~ unused_attributes
+#[cfg_attr(any(),)] //~ unused_attributes
+#[cfg_attr(any(), cfg_attr(all(),))]
+#[cfg_attr(all(), cfg_attr(all(),))] //~ unused_attributes
+fn gives_nothing(#[allow()] a: u8) {} //~ unused_attributes
+
+fn no_body(f: fn(#[allow()] u8)) {}
+
+// On a macro's call.
+#[allow(dead_code)] //~ unused_attributes
+given! { struct Given; }
+
+#[allow(dead_code)]
+/// Docs.
+#[cold] //~ unused_attributes
+#[cold] //~ unused_attributes
+given! { struct GivenToo; }
+
+// By the rest of the item.
+#[inline] //~ unused_attributes
+#[unsafe(no_mangle)]
+pub extern "C" fn exported_and_inline() {}
+
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub extern "C" fn exported_and_never_inline() {}
+
+#[unsafe(no_mangle)] //~ unused_attributes
+#[unsafe(export_name = "another_name")]
+pub extern "C" fn two_names() {}
+
+#[path = "b"] //~ unused_attributes
+mod inline_module {
+    pub mod inner {}
+}
+
+// In a body.
+fn body(a: u8) -> u8 {
+    #[cold] //~ unused_attributes
+    let b = a;
+    #[allow(unused)] //~ unused_attributes
+    println!("{b}");
+    #[inline]
+    || 1;
+    #[must_use] //~ unused_attributes
+    for _ in 0..1 {
+        #![cold] //~ unused_attributes
+    }
+    match a {
+        #[inline] //~ unused_attributes
+        0 => {}
+        #[allow(unused)]
+        _ => {}
+    }
+    #[allow(unused_attributes)]
+    {
+        #[allow(unused)]
+        println!("{b}");
+        #[cold]
+        let c = 1;
+    }
+    b
+}
+
+// Allowed where it is, or not there.
+#[cold]
+#[allow(unused_attributes)]
+struct Allowed;
+
+#[allow(unused_attributes)]
+mod allowed {
+    #[cold]
+    struct Inner;
+}
+
+#[cfg(any())]
+#[cold]
+struct Off;
+
+#[cfg_attr(any(), cold)]
+#[cfg_attr(all(), cold)] //~ unused_attributes
+struct OnInOne;
+
+#[cfg_attr(test, cold)] //~ unused_attributes
+struct InTests;

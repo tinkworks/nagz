@@ -27,7 +27,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 180
     steps:
-      - uses: tinkworks/ci-setup@942d9da9bed2000b5e47b93f2f5128263db4f200 # v0.3.12
+      - uses: tinkworks/ci-setup@47f33f4cd833715c1a190d3557bb2b83438dd289 # v0.5.0
         id: setup
       - name: Scoreboard
         env:
@@ -48,7 +48,7 @@ jobs:
     # About two hours cold on 4 vCPU (README, "Last simee replay").
     timeout-minutes: 300
     steps:
-      - uses: tinkworks/ci-setup@942d9da9bed2000b5e47b93f2f5128263db4f200 # v0.3.12
+      - uses: tinkworks/ci-setup@47f33f4cd833715c1a190d3557bb2b83438dd289 # v0.5.0
         id: setup
       - name: Clone simee without blobs, with its pull requests
         run: git clone --quiet --filter=blob:none --no-checkout https://github.com/auto-mobile-oss/simee "$RUNNER_TEMP/simee-replay"
@@ -68,9 +68,9 @@ jobs:
     # (about 520 s of one core of an M-series Mac on 2026-12-21, so some 8 minutes on 4 vCPU), and the build.
     timeout-minutes: 60
     steps:
-      - uses: tinkworks/ci-setup@942d9da9bed2000b5e47b93f2f5128263db4f200 # v0.3.12
+      - uses: tinkworks/ci-setup@47f33f4cd833715c1a190d3557bb2b83438dd289 # v0.5.0
         id: setup
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: cargo-nextest@0.9.152
       - name: Change test, 4,000 cases

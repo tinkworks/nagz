@@ -150,8 +150,10 @@ pub(super) enum Own {
     Parameter,
     /// No scope gives it, but for a glob that isn't of std, if `globs` says there is one.
     Nothing { globs: bool },
-    /// An import, a name that a macro may write, or one that two items have (under `cfg`s).
+    /// An import, or a name that two items have (under `cfg`s).
     Unclear,
+    /// A name that is in a macro's call or definition, which may write an item with it.
+    InAMacro,
 }
 
 /// What gives the name `name` in the scopes around `at`.
@@ -169,7 +171,7 @@ pub(super) fn own(name: &str, at: &SyntaxNode) -> Own {
             match table.types.get(name).map(Vec::as_slice) {
                 Some([Entry::Here(item)]) => return Own::Item(item.clone()),
                 Some(_) => return Own::Unclear,
-                None if table.from_macros.contains(name) => return Own::Unclear,
+                None if table.from_macros.contains(name) => return Own::InAMacro,
                 None => {}
             }
             let of_std = |glob: &Vec<String>| matches!(glob.first().map(String::as_str), Some("std" | "core" | "alloc"));
@@ -179,6 +181,24 @@ pub(super) fn own(name: &str, at: &SyntaxNode) -> Own {
             }
         }
         Own::Nothing { globs: foreign_globs }
+    })
+}
+
+/// The import of the name `name` that the code at `at` sees, where no glob gives it: its scope and its path as written. Unlike [`in_scope`] this takes
+/// no macro call for one that may write an item with the name, so it answers for a name in a macro's arguments too.
+pub(super) fn import_of(name: &str, at: &SyntaxNode) -> Option<(SyntaxNode, Vec<String>)> {
+    with_memo(at, |memo| {
+        for scope in at.ancestors() {
+            if !matches!(scope.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE) {
+                continue;
+            }
+            match table_of(memo, &scope).types.get(name).map(Vec::as_slice) {
+                Some([Entry::Use(path)]) => return Some((scope, path.clone())),
+                None if scope.kind() == SyntaxKind::STMT_LIST => {}
+                _ => return None,
+            }
+        }
+        None
     })
 }
 
@@ -358,7 +378,7 @@ fn outside(name: &str, prefix: bool, shadowed: bool) -> Name {
 }
 
 /// Does `scope` (an item with generics) have a generic parameter called `name`?
-fn declares_parameter(scope: &SyntaxNode, name: &str) -> bool {
+pub(crate) fn declares_parameter(scope: &SyntaxNode, name: &str) -> bool {
     let Some(item) = ast::AnyHasGenericParams::cast(scope.clone()) else { return false };
     item.generic_param_list().is_some_and(|list| {
         list.generic_params().any(|p| match p {

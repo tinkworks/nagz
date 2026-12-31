@@ -1,12 +1,14 @@
 //! The `restriction` lints that keep code from panicking: `indexing_slicing`, `string_slice`, `panic_in_result_fn`, and
-//! what `expect_used` and `panic` need beside [`crate::tokens`], which finds a method's or a macro's call by its name.
+//! what `expect_used` and `panic` need beside [`crate::tokens`], which finds a method's or a macro's call by its name;
+//! and `unwrap_in_result` and, of clippy's `nursery`, `fallible_impl_from` ([`unwraps`]).
 //! Ported from clippy's source (`indexing_slicing.rs`, `strings.rs`, `panic_in_result_fn.rs`, `panic_unimplemented.rs` and
 //! `methods/unwrap_expect_used.rs`, of 1.100.1).
 //!
 //! clippy asks the compiler for the type of what is indexed. This reads it where it is written ([`super::options::ty`]) and
 //! says nothing where it isn't.
 
-mod result_fn;
+pub(in crate::syntax) mod result_fn;
+mod unwraps;
 
 use super::arguments::OwnMacros;
 use super::idioms::resolve::{Ns, std_path};
@@ -22,14 +24,28 @@ use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
 /// The kinds of node that [`check`] is for.
 pub(super) fn wants(kind: SyntaxKind) -> bool {
-    matches!(kind, SyntaxKind::CALL_EXPR | SyntaxKind::FN | SyntaxKind::INDEX_EXPR)
+    use SyntaxKind as K;
+    matches!(kind, K::CALL_EXPR | K::FN | K::IMPL | K::INDEX_EXPR | K::METHOD_CALL_EXPR)
 }
 
 /// Run every lint of this module on `node` itself. `outside` is the macro call whose arguments `node` is in.
 pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     match node.kind() {
         SyntaxKind::INDEX_EXPR if looks_at_indices() => metered("indices", || index(node, config, outside, sink)),
-        SyntaxKind::CALL_EXPR if wanted(Lint::Panic) => metered("panic_any", || panic_any(node, outside, sink)),
+        SyntaxKind::CALL_EXPR => {
+            if wanted(Lint::Panic) {
+                metered("panic_any", || panic_any(node, outside, sink));
+            }
+            if wanted(Lint::UnwrapInResult) {
+                metered("unwrap_in_result", || unwraps::in_result(node, config, outside, sink));
+            }
+        }
+        SyntaxKind::METHOD_CALL_EXPR if wanted(Lint::UnwrapInResult) => {
+            metered("unwrap_in_result", || unwraps::in_result(node, config, outside, sink));
+        }
+        SyntaxKind::IMPL if outside.is_none() && wanted(Lint::FallibleImplFrom) => {
+            metered("fallible_impl_from", || unwraps::from(node, config, own, sink));
+        }
         SyntaxKind::FN if wanted(Lint::PanicInResultFn) => metered("panic_in_result_fn", || result_fn::check(node, own, sink)),
         _ => {}
     }
@@ -38,6 +54,11 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, out
 /// Does a lint of this file look at what is indexed?
 pub(super) fn looks_at_indices() -> bool {
     wanted(Lint::IndexingSlicing) || wanted(Lint::StringSlice)
+}
+
+/// Can the name `text` have `unwrap_in_result` find something in the arguments of a macro of std's?
+pub(super) fn may_matter(text: &str) -> bool {
+    matches!(text, "expect" | "unwrap") && wanted(Lint::UnwrapInResult)
 }
 
 /// `indexing_slicing` and `string_slice` on the index `node`.
@@ -237,6 +258,15 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              package where a file gives the name to a macro that others may call; in another macro's arguments, a call that the macro drops \
              or rewrites, or puts whole in an expression of its own where it isn't std's; one that a macro writes is missed, as clippy misses it; a macro that a `use` renames \
              inside a function, or in the arguments of another macro; a `panic_any` in the arguments of a macro; with `allow-panic-in-tests`, a function that another file's macro makes a `#[test]` of; code under a `cfg` that nagz can't tell to be off here is reported"
+        }
+        Lint::UnwrapInResult => {
+            "reports only an `unwrap` or an `expect` of something that is known for the type that the function returns: by a written type, or by the name of a method of std's that gives it \
+             (`next`, `parse`), which a method of another file or crate may have and give the other. A function whose return type is an alias of another file or crate than std is missed; so are \
+             an `unwrap` in the arguments of a macro that isn't std's and one that is called by a path through an alias (`Answer::unwrap(a)`); code under a `cfg` that nagz can't tell to be on here"
+        }
+        Lint::FallibleImplFrom => {
+            "an `unwrap` of something whose type isn't written is taken for an `Option`'s or a `Result`'s unless the file has a function `unwrap`: one of a type of another file or crate is \
+             reported; a `From` that a macro writes is missed, and so is a panic that a macro of the file writes; code under a `cfg` that nagz can't tell to be on here"
         }
         _ => "",
     }

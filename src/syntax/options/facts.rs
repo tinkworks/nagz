@@ -168,7 +168,7 @@ impl Facts {
     }
 
     /// The one definition of `name` that is a `struct`, an `enum` or a `union`, when there is exactly one item of the name.
-    pub(super) fn adt(&self, name: &str) -> Option<&SyntaxNode> {
+    pub(in crate::syntax) fn adt(&self, name: &str) -> Option<&SyntaxNode> {
         match self.defs.get(name)?.as_slice() {
             [one] if matches!(one.kind(), SyntaxKind::STRUCT | SyntaxKind::ENUM | SyntaxKind::UNION) && !self.foreign.contains(name) => {
                 Some(one)

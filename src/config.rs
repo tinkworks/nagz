@@ -2,6 +2,7 @@
 
 use crate::builds::Features;
 use crate::builds::NEVER;
+use crate::check_cfg::CheckCfg;
 pub use crate::levels::Level;
 pub(crate) use crate::levels::Set;
 use crate::levels::{after_attribute, after_flag, reported, warnings_level};
@@ -11,6 +12,7 @@ use crate::{Lint, Rustflags, cfg, manifest};
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 impl Level {
     pub(crate) fn parse(word: &str) -> Option<Level> {
@@ -158,6 +160,8 @@ pub struct Config {
     pub max_struct_bools: u64,
     /// `max-fn-params-bools` in clippy.toml.
     pub max_fn_params_bools: u64,
+    /// `max-trait-bounds` in clippy.toml.
+    pub max_trait_bounds: u64,
     /// `struct-field-name-threshold` in clippy.toml.
     pub struct_field_name_threshold: u64,
     /// `accept-comment-above-attributes` in clippy.toml: `undocumented_unsafe_blocks` takes a comment above the attributes.
@@ -214,6 +218,8 @@ pub struct Config {
     pub check_cfg_off: bool,
     /// Whether that is left to clippy: neither the caller nor the codebase asked for it.
     pub(crate) only_built: bool,
+    /// Which names a `cfg` may have in the package, for `unexpected_cfgs`. Without it, as for a text by itself, that says nothing.
+    pub(crate) check_cfg: Option<Arc<CheckCfg>>,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`. A later `warnings`
     /// of [`Config::set_on_command_line`] sets it anew.
     pub deny_warnings: bool,
@@ -222,6 +228,8 @@ pub struct Config {
     pub conf_dir: Option<PathBuf>,
     /// The names in a `cfg` that the environment may set, for a run on a tree: see [`Config::read_environment`].
     pub(crate) environment: Features,
+    /// Cargo's own directory, where it keeps the sources of what the tree depends on: see [`Config::read_environment`].
+    pub(crate) cargo_home: Option<PathBuf>,
     /// The files and directories, by their paths from the root, whose files aren't linted unless a crate of the workspace is
     /// seen to load them: see [`crate::Skip`]. Only a run's own configuration has any, and no file's: they change no answer.
     /// `skip` in nagz's table of the root's manifest names more.
@@ -312,6 +320,7 @@ impl Default for Config {
             too_many_lines_threshold: 100,
             max_struct_bools: 3,
             max_fn_params_bools: 3,
+            max_trait_bounds: 3,
             struct_field_name_threshold: 3,
             accept_comment_above_attributes: true,
             accept_comment_above_statement: true,
@@ -339,8 +348,10 @@ impl Default for Config {
             host: None,
             check_cfg_off: false,
             only_built: false,
+            check_cfg: None,
             deny_warnings: false,
             conf_dir: None,
+            cargo_home: None,
             environment: Features::new(),
             skip: Vec::new(),
             items: crate::item_options::ItemOptions::default(),
@@ -439,6 +450,13 @@ impl Config {
                 || self.crate_levels.iter().chain(attrs).any(|text| named(text)))
     }
 
+    /// These with only the lints on that are in `lints` too.
+    pub(crate) fn only(&self, lints: &LintSet) -> Config {
+        let mut out = self.clone();
+        out.on = self.on.split(lints).0;
+        out
+    }
+
     /// Check the lint `name` in a run on a tree though it is in preview, or every one with `all`: `--preview`. Its level is
     /// what it would be for clippy. A text by itself ([`lint_source`](crate::lint_source)) is of no codebase, and is
     /// checked with every lint in any case.
@@ -459,8 +477,11 @@ impl Config {
     /// Take what the variables `vars` of the environment say of the names in a `cfg`, by `RUSTFLAGS` and the like, and what the
     /// configuration in cargo's own directory `home` does: code under such a name isn't known to be off. Without this call nagz takes
     /// neither to set any, and leaves out findings in code that clippy builds only with them.
+    ///
+    /// `home` also has the sources of the packages outside of the tree, which `disallowed_methods` reads for what they hand on of std's.
     pub fn read_environment(&mut self, vars: impl Iterator<Item = (String, String)>, home: Option<&std::path::Path>) {
         self.environment = crate::setters::by_environment(vars, home);
+        self.cargo_home = home.map(PathBuf::from);
     }
 
     /// What `-W` and the like name on the command line.
@@ -664,6 +685,12 @@ impl Config {
         self.only_built && attrs.any(|text| crate::source::keeps(text, &known) == Some(false) && !of_a_target(text))
     }
 
+    /// Whether that build is known to have what is under all of `attrs`. Where [`Config::leaves_out`] says no too, that isn't known.
+    pub(crate) fn surely_has<'a>(&self, test: bool, mut attrs: impl Iterator<Item = &'a str>) -> bool {
+        let known = |when: &str| cfg::surely_here(when, test, &self.features, self.build_target.as_deref());
+        self.only_built && attrs.all(|text| crate::source::keeps(text, &known) == Some(true))
+    }
+
     /// Those of the `builds` that count for what is under the predicates `cfgs` in a crate that has the builds `of_crate`: all of them,
     /// or those that the crate has and [`Config::leaves_out`] doesn't say.
     pub(crate) fn not_left_out(&self, of_crate: Builds, builds: &[bool], cfgs: &[&str]) -> Vec<bool> {
@@ -801,6 +828,7 @@ impl Config {
             ("max-struct-bools", &mut self.max_struct_bools),
             ("literal-representation-threshold", &mut self.literal_representation_threshold),
             ("max-fn-params-bools", &mut self.max_fn_params_bools),
+            ("max-trait-bounds", &mut self.max_trait_bounds),
             ("struct-field-name-threshold", &mut self.struct_field_name_threshold),
         ] {
             *field = count(key).unwrap_or(*field);
@@ -877,6 +905,10 @@ impl Config {
             self.take_workspace_package(&doc);
         }
         self.take_lints(&lints);
+        if doc.contains_key("package") {
+            let of_lints = if workspace || lints.inherits { doc.get("workspace").and_then(|w| w.get("lints")) } else { doc.get("lints") };
+            self.check_cfg = Some(Arc::new(CheckCfg::of(&doc, of_lints.and_then(toml::Value::as_table), &[], &self.features)));
+        }
         Ok(())
     }
 
@@ -1030,7 +1062,7 @@ mod tests {
     fn a_cfg_attr_sets_a_level_in_the_builds_that_have_it() {
         use Level::{Deny, Warn};
         let all = |attrs: &str| {
-            let text = format!("{attrs}\nfn f(c: bool) -> bool {{ if c {{ true }} else {{ false }} }}\n");
+            let text = format!("{attrs}\npub fn f(c: bool) -> bool {{ if c {{ true }} else {{ false }} }}\n");
             lint_source(&text, &Config::default()).iter().map(|f| f.level).collect::<Vec<_>>()
         };
         for (attrs, want) in [

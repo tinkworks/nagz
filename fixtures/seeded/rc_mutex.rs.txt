@@ -1,0 +1,53 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::rc_mutex)]
+
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+pub struct Shown {
+    private: Rc<Mutex<u8>>, //~ clippy::rc_mutex
+    pub public: Rc<Mutex<u8>>,
+}
+
+struct Fields {
+    one: Rc<Mutex<Vec<u8>>>, //~ clippy::rc_mutex
+    two: std::rc::Rc<std::sync::Mutex<u8>>, //~ clippy::rc_mutex
+    three: Option<Rc<Mutex<u8>>>, //~ clippy::rc_mutex
+    four: Arc<Mutex<u8>>,
+    five: Rc<std::cell::RefCell<u8>>,
+}
+
+enum Variants {
+    One(Rc<Mutex<u8>>), //~ clippy::rc_mutex
+    Two { two: Rc<Mutex<u8>> }, //~ clippy::rc_mutex
+}
+
+fn takes(one: Rc<Mutex<u8>>, two: &[Rc<Mutex<u8>>], three: (u8, Rc<Mutex<u8>>)) {} //~ clippy::rc_mutex
+
+fn returns() -> Rc<Mutex<u8>> { //~ clippy::rc_mutex
+    let made: Rc<Mutex<u8>> = Rc::new(Mutex::new(1));
+    made
+}
+
+impl Fields {
+    pub fn method(&self, one: Rc<Mutex<u8>>) {} //~ clippy::rc_mutex
+}
+
+trait Given {
+    fn given(one: Rc<Mutex<u8>>); //~ clippy::rc_mutex
+}
+
+impl Given for Fields {
+    fn given(one: Rc<Mutex<u8>>) {}
+}
+
+type Alias = Rc<Mutex<u8>>;
+
+#[allow(clippy::rc_mutex)]
+fn allowed(one: Rc<Mutex<u8>>) {}
+
+mod own {
+    struct Mutex<T>(T);
+    fn takes(one: std::rc::Rc<Mutex<u8>>) {}
+}

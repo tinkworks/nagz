@@ -1,0 +1,28 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::empty_structs_with_brackets)]
+
+struct A(); //~ clippy::empty_structs_with_brackets
+struct B {} //~ clippy::empty_structs_with_brackets
+pub(crate) struct C<const N: usize> {} //~ clippy::empty_structs_with_brackets
+struct D<const N: usize>() where [u8; N]: Sized; //~ clippy::empty_structs_with_brackets
+struct E { //~ clippy::empty_structs_with_brackets
+    // Nothing yet.
+}
+#[derive(Clone)]
+struct F //~ clippy::empty_structs_with_brackets
+{
+}
+struct r#type {} //~ clippy::empty_structs_with_brackets
+
+struct G;
+struct H { a: u8 }
+struct I(u8);
+struct J { #[cfg(any())] a: u8 }
+struct K(#[cfg(any())] u8);
+enum L { A {}, B() }
+
+fn in_bodies() {
+    struct A {} //~ clippy::empty_structs_with_brackets
+    let a = vec![{ struct B(); 1 }]; //~ clippy::empty_structs_with_brackets
+}

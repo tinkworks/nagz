@@ -1,0 +1,109 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::absolute_paths)]
+
+extern crate alloc;
+
+use std::fmt;
+
+fn calls() {
+    std::mem::drop(1); //~ clippy::absolute_paths
+    ::std::mem::drop(1); //~ clippy::absolute_paths
+    core::mem::drop(1); //~ clippy::absolute_paths
+    alloc::vec::Vec::<u8>::new(); //~ clippy::absolute_paths
+    self::module::inner::function();
+    module::inner::function();
+    fmt::format(format_args!(""));
+    let _ = std::f64::consts::PI; //~ clippy::absolute_paths
+    let _ = std::i32::MAX; //~ clippy::absolute_paths
+    let _ = std::process::id; //~ clippy::absolute_paths
+}
+
+fn types(a: std::vec::Vec<std::string::String>, b: &dyn std::fmt::Debug) -> std::io::Result<()> { //~ clippy::absolute_paths
+    Ok(())
+}
+
+fn what_a_type_has() {
+    let _ = std::string::String::new(); //~ clippy::absolute_paths
+    let _ = std::option::Option::Some(1); //~ clippy::absolute_paths
+    let _ = std::cmp::Ordering::Less; //~ clippy::absolute_paths
+    let _: u8 = std::default::Default::default(); //~ clippy::absolute_paths
+    let _ = <u8 as std::default::Default>::default(); //~ clippy::absolute_paths
+    let _ = <std::vec::Vec<u8>>::new(); //~ clippy::absolute_paths
+    let _ = <u8 as Default>::default();
+    let _ = std::iter::Iterator::next(&mut std::iter::empty::<u8>()); //~ clippy::absolute_paths
+}
+
+struct Fields<T: std::fmt::Debug> { //~ clippy::absolute_paths
+    a: std::sync::Arc<T>, //~ clippy::absolute_paths
+}
+
+impl<T> std::fmt::Display for Fields<T> //~ clippy::absolute_paths
+where
+    T: std::fmt::Debug, //~ clippy::absolute_paths
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { //~ clippy::absolute_paths
+        Ok(())
+    }
+}
+
+fn patterns(a: std::cmp::Ordering) { //~ clippy::absolute_paths
+    match a {
+        std::cmp::Ordering::Less => {} //~ clippy::absolute_paths
+        _ => {}
+    }
+    let std::ops::Range { start, end } = std::ops::Range { start: 1, end: 2 }; //~ clippy::absolute_paths
+}
+
+fn macros() {
+    println!("{}", std::process::id()); //~ clippy::absolute_paths
+    assert!(std::mem::size_of::<u8>() == 1); //~ clippy::absolute_paths
+    let _ = vec![std::mem::size_of::<u8>()]; //~ clippy::absolute_paths
+    std::println!();
+    let _ = std::format_args!("");
+}
+
+mod module {
+    pub mod inner {
+        pub fn function() {}
+        pub(in super::super::module) fn visible() {}
+    }
+    use super::*;
+    fn after_a_glob() {
+        std::mem::drop(1); //~ clippy::absolute_paths
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Derived;
+
+#[allow(clippy::absolute_paths)]
+fn allowed() {
+    std::mem::drop(1);
+}
+
+fn body() {
+    use std::collections::hash_map;
+    let _ = hash_map::HashMap::<u8, u8>::new();
+    mod std2 {
+        pub mod inner {
+            pub fn function() {}
+        }
+    }
+    std2::inner::function();
+}
+
+type Alias = std::collections::HashMap<u8, std::vec::Vec<u8>>; //~ clippy::absolute_paths
+const CONSTANT: std::time::Duration = std::time::Duration::from_secs(1); //~ clippy::absolute_paths
+
+async fn future(a: std::vec::Vec<u8>) -> std::vec::Vec<u8> { //~ clippy::absolute_paths
+    a
+}
+
+fn hidden_lifetimes(a: &mut std::fmt::Formatter, b: std::str::Chars, c: std::slice::Iter<u8>) { //~ clippy::absolute_paths
+    let d: &dyn std::ops::Fn(u8) -> u8;
+    let e: &dyn std::ops::Fn(u8) -> Vec<u8>; //~ clippy::absolute_paths
+}
+
+use {std::collections::HashMap, std::io}; //~ clippy::absolute_paths
+use std::{collections::hash_map::{Entry, Keys}, sync::Arc};

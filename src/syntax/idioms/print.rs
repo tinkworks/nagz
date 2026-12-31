@@ -108,7 +108,7 @@ pub(in crate::syntax) fn check(
 
 /// Is `call`, in the arguments of the macro call `outside`, the whole of one of them (in parentheses perhaps, or the value
 /// of a named one)? clippy doesn't lint a call of the macros of this file that std's other macros pass on whole.
-fn is_argument(call: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
+pub(in crate::syntax) fn is_argument(call: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
     let Some(outer) = outside else { return false };
     let Some(mut at) = call.parent().filter(|p| p.kind() == SyntaxKind::MACRO_EXPR) else { return false };
     while let Some(parent) = at.parent() {
@@ -342,6 +342,28 @@ pub(in crate::syntax) fn literal_edits(name: &str, wrapper: &ast::CallExpr) -> O
         }
     }
     Some((first, edits))
+}
+
+/// Where each placeholder for `Debug` is in the format string of `wrapper`, its argument at `index`: `{:?}`, `{:#?}`, `{a:x?}`.
+pub(in crate::syntax) fn debug_holes(wrapper: &ast::CallExpr, index: usize) -> Vec<TextSize> {
+    let Some(ast::Expr::Literal(format)) = wrapper.arg_list().and_then(|l| l.args().nth(index)) else { return Vec::new() };
+    let Some(string) = ast::String::cast(format.token()).filter(|s| s.text().contains('?')) else { return Vec::new() };
+    let Some(content) = string.quote_offsets().map(|o| o.contents) else { return Vec::new() };
+    let text = string.text_without_quotes();
+    // Each character that the string stands for, and where it is written.
+    let (mut value, mut places) = (String::new(), Vec::new());
+    if string.is_raw() {
+        value.push_str(text);
+        places.extend(text.char_indices().map(|(at, _)| at));
+    } else {
+        string.unescape(text, |range, unit| {
+            value.push(unit.unwrap_or(' '));
+            places.push(range.start);
+        });
+    }
+    let holes = parse(&value).unwrap_or_default().into_iter().filter_map(|p| if let Piece::Hole(h) = p { Some(h) } else { None });
+    let place = |hole: super::format_string::Hole| Some(content.start() + TextSize::try_from(*places.get(hole.at.start)?).ok()?);
+    holes.filter(|h| h.debug).filter_map(place).collect()
 }
 
 /// Where `writeln!(stdout(), "a {}", b)`, whose arguments are `wrapper`'s with the format string at `format`, has what `println!` takes; and whether a macro writes its format string.

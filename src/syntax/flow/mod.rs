@@ -91,9 +91,9 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
             if !(outside.is_some() && is_root_of_arguments(node)) {
                 branches::blocks_in_conditions(node, sink);
             }
-            branches::block_scrutinee(node, config, sink);
+            branches::block_scrutinee(node, config, outside, sink);
         }
-        K::LET_EXPR => branches::block_scrutinee(node, config, sink),
+        K::LET_EXPR => branches::block_scrutinee(node, config, outside, sink),
         K::LOOP_EXPR => loops::empty_loop(node, sink),
         K::FOR_EXPR => loops::single_element_loop(node, config, sink),
         K::FN => units::return_type(node, config, sink),
@@ -260,6 +260,9 @@ mod tests {
         assert_eq!(places(Lint::BlockScrutinee, text), []);
         assert_eq!(places_with(Lint::BlockScrutinee, text, |c| c.flow.edition = 2021), [(2, 11), (3, 22)]);
         assert_eq!(places_with(Lint::BlockScrutinee, text, |c| c.flow.edition = 2015), [(2, 11), (3, 22)]);
+        // The `match` that a macro makes is none of the file's.
+        let made = "fn f(o: Option<u8>) { matches!({ o }, Some(a) if { let b = 1; b > a }); }";
+        assert_eq!(places_with(Lint::BlockScrutinee, made, |c| c.flow.edition = 2021), []);
     }
 
     #[test]

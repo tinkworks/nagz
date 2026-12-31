@@ -13,7 +13,7 @@
 
 use crate::builds::{Features, asked_by_patches, configured, is_proc_macro, workspace};
 use crate::cfg::{self, ANY_NAME, asked_for, of_cfg};
-use crate::files::{Files, lexical, normalize};
+use crate::files::{Files, named_in, normalize};
 use crate::manifest;
 use crate::needed::{Whole, expand, fits, listed};
 use crate::setters::{by_profiles, by_table, in_packages, in_profile, is_of_a_profile};
@@ -203,7 +203,7 @@ impl<'a> Package<'a> {
             dependencies.push(Dependency {
                 key,
                 package: text("package").unwrap_or(key),
-                to: text("path").and_then(|path| places.get(lexical(&from.join(path)).as_path()).copied()),
+                to: text("path").and_then(|path| places.get(named_in(from, path).as_path()).copied()),
                 features: features.filter_map(Value::as_str).collect(),
                 default: match of_workspace {
                     // A package can't turn off what the workspace has on.
@@ -349,6 +349,12 @@ impl Graph<'_> {
         }
         let Some((key, feature)) = value.split_once('/') else { return self.feature(of, value, out) };
         let (key, weak) = key.strip_suffix('?').map_or((key, false), |key| (key, true));
+        // Cargo looks for it whether the dependency is there or not: one for another target or for tests, and by a `?`.
+        let package = &self.packages[of.0];
+        let named = package.dependencies.iter().filter(|d| d.key == key && (!d.dev || package.member));
+        for to in named.filter_map(|d| d.to).filter(|to| !self.packages[*to].has_feature(feature)) {
+            self.lose(to, feature, out);
+        }
         for (d, host) in self.dependencies(of).filter(|(d, _)| d.key == key) {
             if d.optional {
                 let id = (of.0, of.1, key.to_string());
@@ -365,11 +371,15 @@ impl Graph<'_> {
         }
     }
 
+    /// Something asks the package `at` for the feature `name`, which it doesn't have.
+    fn lose(&self, at: usize, name: &str, out: &mut Resolved) {
+        out.lost
+            .get_or_insert_with(|| format!("the package `{}` has no feature `{name}`, and something asks for it", self.packages[at].name));
+    }
+
     fn feature(&self, of: For, name: &str, out: &mut Resolved) {
         if !self.packages[of.0].has_feature(name) {
-            out.lost.get_or_insert_with(|| {
-                format!("the package `{}` has no feature `{name}`, and something asks for it", self.packages[of.0].name)
-            });
+            self.lose(of.0, name, out);
         }
         if out.on.entry(of).or_default().insert(name.to_string()) {
             for value in self.packages[of.0].features.get(name).into_iter().flatten() {
@@ -1101,6 +1111,31 @@ mod tests {
         let files = workspace("2", a, "[features]\nx = []\n");
         assert_eq!(of(&files, "-p a --features weak"), ["a Lib Plain weak"]);
         assert_eq!(of(&files, "-p a --features weak,on"), ["a Lib Plain on,weak", "b Lib Plain x"]);
+    }
+
+    /// The weekly run's, at seed 12789399047349626848 (#275). Each as `cargo check` 1.100.1 has it, with either resolver (2026-12-30).
+    #[test]
+    fn a_feature_that_a_dependency_lacks_is_refused_where_the_dependency_is_not_built_too() {
+        // One that no machine is, so that the test says the same on each.
+        let other = "target.'cfg(target_os = \"none\")'.dependencies";
+        let ask = |resolver: &str, table: &str, optional: bool, b: &str, feature: &str| {
+            let files = workspace(resolver, &format!("[{table}]\nb = {{ path = \"../b\", optional = {optional} }}\n"), b);
+            let memory = Memory::new(files.into_iter().map(|(path, text)| (PathBuf::from(path), text.into_bytes())));
+            let build = Build::from_args(["-p", "a", "--features", feature].map(String::from)).expect("flags");
+            Units::of_build(&Whole::new(&memory), &build, None).map(|_| ())
+        };
+        for resolver in ["1", "2"] {
+            for (table, optional) in [(other, true), (other, false), ("dev-dependencies", false), ("dependencies", true)] {
+                for feature in ["b/x", "b?/x"].into_iter().filter(|f| optional || !f.contains('?')) {
+                    let why = ask(resolver, table, optional, "", feature).expect_err("cargo refuses it");
+                    assert_eq!(why, "the package `b` has no feature `x`, and something asks for it", "{resolver} {table} {feature}");
+                    assert_eq!(ask(resolver, table, optional, "[features]\nx = []\n", feature), Ok(()), "{resolver} {table} {feature}");
+                }
+            }
+        }
+        // It is looked for, and nothing is turned on or built by that.
+        let files = workspace("2", &format!("[{other}]\nb = {{ path = \"../b\", optional = true }}\n"), "[features]\nx = []\n");
+        assert_eq!(of(&files, "-p a --features b/x"), ["a Lib Plain"]);
     }
 
     #[test]

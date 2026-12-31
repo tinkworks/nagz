@@ -69,7 +69,7 @@ const LINTS: &str = "[lints.clippy]\nunwrap_used = \"warn\"\n";
 
 /// A line with a finding under each of `cfgs`.
 fn under(cfgs: &[&str]) -> String {
-    cfgs.iter().map(|cfg| format!("#[cfg({cfg})] fn f(o: Option<u8>) -> u8 {{ o.unwrap() }}\n")).collect()
+    cfgs.iter().map(|cfg| format!("#[cfg({cfg})] pub fn f(o: Option<u8>) -> u8 {{ o.unwrap() }}\n")).collect()
 }
 
 fn package(more: &str) -> String {
@@ -161,7 +161,7 @@ fn a_module_with_no_file_counts_only_where_it_is_compiled() {
 #[test]
 fn the_head_of_a_crate_that_a_cfg_leaves_out_is_linted() {
     let manifest = package("[features]\nx = []\n").replace("unwrap_used", "doc_markdown = \"warn\"\nunwrap_used");
-    let code = "//! a_b\n/// a_b\nfn f(o: Option<u8>) -> u8 { o.unwrap() }\n";
+    let code = "//! a_b\n/// a_b\npub fn f(o: Option<u8>) -> u8 { o.unwrap() }\n";
     let head = |above: &str, cfg: &str, below: &str| format!("//! a_b\n{above}#![{cfg}]\n{below}{code}");
     let module = head("", "cfg(windows)", "");
     let files = [
@@ -192,7 +192,8 @@ fn the_head_of_a_crate_that_a_cfg_leaves_out_is_linted() {
 #[test]
 fn a_cfg_that_is_not_known_is_an_error_and_no_finding() {
     let lib = under(&["has_x", "not(has_x)", "unix", "feature = \"f\""]);
-    let files = [("Cargo.toml", package("[features]\nf = []\n")), ("src/lib.rs", lib), ("build.rs", "fn main() {}\n".to_string())];
+    let manifest = package("[features]\nf = []\n[lints.rust]\nunexpected_cfgs = \"allow\"\n");
+    let files = [("Cargo.toml", manifest), ("src/lib.rs", lib), ("build.rs", "fn main() {}\n".to_string())];
     let dir = Dir::new(&files.each_ref().map(|(path, text)| (*path, text.as_str())));
     let (found, code, stderr) = dir.run("--target x86_64-unknown-linux-gnu --lib");
     assert_eq!((found, code), (vec!["src/lib.rs:3".to_string()], Some(4)), "{stderr}");

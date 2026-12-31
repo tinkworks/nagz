@@ -1,0 +1,71 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::filetype_is_file)]
+
+use std::fs::{self, DirEntry, File, FileType, Metadata};
+use std::io;
+use std::path::Path;
+
+struct Own;
+
+impl Own {
+    fn is_file(&self) -> bool {
+        true
+    }
+}
+
+fn found(path: &Path, t: FileType, m: &Metadata, e: DirEntry) -> io::Result<()> {
+    t.is_file(); //~ clippy::filetype_is_file
+    (t).is_file(); //~ clippy::filetype_is_file
+    if t.is_file() {} //~ clippy::filetype_is_file
+    if !t.is_file() {} //~ clippy::filetype_is_file
+    !(t.is_file()); //~ clippy::filetype_is_file
+    (!!t.is_file()); //~ clippy::filetype_is_file
+    !t.is_file() && true; //~ clippy::filetype_is_file
+    m.file_type().is_file(); //~ clippy::filetype_is_file
+    e.file_type()?.is_file(); //~ clippy::filetype_is_file
+    e.file_type().unwrap().is_file(); //~ clippy::filetype_is_file
+    fs::metadata(path)?.file_type().is_file(); //~ clippy::filetype_is_file
+    fs::symlink_metadata(path)? //~ clippy::filetype_is_file
+        .file_type()
+        .is_file();
+    Ok(())
+}
+
+fn found_in_a_variable(path: &Path, t: FileType, m: &Metadata, e: DirEntry) -> io::Result<()> {
+    let a = e.file_type()?;
+    a.is_file(); //~ clippy::filetype_is_file
+    let b = m.file_type();
+    if b.is_dir() || b.is_file() {} //~ clippy::filetype_is_file
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {} //~ clippy::filetype_is_file
+    }
+    e.file_type().map(|t| t.is_file()); //~ clippy::filetype_is_file
+    e.file_type().is_ok_and(|t| !t.is_file()); //~ clippy::filetype_is_file
+    println!("{}", t.is_file()); //~ clippy::filetype_is_file
+    assert!(t.is_file()); //~ clippy::filetype_is_file
+    debug_assert!(t.is_file());
+    debug_assert!(!t.is_file()); //~ clippy::filetype_is_file
+    assert!( //~ clippy::filetype_is_file
+        t.is_file()
+    );
+    assert!(!t.is_file()); //~ clippy::filetype_is_file
+    #[allow(clippy::filetype_is_file)]
+    t.is_file();
+    Ok(())
+}
+
+fn not_found(path: &Path, t: FileType, r: &FileType, m: &Metadata, e: DirEntry, o: Own) -> io::Result<()> {
+    t.is_dir();
+    t.is_symlink();
+    r.is_file();
+    FileType::is_file(&t);
+    path.is_file();
+    m.is_file();
+    e.path().is_file();
+    e.metadata()?.is_file();
+    fs::metadata(path)?.is_file();
+    o.is_file();
+    Ok(())
+}

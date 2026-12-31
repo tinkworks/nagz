@@ -1,0 +1,45 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::suspicious_xor_used_as_pow)]
+
+const A: u8 = 2 ^ 3; //~ clippy::suspicious_xor_used_as_pow
+enum E { A = 2 ^ 4 } //~ clippy::suspicious_xor_used_as_pow
+
+fn plain() {
+    let a = 2 ^ 16; //~ clippy::suspicious_xor_used_as_pow
+    let b = 2_i32 ^ 0_9; //~ clippy::suspicious_xor_used_as_pow
+    let c = 0x10 ^ 2; //~ clippy::suspicious_xor_used_as_pow
+    let d = 2 ^ 01; //~ clippy::suspicious_xor_used_as_pow
+}
+
+fn parentheses(x: u32) {
+    let a = (2) ^ (3); //~ clippy::suspicious_xor_used_as_pow
+    let b = (2 ^ 3u8).count_ones(); //~ clippy::suspicious_xor_used_as_pow
+    let c = x ^ (2 ^ 3); //~ clippy::suspicious_xor_used_as_pow
+    let d = 1 ^ 2 ^ 3; //~ clippy::suspicious_xor_used_as_pow
+}
+
+fn over_lines() {
+    let a = 2 //~ clippy::suspicious_xor_used_as_pow
+        ^ 3;
+    let b = 2 ^ /* a */ 3; //~ clippy::suspicious_xor_used_as_pow
+}
+
+fn in_arguments() {
+    let a = [0; 2 ^ 3]; //~ clippy::suspicious_xor_used_as_pow
+    println!("{}", 2 ^ 3); //~ clippy::suspicious_xor_used_as_pow
+}
+
+fn radixes() {
+    let a = 2 ^ 0x10;
+    let b = 2 ^ 0b1;
+    let c = 2 ^ 0o7;
+    let d = 2 ^ (0x3);
+}
+
+fn others(x: u32) {
+    let a = 2 ^ x;
+    let b = -2 ^ 3;
+    let c = true ^ false;
+    let mut d = 2; d ^= 3;
+}

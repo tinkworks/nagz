@@ -1,0 +1,1 @@
+pub const A: u32 = 01; //~ clippy::zero_prefixed_literal

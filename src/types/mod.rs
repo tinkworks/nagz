@@ -635,7 +635,7 @@ impl Tier {
             };
             out.extend(crates.iter().map(|of| {
                 let views = of.views.iter().map(|view| view.included(&place.of_file, &place.around)).collect();
-                Crates { config: of.config, views, seen: of.seen }
+                Crates::new(of.config, views, of.seen)
             }));
         }
         within.pop();
@@ -647,6 +647,9 @@ impl Tier {
     fn answer(&self, (files, skip): (&[InCrates<'_>], &[PathBuf]), lints: &Wanted, threads: usize, report: &mut Report) {
         let mut findings = std::mem::take(&mut report.findings);
         findings.retain(|(_, f)| !(lints.contains(&f.lint) && TYPED.contains(&f.lint)));
+        if lints.contains(&Lint::DisallowedMethods) {
+            report.maybe_disallowed.clear();
+        }
         let written = self.written_by_scripts(files);
         let files: Vec<&InCrates<'_>> = files.iter().chain(written.values().map(|(_, file)| file)).collect();
         let shown: Vec<String> = files.iter().map(|f| f.path.to_string_lossy().into_owned()).collect();
