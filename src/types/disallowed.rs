@@ -217,10 +217,12 @@ impl Items {
     /// Looks up the paths of `wanted` for `crates`, and puts the other names of their items in it, and those of the proc macros.
     pub(super) fn of(db: &RootDatabase, crates: &[Crate], wanted: &mut Wanted) -> Items {
         let mut out = Items::default();
-        if wanted.has_no_list() {
+        if wanted.is_empty() {
             return out;
         }
-        for &krate in crates {
+        // Without a list only the names of the proc macros are asked for: they may write what any lint looks for.
+        let listing = if wanted.has_no_list() { &[] } else { crates };
+        for &krate in listing {
             let loaded = loaded(db, krate);
             let mut items: HashMap<CallableDefId, Vec<Arc<str>>> = HashMap::new();
             let mut names: HashMap<String, HashSet<Option<AdtId>>> = HashMap::new();

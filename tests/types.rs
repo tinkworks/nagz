@@ -792,6 +792,56 @@ fn calls_that_macros_of_other_crates_make_are_clippys() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 }
 
+/// A workspace of the code `lib` and of the proc macros `m` that it calls, with `levels`.
+fn with_proc_macros(name: &str, levels: &str, lib: &str) -> Dir {
+    let dir = Dir::new(name);
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n");
+    dir.write("Cargo.toml", &format!("{}[workspace]\n\n[dependencies]\nm.path = \"m\"\n\n{levels}", head("a")));
+    dir.write("m/Cargo.toml", &format!("{}[lib]\nproc-macro = true\n", head("m")));
+    dir.write("m/src/lib.rs", include_str!("types/made/placed_macros.rs.txt")).write("src/lib.rs", lib);
+    dir
+}
+
+/// A proc macro says where each token is that it writes: at its call, or at what it was given, by names of its own or by those there. The
+/// levels are those of the call, whatever is at the place.
+#[test]
+fn what_proc_macros_put_in_a_place_is_clippys() {
+    let warn = LINTS.map(|lint| format!("{} = \"warn\"\n", lint.trim_start_matches("clippy::"))).concat();
+    let levels = format!("[lints.clippy]\neq_op = \"allow\"\n{warn}\n{}", all_on());
+    let dir = with_proc_macros("placed", &levels, include_str!("types/made/placed.rs.txt"));
+    dir.write(
+        "clippy.toml",
+        "disallowed-methods = [\"std::option::Option::unwrap\"]\ndisallowed-types = [\"std::iter::Empty\"]\ndisallowed-macros = [\"std::println\"]\n",
+    );
+    is_clippys(&dir, 150);
+}
+
+/// No text of the workspace's has what the macro writes, and one lint is on: the name of the macro has the body read.
+#[test]
+fn what_a_proc_macro_alone_writes_is_seen_without_a_list() {
+    let levels =
+        "[lints.clippy]\neq_op = \"allow\"\nexpect_used = \"warn\"\n\n[workspace.metadata.nagz]\npreview = [\"clippy::expect_used\"]\n";
+    let dir = with_proc_macros("placed-alone", levels, "pub fn f(x: u8) {\n    m::one!(x);\n}\n");
+    is_clippys(&dir, 1);
+    dir.write("src/lib.rs", "pub fn f() {\n    #[m::run]\n    fn g() {\n        drop((1, 2));\n    }\n}\n");
+    is_clippys(&dir, 1);
+}
+
+/// What came by a `$e:expr` is a group for a proc macro, and rustc has that in the definition. rust-analyzer says that it is where the tokens in it
+/// are, so there is no answer for what is put there, and that is said where the lint is on.
+#[test]
+fn what_a_proc_macro_puts_at_a_group_is_said() {
+    let lib = "macro_rules! through {\n    ($e:expr) => { m::unwrap_at!($e) };\n}\npub fn f(o: Option<u8>) {\n    through!(o);\n}\n\
+               #[allow(clippy::unwrap_used)]\npub fn g(o: Option<u8>) {\n    through!(o);\n}\n";
+    let levels = "[lints.clippy]\nunwrap_used = \"warn\"\n\n[workspace.metadata.nagz]\npreview = [\"clippy::unwrap_used\"]\n";
+    let dir = with_proc_macros("placed-group", levels, lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out), clippy(&dir)), (Some(4), Findings::new(), Findings::new()), "{err}");
+    let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, ["5"], "{err}");
+}
+
 /// A call that a macro that can't be expanded was given has no answer, and one that only a build without `cfg(test)` gives a macro has a
 /// finding; one that no lint has something to say of needs none.
 #[test]
