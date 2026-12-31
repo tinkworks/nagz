@@ -320,12 +320,44 @@ impl Sought {
 }
 
 /// Whether something names an import, in which builds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Named {
     No,
     /// Only in those with `cfg(test)`.
     Tests,
+    /// Only in those without it.
+    Plain,
     Yes,
+}
+
+impl Named {
+    /// In the builds of either.
+    fn or(self, other: Named) -> Named {
+        match (self, other) {
+            (Named::No, named) | (named, Named::No) => named,
+            _ if self == other => self,
+            _ => Named::Yes,
+        }
+    }
+
+    /// In the builds of both: what a file says of itself, where only some have it.
+    fn and(self, other: Named) -> Named {
+        match (self, other) {
+            (Named::Yes, named) | (named, Named::Yes) => named,
+            _ if self == other => self,
+            _ => Named::No,
+        }
+    }
+
+    /// Whether nothing of the build with `cfg(test)`, or of the one without, as `test` says, names it.
+    fn lacks(self, test: bool) -> bool {
+        match self {
+            Named::No => true,
+            Named::Tests => !test,
+            Named::Plain => test,
+            Named::Yes => false,
+        }
+    }
 }
 
 /// A parsed file.
@@ -1429,7 +1461,7 @@ pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(S
                 }
                 return true;
             }
-            found[i].named = c.named.max(named);
+            found[i].named = c.named.or(named);
             let is_open = found[i].named != Named::Yes;
             left -= usize::from(!is_open);
             is_open
@@ -1667,13 +1699,14 @@ struct Asker<'c, 'k, 't, 'f> {
     /// The modules whose `pub` names other crates may have.
     open: OnceCell<Vec<bool>>,
     macros: OnceCell<Option<Macros>>,
-    hidden: OnceCell<Option<Vec<PathBuf>>>,
+    /// Of each of [`CALLED_IN`].
+    hidden: [OnceCell<Option<Vec<PathBuf>>>; 3],
     /// The crate's files.
     own: BTreeSet<&'k Path>,
     /// Those that may define a macro.
     definers: OnceCell<Vec<&'k Path>>,
-    /// Whether each module may have one that the crate's walk doesn't ([`loads_more`]).
-    loads: Vec<bool>,
+    /// Whether each module may have one that the crate's walk doesn't ([`loads_more`]), in each of [`CALLED_IN`].
+    loads: Vec<[bool; 3]>,
     /// The names of every [`Leaf`], and `include`.
     wanted: Sought,
     /// The files of the modules that see a name, by those modules ([`Asker::files_of`]).
@@ -1681,6 +1714,9 @@ struct Asker<'c, 'k, 't, 'f> {
     /// The files that were asked, `None` for one that can't be read.
     files: RefCell<HashMap<PathBuf, Option<Rc<Known>>>>,
 }
+
+/// The builds that a call of a macro may load a file in, by whether they have `cfg(test)`; `None` is any, known here or not.
+const CALLED_IN: [Option<bool>; 3] = [None, Some(false), Some(true)];
 
 /// The lints that [`check`] has the findings of.
 const LINTS: [Lint; 3] = [Lint::DeadCode, Lint::UnusedImports, Lint::UnusedMacros];
@@ -1707,20 +1743,34 @@ fn may_have_one(config: &Config, test: bool, places: &[Vec<String>]) -> bool {
     places.iter().any(|cfgs| !config.leaves_out(test, cfgs.iter().map(String::as_str)))
 }
 
-/// In which builds `found`, in the module `m`, is named, when `has` says it of the one with `cfg(test)` and of the one without. What only
-/// that one has counts as used in every one.
+/// In which builds `found`, in the module `m`, is named, when `has` says it of the one with `cfg(test)` and of the one without.
 fn named_where(krate: &Crate<'_>, config: &Config, m: usize, found: &Unused, has: &dyn Fn(bool) -> bool) -> Named {
     // Where no build here has the import, it is looked at for one that isn't known, which may have what names it too.
-    let of_it = krate.modules[m].attrs.cfg.iter().chain(&found.attrs.cfg);
-    let of_it: Vec<String> = of_it.map(|cfg| format!("cfg({cfg})")).collect();
-    if [false, true].into_iter().all(|test| config.leaves_out(test, of_it.iter().map(String::as_str))) {
+    if is_in_no_build(krate, config, m, found) {
         return Named::Yes;
     }
+    // An integration test has no build without `cfg(test)`, and an example none with it.
+    let (builds, _) = krate.may_have(&krate.modules[m]);
+    let has = |test: bool| (!config.only_built || builds.all().contains(&test)) && has(test);
     match (has(false), has(true)) {
-        (true, _) => Named::Yes,
+        (true, true) => Named::Yes,
+        (true, false) => Named::Plain,
         (false, true) => Named::Tests,
         (false, false) => Named::No,
     }
+}
+
+/// Whether every build here is known to lack `found`, in the module `m`.
+fn is_in_no_build(krate: &Crate<'_>, config: &Config, m: usize, found: &Unused) -> bool {
+    let of_it: Vec<String> = krate.modules[m].attrs.cfg.iter().chain(&found.attrs.cfg).cloned().collect();
+    let (builds, _) = krate.may_have(&krate.modules[m]);
+    !of_it.is_empty() && builds.all().iter().all(|&test| lacks(config, Some(test), &of_it))
+}
+
+/// Whether the build that is one of [`CALLED_IN`] is known to lack what is under the predicates `cfgs`.
+fn lacks(config: &Config, build: Option<bool>, cfgs: &[String]) -> bool {
+    let attrs = || cfgs.iter().map(|cfg| format!("cfg({cfg})")).collect::<Vec<_>>();
+    build.is_some_and(|test| config.leaves_out(test, attrs().iter().map(String::as_str)))
 }
 
 /// What the crate has to say of: each with its module, and whether only builds with tests have it. What those name is used then, which
@@ -1791,10 +1841,10 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree:
         names,
         open,
         macros: OnceCell::new(),
-        hidden: OnceCell::new(),
+        hidden: Default::default(),
         own: krate.modules.iter().map(|module| module.file).collect(),
         definers: OnceCell::new(),
-        loads: krate.modules.iter().map(loads_more).collect(),
+        loads: krate.modules.iter().map(|module| CALLED_IN.map(|build| loads_more(module, &|cfg| lacks(config, build, cfg)))).collect(),
         wanted,
         seers: RefCell::default(),
         files: RefCell::default(),
@@ -1810,15 +1860,14 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree:
             match leaves.last_mut().filter(|(last, _)| leaf.glob && last.at == leaf.at) {
                 // Another name of the same glob.
                 Some((_, all)) if *all == Named::Yes => {}
-                Some((_, all)) => *all = named(leaf).max(*all),
+                Some((_, all)) => *all = named(leaf).or(*all),
                 None => leaves.push((leaf, named(leaf))),
             }
         }
         let mut last = None;
         // A build without `cfg(test)` may have more of them than the one with it: rustc has a warning in each.
         for test in [false, true] {
-            let is_unused = |named: Named| named == Named::No || (named == Named::Tests && !test);
-            let unused: Vec<&Leaf> = leaves.iter().filter(|(_, named)| is_unused(*named)).map(|(leaf, _)| *leaf).collect();
+            let unused: Vec<&Leaf> = leaves.iter().filter(|(_, named)| named.lacks(test)).map(|(leaf, _)| *leaf).collect();
             let Some(at) = unused.iter().map(|leaf| leaf.at).min().filter(|at| last != Some(*at)) else { continue };
             let levels = levels_in(krate, config, lint, module, &found.attrs, &|t| t == test);
             if levels.is_empty() {
@@ -1912,14 +1961,14 @@ impl<'k> Asker<'_, 'k, '_, '_> {
             Import { name, path: &leaf.path, shared: is_shared, is_alike, std_around, is_root, is_a_macro, spaces, seen: Seen::Below };
         // Where only tests have it, one of them that names it is all there is to know: the macros are read for no more.
         let is_told = |all: Named| all == Named::Yes || (only_tests && all == Named::Tests);
-        let mut all = under.max(open).max(if leaf.tests { Named::Tests } else { Named::No });
+        let mut all = under.or(open).or(if leaf.tests { Named::Tests } else { Named::No });
         // The answer is the same in any order, and a parse costs the most: every file's text is asked first, then the files that are
         // parsed already.
         let most = |test: bool| if test { Named::Tests } else { Named::Yes };
         let mut asks = Vec::new();
         for (&file, &test) in below.iter().filter(|(file, _)| **file != own) {
             match self.by_text(file, &below_it, test) {
-                Told::Named(named) => all = all.max(named.min(most(test))),
+                Told::Named(named) => all = all.or(named.and(most(test))),
                 Told::Asks(of) => asks.push((file, test, of)),
             }
             if is_told(all) {
@@ -1929,8 +1978,8 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         asks.sort_by_key(|(_, _, of)| of.known.code.get().is_none());
         for (file, test, of) in asks {
             // One that can't say more isn't parsed.
-            if all < most(test) {
-                all = all.max(self.by_parse(file, &below_it, of).min(most(test)));
+            if all.or(most(test)) != all {
+                all = all.or(self.by_parse(file, &below_it, of).and(most(test)));
             }
             if is_told(all) {
                 return Named::Yes;
@@ -1946,9 +1995,17 @@ impl<'k> Asker<'_, 'k, '_, '_> {
             return Named::Yes;
         }
         // A module that a macro loads.
-        if self.loads[seers].contains(&true) {
-            let Some(hidden) = self.hidden() else { return Named::Yes };
-            all = hidden.iter().map(|file| self.in_file(file, &below_it, false)).fold(all, Named::max);
+        // Where no call is under a `cfg`, or no build here is asked about, one answer is for all.
+        let loads = &self.loads[seers];
+        let is_one =
+            loads.iter().all(|[any, plain, test]| any == plain && any == test) || is_in_no_build(self.krate, self.config, m, found);
+        let in_builds = if is_one { 0..1 } else { 1..3 };
+        for i in in_builds.filter(|i| loads.iter().any(|loads| loads[*i])) {
+            let named = match self.hidden(i) {
+                Some(hidden) => hidden.iter().map(|file| self.in_file(file, &below_it, false)).fold(Named::No, Named::or),
+                None => Named::Yes,
+            };
+            all = all.or(named.and([Named::Yes, Named::Plain, Named::Tests][i]));
         }
         if is_told(all) {
             return Named::Yes;
@@ -1986,13 +2043,14 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         item.is_some_and(|(m, i)| matches!(self.krate.modules[m].items[i], Item::Type { .. } | Item::Value { .. }))
     }
 
-    /// The files that a macro may load as modules, beside the crate's; `None` when they may be anywhere.
-    fn hidden(&self) -> Option<&Vec<PathBuf>> {
+    /// The files that a macro may load as modules, beside the crate's, in the `i`th of [`CALLED_IN`]; `None` when they may be anywhere.
+    fn hidden(&self, i: usize) -> Option<&Vec<PathBuf>> {
         let find = || {
-            let hidden = self.tree.hidden(self.krate, true, false).filter(|_| !self.krate.lacks_a_file(true))?;
+            let is_off = |cfg: &[String]| lacks(self.config, CALLED_IN[i], cfg);
+            let hidden = self.tree.hidden_but(self.krate, true, false, &is_off).filter(|_| !self.krate.lacks_a_file(true))?;
             Some(hidden.files().filter(|file| !self.own.contains(file)).map(Path::to_path_buf).collect())
         };
-        self.hidden.get_or_init(find).as_ref()
+        self.hidden[i].get_or_init(find).as_ref()
     }
 
     /// The macros of the packages that this one depends on by a path, if there are any.
@@ -2165,7 +2223,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         let Some(code) = self.code(file, &known) else { return Named::Yes };
         let mut all = Named::No;
         for spot in places.into_iter().filter_map(|at| code.spot(at, import.name)) {
-            all = all.max(code.names(&spot, import));
+            all = all.or(code.names(&spot, import));
             if all == Named::Yes {
                 break;
             }
@@ -2174,10 +2232,11 @@ impl<'k> Asker<'_, 'k, '_, '_> {
     }
 }
 
-/// Whether `module` may have a module that the crate's walk doesn't: by a macro, or as its file isn't there.
-fn loads_more(module: &crate::krate::Module<'_>) -> bool {
+/// Whether `module` may have a module that the crate's walk doesn't: by a macro whose own `cfg`s `is_off` doesn't say yes to, or as its file
+/// isn't there.
+fn loads_more(module: &crate::krate::Module<'_>, is_off: &dyn Fn(&[String]) -> bool) -> bool {
     module.items.iter().enumerate().any(|(i, item)| match item {
-        Item::Macro { .. } => true,
+        Item::Macro { cfg, .. } => cfg.is_empty() || !is_off(cfg),
         Item::Mod(found) => found.items.is_none() && module.children.get(&i).is_none_or(Vec::is_empty),
         _ => false,
     })
