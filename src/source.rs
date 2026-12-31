@@ -939,29 +939,40 @@ fn lint_for(
 /// them are off by default. Where one is on, no call is skipped by what it is given ([`crate::expansion::Wanted::values`]).
 const OF_ANY_CALL: &[Lint] = &[
     Lint::AsConversions,
+    Lint::AsPtrCastMut,
     Lint::AsUnderscore,
     Lint::BigEndianBytes,
     Lint::CloneOnRefPtr,
+    Lint::CollectionIsNeverRead,
     Lint::CreateDir,
+    Lint::DebugAssertWithMutCall,
     Lint::DerefBySlicing,
     Lint::FiletypeIsFile,
     Lint::FloatArithmetic,
     Lint::FnToNumericCastAny,
     Lint::HostEndianBytes,
     Lint::ImplicitReturn,
+    Lint::ImpreciseFlops,
     Lint::IndexingSlicing,
     Lint::IntegerDivision,
     Lint::IntegerDivisionRemainderUsed,
     Lint::IterOnEmptyCollections,
     Lint::IterOnSingleItems,
+    Lint::IterOverHashType,
     Lint::IterWithDrain,
     Lint::LittleEndianBytes,
+    Lint::MapWithUnusedArgumentOverRanges,
     Lint::MemForget,
     Lint::MinIdentChars,
+    Lint::MissingAssertMessage,
     Lint::ModuloArithmetic,
+    Lint::NonZeroSuggestions,
     Lint::QuestionMarkUsed,
     Lint::StrToString,
+    Lint::StringLitAsBytes,
     Lint::StringSlice,
+    Lint::SuboptimalFlops,
+    Lint::SuspiciousXorUsedAsPow,
     Lint::TryErr,
     Lint::UnusedResultOk,
     Lint::VerboseFileReads,
@@ -1018,8 +1029,28 @@ fn lint_expansions(
         lint_nodes(&made.root, config, &own, &mut |lint, node, start, message, inner| {
             crate::work::found(lint);
             let constant = made.constant || inner.constant || tokens::in_const_context(node);
-            let hidden = || constant && is_allowed_in_consts(lint, config) || lint == Lint::ExpectUsed && *has_expect;
-            if !made.has(node, lint.within()) || hidden() {
+            // Clippy says nothing of these in a constant and in a `const fn`, or something else, and the expansion doesn't show what the call is in.
+            let is_not_for_consts = matches!(lint, Lint::CheckedConversions | Lint::EquatableIfLet | Lint::IfThenSomeElseNone);
+            let is_the_file_s = || {
+                let declares = |name: &str| crate::syntax::declares(&made.call, name);
+                // A constant that a pattern names is no variable, and what a function returns may have no name.
+                let asks_what_a_name_is =
+                    lint == Lint::LetUnderscoreUntyped || lint == Lint::NonSnakeCase && node.kind() == SyntaxKind::IDENT_PAT;
+                lint.names_of_std().iter().any(|name| declares(name))
+                    || asks_what_a_name_is
+                        && crate::syntax::any_token(node, |kind, text| kind == SyntaxKind::IDENT as u16 && declares(text))
+            };
+            let hidden = || {
+                constant && is_allowed_in_consts(lint, config)
+                    || is_not_for_consts && crate::syntax::is_in_const(&made.call)
+                    || lint == Lint::ExpectUsed && *has_expect
+                    || lint == Lint::ManualCStrLiterals && is_for_from_ptr(&made.call)
+                    || is_the_file_s()
+            };
+            // The finding on a `write!(..).unwrap()` comes with the `write!` alone.
+            let is_whole = |n: &SyntaxNode| lint == Lint::ExplicitWrite && n.kind() == SyntaxKind::METHOD_CALL_EXPR;
+            let whole = node.ancestors().find(is_whole);
+            if !made.has(whole.as_ref().unwrap_or(node), lint.within()) || hidden() {
                 return;
             }
             let Some(start) = made.place(node, start, lint) else { return };
@@ -1046,6 +1077,15 @@ fn lint_expansions(
             });
         });
     }
+}
+
+/// Is the macro call `call` what a `CStr::from_ptr` is given? Clippy has its finding on a literal in there at that alone.
+fn is_for_from_ptr(call: &SyntaxNode) -> bool {
+    use SyntaxKind as K;
+    let is_a_part = |n: &SyntaxNode| matches!(n.kind(), K::ARG_LIST | K::CAST_EXPR | K::MACRO_EXPR | K::METHOD_CALL_EXPR | K::PAREN_EXPR);
+    let around = call.ancestors().skip(1).find(|n| !is_a_part(n)).and_then(ast::CallExpr::cast);
+    let callee = around.and_then(|call| if let ast::Expr::PathExpr(callee) = call.expr()? { callee.path() } else { None });
+    callee.and_then(|path| path.segment()?.name_ref()).is_some_and(|name| name.text() == "from_ptr")
 }
 
 /// The attributes on `node` and on what is around it in what a macro writes, outermost first.

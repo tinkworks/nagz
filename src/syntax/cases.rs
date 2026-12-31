@@ -235,7 +235,8 @@ type Scopes = (SyntaxNode, HashMap<SyntaxNode, Rc<Scope>>);
 /// taken for new where a constant wouldn't compile, as after `let`, and where it is written `likeThis`, but for `kLikeThis`, which is how
 /// constants of C libraries are written.
 fn reading(node: &SyntaxNode, name: &str, own: &OwnMacros<'_>, outside: Option<&Place<'_>>) -> Reading {
-    let mut any = false;
+    // What is around the call of a macro isn't in what that writes.
+    let mut any = own.is_within();
     // What is in a macro's arguments is in a tree of its own, and then where the call is.
     let calls = std::iter::successors(outside, |p| p.outside).map(|p| p.call);
     for tree in std::iter::once(node).chain(calls) {

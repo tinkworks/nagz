@@ -683,6 +683,16 @@ fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, out
     }
 }
 
+/// Is `name` something that the file of `node` gives a meaning of its own, or imports from another crate than std?
+pub(crate) fn declares(node: &SyntaxNode, name: &str) -> bool {
+    options::facts::facts(node, None).declares(name)
+}
+
+/// Is `node` where a constant is computed, a `const fn` too?
+pub(crate) fn is_in_const(node: &SyntaxNode) -> bool {
+    idioms::in_const(node, None)
+}
+
 /// Is `lint` one of the doc lints, which read the docs of a node and its attributes together?
 pub(crate) fn is_doc_lint(lint: Lint) -> bool {
     matches!(
@@ -702,7 +712,7 @@ pub(crate) fn is_doc_lint(lint: Lint) -> bool {
 /// Does a token of `node` satisfy `wanted`, given its kind as a number (`SyntaxKind::X as u16`) and its text? It looks in the
 /// green tree, which allocates nothing: a lint that has something to say only where a word or a sign is written asks here
 /// first, and the walk that would make a tree of nodes is for the few places that have it.
-pub(super) fn any_token(node: &SyntaxNode, mut wanted: impl FnMut(u16, &str) -> bool) -> bool {
+pub(crate) fn any_token(node: &SyntaxNode, mut wanted: impl FnMut(u16, &str) -> bool) -> bool {
     let green = node.green();
     let mut stack = vec![green.children()];
     while let Some(children) = stack.last_mut() {

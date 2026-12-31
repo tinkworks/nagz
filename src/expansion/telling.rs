@@ -14,7 +14,19 @@ const PLAIN_MACROS: [&str; 10] =
 
 /// Methods that a lint is about wherever they are called, a trait that one is about wherever it is implemented, a type of std's that one is about
 /// where its `default` is called, and a keyword that is one only before a name.
-const WORDS: [&str; 8] = ["Empty", "Wake", "expect", "expect_err", "push_str", "union", "unwrap", "unwrap_err"];
+const WORDS: [&str; 10] = ["Empty", "Wake", "expect", "expect_err", "max_value", "min_value", "push_str", "union", "unwrap", "unwrap_err"];
+
+/// The modules of std's that have constants which a type has too (`std::u32::MAX`), and what a cast is checked against (`u32::MAX`).
+fn is_of_numbers(word: &str, next: &str) -> bool {
+    let is_type = |name: &str| super::rules::is_number_type(name);
+    let first = |rest: &str| {
+        let rest = rest.trim_start();
+        rest[..rest.find(|c: char| !in_word(c)).unwrap_or(rest.len())].to_string()
+    };
+    let Some(after) = next.strip_prefix("::") else { return false };
+    let second = first(after);
+    matches!(word, "core" | "std") && is_type(&second) || is_type(word) && matches!(second.as_str(), "MAX" | "MIN")
+}
 
 fn in_word(c: char) -> bool {
     c == '_' || c.is_alphanumeric()
@@ -81,6 +93,7 @@ pub(super) fn may_tell(text: &str, names: &[&str], whose: &dyn Fn(&str) -> Optio
                 || TELLING.contains(&word)
                 || names.contains(&word)
                 || WORDS.contains(&word)
+                || is_of_numbers(word, next)
                 // `ptr::null()`, and not the `null` of `json!`.
                 || matches!(word, "null" | "null_mut") && next.starts_with(['(', ':'])
                 || SyntaxKind::from_keyword(word, KEYWORDS).is_some() && !PLAIN.contains(&word)
@@ -144,6 +157,7 @@ mod tests {
             "(a == b, \"{a:?}\", &x, *y, z as u32)",
             r#"({ "a": json!({}), "b": format!("{x}"), "c": vec![1, 2] })"#,
             "(a // because of 0x1F\n, b)",
+            "(u32::from(b), std::cmp::max(a, b))",
             "(-1, [-1, 2], a == -1, \"b\": -1)",
             "(x.a = y.a, b = x.a, c = b.c)",
             "",
@@ -219,6 +233,13 @@ mod tests {
             "p == std::ptr::null()",
             "p == std::ptr::null_mut::<u8>()",
             "s.push_str(&format!(\"{x}\"))",
+            "a <= u32::MAX as u64",
+            "std::u32::EPSILON",
+            "core :: f64::EPSILON",
+            "u8::max_value()",
+            "a == \"b\\0\".as_ptr()",
+            "0 as *const u8",
+            "write!(a, \"b\")",
         ] {
             assert!(tells(text), "{text}");
         }

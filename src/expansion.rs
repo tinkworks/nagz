@@ -349,6 +349,7 @@ impl Expanded {
                 let is_function = |n: &SyntaxNode| n.kind() == K::FN || crate::returns::is_a_body(n);
                 self.is_given(node) && node.ancestors().skip(1).find(is_function).is_some_and(|n| self.writes(&n) && self.is_given(&n))
             }
+            Within::OfFunction => node.ancestors().skip(1).find(|n| n.kind() == K::FN).is_some_and(|n| self.writes(&n)),
             Within::InBlock => self.is_of_its_block(node),
             Within::Kept => {
                 let is_itself = |n: &SyntaxNode| matches!(n.kind(), K::MACRO_CALL | K::MACRO_EXPR | K::PAREN_EXPR | K::EXPR_STMT);
