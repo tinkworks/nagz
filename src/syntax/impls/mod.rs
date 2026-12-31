@@ -197,7 +197,7 @@ pub(crate) fn is_built(node: &SyntaxNode, config: &Config) -> bool {
 }
 
 /// Is `node` in the build here without `cfg(test)`, and in the one with it, as far as its file says? `None` where that isn't known.
-fn built_in(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
+pub(super) fn built_in(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
     let cfgs: Vec<String> = node.ancestors().flat_map(|n| cfgs(&n)).collect();
     [false, true].map(|test| {
         let is = |c: &String, on: bool| config.built_here(c, test) == Some(on);

@@ -2144,6 +2144,41 @@ fn a_type_and_an_impl_under_debug_assertions_are_compared() {
     }
 }
 
+/// #42: a block with nothing after it in a build gives its function the value there, and then `semicolon_outside_block` says nothing.
+#[test]
+fn a_block_that_ends_its_function_in_one_build_is_no_statement_there() {
+    let (on, off) = if cfg!(windows) { ("windows", "unix") } else { ("unix", "windows") };
+    let block = "    {\n        drop(1);\n    }\n";
+    let mut lib = String::new();
+    let cfgs = ["test", "not(test)", on, off, "debug_assertions", "not(debug_assertions)", "all()", "any()"];
+    for (n, cfg) in cfgs.iter().enumerate() {
+        // Before a statement, a value and an item under the `cfg`, before two, and one of a pair.
+        for (kind, body) in [
+            ("statement", format!("{block}    #[cfg({cfg})]\n    drop(2);\n")),
+            ("value", format!("{block}    #[cfg({cfg})]\n    drop(2)\n")),
+            ("item", format!("{block}    #[cfg({cfg})]\n    const _: u8 = 2;\n")),
+            ("two", format!("{block}    #[cfg(any())]\n    drop(2);\n    #[cfg({cfg})]\n    drop(3);\n")),
+            ("pair", format!("    #[cfg({cfg})]\n{block}    #[cfg(not({cfg}))]\n{block}")),
+            ("more", format!("    #[cfg({cfg})]\n{block}    drop(2);\n")),
+        ] {
+            lib += &format!("pub fn {kind}_{n}() {{\n{body}}}\n");
+        }
+    }
+    let manifest = format!("{MANIFEST_2021}[lints.clippy]\nsemicolon_outside_block = \"warn\"\n[workspace]\n");
+    let files = [
+        ("Cargo.toml", manifest),
+        ("src/lib.rs", lib.clone()),
+        ("examples/e.rs", format!("{lib}fn main() {{}}\n")),
+        ("tests/t.rs", format!("#![cfg_attr(not(test), allow(clippy::semicolon_outside_block))]\n{lib}")),
+    ];
+    let files = files.map(|(path, text)| (path.to_string(), text)).into_iter().collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("doesn't compile:\n{e}"));
+    let of = |found: &BTreeSet<Found>| found.iter().filter(|f| f.2 == "clippy::semicolon_outside_block").cloned().collect::<BTreeSet<_>>();
+    assert_eq!(of(&ours), of(&theirs));
+    let in_the = |path: &str| of(&theirs).iter().filter(|f| f.0 == path).count();
+    assert!(in_the("src/lib.rs") > in_the("examples/e.rs") && in_the("examples/e.rs") > 10, "{theirs:?}");
+}
+
 /// #331: a binding that is there with `cfg(test)` alone and one that is there without it are in no build together.
 #[test]
 fn bindings_of_two_builds_shadow_nothing_for_both() {
