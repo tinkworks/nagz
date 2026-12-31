@@ -608,6 +608,22 @@ pub(super) fn never_returns(name: &str, path: impl FnOnce() -> Option<Vec<String
     }
 }
 
+/// Is there a call in `node`, which a macro writes, of what returns `!` where the macro's call `call` is? One in a macro's arguments counts as well.
+pub(super) fn calls_what_never_returns(node: &SyntaxNode, call: &SyntaxNode) -> bool {
+    let opens = |t: &SyntaxToken| t.kind() == SyntaxKind::L_PAREN;
+    counted(node.descendants_with_tokens()).filter_map(NodeOrToken::into_token).filter(opens).any(|open| {
+        let name = std::iter::successors(open.prev_token(), SyntaxToken::prev_token).find(|t| !t.kind().is_trivia());
+        name.filter(|t| t.kind() == SyntaxKind::IDENT).is_some_and(|name| {
+            let path = || match open.parent().and_then(|list| list.parent()) {
+                Some(of) if of.kind() == SyntaxKind::CALL_EXPR => path_of(&of),
+                Some(of) if of.kind() == SyntaxKind::METHOD_CALL_EXPR => None,
+                _ => path_before(&open),
+            };
+            never_returns(bare(name.text()), path, call, None)
+        })
+    })
+}
+
 /// `loop { a() }` with nothing that ends it, in a function that doesn't say so with a `!`.
 fn endless(node: &SyntaxNode, at: &At<'_, '_>, sink: &mut Sink<'_>) {
     let At { config, own, outside, .. } = *at;
@@ -753,7 +769,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              a body gives another name, or that has one by a glob of the module with that `use` where the file has a function of the name; one that calls \
              a function that has its name from a `use` of one of std's too, each under a `cfg`, which is left alone; one that calls a function with \
              such a name of another module of the file, by the name alone, which is left alone; a loop that calls a macro \
-             that is neither std's nor one that logs, which is left alone, as the macro may end the loop; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
+             that is neither std's nor one that logs, which is left alone, as the macro may end the loop; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; a loop that a definition writes, and one that a call gives without the function around it"
         }
         Lint::UnusedResultOk => {
             "an `ok()` of a type that isn't `Result`, which is reported where nothing in the file shows the type; a `Result`'s where the file has a function of this name and \

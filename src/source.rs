@@ -938,6 +938,7 @@ fn lint_for(
 /// The lints that may be about a plain name or value that a library's macro is given (`v[0]`, `a / b`), or about the value of its call. All of
 /// them are off by default. Where one is on, no call is skipped by what it is given ([`crate::expansion::Wanted::values`]).
 const OF_ANY_CALL: &[Lint] = &[
+    Lint::AbsolutePaths,
     Lint::AsConversions,
     Lint::AsPtrCastMut,
     Lint::AsUnderscore,
@@ -968,6 +969,8 @@ const OF_ANY_CALL: &[Lint] = &[
     Lint::ModuloArithmetic,
     Lint::NonZeroSuggestions,
     Lint::QuestionMarkUsed,
+    Lint::RcBuffer,
+    Lint::RcMutex,
     Lint::StrToString,
     Lint::StringLitAsBytes,
     Lint::StringSlice,
@@ -1028,8 +1031,11 @@ fn lint_expansions(
         let given = |node: &SyntaxNode| made.has(node, Within::Given);
         let own = own.within(&made.text, &made.root, &given);
         crate::syntax::scan::enter(&made.root, crates[at].seen_as(), |lint| config.on.has(lint));
+        let mut shadow = crate::syntax::shadows::Shadow::default();
         lint_nodes(&made.root, config, &own, &mut |lint, node, start, message, inner| {
             crate::work::found(lint);
+            // It is asked of each finding, those that aren't kept too.
+            let shadow = shadow.over(lint, node, start);
             let constant = made.constant || inner.constant || tokens::in_const_context(node);
             // Clippy says nothing of these in a constant and in a `const fn`, or something else, and the expansion doesn't show what the call is in,
             // nor what a call around that one is in.
@@ -1048,6 +1054,9 @@ fn lint_expansions(
                     || lint == Lint::ExpectUsed && *has_expect
                     || lint == Lint::ManualCStrLiterals && made.calls.iter().any(is_for_from_ptr)
                     || is_the_file_s()
+                    // Among the tokens that a definition gives a macro of std's, the `+` may be the call's: clippy has nothing there.
+                    || lint == Lint::StringAdd && node.kind() == SyntaxKind::MACRO_CALL && !given(node)
+                    || crate::syntax::around_calls::hides(lint, node, start, &made.calls, config)
             };
             // The finding on a `write!(..).unwrap()` comes with the `write!` alone.
             let is_whole = |n: &SyntaxNode| lint == Lint::ExplicitWrite && n.kind() == SyntaxKind::METHOD_CALL_EXPR;
@@ -1059,7 +1068,7 @@ fn lint_expansions(
             let around = made.attrs.iter().cloned().chain(attrs_within(node)).chain(inner.attrs.iter().cloned());
             // A build may have another file's definition without this call: only one that is sure to be in a build counts for it.
             let sure = inner.sure || start.0 != 0;
-            let scope = tokens::Scope { attrs: Rc::new(around.collect()), constant, sure, ..inner.clone() };
+            let scope = tokens::Scope { attrs: Rc::new(around.collect()), constant, sure, shadow, ..inner.clone() };
             let levels = levels(lint, &made.call, &attrs.of(&made.call), &scope, (crates, at), &macros);
             // There is no suggestion: the node's places are the expansion's, and an edit of a definition is one of all its calls.
             for level in levels {

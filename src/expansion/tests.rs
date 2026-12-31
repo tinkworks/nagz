@@ -511,3 +511,68 @@ fn a_literal_for_a_from_ptr_around_the_call_is_left_alone() {
     assert_eq!(of("CStr::from_ptr(plain!(m!(b\"a\\0\".as_ptr().cast())))"), []);
     assert_eq!(of("g(m!(b\"a\\0\".as_ptr().cast()))"), [(lint, 3, 24)]);
 }
+
+/// In what a macro writes, a method or a loop looks the same whatever is around the call: that is asked where the call is.
+#[test]
+fn what_is_around_a_call_takes_a_finding_away() {
+    let rules = "macro_rules! m { ($($t:tt)*) => { $($t)* } }\n";
+    for (lint, code, before, after, at) in [
+        (Lint::AbsolutePaths, "fn f() { std::mem::drop(1); }", "", "mod std { pub mod mem { pub fn drop(a: u8) {} } }", "std"),
+        (Lint::BoxCollection, "fn f(a: Box<Vec<u8>>) {}", "impl T for S {", "}", "Box"),
+        (Lint::BoxCollection, "fn f(a: Box<Vec<u8>>) {}", "", "struct Vec<T>(T);", "Box"),
+        (Lint::RcBuffer, "fn f(a: std::rc::Rc<String>) {}", "impl T for S {", "}", "std"),
+        (Lint::RcMutex, "fn f(a: std::rc::Rc<std::sync::Mutex<u8>>) {}", "impl T for S {", "}", "std"),
+        (Lint::Exit, "fn f() { std::process::exit(1); }", "impl S {", "}", "std"),
+        (Lint::Exit, "fn f() { std::process::exit(1); }", "", "mod std {}", "std"),
+        (Lint::InfiniteLoop, "fn f() { loop { g(); } }", "", "fn g() -> ! { panic!() }", "loop"),
+        (Lint::InfiniteLoop, "fn f() { loop { g(); } }", "", "use std::process::abort as g;", "loop"),
+        (Lint::InfiniteLoop, "fn f() { loop { id!(g()); } }", "", "fn g() -> ! { panic!() }", ""),
+        (Lint::OnlyUsedInRecursion, "fn f(a: u8, b: u8) { if a > 0 { f(a - 1, b) } }", "impl S {", "}", "b: u8"),
+        (Lint::ShadowUnrelated, "fn f() { let a = 1; let a = 2; }", "", "const a: u8 = 1;", "a = 2"),
+        (Lint::UseDebug, "println!(\"{:?}\", 1);", "impl Debug for S { fn fmt(&self) {", "} }", ""),
+    ] {
+        let written = |before: &str, after: &str| found(&[lint], &format!("{rules}{before} m! {{ {code} }} {after}\n"));
+        assert_eq!(written(before, after), [], "{code}");
+        if !at.is_empty() {
+            let column = 7 + u32::try_from(code.find(at).expect("the code has it")).expect("a short text");
+            assert_eq!(written("", ""), [(lint, 2, column)], "{code}");
+        }
+        // In what another call writes, too.
+        let plain = format!("{rules}macro_rules! n {{ ($($t:tt)*) => {{ $($t)* }} }}\n");
+        assert_eq!(found(&[lint], &format!("{plain}{before} m! {{ n! {{ {code} }} }} {after}\n")), [], "{code}");
+    }
+}
+
+/// These go by the names and the ways out of a function, so nothing is said where the call doesn't give all of it.
+#[test]
+fn a_lint_on_a_whole_function_says_nothing_of_a_part() {
+    for (lint, start, rest) in [
+        (Lint::ShadowUnrelated, "let a = 1;", "let a = 2;"),
+        (Lint::ShadowSame, "let a = 1;", "let a = a;"),
+        (Lint::ShadowReuse, "let a = 1;", "let a = a + 1;"),
+        (Lint::InfiniteLoop, "g();", "loop { g(); }"),
+    ] {
+        let rules = "macro_rules! m { ($($t:tt)*) => { $($t)* } }\nmacro_rules! f { ($($t:tt)*) => { fn f() { $($t)* } } }\n";
+        let of = |code: &str| found(&[lint], &format!("{rules}{code}\n")).len();
+        assert_eq!(of(&format!("m! {{ fn f() {{ {start} {rest} }} }}")), 1, "{rest}");
+        assert_eq!(of(&format!("f! {{ {start} {rest} }}")), 0, "{rest}");
+        assert_eq!(of(&format!("fn f() {{ m! {{ {start} {rest} }} }}")), 0, "{rest}");
+    }
+}
+
+/// Clippy looks for some lints only where another is allowed, in what a macro writes as in a file.
+#[test]
+fn a_lint_that_another_comes_before_is_found_where_that_is_allowed() {
+    let rules = "macro_rules! m { () => { fn f(mut a: String) { a = a + \"b\"; r#\"c\"#; \"e\u{301}\"; } } }\nm!();\n";
+    for (lint, other) in [
+        (Lint::StringAdd, Lint::StringAddAssign),
+        (Lint::NeedlessRawStringHashes, Lint::NeedlessRawStrings),
+        (Lint::UnicodeNotNfc, Lint::NonAsciiLiteral),
+    ] {
+        assert_eq!(found(&[lint], rules).len(), 1, "{lint:?}");
+        assert!(found(&[lint, other], rules).iter().all(|(found, ..)| *found == other), "{lint:?}");
+    }
+    // The `+` is the call's, among the tokens that the definition gives `println!`.
+    let given = "macro_rules! m { ($t:tt) => { fn f(a: String) { println!(\"{}\", a $t \"b\"); } } }\nm!(+);\n";
+    assert_eq!(found(&[Lint::StringAdd], given), []);
+}
