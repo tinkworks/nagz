@@ -125,6 +125,8 @@ impl<'a> Tree<'a> {
                 // With a `path`, one that is called in a body may load a file too.
                 let anywhere = match item {
                     Item::Macro { cfg, .. } if !cfg.is_empty() && is_off(cfg) => false,
+                    // One of the name that another file has and that writes something may be what is called.
+                    Item::Macro { name, plain: true, .. } if !own.contains(name.as_str()) => false,
                     Item::Macro { name, words, mods, paths, .. } => {
                         called |= !LOAD_NONE.contains(&name.as_str()) || !mods.is_empty() || own.contains(name.as_str());
                         let there =
@@ -222,6 +224,33 @@ mod tests {
         assert_eq!(of(&[("vendor/mod.rs", USES)]), [""; 0]);
         assert_eq!(of(&[("vendor.rs", "mod x;\n"), ("vendor/x.rs", USES)]), [""; 0]);
         assert_eq!(of(&[("vendor/d/src/lib.rs", USES), ("target/debug/build/o.rs", USES)]), ["lib.rs:4"]);
+    }
+
+    #[test]
+    fn a_call_of_the_files_own_macro_that_writes_no_module_loads_none() {
+        let beside = [("src/a.rs", ""), ("src/bin/b/main.rs", "#[path = \"c.rs\"]\nmod d;\nfn main() {}\n"), ("src/bin/b/c.rs", "")];
+        let of = |head: &str| unused(head, &beside, &[]).len();
+        for told in
+            ["macro_rules! m { () => { pub fn g() {} } }\nm!();", "macro_rules! m { ($n:ident) => { pub fn $n() {} } }\nmod n { m!(g); }"]
+        {
+            assert_eq!(of(told), 1, "{told}");
+        }
+        for not in [
+            "m!();",
+            "m!();\nmacro_rules! m { () => { pub fn g() {} } }",
+            "mod n { macro_rules! m { () => {} } }\nm!();",
+            "macro_rules! m { () => { other::n!(); } }\nm!();",
+            "macro_rules! m { () => { #[other::n] pub struct S; } }\nm!();",
+            "#[cfg(unix)]\nmacro_rules! m { () => {} }\nm!();",
+            "macro_rules! m { () => {} }\nmacro_rules! m { () => { other::n!(); } }\nm!();",
+            "macro_rules! m { () => {} }\nother::m!();",
+            "macro_rules! m { ($($t:tt)*) => { $($t)* } }\nm! { other::n!(); }",
+        ] {
+            assert_eq!(of(not), 0, "{not}");
+        }
+        // Another file has one of the name that writes something, which the call may be of.
+        let other = [&beside[1..], &[("src/a.rs", "macro_rules! m { () => { other::n!(); } }\n")]].concat();
+        assert_eq!(unused("macro_rules! m { () => {} }\n#[macro_use]\nmod a;\nm!();", &other, &[]).len(), 0);
     }
 
     #[test]

@@ -873,7 +873,7 @@ fn lint_for(
         if inner.constant && is_allowed_in_consts(lint, config) {
             return;
         }
-        let (shadow, head) = (shadow.over(lint, start), attrs_above(node, start));
+        let (shadow, head) = (shadow.over(lint, node, start), attrs_above(node, start));
         let more = (shadow.is_some() || head.is_some()).then(|| tokens::Scope { shadow, head, ..inner.clone() });
         let levels = levels(lint, node, &attrs.of(node), more.as_ref().unwrap_or(inner), (crates, at), &macros);
         if levels.is_empty() {
@@ -1306,6 +1306,16 @@ const BEFORE_CFG: &[Lint] = &[
 const NEVER_IN_TESTS: &[Lint] =
     &[Lint::DisallowedNames, Lint::ExplicitWrite, Lint::ImplTraitInParams, Lint::MissingAssertMessage, Lint::TrailingEmptyArray];
 
+/// Those of [`NEVER_IN_TESTS`] that are on an item: clippy asks what is around it, and its own `#[cfg(test)]` doesn't count.
+const ITEMS_NOT_IN_TESTS: &[Lint] = &[Lint::ImplTraitInParams, Lint::TrailingEmptyArray];
+
+/// Is the function or the struct that `node` is, or is in, test code by nothing but a `#[cfg(test)]` of its own?
+fn is_for_tests_by_itself(node: &SyntaxNode) -> bool {
+    let Some(item) = node.ancestors().find(|a| matches!(a.kind(), SyntaxKind::FN | SyntaxKind::STRUCT)) else { return false };
+    let is_test = |of: &SyntaxNode| own_attrs(of).any(|a| is_test_attr(&a));
+    !own_attrs(&item).any(|a| is_test_attr(&a) && a != "cfg(test)") && !item.ancestors().skip(1).any(|a| is_test(&a))
+}
+
 /// The levels that a `lint` at `node` is reported at, over the builds of the crates at `at` in `crates` that count
 /// ([`crate::builds`]). `inner` is what is around it within a macro's arguments.
 fn levels(
@@ -1388,7 +1398,7 @@ fn levels(
         let is_test = || {
             let attrs = own.iter().chain(inner.attrs.iter()).map(String::as_str);
             view.above.test_code
-                || *test_code
+                || (*test_code && !(ITEMS_NOT_IN_TESTS.contains(&lint) && is_for_tests_by_itself(node)))
                 || inner.attrs.iter().any(|a| is_test_attr(a))
                 // The file's macros are read only here: most findings never ask.
                 || may_be_made_a_test(node, attrs, only_tests(view), macros)

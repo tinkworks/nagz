@@ -134,9 +134,8 @@ impl<'a> At<'a> {
                 if self.cx().expr(&to) != Ty::String {
                     return;
                 }
-                // clippy leaves it to `string_add_assign`, where that is on.
-                let set = self.parent().and_then(ast::BinExpr::cast).filter(|_| wanted(Lint::StringAddAssign));
-                if set.is_some_and(|set| added_to(&set).is_some_and(|(_, added)| added.syntax() == self.node)) {
+                // clippy leaves it to `string_add_assign` where that is on, which `Shadow` asks of the sum. In a macro's arguments it has the call.
+                if self.outside.is_some() && wanted(Lint::StringAddAssign) && is_assigned_to_its_first_part(self.node) {
                     return;
                 }
                 self.report(Lint::StringAdd, "you added something to a string. Consider using `String::push_str()` instead", sink);
@@ -420,6 +419,12 @@ fn is_under_a_cfg(field: &SyntaxNode) -> bool {
     own_attrs(field).any(|a| a.starts_with("cfg"))
 }
 
+/// Is `sum` the `a + b` of `a = a + b`?
+pub(super) fn is_assigned_to_its_first_part(sum: &SyntaxNode) -> bool {
+    let set = sum.ancestors().skip(1).find(|n| n.kind() != SyntaxKind::PAREN_EXPR).and_then(ast::BinExpr::cast);
+    set.is_some_and(|set| added_to(&set).is_some_and(|(_, added)| added.syntax() == sum))
+}
+
 /// What `set` assigns to and the sum that it assigns, where it is `a = a + b`.
 fn added_to(set: &ast::BinExpr) -> Option<(ast::Expr, ast::Expr)> {
     if !matches!(set.op_kind(), Some(ast::BinaryOp::Assignment { op: None })) {
@@ -590,8 +595,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::StringAdd | Lint::StringAddAssign => {
             "a `String` is known by a written type or by what of std's makes it: one from a function of another file, a pattern or a closure's parameter is missed, and so is a sum that a macro \
-             writes or that is in the arguments of one that isn't std's, and code under a `cfg` that nagz can't tell to be on here; `a = a + b` is one of `string_add_assign` where something in the \
-             file or its configuration turns that on, and else of `string_add`, while clippy asks for the level at the sum"
+             writes or that is in the arguments of one that isn't std's, and code under a `cfg` that nagz can't tell to be on here; in a macro's arguments `a = a + b` is one of `string_add_assign` \
+             where something in the file or its configuration turns that on, and else of `string_add`, while clippy asks for the level at the sum"
         }
         Lint::WhileFloat => {
             "a float is known by a literal, a written type, a cast, one of std's constants or a method of another: a comparison of two that aren't known so is missed, and so is one that a macro \
@@ -857,6 +862,9 @@ mod tests {
         };
         assert_eq!(both("clippy::string_add"), [Lint::StringAdd]);
         assert_eq!(both("clippy::string_add, clippy::string_add_assign"), [Lint::StringAddAssign]);
+        // By the level at the sum, whatever another place has.
+        let at_the_sum = "clippy::string_add, clippy::string_add_assign)]\n#![allow(clippy::string_add_assign";
+        assert_eq!(both(at_the_sum), [Lint::StringAdd]);
     }
 
     #[test]

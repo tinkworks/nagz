@@ -511,6 +511,30 @@ impl<'c, 'a> Names<'c, 'a> {
         open
     }
 
+    /// The modules whose names the globs of `from`, some modules, may give, one through another too: `None` where one can't be told. What one
+    /// of std's gives, or one of an enum's variants, is nothing of the crate's modules. `is_std` says which paths lead to std.
+    pub(crate) fn given_from(&self, from: &[usize], is_std: impl Fn(&[String]) -> bool) -> Option<BTreeSet<usize>> {
+        let is_elsewhere = |m: usize, i: usize| {
+            let Item::Use(u) = &self.krate.modules[m].items[i] else { return false };
+            let is_an_enum = |(m, i): Place| matches!(&self.krate.modules[m].items[i], Item::Type { alias, .. } if alias.is_empty());
+            is_std(&u.path) || self.only(m, &u.path, false, true).is_some_and(is_an_enum)
+        };
+        let (mut given, mut todo, mut done) = (BTreeSet::new(), from.to_vec(), BTreeSet::new());
+        while let Some(m) = todo.pop() {
+            if !done.insert(m) {
+                continue;
+            }
+            // A macro may write a glob.
+            let has_a_macro = self.krate.modules[m].items.iter().any(|item| matches!(item, Item::Macro { .. }));
+            if has_a_macro || !self.globs[m].foreign_items.iter().all(|&i| is_elsewhere(m, i)) {
+                return None;
+            }
+            given.extend(self.globs[m].targets.keys());
+            todo.extend(self.globs[m].targets.keys());
+        }
+        Some(given)
+    }
+
     /// What the build that `known` is of exports.
     fn in_build(&self, known: Known<'_>) -> Here {
         let (mut gone, mut unsure) = (HashSet::new(), HashSet::new());

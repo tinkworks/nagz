@@ -10,16 +10,17 @@ use crate::lints::Within;
 use crate::modtree::{module_name, squeeze};
 use crate::nesting;
 use crate::safety_doc::{self, Docs};
-use crate::source::{LineIndex, head_start};
+use crate::source::{LineIndex, head_start, own_attrs};
 use crate::syntax::exported_docs;
 use crate::syntax::flow::loops::{self, over_one};
 use crate::syntax::is_rewritten;
+use crate::syntax::walk::nodes;
 use crate::unused_imports::{self, Unused};
 use crate::work::counted;
 use ra_ap_syntax::ast::{self, HasAttrs, HasGenericParams, HasModuleItem, HasName, HasVisibility, VisibilityKind};
-use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -146,6 +147,10 @@ pub(crate) enum Item {
         /// The predicates of its `#[cfg(..)]`s; none where another of its attributes may be a macro, which may keep it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cfg: Vec<String>,
+        /// Whether it is of a `macro_rules!` of the same file that is seen to load no file, whatever it is given: the crate may have another
+        /// of the name ([`Item::MacroDef`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        plain: bool,
     },
     /// A `macro_rules!` whose body writes a `use` or a `mod`, or calls a macro: a call of it may export what its arguments name.
     MacroDef {
@@ -363,6 +368,7 @@ fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<(&
         calls: Rc::new(written.iter().map(|made| (made.of.clone(), made)).collect()),
         made: None,
         imports: RefCell::new(imports),
+        rules: OnceCell::new(),
         bodies: may_need_safety_docs(text),
         calls_main,
         has_async: text.contains("async"),
@@ -617,6 +623,8 @@ struct Reader<'a> {
     lines: LineIndex,
     /// What the calls of the file's own macros write, by the call, where it is looked for ([`demanded`]).
     calls: Rc<HashMap<SyntaxNode, &'a Expanded>>,
+    /// The `macro_rules!` by their names, each with where it is in scope and whether it loads no file: read for the first call of one name.
+    rules: OnceCell<HashMap<String, Vec<(TextRange, bool)>>>,
     /// What a call writes, when that is the text, with the file's own.
     made: Option<(&'a Expanded, &'a str, &'a LineIndex)>,
     /// Whether to look at methods and for items in blocks: something in the file may need safety docs.
@@ -715,8 +723,15 @@ impl Reader<'_> {
             self.block(node, attrs, out);
         }
         if paths.any(|path| gives_a_file(&path, walked)) || (!keys.is_empty() && by_key()) {
-            let anywhere =
-                Item::Macro { name: String::new(), in_use: Vec::new(), words: Vec::new(), mods: Vec::new(), paths: true, cfg: Vec::new() };
+            let anywhere = Item::Macro {
+                name: String::new(),
+                in_use: Vec::new(),
+                words: Vec::new(),
+                mods: Vec::new(),
+                paths: true,
+                cfg: Vec::new(),
+                plain: false,
+            };
             out.push(Item::Block { attrs: attrs.clone(), items: vec![anywhere] });
         }
     }
@@ -742,6 +757,46 @@ impl Reader<'_> {
 
     fn item(&self, item: &ast::Item, out: &mut Vec<Item>) {
         self.item_under(item, &Attrs::default(), out);
+    }
+
+    /// The [`Item::Macro`] of `call`.
+    fn macro_call(&self, call: &ast::MacroCall, attrs: Attrs) -> Item {
+        let node = call.syntax();
+        let (in_use, words) = macro_words(node);
+        let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map_or_else(String::new, |n| bare(n.text()));
+        let (mods, paths) = (out_of_line_mods(node), names_a_path(node));
+        let cfg = if attrs.cfg.is_empty() || crate::syntax::impls::has_a_macro(node) { Vec::new() } else { attrs.cfg };
+        let plain = self.is_plain(call, &name);
+        Item::Macro { name, in_use, words, mods, paths, cfg, plain }
+    }
+
+    /// Whether `call`, of a macro `name`, is seen to load no file: a `macro_rules!` before it, which it is in the scope of, has the name, and
+    /// neither what any of that name in the file writes nor what the call gives has a `mod`, another call or an attribute.
+    fn is_plain(&self, call: &ast::MacroCall, name: &str) -> bool {
+        let is_told = |node: &SyntaxNode| {
+            let mut tokens = node.descendants_with_tokens().filter_map(NodeOrToken::into_token);
+            !tokens.any(|t| matches!(t.text(), "mod" | "!" | "#"))
+        };
+        let read = || {
+            let mut all: HashMap<String, Vec<(TextRange, bool)>> = HashMap::new();
+            let root = call.syntax().ancestors().last().filter(|_| self.text.contains("macro_rules"));
+            let rules = root.into_iter().flat_map(|root| nodes(&root, |kind| kind == SyntaxKind::MACRO_RULES).collect::<Vec<_>>());
+            for rules in rules.filter_map(ast::MacroRules::cast) {
+                let (Some(name), Some(around)) = (rules.name(), rules.syntax().parent()) else { continue };
+                let scope = TextRange::new(rules.syntax().text_range().end(), around.text_range().end());
+                // One that some build lacks leaves the name to a macro of another crate there.
+                let is_there = !own_attrs(rules.syntax()).any(|a| a.starts_with("cfg"));
+                let plain = is_there && rules.token_tree().is_some_and(|body| is_told(body.syntax()));
+                all.entry(bare(name.text())).or_default().push((scope, plain));
+            }
+            all
+        };
+        let is_one_name = call.path().is_some_and(|path| path.qualifier().is_none());
+        let at = call.syntax().text_range();
+        let of_name = || self.rules.get_or_init(read).get(name);
+        is_one_name
+            && of_name().is_some_and(|all| all.iter().all(|(_, plain)| *plain) && all.iter().any(|(scope, _)| scope.contains_range(at)))
+            && call.token_tree().is_some_and(|given| is_told(given.syntax()))
     }
 
     /// `item`, under the attributes `above` of the macro's call that writes it.
@@ -813,6 +868,7 @@ impl Reader<'_> {
             calls: Rc::clone(&self.calls),
             made: Some((made, text, lines)),
             imports: RefCell::default(),
+            rules: OnceCell::new(),
             // Only what the crate exports is asked of it.
             bodies: false,
             calls_main: false,
@@ -1029,13 +1085,7 @@ impl Reader<'_> {
                 self.block(node, &attrs, out);
             }
             // What a macro may export, for the lints that wait for the crate's exports.
-            ast::Item::MacroCall(call) => crate::work::metered("exports", || {
-                let (in_use, words) = macro_words(call.syntax());
-                let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map_or_else(String::new, |n| bare(n.text()));
-                let (mods, paths) = (out_of_line_mods(call.syntax()), names_a_path(call.syntax()));
-                let cfg = if attrs.cfg.is_empty() || crate::syntax::impls::has_a_macro(node) { Vec::new() } else { attrs.cfg };
-                out.push(Item::Macro { name, in_use, words, mods, paths, cfg });
-            }),
+            ast::Item::MacroCall(call) => out.push(crate::work::metered("exports", || self.macro_call(call, attrs))),
             ast::Item::MacroRules(rules) => crate::work::metered("exports", || {
                 out.extend(macro_def(rules));
                 out.extend(crate::syntax::impls::written_by(rules).into_iter().map(Item::Implements));
