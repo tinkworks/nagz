@@ -113,7 +113,7 @@ was renamed to, as it does for rustc, and `--force-warn`, `--preview` and nagz's
 Like cargo and rustc, nagz follows a symbolic link, a `mod`, a `#[path]` and a workspace member wherever they lead in the
 root, an inline module's `#[path]` and `cfg_attr(.., path = ..)` included. Nothing else in `target/`, `vendor/`, `node_modules/` or a hidden directory is
 looked at, and a `**` in `members` isn't followed into one. A `mod name;` in the tokens of a macro called or defined among a file's
-items (`cfg_if! { .. }`) counts. When the macro is one of the crate's own, its file has its place in the module tree ("What a file's macros write");
+items (`cfg_if! { .. }`) counts. When the macro is one of the crate's own, or of a library whose source is there, its file has its place in the module tree ("What a file's macros write");
 else it is linted by itself, with the levels on that `mod` and without what the modules above it hand down. A file in such a directory that only an `include!` or a
 name given to a macro (`modules!(vendor)`) loads is missed without a word. A package with a `.cargo-checksum.json`, which
 `cargo vendor` writes, is left out in a directory of any name, unless it is a member of the workspace, the root, or directly in a root
@@ -749,7 +749,7 @@ nagz's table, or pass `--check-cfg-off`.
 
 - nagz can't tell either, and checks the code, for: `debug_assertions`, `panic = ".."`, `target_feature`, a name with a value that isn't a
   feature's, a feature that only some builds of the package have, and a package that is in no run over the workspace. A file that nagz only
-  guesses to be loaded by a `mod`, or that a macro of another crate may load, is judged by its own `cfg`s alone. So is any file that a macro
+  guesses to be loaded by a `mod`, or that a macro which it can't expand may load, is judged by its own `cfg`s alone. So is any file that a macro
   may load by a name that it is given (`mod $name;`), as nagz doesn't follow each use of such a macro.
 - Many lints, such as `implicit_return` and `borrowed_box`, go the other way: they report only in code that is known to be on here. So
   `#[cfg(unix)]` code has their findings on Linux and macOS, and what nagz can't tell of has none; their `Lint::gap` says so.
@@ -761,7 +761,7 @@ nagz's table, or pass `--check-cfg-off`.
   backtick below it can hide a finding above it.
 - Not seen, so that nagz may say nothing of code that clippy checks:
   - `--config` on cargo's own command line, and a toolchain whose own target isn't the one nagz was built for;
-  - for a file whose `mod` is switched off, that it is loaded by a `mod` that a macro of another crate writes, or by a macro that is
+  - for a file whose `mod` is switched off, that it is loaded by a `mod` that a macro writes which nagz can't expand, or by a macro that is
     given the word `mod` (`$k $name;`) or the name `include` (`$m!("m.rs")`);
   - for such a file, a load in a spelling that is rare: two blanks, a line break or `r#` in `use std::include as inc`, a comment before a
     macro's `$name`, a file that isn't `.rs` and includes a file of another package, or a link to a file behind a link to a directory.
@@ -853,8 +853,8 @@ And what to know of nagz itself before it gates anything:
 - In a macro's arguments, an attribute on a `{ .. }` can count for what follows it: when an operator comes next, and the
   arguments aren't Rust's own syntax or parse as one expression (`m!(#[allow(..)] for a in b {} -c.unwrap())`), nagz
   takes both for one expression and misses a finding that clippy may report.
-- It expands the calls of the crate's own `macro_rules!` that are by the macro's name alone, and no others ("What a file's macros write"): what a macro of
-  another crate writes, one that a path or a `use` names, or a proc macro, isn't seen without `--types`.
+- It expands the calls of the crate's own `macro_rules!` and of those that a library exports, where it can tell which macro a call is of and cargo has
+  unpacked the library ("What a file's macros write"): what another macro does with its arguments, or a proc macro, isn't seen without `--types`.
 - A macro with the name of one of std's is taken for std's when another crate gives it, by
   `#[macro_use]`. When a file of a crate defines one that others may call, nagz takes no call of that name in
   the crate for std's, unless it is written `std::`, and none in the whole package when its library exports the macro:
@@ -1323,8 +1323,8 @@ file's own `macro_rules!` (`src/expansion.rs`) and of those of the crate's other
 `missing_inline_in_public_items`, `exhaustive_enums` and `exhaustive_structs` ask what the crate exports, so they aren't in `Lint::within`: the outline that is made for
 them (`src/outline.rs`, `Reader::written`) has what a call of one of the file's own macros writes in the place of the call, in an `impl` or a trait too, and they report it as `Written` does.
 
-The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-30, 4 vCPU on Linux, clippy 1.100.1): 239 of the fixtures, each with all its
-code in a macro's definition, in the arguments of one that takes `$($t:tt)*` and in those of one that takes `$($i:item)*`, with the macro in the file of its call and in another one. nagz gives no finding there that clippy doesn't, by
+The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-31, 4 vCPU on Linux, clippy 1.100.1): 254 of the fixtures, each with all its
+code in a macro's definition, in the arguments of one that takes `$($t:tt)*` and in those of one that takes `$($i:item)*`, with the macro in the file of its call, in another one and in a library. nagz gives no finding there that clippy doesn't, by
 line and column; the script says so of a lint before it is named in `Lint::within`.
 `fixtures/seeded/expansions.rs.txt` has the cases where a definition and a call write something together, `shared_macros.rs.txt` those of several files, `macros_by_path.rs.txt` those by a path.
 
@@ -1355,8 +1355,18 @@ On the 300 most downloaded crates of crates.io (299 on 2026-12-30, 4 vCPU on Lin
 22,294, `tokio` 6,296, `mio` 774), in files that clippy's build leaves out, and added 195 in 8. Clippy 1.100.1 has none of the first by line and column and 149 of the others; the other 46 are in code
 under a `cfg` or in targets that its build left out. `libc`, nearly all of whose files are loaded so, takes 0.9 s where it took 0.3 s, and 0.1 s with a cache.
 
+**A macro of a library.** Of what a `macro_rules!` of another crate writes itself clippy says nothing, and of what the call gives it the same as for a macro of the crate, but for
+an item or a function that the macro has a part in. nagz expands a call of a macro that a library exports (`src/library_macros.rs`), by its path (`cfg_if::cfg_if! { .. }`) or after a `use` of it in the
+file, and so finds the `unwrap` in a `json!`, the `return` in a `cfg_if!` and the `1u32` in a `bitflags!`. The library is another package of the tree, or one of `Cargo.lock` whose source cargo has in its
+own directory: nothing is fetched, and where a source isn't there, its macros' calls are left alone. A file in a `mod` that a library's `cfg_if!` writes has its place in the module tree. A library is read only when a file
+that has to be linted names one of its macros, and a call that gives nothing which a lint is about (`json!({ "a": 1, "b": name })`) isn't expanded (`src/expansion/telling.rs`).
+The calls of libraries' macros may write eight times the file's length and 64 KiB, at most 256 KiB. The cache keeps a file's answer by `Cargo.lock`, by which of its packages are there, and by what the package's libraries in the tree export
+by the names that the file calls: whose each macro is, its text, and whether nagz can tell which one it is. With `--base`, a change to a macro that a package of the tree exports is asked of its callers in the packages that depend on it, but another version of a library in `Cargo.lock` isn't.
+
 Left alone, without a word:
 
+- of a library's macros: those that `#[macro_use] extern crate` brings in, that a library hands on from another by a `pub use`, that it defines twice or by another macro, and those that a file calls before edition 2018, in
+  a module of a glob import that nagz doesn't know, or in a file that two packages have;
 - a call by a name that the calling file's own `use` gives the macro (`use crate::m as n;`), or by what a module above it has from a `use` without a visibility,
   which comes before what a `*` there has by the name;
 - by a path, a macro whose name starts with a capital;
@@ -1369,7 +1379,9 @@ Left alone, without a word:
 What a file has by such macros is kept in the cache by the text of the definitions that it calls, so a change to one is asked of its callers alone. `--base` lints each caller in the packages
 that it reads, as a change to a macro is a finding of files that didn't change. On the 300 most downloaded crates of crates.io (`scripts/registry.py fetch`, 2026-12-30, 4 vCPU on Linux, each ported lint
 forced on), this added 463 findings in 29 crates and took none away. Clippy 1.100.1 has 444 of them by line and column; the other 19 are in code under a `cfg` that its build leaves out and nagz can't tell (`nix`,
-`portable-atomic`). The calls by a path added 43 more in 8 crates (299 of the 300 on the same day, as `unicode-width` takes too long), each of them clippy's, and took none away. Most crates take the same time as before; `winapi`, nearly all of whose code is in macros of one file, takes five times as long (2.0 s, then 10 s, with one thread).
+`portable-atomic`). The calls by a path added 43 more in 8 crates (299 of the 300 on the same day, as `unicode-width` takes too long), each of them clippy's, and took none away. Libraries' macros took
+1,975 findings away in 5 crates (299 on 2026-12-31, with their dependencies fetched), in files that a `cfg_if!` or a macro of the crate leaves out here, none of them clippy's; and added 464 in 41, of which clippy has 162. The other 302 are
+167 in tests that clippy's run couldn't build and 135 in a branch or a file under a `cfg` that its build left out. Most crates take the same time as before; `winapi`, nearly all of whose code is in macros of one file, takes five times as long (2.0 s, then 10 s, with one thread).
 
 ### Which engine answers a lint
 

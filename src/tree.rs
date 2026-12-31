@@ -8,6 +8,7 @@ use crate::expansion::{Given, HandedOn};
 use crate::files::{Dir, Files};
 use crate::generated::{Guessed, guess};
 use crate::idle::{Text, idle};
+use crate::library_macros::{Calls as LibraryCalls, Libraries as LibraryMacros, OfTree, names_called};
 use crate::macros::{library, rust_files_in};
 use crate::manifest::{self, Lints};
 use crate::maybe_std::{self, Calls, Dependencies, Library, Maybe, Named};
@@ -769,6 +770,8 @@ pub(crate) struct Scope {
     pub(crate) read: Vec<PathBuf>,
     /// Every file is linted, also one that only the module tree finds.
     pub(crate) all: bool,
+    /// A macro that a library of the tree exports may be another: what it is given is linted in each file read that calls one.
+    pub(crate) by_library: bool,
     /// The files linted; the others read only give the module tree its summaries.
     pub(crate) lint: HashSet<PathBuf>,
 }
@@ -864,10 +867,11 @@ fn write_modules(
     };
     // A macro may write a `mod` that it has itself, or one that it is given.
     let (any, naming) = (names(true), names(false));
-    if any.is_empty() {
-        return false;
-    }
     let may_write = |(path, r): &(&PathBuf, &Read)| {
+        // One of a library has no `mod` of the file's itself.
+        if !r.summary.in_macros.is_empty() && !r.too_deep && !tree.views(path).is_empty() {
+            return true;
+        }
         let of = if r.summary.in_macros.is_empty() { &naming } else { &any };
         let has_one = || std::str::from_utf8(&r.bytes).is_ok_and(|text| shared_macros::called(text).any(|name| of.contains(name)));
         !of.is_empty() && !r.too_deep && !tree.views(path).is_empty() && has_one()
@@ -879,6 +883,7 @@ fn write_modules(
     }
     let only: HashSet<&Path> = asked.iter().map(|(path, _)| path.as_path()).collect();
     let shared = Shared::of(files, read, &tree.roots, summaries, packages.files, Some(&only));
+    let libraries = LibraryMacros::new(packages.files);
     let none = Summary::default();
     let made = &*new;
     let written = on_threads(&asked, threads, |&(path, r)| {
@@ -886,7 +891,11 @@ fn write_modules(
         let (package, _) = tree.views(path).first()?;
         let year = packages.by_dir.get(&packages.dirs[*package]).copied().flatten().map_or(2024, |at| packages.configs[at].edition);
         let given = shared.given.get(path.as_path()).map_or(&[][..], Vec::as_slice);
-        let others = (given, shared.handed.get(path.as_path()).map_or(&[][..], Vec::as_slice));
+        let calls = (!r.summary.in_macros.is_empty() && year >= 2018)
+            .then(|| libraries.calls(&packages.dirs[*package], names_called(text), given, None));
+        let lent = calls.flatten().map_or_default(|calls| libraries.lent(&calls, text, given));
+        let all = [given, &lent.given()].concat();
+        let others = (all.as_slice(), shared.handed.get(path.as_path()).map_or(&[][..], Vec::as_slice));
         let key = Cache::written_key(&r.key, year, others);
         let is_new = |summary: &Summary| summaries.get(path).unwrap_or(&none) != summary;
         if let Some(had) = made.get(&key).or_else(|| cache.summary(&key)) {
@@ -1491,15 +1500,15 @@ pub(crate) fn lint_scoped(
             // A change to one file can be a finding in another, by a macro: each that has a part in one is linted for that.
             let (given, handed) = shared.given_to(path, &crates, counts_anywhere(path));
             let by_macro = !lint && (!given.is_empty() || shared.called.contains(path.as_path()));
-            Work { read: read.as_ref(), crates, in_crates, macros, lint, by_macro, given, handed }
+            Work { read: read.as_ref(), crates, in_crates, macros, lint, by_macro, given, library: None, handed }
         })
         .collect();
-    let leveled = leveled(&summaries);
-    for (w, (path, _)) in work.iter_mut().zip(&files).filter(|(w, _)| w.lint || w.by_macro) {
-        look_below(&mut w.crates, path, (&summaries, &leveled), source);
-    }
+    let libraries = LibraryMacros::new(source);
+    let run = (&packages, &tree, &summaries);
+    metered("expansions", || add_library_calls(&mut work, &files, run, (&libraries, cache), scope, &counts_anywhere, threads));
+    look_below_each(&mut work, &files, &summaries, source);
     let (in_crates, is_linted): (Vec<bool>, Vec<bool>) = work.iter().map(|w| (w.in_crates, w.lint)).unzip();
-    let mut done = lint_all(&work, cache, threads);
+    let mut done = lint_all(&work, &libraries, cache, threads);
     let outlines = take_outlines(&mut done, &read);
     let package_levels: Vec<crate_lints::Package<'_>> =
         packages.dirs.iter().filter_map(|d| Some((d.as_path(), &configs[packages.by_dir.get(d).copied()??]))).collect();
@@ -1998,6 +2007,14 @@ fn look_below(crates: &mut [Crates<'_>], path: &Path, known: (&HashMap<PathBuf, 
     }
 }
 
+/// [`look_below`], for each file of `work` that is linted.
+fn look_below_each(work: &mut [Work<'_>], files: &[(PathBuf, usize)], summaries: &HashMap<PathBuf, Summary>, source: &dyn Files) {
+    let leveled = leveled(summaries);
+    for (w, (path, _)) in work.iter_mut().zip(files).filter(|(w, _)| w.lint || w.by_macro) {
+        look_below(&mut w.crates, path, (summaries, &leveled), source);
+    }
+}
+
 /// Whether `dir`, a directory that couldn't be listed, may hold a file of a crate: one that a `mod` looks for there, a
 /// target, or a package of the workspace.
 fn may_hold_a_crate_s(dir: &Path, packages: &Packages<'_>, tree: &ModTree) -> bool {
@@ -2024,8 +2041,72 @@ struct Work<'a> {
     by_macro: bool,
     /// The macros of other files that it calls.
     given: Vec<Given<'a>>,
+    /// Those of libraries that it may call.
+    library: Option<LibraryCalls>,
     /// See [`Shared::handed`].
     handed: Vec<HandedOn>,
+}
+
+/// The macros that `files` export.
+fn exported_macros<'a>(files: &'a [(PathBuf, usize)], summaries: &'a HashMap<PathBuf, Summary>) -> OfTree<'a> {
+    let mut out = OfTree::default();
+    for (path, _) in files {
+        let items = summaries.get(path).map_or(&[][..], |summary| &summary.scopes.items);
+        let mut exported = items.iter().filter_map(|item| match item {
+            Scoped::Rules { name, exported: true, .. } => Some(name.as_str()),
+            _ => None,
+        });
+        if let Some(first) = exported.next() {
+            out.files.push(path);
+            out.names.insert(first);
+            out.names.extend(exported);
+        }
+    }
+    out
+}
+
+/// Give each file of `work` the macros of libraries that it may call: those that are linted, and in a scoped run where a library of the tree
+/// changed, those that call one of the tree's. `counts` says whether a file is one that some crate may have.
+fn add_library_calls(
+    work: &mut [Work<'_>],
+    files: &[(PathBuf, usize)],
+    (packages, tree, summaries): (&Packages<'_>, &ModTree, &HashMap<PathBuf, Summary>),
+    (libraries, cache): (&LibraryMacros<'_>, &Cache),
+    scope: Option<&Scope>,
+    counts: &(dyn Fn(&PathBuf) -> bool + Sync),
+    threads: usize,
+) {
+    let of_tree = scope.is_none_or(|s| s.all).then(|| exported_macros(files, summaries));
+    let one = |((path, _), w): &(&(PathBuf, usize), &Work<'_>)| {
+        let is_built = || counts(path) && !w.crates.iter().all(Crates::is_left_out);
+        let asked = w.lint || scope.is_some_and(|s| s.by_library) && is_built();
+        let calls = asked.then(|| library_calls(path, w, (libraries, cache), (packages, tree), of_tree.as_ref())).flatten();
+        calls.filter(|calls| w.lint || calls.of_tree)
+    };
+    let called = on_threads(&files.iter().zip(&*work).collect::<Vec<_>>(), threads, one);
+    for (w, calls) in work.iter_mut().zip(called) {
+        w.by_macro |= !w.lint && calls.is_some();
+        w.library = calls;
+    }
+}
+
+/// The macros of libraries that the file `path` may call: of the one package that has it. Before edition 2018 a path to a crate starts elsewhere.
+fn library_calls(
+    path: &Path,
+    work: &Work<'_>,
+    (libraries, cache): (&LibraryMacros<'_>, &Cache),
+    (packages, tree): (&Packages<'_>, &ModTree),
+    of_tree: Option<&OfTree<'_>>,
+) -> Option<LibraryCalls> {
+    let [(package, _), others @ ..] = tree.views(path) else { return None };
+    if others.iter().any(|(other, _)| other != package) || work.crates.iter().any(|c| c.config.edition < 2018) {
+        return None;
+    }
+    let (dir, Read { bytes, key, .. }) = (&packages.dirs[*package], work.read?);
+    if let Some(outline) = cache.outline(key) {
+        return libraries.calls(dir, outline.calls.iter().map(String::as_str), &work.given, of_tree);
+    }
+    libraries.calls(dir, names_called(std::str::from_utf8(bytes).ok()?), &work.given, of_tree)
 }
 
 /// The macros that files call and that other files of their crates define ([`shared_macros`]).
@@ -2105,13 +2186,13 @@ impl<'a> Shared<'a> {
                 continue;
             }
             let by_name = |one: shared_macros::Shared<'a>| {
-                (one.of, Given { text: one.of.as_ref().and_then(text_of), name: one.name, scope: one.scope, by: None })
+                (one.of, Given { text: one.of.as_ref().and_then(text_of), name: one.name, scope: one.scope, by: None, library: None })
             };
             let mut given: Vec<(Option<Defined<'a>>, Given<'a>)> = names.into_iter().map(by_name).collect();
             for (name, having) in &by_path {
                 given.extend(having.iter().map(|(module, of)| {
                     let by = Some(ByPath { here: here.unwrap_or_default().to_string(), module: module.clone() });
-                    (Some(*of), Given { text: text_of(of), name, scope: 0..u32::MAX, by })
+                    (Some(*of), Given { text: text_of(of), name, scope: 0..u32::MAX, by, library: None })
                 }));
             }
             out.called.extend(given.iter().filter_map(|(of, _)| Some(of.as_ref()?.file)));
@@ -2188,17 +2269,17 @@ enum Unchecked {
 type Linted = Option<Result<Answer, Unchecked>>;
 
 /// The answer of each file that is linted. The files of a package share a configuration, whose part of their keys is made once.
-fn lint_all(work: &[Work<'_>], known: &Cache, threads: usize) -> Vec<Linted> {
+fn lint_all(work: &[Work<'_>], libraries: &LibraryMacros<'_>, known: &Cache, threads: usize) -> Vec<Linted> {
     let mut keys = HashMap::new();
     for Crates { config, .. } in work.iter().filter(|w| w.lint || w.by_macro).flat_map(|w| &w.crates) {
         keys.entry(std::ptr::from_ref(*config).addr()).or_insert_with(|| Cache::config_key(config));
     }
-    on_threads(work, threads, |w| (w.lint || w.by_macro).then(|| lint_one(w, &keys, known)))
+    on_threads(work, threads, |w| (w.lint || w.by_macro).then(|| lint_one(w, &keys, libraries, known)))
 }
 
 /// One file's findings, from the cache when it knows them. `keys` has the [`Cache::config_key`] of each
 /// configuration, by its address.
-fn lint_one(work: &Work<'_>, keys: &HashMap<usize, String>, known: &Cache) -> Result<Answer, Unchecked> {
+fn lint_one(work: &Work<'_>, keys: &HashMap<usize, String>, libraries: &LibraryMacros<'_>, known: &Cache) -> Result<Answer, Unchecked> {
     let Read { bytes, key: bytes_key, .. } = work.read.ok_or(Unchecked::Unreadable)?;
     // What a file inherits (its test-ness, the allows above it) in each crate that has it is part of the answer, so
     // of the key, and so is each crate's configuration.
@@ -2212,7 +2293,9 @@ fn lint_one(work: &Work<'_>, keys: &HashMap<usize, String>, known: &Cache) -> Re
     if !work.handed.is_empty() {
         let _ = write!(key, "{:?}", work.handed);
     }
-    let by_shared = (!work.given.is_empty()).then(|| Cache::key_with(&key, &work.given));
+    let of_libraries = work.library.as_ref().map_or("", |calls| &calls.key);
+    let calls = !work.given.is_empty() || work.library.is_some();
+    let by_shared = calls.then(|| Cache::key_with(&key, &work.given, of_libraries));
     let had = known.get(&key);
     let had_shared = by_shared.as_ref().map(|key| known.shared(key));
     if let Some(found) = had
@@ -2235,7 +2318,11 @@ fn lint_one(work: &Work<'_>, keys: &HashMap<usize, String>, known: &Cache) -> Re
         let outline = fresh.then(|| metered("crate_lints", || outline_of(text, &file)));
         let found = had.map_or_else(|| lint_syntax(text, &file, &work.crates, &work.macros, &work.handed), <[Finding]>::to_vec);
         let shared = by_shared.map(|key| {
-            let found = lint_shared(text, &file, &work.crates, &work.macros, &work.given, &found);
+            let lent = work.library.as_ref().map_or_default(|calls| libraries.lent(calls, text, &work.given));
+            let of_libraries = lent.given();
+            let calls_one = !work.given.is_empty() || !of_libraries.is_empty();
+            let given = (work.given.as_slice(), work.handed.as_slice(), of_libraries.as_slice());
+            let found = if calls_one { lint_shared(text, &file, &work.crates, &work.macros, given, &found) } else { Vec::new() };
             BySharedAnswer { key, found, hit: false }
         });
         Some((found, outline, shared))

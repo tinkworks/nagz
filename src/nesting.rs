@@ -169,6 +169,29 @@ fn with_room<R: Send>(text: &str, parse: &(dyn Fn() -> Option<R> + Sync)) -> Opt
     parsed
 }
 
+/// What a byte is to [`tokens`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Word,
+    Blank,
+    Other,
+}
+
+const CLASSES: [Class; 256] = {
+    let mut classes = [Class::Other; 256];
+    let mut byte = 0;
+    while byte < classes.len() {
+        let of = byte.to_le_bytes()[0];
+        if of.is_ascii_alphanumeric() || of == b'_' || !of.is_ascii() {
+            classes[byte] = Class::Word;
+        } else if of.is_ascii_whitespace() {
+            classes[byte] = Class::Blank;
+        }
+        byte += 1;
+    }
+    classes
+};
+
 /// At least as many tokens as `text` has; `None` when they may nest so deep that a parse would take too much memory.
 fn tokens(text: &str) -> Option<usize> {
     if text.len() > LONGEST {
@@ -178,7 +201,14 @@ fn tokens(text: &str) -> Option<usize> {
     // Of the byte before: whether it is in a word, and what it is.
     let (mut in_word, mut last) = (false, 0);
     for byte in text.bytes() {
-        let word = byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii();
+        // Each file is read by this, and most of its bytes are in a word or blank: those change nothing else.
+        let class = CLASSES[usize::from(byte)];
+        let goes_on = class == Class::Blank || class == Class::Word && in_word;
+        in_word = class == Class::Word;
+        if goes_on {
+            last = byte;
+            continue;
+        }
         match byte {
             // Of `<<`, none is open.
             b'<' if last == b'<' => open = open.saturating_sub(1),
@@ -187,13 +217,11 @@ fn tokens(text: &str) -> Option<usize> {
             b'>' if !matches!(last, b'-' | b'=') => open = open.saturating_sub(1),
             _ => {}
         }
-        if !(byte.is_ascii_whitespace() || (word && in_word)) {
-            (tokens, row) = (tokens + 1, row + 1);
-        }
+        (tokens, row) = (tokens + 1, row + 1);
         if matches!(byte, b';' | b',' | b'}') {
             row = 0;
         }
-        (in_word, last) = (word, byte);
+        last = byte;
         if open > MOST_OPEN || row > MOST_IN_A_ROW {
             return None;
         }

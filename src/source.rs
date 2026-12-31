@@ -205,23 +205,41 @@ pub(crate) struct ByShared {
     pub(crate) finding: Finding,
 }
 
-/// What [`lint_syntax`] finds for a file, beside `found`, in what the macros `given` write: those that other files define and that it calls.
+/// What [`lint_syntax`] finds for a file, beside `found`, in what the macros `given` write: those that other files define and that it calls. And in
+/// what those of `libraries` write, by itself or in what the file's own and the `given` ones write.
 pub(crate) fn lint_shared(
     text: &str,
     file: &SourceFile,
     crates: &[Crates<'_>],
     macros: &StdNames,
-    given: &[crate::expansion::Given<'_>],
+    (given, handed, libraries): (&[crate::expansion::Given<'_>], &[crate::expansion::HandedOn], &[crate::expansion::Given<'_>]),
     found: &[Finding],
 ) -> Vec<ByShared> {
-    let lines = LineIndex::new(text);
     let attrs = AttrsAbove::default();
     let own = OwnMacros::new(text, file.syntax(), macros, crates.first().map_or(2024, |c| c.config.edition));
     let mut out = Vec::new();
     if !crates.iter().any(|c| c.config.on.meets(&IN_EXPANSIONS)) {
         return out;
     }
-    let written = metered("expansions", || crate::expansion::of_given(text, file.syntax(), &own, given));
+    let mut written = metered("expansions", || crate::expansion::of_given(text, file.syntax(), &own, given));
+    if !libraries.is_empty() {
+        let all = [given, libraries].concat();
+        // `implicit_return` is about the value of a call, whatever is in it.
+        let above = |c: &Crates<'_>| c.views.iter().flat_map(|v| v.above.attrs.iter().chain(v.below.values().flatten())).cloned().collect();
+        let may = |c: &Crates<'_>| -> bool {
+            let above: Vec<String> = above(c);
+            c.config.may_report(Lint::ImplicitReturn, above.iter())
+        };
+        let wants_values = text.contains("implicit_return") || text.contains("restriction") || crates.iter().any(may);
+        let names: Vec<&str> = crates.iter().flat_map(|c| &c.config.items.disallowed_names).map(String::as_str).collect();
+        let wanted = crate::expansion::Wanted { values: wants_values, names: &names };
+        let of_libraries = || crate::expansion::of_libraries(text, file.syntax(), &own, (&all, handed), wanted);
+        written.extend(metered("expansions", of_libraries));
+    }
+    if written.is_empty() {
+        return out;
+    }
+    let lines = LineIndex::new(text);
     let there: BTreeSet<_> = found.iter().map(|f| (f.lint, f.level, f.line, f.column)).collect();
     let mut known = BTreeSet::new();
     for at in 0..crates.len() {

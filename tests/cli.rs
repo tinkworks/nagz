@@ -3030,6 +3030,31 @@ fn a_method_that_a_crate_of_a_registry_hands_on_is_found() {
     assert_eq!(disallowed(&with_a_registry(own, STAMP), &[]), (Some(0), vec![], String::new()));
 }
 
+/// #109: what a macro of a crate of a registry is given is linted where cargo unpacked its source, and by the version that the lock has. A
+/// cache of a run without the source, or with another version, says nothing of one with it.
+#[test]
+fn what_a_macro_of_a_crate_of_a_registry_is_given_is_linted() {
+    let library = |rule: &str| format!("#[macro_export]\nmacro_rules! m {{ ($($t:tt)*) => {{ {rule} }}; }}\n");
+    let d = with_a_registry(&library("$($t)*"), "clock_shim::m! { pub const A: u32 = 01; }\n");
+    let (home, cache) = (d.0.join("home"), d.0.join("cache").display().to_string());
+    let found = || {
+        let args = ["-A", "clippy::all", "-D", "clippy::zero_prefixed_literal", "--cache", &cache, "--message-format", "short"];
+        let out = d.nagz_with("", &args, [("CARGO_HOME", home.to_str().unwrap())]);
+        (out.status.code(), String::from_utf8(out.stdout).unwrap().lines().filter(|l| l.starts_with("src/lib.rs:1:37:")).count())
+    };
+    let unpacked = home.join("registry/src/index.crates.io-0");
+    let one = "clock-shim-0.1.0";
+    std::fs::rename(unpacked.join(one), home.join(one)).unwrap();
+    assert_eq!((found(), found()), ((Some(0), 0), (Some(0), 0)));
+    std::fs::rename(home.join(one), unpacked.join(one)).unwrap();
+    assert_eq!((found(), found()), ((Some(1), 1), (Some(1), 1)));
+    unpack(&d, "0.2.0", &library(""));
+    d.write("Cargo.lock", &locked("0.2.0"));
+    assert_eq!(found(), (Some(0), 0));
+    d.write("Cargo.lock", &locked("0.1.0"));
+    assert_eq!(found(), (Some(1), 1));
+}
+
 /// #138: where nagz can't tell, the run isn't clean, and names the path.
 #[test]
 fn a_method_that_a_crate_may_hand_on_is_named_as_unchecked() {

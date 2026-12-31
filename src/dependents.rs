@@ -2,6 +2,7 @@
 //! writes changes, so may the findings of each package that depends on that one ([`crate::macros`] reads them for a full run).
 
 use crate::files::{Files, named_in};
+use crate::library_macros::exported_by;
 use crate::macros::{is_proc, library};
 use crate::manifest;
 use crate::needed::dependencies;
@@ -17,6 +18,8 @@ struct Differ<'c> {
     rules: Vec<&'c Path>,
     /// Those where only what a proc macro writes would, if they are code of one.
     code: Vec<&'c Path>,
+    /// Whether one of them exports another definition: what it does with what a call gives it may differ, and so may the findings in the call.
+    exports: bool,
     /// The packages where a manifest changed or a file came or went: whether they have a library may differ.
     touched: BTreeSet<PathBuf>,
 }
@@ -32,8 +35,11 @@ impl<'c> Differ<'c> {
                 if texts.iter().any(Option::is_none) {
                     out.touched.insert(package_of(path));
                 }
-                let [was, now] = texts.map(|text| all_said(&text.unwrap_or_default()));
-                if was.0 != now.0 {
+                let [before, after] = texts.map(Option::unwrap_or_default);
+                let exports = before != after && exported_by(&before) != exported_by(&after);
+                out.exports |= exports;
+                let [was, now] = [before, after].map(|text| all_said(&text));
+                if exports || was.0 != now.0 {
                     out.rules.push(path);
                 } else if was.1 != now.1 {
                     out.code.push(path);
@@ -102,14 +108,14 @@ fn of_proc_macros(of: &BTreeMap<PathBuf, Package>) -> BTreeSet<PathBuf> {
 }
 
 /// The packages that depend by a path, themselves or through others, on one whose macros say something else on the two `sides`, for
-/// the files `changed`. All manifests are read, but only when a macro may differ.
-pub(crate) fn dependents(sides: [&dyn Files; 2], changed: &[PathBuf], package_of: &dyn Fn(&Path) -> PathBuf) -> BTreeSet<PathBuf> {
+/// the files `changed`, and whether what such a macro does with what it is given may be another. All manifests are read, but only when a macro may differ.
+pub(crate) fn dependents(sides: [&dyn Files; 2], changed: &[PathBuf], package_of: &dyn Fn(&Path) -> PathBuf) -> (BTreeSet<PathBuf>, bool) {
     if sides.iter().all(|side| side.paths().iter().filter(|p| is_manifest(p)).nth(1).is_none()) {
-        return BTreeSet::new();
+        return (BTreeSet::new(), false);
     }
     let differ = Differ::find(sides, changed, package_of);
     if differ.is_empty() {
-        return BTreeSet::new();
+        return (BTreeSet::new(), false);
     }
     let both = sides.map(|side| packages(side, &differ, package_of));
     // The packages that name each, on either side.
@@ -135,5 +141,6 @@ pub(crate) fn dependents(sides: [&dyn Files; 2], changed: &[PathBuf], package_of
         let by = from.get(dir.as_path()).into_iter().flatten().map(|by| by.to_path_buf());
         todo.extend(by.filter(|by| out.insert(by.clone())));
     }
-    out
+    // A manifest may name another library too, or a file of one may be gone.
+    (out, differ.exports || !differ.touched.is_empty())
 }

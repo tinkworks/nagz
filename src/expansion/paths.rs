@@ -7,7 +7,7 @@ use crate::source::own_attrs;
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// Where a macro is had by a path, and the file that asks: each a module by its path from the crate's root, which is empty.
@@ -27,6 +27,7 @@ type Uses = Rc<Vec<(Import, bool)>>;
 #[derive(Default)]
 pub(super) struct Scopes {
     uses: RefCell<HashMap<SyntaxNode, Uses>>,
+    modules: RefCell<HashMap<SyntaxNode, Rc<HashSet<String>>>>,
 }
 
 /// Whether names are looked up in `node` by itself: a block, a module with its items or a file.
@@ -66,6 +67,17 @@ impl Scopes {
         let uses: Uses = Rc::new(of_scope.collect());
         self.uses.borrow_mut().insert(scope.clone(), Rc::clone(&uses));
         uses
+    }
+
+    /// The names of the modules among the items of `scope`.
+    fn modules(&self, scope: &SyntaxNode) -> Rc<HashSet<String>> {
+        if let Some(known) = self.modules.borrow().get(scope) {
+            return Rc::clone(known);
+        }
+        let names = scope.children().filter_map(ast::Module::cast).filter_map(|m| m.name());
+        let modules: Rc<HashSet<String>> = Rc::new(names.map(|name| name.text().trim_start_matches("r#").to_string()).collect());
+        self.modules.borrow_mut().insert(scope.clone(), Rc::clone(&modules));
+        modules
     }
 
     /// What the `use`s by name in `scope`, in `module`, say of `name`.
@@ -160,6 +172,69 @@ pub(super) fn named<'k, 'a>(known: &'k [Known<'a>], scopes: &Scopes, call: &Call
         }
         if of_module {
             module = above(&module)?.to_string();
+        }
+    }
+    None
+}
+
+/// Whether `library` is that library at `node`, in the file: no module or `use` in the scopes around it has the name.
+fn is_library(scopes: &Scopes, node: &SyntaxNode, library: &str) -> bool {
+    for scope in node.ancestors().filter(is_scope) {
+        if scopes.modules(&scope).contains(library) {
+            return false;
+        }
+        match scopes.said(&scope, "", library) {
+            Said::Nothing => {}
+            Said::Unknown => return false,
+            // `use log::log;` is a macro beside the library.
+            Said::Path(of, _) => return of.iter().find(|name| !name.is_empty()).is_some_and(|first| first == library),
+        }
+        if scope.kind() != SyntaxKind::STMT_LIST {
+            break;
+        }
+    }
+    true
+}
+
+/// The macro of a library among `known` that `call` names by the library, or by what a `use` in the file brings in. Nothing where another
+/// macro may have the name.
+pub(super) fn of_library<'k, 'a>(known: &'k [Known<'a>], scopes: &Scopes, call: &Call<'_>, path: &[String]) -> Option<&'k Known<'a>> {
+    let has = |library: &str, name: &str| known.iter().find(|k| k.name == name && k.library.is_some_and(|l| l.name == library));
+    let at = |node: &SyntaxNode, path: &[String]| match path {
+        [root, library, name] if root.is_empty() => has(library, name),
+        [library, name] => has(library, name).filter(|_| is_library(scopes, node, library)),
+        _ => None,
+    };
+    if !known.iter().any(|k| k.library.is_some()) {
+        return None;
+    }
+    // Of what a macro writes, the scopes in it would come first.
+    let is_plain = |scope: SyntaxNode| scope.kind() != SyntaxKind::ITEM_LIST && scopes.uses(&scope).is_empty();
+    if call.depth > 0 && !call.node.ancestors().filter(is_scope).all(is_plain) {
+        return None;
+    }
+    let [name] = path else { return at(call.root, path) };
+    for scope in call.root.ancestors().filter(is_scope) {
+        match scopes.said(&scope, "", name) {
+            Said::Unknown => return None,
+            Said::Path(path, _) => return at(&scope, &path),
+            Said::Nothing => {}
+        }
+        let is_block = scope.kind() == SyntaxKind::STMT_LIST;
+        let mut goes_on = is_block;
+        for (import, sure) in scopes.uses(&scope).iter().filter(|(import, _)| import.name.is_none()) {
+            let brought = [&import.path[..], std::slice::from_ref(name)].concat();
+            if let Some(found) = at(&scope, &brought).filter(|_| *sure) {
+                return Some(found);
+            }
+            if !is_block && *sure && import.path == ["super"] {
+                goes_on = true;
+            } else if may_have_macros(&import.path) {
+                return None;
+            }
+        }
+        if !goes_on {
+            return None;
         }
     }
     None
