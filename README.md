@@ -2360,6 +2360,7 @@ and `string_add_assign` of `pedantic`, which is of #61 and decides what `string_
 - `get_unwrap` says nothing of an array itself, of a `HashMap` behind a reference, or of a slice that a method gives (`self.all().get(0).unwrap()`), as clippy doesn't.
 - `deref_by_slicing` finds `&a[..]` of a `&[u8]` only where a `&mut` is made of it; the others are `redundant_slicing`, which isn't ported.
 - `mem_forget` says whether the type itself has a `Drop` or something in it. A parameter without a bound that may ask for a `Copy` counts as one that has something, as it does to rustc.
+  That of another item, as in a field of a generic struct or in what a generic function gives, is not known, and has no finding.
 - `str_to_string` also finds the closure's parameter in `a.lines().map(|l| l.to_string())`, and `ToString::to_string` there.
 - `while_float` takes what is compared with a float for one, where its type isn't known.
 - `a = a + "b"` is one of `string_add_assign` where the file or its configuration turns that on, and else of `string_add`. clippy asks for the level at the sum itself, so an `allow` around one of them makes a difference.
@@ -2399,6 +2400,7 @@ The one of `string_add` is an `a = a + "b"` under an `allow` of `string_add_assi
 - **`deref_by_slicing`, `str_to_string` and `mem_forget` miss much of what clippy finds there**: 86 of 140, 64 of 248 and 18 of 98. A sample of 45 of all that is missed has values of another crate's types or of another file's (`ThinVec`, `SmallVec`, a `Cow` in a
   tuple's pattern, a constant), what a pattern or a closure binds, and what is given to a macro that isn't std's.
 - `string_add_assign` has no finding there: for that one only the fixtures and the property tests speak.
+- This ran before `mem_forget` stopped taking a parameter of another item for one around the call, so its row may count findings that it no longer has.
 
 **Time**, against main at 80ab63d with the lints off, but for `string_add_assign` where a workspace has `pedantic` on (2026-12-31, 4 vCPU Intel Xeon, 16 GB, Linux 6.18): with no cache on one thread, waaagh at a127110 takes 4,642 to 4,661 M
 instructions (+0.40%, `valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 9 --threads 4` on this repository and on the crate `cc` 1.15.0 finds no metric slower, no real difference for 15, and can't tell for 1. The findings are the same.
@@ -2604,6 +2606,7 @@ that #113 gives to syntax or to names is ported, some in part; the table above h
   A `pub` or `pub(crate)` item, a method, a field, a variant, an item in a body and one that only dead code names are left to `cargo check`.
 - **`unused_macros`** is said of a `macro_rules!` without `#[macro_export]` that nothing calls or imports, in any file of the crate. Its own body is no use.
 - **What only tests use** is unused in the build without them, as rustc says.
+- **What only code under a `cfg` that is off uses** is unused too, for `unused_imports` as well, where the code is in the same file and the build here is known to lack it.
 - **Never under an attribute that may ask for it**: `#[no_mangle]`, `#[used]`, `#[test]`, a macro, or a derive that isn't std's.
 - **Never of an item with a part that is allowed to be dead**: under an `allow` or an `expect` of `dead_code`, `unused` or `warnings`, a function in its body, a method or an `impl` of it is live to rustc, with what it names.
 

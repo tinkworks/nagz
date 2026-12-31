@@ -98,6 +98,25 @@ impl Ty {
         at
     }
 
+    /// This type, read from another item than the one that asks: what a parameter of that item is given isn't known there.
+    pub(in crate::syntax) fn of_another_item(self) -> Ty {
+        let of = |inner: Box<Ty>| Box::new(inner.of_another_item());
+        match self {
+            Ty::Param(_) => Ty::Unknown,
+            Ty::Option(inner) => Ty::Option(of(inner)),
+            Ty::Result(inner) => Ty::Result(of(inner)),
+            Ty::Sure(inner) => Ty::Sure(of(inner)),
+            Ty::Slice(inner) => Ty::Slice(of(inner)),
+            Ty::Array(inner, length) => Ty::Array(of(inner), length),
+            Ty::Vec(inner) => Ty::Vec(of(inner)),
+            Ty::Keyed(inner, keys) => Ty::Keyed(of(inner), keys),
+            Ty::Owner(inner, pointer) => Ty::Owner(of(inner), pointer),
+            Ty::Lock(inner) => Ty::Lock(of(inner)),
+            Ty::Ref(inner, is_mut) => Ty::Ref(of(inner), is_mut),
+            other => other,
+        }
+    }
+
     /// Is a value of this type copied when it is used twice? `Unknown` is not known to be.
     pub(super) fn is_copy(&self) -> bool {
         match self {
@@ -407,7 +426,7 @@ impl<'a> Cx<'a> {
         if function.async_token().is_some() {
             return Ty::Unknown;
         }
-        function.ret_type().and_then(|r| r.ty()).map_or(Ty::Unknown, |t| self.about(function.syntax()).ty(&t))
+        function.ret_type().and_then(|r| r.ty()).map_or(Ty::Unknown, |t| self.about(function.syntax()).ty(&t).of_another_item())
     }
 
     /// The methods of the file named `name` of the type `adt`.
@@ -458,9 +477,10 @@ impl<'a> Cx<'a> {
             (Ty::Owner(inner, pointer @ (Pointer::Arc | Pointer::Box | Pointer::Rc)), "new") => {
                 Some(Ty::Owner(if *inner == Ty::Unknown { Box::new(first()) } else { inner }, pointer))
             }
-            (on @ Ty::Owner(_, Pointer::Arc | Pointer::Rc), "clone") => match first().peeled() {
-                given @ Ty::Owner(..) => Some(given),
-                _ => Some(on),
+            // What it is given may be a pointer around the one that is cloned: the guard in `Arc::clone(&a.lock().unwrap())`.
+            (Ty::Owner(inner, pointer @ (Pointer::Arc | Pointer::Rc)), "clone") => match first().peeled() {
+                given @ Ty::Owner(_, of) if of == pointer => Some(given),
+                _ => Some(Ty::Owner(inner, pointer)),
             },
             (Ty::Owner(_, Pointer::Arc | Pointer::Rc), "downgrade") | (Ty::Weak, "clone" | "default" | "new") => Some(Ty::Weak),
             (Ty::Float, "from" | "from_bits") => Some(Ty::Float),
@@ -571,7 +591,7 @@ impl<'a> Cx<'a> {
             }
             None => None,
         };
-        written.map_or(Ty::Unknown, |t| self.about(def.syntax()).ty(&t))
+        written.map_or(Ty::Unknown, |t| self.about(def.syntax()).ty(&t).of_another_item())
     }
 
     /// What the lock guards that is the one argument of the call `base`, of a function whose result nothing here settles:

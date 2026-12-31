@@ -212,10 +212,8 @@ impl<'a> At<'a> {
         let inside = Cx::new(item, None).exact(self.own);
         let mut found = Dropped::Nothing;
         for field in fields {
-            let ty = field.children().find_map(ast::Type::cast).map_or(Ty::Unknown, |t| inside.ty(&t));
-            // What a parameter of its own is given isn't known here.
-            let of = if matches!(ty, Ty::Param(_)) { Dropped::Unknown } else { self.dropped(&ty, depth) };
-            match of {
+            let ty = field.children().find_map(ast::Type::cast).map_or(Ty::Unknown, |t| inside.ty(&t).of_another_item());
+            match self.dropped(&ty, depth) {
                 Dropped::Own | Dropped::Fields => return Dropped::Fields,
                 Dropped::Unknown => found = Dropped::Unknown,
                 Dropped::Nothing => {}
@@ -227,17 +225,20 @@ impl<'a> At<'a> {
     /// Is the parameter `name` one that rustc takes for a type that may have a `Drop`: one that no bound makes a `Copy`?
     fn may_be_any(&self, name: &str) -> bool {
         let around = std::iter::once(self.node).chain(std::iter::successors(self.outside, |p| p.outside).map(|p| p.call));
+        let is_of_it = |p: &ast::WherePred| p.ty().is_some_and(|t| t.syntax().text() == name);
         for item in around.flat_map(SyntaxNode::ancestors).filter_map(ast::AnyHasGenericParams::cast) {
+            // A method may say it of a parameter of its `impl`.
+            let clauses = item.where_clause().into_iter().flat_map(|w| w.predicates()).filter(is_of_it);
+            if !clauses.filter_map(|p| p.type_bound_list()).flat_map(|l| l.bounds()).all(|b| has_no_copy(&b)) {
+                return false;
+            }
             let params = item.generic_param_list().into_iter().flat_map(|l| l.type_or_const_params());
             let param = params.into_iter().find_map(|p| match p {
                 ast::TypeOrConstParam::Type(t) if t.name().is_some_and(|n| bare(n.text()) == name) => Some(t),
                 _ => None,
             });
             let Some(param) = param else { continue };
-            let bounds = param.type_bound_list().into_iter().flat_map(|l| l.bounds());
-            let is_of_it = |p: &ast::WherePred| p.ty().is_some_and(|t| t.syntax().text() == name);
-            let clauses = item.where_clause().into_iter().flat_map(|w| w.predicates()).filter(is_of_it);
-            return bounds.chain(clauses.filter_map(|p| p.type_bound_list()).flat_map(|l| l.bounds())).all(|b| has_no_copy(&b));
+            return param.type_bound_list().into_iter().flat_map(|l| l.bounds()).all(|b| has_no_copy(&b));
         }
         false
     }
@@ -574,8 +575,9 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::MemForget => {
             "a value is known by a written type or by what of std's makes it, and to have something to drop where the file or std says so: one of a type of another file or crate is missed, one \
-             from a function of another file or a pattern, one whose parameter has a bound that may ask for a `Copy`, one that a macro writes or that is in the arguments of one that isn't std's, \
-             and code under a `cfg` that nagz can't tell to be on here"
+             from a function of another file or a pattern, one whose parameter has a bound that may ask for a `Copy`, one where only a \
+             parameter of a struct or of a called function has something to drop (`self` of an `impl<T> Slot<T>`, `self.0`), one that a macro writes or that is in the arguments of one that isn't \
+             std's, and code under a `cfg` that nagz can't tell to be on here"
         }
         Lint::RestPatInFullyBoundStructs => {
             "a struct of another file or crate, or one named by a path through modules, is missed, and so is one with a field under a `cfg`, a pattern that a macro writes or that is in the \
@@ -630,6 +632,10 @@ mod tests {
         assert_eq!(body("let c = Rc::downgrade(&a); c.clone();"), [28]);
         assert_eq!(body("println!(\"{}\", a.clone());"), [16]);
         assert_eq!(body("Rc::clone(&a); a.clone(1); b.clone();"), [0; 0]);
+        // What is cloned is the `Arc`, not the guard that it is read through.
+        let guarded =
+            "use std::sync::{Arc, Mutex};\nfn f(m: &Mutex<Arc<u8>>) { let g = m.lock().unwrap(); let r = Arc::clone(&g); r.clone(); }";
+        assert_eq!(places(Lint::CloneOnRefPtr, guarded).len(), 1);
         assert_eq!(places(Lint::CloneOnRefPtr, "struct Rc<T>(T);\nfn f(a: Rc<u8>) { a.clone(); }"), []);
         let text = "fn f(a: std::rc::Rc<u8>) { a.clone(); }";
         assert_eq!(found(Lint::CloneOnRefPtr, text), [(1, 28, "using `.clone()` on a ref-counted pointer".to_string())]);
@@ -714,6 +720,27 @@ mod tests {
             assert_eq!(of(ty), [""; 0], "{ty}");
         }
         assert_eq!(places(Lint::MemForget, "use std::mem::forget as g;\nfn f() { g(String::new()); forget(String::new()); }"), [(2, 10)]);
+        // The `where` of a method may be on a parameter of its `impl`.
+        let of_impl = |bound: &str| {
+            places(Lint::MemForget, &format!("struct S<T>(T);\nimpl<T> S<T> {{ fn f(a: T) where T: {bound} {{ std::mem::forget(a); }} }}"))
+        };
+        assert_eq!(of_impl("Copy"), []);
+        assert_eq!(of_impl("Send").len(), 1);
+        // The `T` of another item is not the one around the call.
+        let of_others = |body: &str| {
+            let items = "struct Slot<T> { value: Option<T> }\nstruct Two<T>([T; 2]);\nstruct W<T> { value: T, all: Vec<T> }\nfn id<T>(a: T) -> T { a }\nfn some<T>(a: T) -> Option<T> { Some(a) }";
+            places(
+                Lint::MemForget,
+                &format!("{items}\nfn f<T>(t: T, a: Slot<u8>, b: W<u8>, c: Two<u8>, d: W<Slot<u8>>) {{ std::mem::forget({body}); }}"),
+            )
+            .len()
+        };
+        for body in ["a", "a.value", "b.value", "c", "c.0", "d.value", "id(1_u8)", "some(1_u8)"] {
+            assert_eq!(of_others(body), 0, "{body}");
+        }
+        for body in ["t", "Some(t)", "b", "b.all"] {
+            assert_eq!(of_others(body), 1, "{body}");
+        }
         assert_eq!(places(Lint::MemForget, "fn forget(a: String) {}\nfn f() { forget(String::new()); }"), []);
     }
 

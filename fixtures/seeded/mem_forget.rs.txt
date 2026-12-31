@@ -90,6 +90,32 @@ where
     mem::forget(d); //~ clippy::mem_forget
 }
 
+struct Slot<T> {
+    value: Option<T>,
+}
+
+struct Pair<T>(T, [T; 2]);
+
+impl<T> Pair<T> {
+    fn not_found(a: T)
+    where
+        T: Copy,
+    {
+        mem::forget(a);
+    }
+}
+
+fn same<T>(a: T) -> T {
+    a
+}
+
+fn not_found_of_another_item<T>(a: Slot<u8>, b: Pair<u8>, c: Pair<u8>) {
+    mem::forget(a);
+    mem::forget(b.0);
+    mem::forget(c);
+    mem::forget(same(1_u8));
+}
+
 fn forget(a: String) {}
 
 fn not_found<T: Copy, U>(a: u8, b: Plain, c: &String, d: T, e: Small, f: U, g: Option<u8>)
