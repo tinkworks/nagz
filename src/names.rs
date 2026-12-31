@@ -519,6 +519,15 @@ impl<'c, 'a> Names<'c, 'a> {
             let is_an_enum = |(m, i): Place| matches!(&self.krate.modules[m].items[i], Item::Type { alias, .. } if alias.is_empty());
             is_std(&u.path) || self.only(m, &u.path, false, true).is_some_and(is_an_enum)
         };
+        // One that names a module may name something else in another build, which `targets` lacks.
+        let may_be_another = |m: usize, i: usize| {
+            let Item::Use(u) = &self.krate.modules[m].items[i] else { return false };
+            let is_a_glob = u.name.is_none() && self.gives(m, i) && !self.globs[m].foreign_items.contains(&i);
+            is_a_glob && {
+                let found = self.resolve(m, &u.path, Space::Type, true);
+                found.more || !found.elsewhere.is_empty()
+            }
+        };
         let (mut given, mut todo, mut done) = (BTreeSet::new(), from.to_vec(), BTreeSet::new());
         while let Some(m) = todo.pop() {
             if !done.insert(m) {
@@ -526,7 +535,8 @@ impl<'c, 'a> Names<'c, 'a> {
             }
             // A macro may write a glob.
             let has_a_macro = self.krate.modules[m].items.iter().any(|item| matches!(item, Item::Macro { .. }));
-            if has_a_macro || !self.globs[m].foreign_items.iter().all(|&i| is_elsewhere(m, i)) {
+            let is_told = || self.globs[m].foreign_items.iter().all(|&i| is_elsewhere(m, i));
+            if has_a_macro || !is_told() || (0..self.krate.modules[m].items.len()).any(|i| may_be_another(m, i)) {
                 return None;
             }
             given.extend(self.globs[m].targets.keys());

@@ -2371,6 +2371,9 @@ mod tests {
             ("pub use self::b::*;\npub mod b { pub use self::c::*; mod c { pub use crate::*; } }\npub fn f(_: &Path) {}\n", 0),
             ("pub use self::b::*;\npub mod b { m!(); }\npub fn f(_: &Path) {}\n", 0),
             ("pub use other::*;\npub fn f(_: &Path) {}\n", 0),
+            // In another build the path names the root.
+            ("#[cfg(windows)]\nmod up {}\n#[cfg(not(windows))]\nuse super as up;\npub use self::up::*;\npub fn f(_: &Path) {}\n", 0),
+            ("#[cfg(windows)]\nmod up {}\n#[cfg(not(windows))]\nmod up {}\npub use self::up::*;\npub fn f(_: &Path) {}\n", 1),
             ("pub use self::b::*;\npub mod b {}\npub fn f() { use super::*; let _ = Path::new(\"\"); }\n", 0),
             ("pub use self::b::*;\npub mod b {}\npub fn f() { m!(Path); }\n", 0),
             ("pub use self::b::*;\npub mod b {}\nm! { use super::*; }\npub fn f(_: &Path) {}\n", 0),

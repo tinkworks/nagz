@@ -827,6 +827,10 @@ fn a_glob_that_leads_elsewhere_gives_no_name_of_another_module() {
             "macro_rules! m {\n    () => {\n        use super::*;\n    };\n}\nm!();\npub use std::cmp::*;\npub fn g() -> u32::Error {\n    u32::Error\n}\n",
             false,
         ),
+        (
+            "#[cfg(windows)]\nmod up {}\n#[cfg(not(windows))]\nuse super as up;\nuse self::up::*;\npub fn g() -> u32::Error {\n    u32::Error\n}\n",
+            false,
+        ),
         ("use super::*;\npub fn g() -> u32::Error {\n    u32::Error\n}\n", false),
         ("use self::inner::*;\nmod inner {\n    pub use crate::*;\n}\npub fn g() -> u32::Error {\n    u32::Error\n}\n", false),
         (

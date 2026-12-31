@@ -152,7 +152,8 @@ pub(crate) enum Item {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         plain: bool,
     },
-    /// A `macro_rules!` whose body writes a `use` or a `mod`, or calls a macro: a call of it may export what its arguments name.
+    /// A `macro_rules!` whose body writes a `use`, a `mod` or an attribute, or calls a macro: a call of it may export what its arguments
+    /// name, and an attribute may be a macro that writes anything.
     MacroDef {
         name: String,
         in_use: Vec<String>,
@@ -771,7 +772,8 @@ impl Reader<'_> {
     }
 
     /// Whether `call`, of a macro `name`, is seen to load no file: a `macro_rules!` before it, which it is in the scope of, has the name, and
-    /// neither what any of that name in the file writes nor what the call gives has a `mod`, another call or an attribute.
+    /// neither what any of that name in the file writes nor what the call gives has a `mod`, another call or an attribute. No attribute of
+    /// the call itself may be a macro, which may write anything.
     fn is_plain(&self, call: &ast::MacroCall, name: &str) -> bool {
         let is_told = |node: &SyntaxNode| {
             let mut tokens = node.descendants_with_tokens().filter_map(NodeOrToken::into_token);
@@ -797,6 +799,7 @@ impl Reader<'_> {
         is_one_name
             && of_name().is_some_and(|all| all.iter().all(|(_, plain)| *plain) && all.iter().any(|(scope, _)| scope.contains_range(at)))
             && call.token_tree().is_some_and(|given| is_told(given.syntax()))
+            && !crate::syntax::impls::has_a_macro(call.syntax())
     }
 
     /// `item`, under the attributes `above` of the macro's call that writes it.
@@ -1114,7 +1117,7 @@ fn gives_a_file(path: &SyntaxToken, walked: bool) -> bool {
     trees.peek().is_some() && (names_a_file || trees.any(in_an_attribute))
 }
 
-/// The [`Item::MacroDef`] of a `macro_rules!`, when its body writes a `use` or a `mod`, or calls a macro.
+/// The [`Item::MacroDef`] of a `macro_rules!`, when its body writes a `use`, a `mod` or an attribute, or calls a macro.
 fn macro_def(rules: &ast::MacroRules) -> Option<Item> {
     let (in_use, _) = macro_words(rules.syntax());
     let body = rules.token_tree()?;
@@ -1128,7 +1131,8 @@ fn macro_def(rules: &ast::MacroRules) -> Option<Item> {
     calls.sort_unstable();
     calls.dedup();
     let (mods, paths) = (!out_of_line_mods(rules.syntax()).is_empty(), writes && names_a_path(rules.syntax()));
-    let name = rules.name().filter(|_| writes || !calls.is_empty())?;
+    let has_an_attribute = || tokens.iter().any(|t| t.kind() == SyntaxKind::POUND);
+    let name = rules.name().filter(|_| writes || !calls.is_empty() || has_an_attribute())?;
     Some(Item::MacroDef { name: bare(name.text()), in_use, writes, calls, mods, paths })
 }
 

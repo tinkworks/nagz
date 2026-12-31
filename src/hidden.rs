@@ -245,12 +245,16 @@ mod tests {
             "macro_rules! m { () => {} }\nmacro_rules! m { () => { other::n!(); } }\nm!();",
             "macro_rules! m { () => {} }\nother::m!();",
             "macro_rules! m { ($($t:tt)*) => { $($t)* } }\nm! { other::n!(); }",
+            "macro_rules! m { () => {} }\n#[other::adds_a_mod]\nm!();",
         ] {
             assert_eq!(of(not), 0, "{not}");
         }
         // Another file has one of the name that writes something, which the call may be of.
-        let other = [&beside[1..], &[("src/a.rs", "macro_rules! m { () => { other::n!(); } }\n")]].concat();
-        assert_eq!(unused("macro_rules! m { () => {} }\n#[macro_use]\nmod a;\nm!();", &other, &[]).len(), 0);
+        for (writes, count) in [("other::n!();", 0), ("#[other::n] pub struct S;", 0), ("pub struct S;", 1)] {
+            let a = format!("macro_rules! m {{ () => {{ {writes} }} }}\n");
+            let other = [&beside[1..], &[("src/a.rs", a.as_str())]].concat();
+            assert_eq!(unused("macro_rules! m { () => {} }\n#[macro_use]\nmod a;\nm!();", &other, &[]).len(), count, "{writes}");
+        }
     }
 
     #[test]
