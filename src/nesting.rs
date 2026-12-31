@@ -301,7 +301,7 @@ mod tests {
                     // Some lints are for an older edition, and one is off without a threshold.
                     for edition in [2024, 2021] {
                         (config.edition, config.flow.edition, config.flow.nesting_threshold) = (edition, edition, 1);
-                        let _ = lint_syntax(&text, &file, &[Crates::new(&config, vec![view.clone()], true)], &StdNames::default());
+                        let _ = lint_syntax(&text, &file, &[Crates::new(&config, vec![view.clone()], true)], &StdNames::default(), &[]);
                     }
                     let _ = lint_alone(&text, &file, &config, &Inherited::default());
                 }

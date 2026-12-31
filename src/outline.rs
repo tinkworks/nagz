@@ -20,7 +20,7 @@ use ra_ap_syntax::ast::{self, HasAttrs, HasGenericParams, HasModuleItem, HasName
 use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 /// A line and a column, 1-based.
@@ -336,13 +336,14 @@ pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
 }
 
 /// The [`Outline`] of a file's text with the candidates of [`crate::exported_items`] and of `absolute_paths` in the place of the others, which the cache doesn't keep.
+/// `others` are for [`exported_items::written`].
 #[must_use]
-pub(crate) fn demanded(text: &str, config: &Config) -> Outline {
-    let with = |file: SourceFile| Some(outline_with(text, &file, attrs_of(metas(file.syntax()))?, Some(config)));
+pub(crate) fn demanded(text: &str, config: &Config, others: &BTreeSet<String>) -> Outline {
+    let with = |file: SourceFile| Some(outline_with(text, &file, attrs_of(metas(file.syntax()))?, Some((config, others))));
     nesting::tree_in(text, config.edition).and_then(with).unwrap_or_default()
 }
 
-fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<&Config>) -> Outline {
+fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<(&Config, &BTreeSet<String>)>) -> Outline {
     // Only an `impl` or a trait in a function's body can be a finding, so other files' bodies aren't read.
     let calls_main = text.contains("main(") || text.contains("main (") || text.contains("main as ");
     let lines = LineIndex::new(text);
@@ -352,7 +353,7 @@ fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<&C
     } else {
         crate::work::metered("unused_imports", || unused_imports::unused(text, file.syntax(), &lines))
     };
-    let written = demanded.map_or_default(|config| exported_items::written(text, file.syntax(), config));
+    let written = demanded.map_or_default(|(config, others)| exported_items::written(text, file.syntax(), config, others));
     let reader = Reader {
         text,
         lines,
@@ -364,7 +365,7 @@ fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<&C
         has_async: text.contains("async"),
         has_unsafe: text.contains("unsafe"),
         may_have_sections: safety_doc::names_safety(text),
-        demanded,
+        demanded: demanded.map(|(config, _)| config),
         paths: given_paths(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
         keys: given_keys(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
         loops: over_one(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),

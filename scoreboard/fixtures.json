@@ -1645,7 +1645,7 @@
     "clippy_only": 12
   },
   "clippy::zero_prefixed_literal": {
-    "both": 40,
+    "both": 41,
     "nagz_only": 0,
     "clippy_only": 0
   },

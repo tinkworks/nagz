@@ -1332,8 +1332,7 @@ The levels are those at the call and in what the macro writes. What nagz isn't s
 its length and 16 KiB, at most 256 KiB, and what comes after that isn't looked at. Of calls that differ only in the types of numbers (`imp!(u8); imp!(u16);`), one is, unless a rule in the file asks for such a type by its name.
 
 A call after a `#[macro_use] mod` that may give the name to another definition is left alone too, and so is a finding on an item or a field that a `$vis` or a
-`$name` begins, which rustc has in the definition at that. One case is known where nagz takes the wrong definition: a `mod b;` between the two
-whose own file has `#![macro_use]` at its top and a macro of the same name.
+`$name` begins, which rustc has in the definition at that. After a `mod b;` whose own file has `#![macro_use]` at its top and a macro of the same name, the call is of that one.
 
 **A macro of another file.** rustc has a `macro_rules!` from its definition on, in the modules after it too, and past the end of its module when the `mod` has a
 `#[macro_use]`. nagz follows the `mod`s of each crate with the names that they have (`src/shared_macros.rs`) and expands a call by the last definition before it, in whichever

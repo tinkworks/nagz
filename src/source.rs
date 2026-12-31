@@ -92,7 +92,7 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
     let crates = [Crates::new(config, vec![view], true)];
     let (found, too_deep) = nesting::watch(|| {
         let file = nesting::tree_in(text, config.edition)?;
-        Some((lint_syntax(text, &file, &crates, &StdNames::default()), crate::crate_lints::lint_alone(text, &file, config, above)))
+        Some((lint_syntax(text, &file, &crates, &StdNames::default(), &[]), crate::crate_lints::lint_alone(text, &file, config, above)))
     });
     let Some((mut out, crate_wide)) = found.filter(|_| !too_deep) else { panic!("the code nests too deep to be checked") };
     if !crate_wide.is_empty() {
@@ -150,15 +150,22 @@ impl<'a> Crates<'a> {
 }
 
 /// The lints that read one file and nothing else: [`lint_source_with`] without those that need its crate. `file` is
-/// `text`, parsed. `macros` are the names of std's macros that the package gives to its own. A finding is there once for
+/// `text`, parsed. `macros` are the names of std's macros that the package gives to its own, and `handed` those that
+/// the file's `mod`s give to macros of others. A finding is there once for
 /// each level that it has in one of the `crates`, as clippy prints it.
-pub(crate) fn lint_syntax(text: &str, file: &SourceFile, crates: &[Crates<'_>], macros: &StdNames) -> Vec<Finding> {
+pub(crate) fn lint_syntax(
+    text: &str,
+    file: &SourceFile,
+    crates: &[Crates<'_>],
+    macros: &StdNames,
+    handed: &[crate::expansion::HandedOn],
+) -> Vec<Finding> {
     let lines = LineIndex::new(text);
     let attrs = AttrsAbove::default();
     // The one that `file` was parsed in: the first crate's.
     let year = crates.first().map_or(2024, |c| c.config.edition);
     let own = OwnMacros::new(text, file.syntax(), macros, year);
-    let written = LazyCell::new(|| metered("expansions", || crate::expansion::of_file(text, file.syntax(), &own)));
+    let written = LazyCell::new(|| metered("expansions", || crate::expansion::of_file(text, file.syntax(), &own, handed)));
     let mut out: Vec<Finding> = Vec::new();
     for at in 0..crates.len() {
         out.extend(lint_for(text, file, crates, at, (&lines, &attrs, &own)));
