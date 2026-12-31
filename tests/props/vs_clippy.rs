@@ -1027,6 +1027,124 @@ fn an_import_is_unused_unless_the_crate_exports_it() {
     assert_eq!(lines, [2, 3, 6, 10, 12, 13, 15, 16, 17, 18, 19, 28, 31, 34, 35, 37]);
 }
 
+/// Two globs of one module: rustc has the item by the first of them, which the second may export.
+const GLOBS_OF_ONE_MODULE: &str = "pub mod b1 { use self::a::*; pub use self::a::*; mod a { pub fn f() {} } }
+pub mod b2 { pub use self::a::*; use self::a::*; mod a { pub fn f() {} } }
+pub mod b3 { use self::a::*; use self::a::*; pub use self::a::*; mod a { pub fn f() {} } }
+pub mod b4 { use self::a::*; pub(crate) use self::a::*; mod a { pub fn f() {} } }
+pub mod b5 { pub(crate) use self::a::*; pub use self::a::*; mod a { pub fn f() {} } }
+pub mod b6 { use self::a::*; pub use crate::b6::a::*; mod a { pub fn f() {} } }
+pub mod b7 { use self::a::*; mod b { pub use super::a::f; } pub use self::b::*; mod a { pub fn f() {} } }
+pub mod b8 { use self::a::*; mod b { pub fn g() {} } pub use self::b::*; mod a { pub fn f() {} } }
+pub mod b9 { use self::a::*; pub use std::fmt::*; mod a { pub fn f() {} } }
+pub mod b10 { use self::a::*; pub mod n { pub use super::a::*; } mod a { pub fn f() {} } }
+pub mod b11 { use self::a::*; pub use self::a::f; mod a { pub fn f() {} } }
+pub mod b12 { use self::{a::*}; pub use self::{a::{*}}; mod a { pub fn f() {} pub fn g() {} } }
+mod b13 { use self::a::*; pub use self::a::*; mod a { pub fn f() {} } }
+mod b14 { use self::a::*; pub use self::a::*; pub mod a { pub fn f() {} } } pub use b14::*;
+pub mod b15 { use a::*; pub use self::a::*; mod a { pub fn f() {} } }
+pub mod b16 { use self::a::*; pub use self::a::*; mod a { pub fn f() {} } pub fn g() { f() } }
+";
+
+/// #42: seed 1002, which had a finding of nagz alone.
+#[test]
+fn a_glob_is_exported_by_a_pub_one_after_it() {
+    let files = [("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", GLOBS_OF_ONE_MODULE.to_string())];
+    let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let lines: Vec<u32> = theirs.iter().filter(|f| f.2 == "unused_imports").map(|f| f.1).collect();
+    assert_eq!(lines, [2, 3, 4, 8, 9, 10, 11, 13]);
+}
+
+/// The same with one of them under a `cfg`: `on` is a feature that is on, and `off` one that isn't.
+const GLOBS_UNDER_A_CFG: &str = "#![allow(clippy::all)]
+pub mod a1 { use self::a::*; #[cfg(feature = \"off\")] pub use self::a::*; mod a { pub fn f() {} } }
+pub mod a2 { use self::a::*; #[cfg(feature = \"on\")] pub use self::a::*; mod a { pub fn f() {} } }
+pub mod a3 { use self::a::*; #[cfg(any())] pub use self::a::*; #[cfg(feature = \"on\")] pub use self::a::*; mod a { pub fn f() {} } }
+pub mod a4 { use self::a::*; #[cfg(feature = \"off\")] pub use self::a::*; #[cfg(any())] pub use self::a::*; mod a { pub fn f() {} } }
+pub mod a5 { #[cfg(feature = \"on\")] use self::a::*; #[cfg(feature = \"on\")] pub use self::a::*; mod a { pub fn f() {} } }
+#[cfg(feature = \"on\")] pub mod a6 { use self::a::*; pub use self::a::*; mod a { pub fn f() {} } }
+pub mod a7 { use self::a::*; #[cfg_attr(all(), cfg(feature = \"off\"))] pub use self::a::*; mod a { pub fn f() {} } }
+pub mod a8 { use self::a::*; #[cfg(test)] pub use self::a::*; mod a { pub fn f() {} } }
+pub mod a9 { use self::a::*; #[cfg(all(test, feature = \"off\"))] pub use self::a::*; mod a { pub fn f() {} } }
+pub mod b1 { #[cfg(feature = \"off\")] use self::a::*; use self::a::*; pub use self::a::*; mod a { pub fn f() {} } }
+pub mod b2 { #[cfg(feature = \"on\")] use self::a::*; use self::a::*; pub use self::a::*; mod a { pub fn f() {} } }
+pub mod b3 { #[cfg(feature = \"off\")] use self::a::*; use self::a::*; mod a { pub fn f() {} pub fn g() {} } #[cfg(feature = \"off\")] pub use self::a::*; }
+pub mod b4 { #[cfg(feature = \"off\")] pub use self::a::*; use self::a::*; mod a { pub fn f() {} } }
+";
+
+/// #42: a build here exports a glob only by one that it has.
+#[test]
+fn a_glob_is_not_exported_by_one_under_a_cfg_that_is_off() {
+    let manifest = format!("{MANIFEST_2021}[features]\ndefault = [\"on\"]\non = []\noff = []\n[workspace]\n");
+    let files = [("Cargo.toml".to_string(), manifest), ("src/lib.rs".to_string(), GLOBS_UNDER_A_CFG.to_string())].into_iter().collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let lines: Vec<u32> = theirs.iter().filter(|f| f.2 == "unused_imports").map(|f| f.1).collect();
+    assert_eq!(lines, [2, 5, 8, 9, 10, 12, 13, 14]);
+}
+
+/// Each line has what its own code under a `cfg` names; `on` is a feature that is on, and `off` one that isn't.
+const NAMED_UNDER_A_CFG: &str = "#![allow(clippy::all)]
+pub mod a1 { macro_rules! m1 { () => {}; } #[cfg(feature = \"off\")] pub fn g() { m1!(); } }
+pub mod a2 { macro_rules! m2 { () => {}; } #[cfg(feature = \"on\")] pub fn g() { m2!(); } }
+pub mod a3 { macro_rules! m3 { () => {}; } #[cfg(any())] pub fn g() { m3!(); } }
+pub mod a4 { macro_rules! m4 { () => {}; } #[cfg(not(feature = \"off\"))] #[cfg(feature = \"off\")] pub fn g() { m4!(); } }
+pub mod a5 { macro_rules! m5 { () => {}; } #[cfg(all(test, feature = \"off\"))] pub fn g() { m5!(); } }
+pub mod a6 { macro_rules! m6 { () => {}; } #[cfg(all(test, feature = \"on\"))] pub fn g() { m6!(); } }
+pub mod a7 { macro_rules! m7 { () => {}; } #[cfg(not(test))] pub fn g() { m7!(); } #[cfg(test)] pub fn g() { m7!(); } }
+pub mod a8 { macro_rules! m8 { () => {}; } pub fn g() { #[cfg(feature = \"off\")] m8!(); } }
+pub mod a9 { macro_rules! m9 { () => {}; } pub fn g() { #[cfg(feature = \"off\")] { m9!(); } } }
+pub mod a10 { macro_rules! m10 { () => {}; } pub mod n { #![cfg(feature = \"off\")] pub fn g() { m10!(); } } }
+pub mod a11 { macro_rules! m11 { () => {}; } #[cfg(feature = \"off\")] pub fn g() { m11!(); } pub fn h() { m11!(); } }
+pub mod a12 { macro_rules! m12 { () => {}; } #[cfg(feature = \"off\")] pub fn g() { m12!(); } #[cfg(feature = \"on\")] pub fn h() { m12!(); } }
+#[cfg(feature = \"off\")] pub mod a13 { macro_rules! m13 { () => {}; } pub fn g() { m13!(); } }
+#[cfg(feature = \"on\")] pub mod a14 { macro_rules! m14 { () => {}; } pub fn g() { m14!(); } }
+pub mod a15 { macro_rules! m15 { () => {}; } #[cfg_attr(all(), cfg(feature = \"off\"))] pub fn g() { m15!(); } }
+pub mod a16 { macro_rules! m16 { () => {}; } #[cfg_attr(feature = \"off\", cfg(any()))] pub fn g() { m16!(); } }
+pub mod a17 { macro_rules! m17 { () => {}; } #[cfg(feature = \"off\")] macro_rules! n { () => { m17!() }; } }
+pub mod b1 { use std::fmt; #[cfg(feature = \"off\")] pub fn g(_: fmt::Error) {} }
+pub mod b2 { use std::fmt; #[cfg(feature = \"on\")] pub fn g(_: fmt::Error) {} }
+pub mod b3 { use std::fmt; pub struct S { #[cfg(feature = \"off\")] pub a: fmt::Error } }
+pub mod b4 { use std::fmt; pub fn g(a: u8) { match a { #[cfg(feature = \"off\")] 0 => drop(fmt::Error), _ => {} } } }
+pub mod b5 { #[cfg(feature = \"on\")] use std::fmt; #[cfg(feature = \"on\")] pub fn g(_: fmt::Error) {} }
+pub mod b6 { use std::{fmt, rc}; #[cfg(feature = \"off\")] pub fn g(_: fmt::Error) {} pub fn h(_: rc::Rc<u8>) {} }
+pub mod b7 { use self::a::*; mod a { pub fn f() {} pub fn h() {} } #[cfg(feature = \"off\")] pub fn g() { f() } }
+pub mod b8 { use self::a::*; mod a { pub fn f() {} pub fn h() {} } #[cfg(feature = \"off\")] pub fn g() { f() } pub fn i() { h() } }
+pub mod c1 { fn f() {} #[cfg(feature = \"off\")] pub fn g() { f() } }
+pub mod c2 { fn f() {} #[cfg(feature = \"on\")] pub fn g() { f() } }
+pub mod c3 { struct S; #[cfg(feature = \"off\")] impl Drop for S { fn drop(&mut self) {} } pub fn g() { let _ = S; } }
+pub mod c4 { const N: u8 = 1; pub fn g() -> u8 { #[cfg(feature = \"off\")] return N; #[cfg(not(feature = \"off\"))] 2 } }
+";
+
+/// #42: seeds 31337 and 1001. What no build here has names nothing.
+#[test]
+fn what_only_code_under_a_cfg_that_is_off_names_is_unused() {
+    let manifest = format!("{MANIFEST_2021}[features]\ndefault = [\"on\"]\non = []\noff = []\n[workspace]\n");
+    let files = [("Cargo.toml".to_string(), manifest), ("src/lib.rs".to_string(), NAMED_UNDER_A_CFG.to_string())].into_iter().collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let lines = |lint: &str| -> Vec<u32> { theirs.iter().filter(|f| f.2 == lint).map(|f| f.1).collect() };
+    assert_eq!(lines("unused_macros"), [2, 4, 5, 6, 7, 9, 10, 11, 16, 18]);
+    assert_eq!(lines("unused_imports"), [19, 21, 22, 24, 25]);
+    assert_eq!(lines("dead_code"), [27, 30]);
+}
+
+/// #42: a file that no known build has, and that a macro may load in another, is looked at with all that it has.
+#[test]
+fn what_a_file_outside_of_the_build_names_under_a_cfg_is_used() {
+    let lib = "macro_rules! mods {\n    ($($n:ident)*) => { $(mod $n;)* };\n}\nmods!(b);\n\
+               #[cfg(any(feature = \"off\", feature = \"too\"))]\npub mod a;\n";
+    let a = "use std::fmt;\n#[cfg(feature = \"off\")]\npub fn g(_: fmt::Error) {}\n#[cfg(feature = \"too\")]\npub fn h(_: fmt::Error) {}\n";
+    let manifest = format!("{MANIFEST_2021}[features]\noff = []\ntoo = []\n[workspace]\n");
+    let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", lib), ("src/a.rs", a), ("src/b.rs", "pub fn b() {}\n")];
+    let files = files.into_iter().map(|(path, text)| (path.to_string(), text.to_string())).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    let of = |found: BTreeSet<Found>| found.into_iter().filter(|f| f.2 == "unused_imports").collect::<Vec<_>>();
+    assert_eq!((of(theirs), of(ours)), (Vec::new(), Vec::new()));
+}
+
 /// The levels on a call aren't those of what it writes, and those around it are.
 const LEVELS_ON_CALLS: &str = "#![allow(dead_code)]
 macro_rules! a { () => {

@@ -2555,6 +2555,7 @@ that #113 gives to syntax or to names is ported, some in part; the table above h
   A `pub` or `pub(crate)` item, a method, a field, a variant, an item in a body and one that only dead code names are left to `cargo check`.
 - **`unused_macros`** is said of a `macro_rules!` without `#[macro_export]` that nothing calls or imports, in any file of the crate. Its own body is no use.
 - **What only tests use** is unused in the build without them, as rustc says.
+- **What only code under a `cfg` that is off uses** is unused too, for `unused_imports` as well, where the code is in the same file and the build here is known to lack it.
 - **Never under an attribute that may ask for it**: `#[no_mangle]`, `#[used]`, `#[test]`, a macro, or a derive that isn't std's.
 - **Never of an item with a part that is allowed to be dead**: under an `allow` or an `expect` of `dead_code`, `unused` or `warnings`, a function in its body, a method or an `impl` of it is live to rustc, with what it names.
 
