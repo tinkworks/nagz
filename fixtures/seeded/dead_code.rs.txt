@@ -182,6 +182,8 @@ pub mod used {
     const LENGTH: usize = 3;
     const SHOWN: u8 = 1;
     const DIGITS: usize = 2;
+    const PADDED: usize = 2;
+    const PADDED_HEX: usize = 4;
     const IN_LINES: u8 = 1;
     const MATCHED: u8 = 1;
     const OF_A_TYPE: usize = 1;
@@ -225,6 +227,7 @@ pub mod used {
         let g: fn() = as_a_value;
         g();
         println!("{:.DIGITS$}", 1.5);
+        println!("{:0PADDED$} {b:#0PADDED_HEX$x}", 1);
         println!(
             "a
             // {IN_LINES}"

@@ -270,7 +270,7 @@ fn is_word(c: u8) -> bool {
     WORDS[usize::from(c)]
 }
 
-/// Each word of `text` that `is_wanted` says yes to, with its place.
+/// Each word of `text` that `is_wanted` says yes to, with its place. In a format, the `0` of `{:0W$}` is a flag and `W` the word.
 fn words(text: &str, is_wanted: impl Fn(&str) -> bool) -> impl Iterator<Item = (usize, &str)> {
     let bytes = text.as_bytes();
     let mut at = 0;
@@ -280,9 +280,12 @@ fn words(text: &str, is_wanted: impl Fn(&str) -> bool) -> impl Iterator<Item = (
                 at += 1;
                 continue;
             }
-            let from = at;
+            let mut from = at;
             while at < bytes.len() && is_word(bytes[at]) {
                 at += 1;
+            }
+            if bytes[from] == b'0' && bytes.get(at) == Some(&b'$') {
+                from += 1;
             }
             if is_wanted(&text[from..at]) {
                 return Some((from, &text[from..at]));
@@ -2704,6 +2707,8 @@ mod tests {
             "use a::MAX_LEN;\npub fn f() { println!(\"{MAX_LEN}\"); }",
             "use a::MAX_LEN;\npub fn f() { println!(\"{:>MAX_LEN$}\", 1); }",
             "use a::MAX_LEN;\npub fn f() { println!(\"{:.MAX_LEN$}\", 1.0); }",
+            "use a::MAX_LEN;\npub fn f() { println!(\"{:0MAX_LEN$}\", 1); }",
+            "use a::MAX_LEN;\npub fn f(x: u8) { println!(\"{x:#0MAX_LEN$x}\"); }",
             "use a::MAX_LEN;\npub fn f() { println!(\"{0:.MAX_LEN$}\", 1.0); }",
             "use a::MAX_LEN;\npub fn f() { println!(\"a\n// {MAX_LEN}\"); }",
             "use a::MAX_LEN;\npub fn f() { println!(\"a\n// {:>MAX_LEN$}\", 1); }",
@@ -2714,6 +2719,12 @@ mod tests {
         ] {
             assert_eq!(messages(text), [""; 0], "{text}");
         }
+        for format in ["{:0W$}", "{x:#0W$x}"] {
+            let text = format!("const W: usize = 9;\npub fn g(x: u8) -> String {{ format!(\"{format}\", x) }}");
+            assert_eq!(said(Lint::DeadCode, &text), [""; 0], "{text}");
+        }
+        // The `0` there is the argument at an index, and no part of a name.
+        assert_eq!(said(Lint::DeadCode, "const W: usize = 9;\npub fn g(x: usize) { println!(\"{:0$}\", x); }").len(), 1);
         for text in ["use std::fmt;\n#[doc = \"fmt\"]\npub struct S;", "use a::name;\n// name() \npub fn f(a: S) { a.name(); }"] {
             assert_eq!(messages(text).len(), 1, "{text}");
         }
@@ -2856,6 +2867,7 @@ mod tests {
         assert_eq!(of(Lint::DeadCode, lib, "macro_rules! m { () => { h() }; }\n"), 1);
         let lib = "#[macro_use]\nmod a;\nconst DIGITS: usize = 2;\npub fn g() -> String { m!(1.0) }\n";
         assert_eq!(of(Lint::DeadCode, lib, "macro_rules! m { ($x:expr) => { format!(\"{:.DIGITS$}\", $x) }; }\n"), 0);
+        assert_eq!(of(Lint::DeadCode, lib, "macro_rules! m { ($x:expr) => { format!(\"{:0DIGITS$}\", $x) }; }\n"), 0);
     }
 
     #[test]
