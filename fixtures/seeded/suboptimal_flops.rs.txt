@@ -1,0 +1,162 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::suboptimal_flops)]
+
+use std::f32;
+use std::f64::consts::{E, PI};
+
+const TWO: f64 = 2.0;
+const SIZE: f64 = TWO * 3.0 + 1.0; //~ clippy::suboptimal_flops
+static STILL: f64 = TWO * 3.0 + 1.0; //~ clippy::suboptimal_flops
+
+struct S {
+    x: f64,
+    y: f64,
+}
+
+fn sums(a: f64, b: f64, mut c: f64, d: f32, e: u8, s: &S) {
+    a * b + c; //~ clippy::suboptimal_flops
+    a * b - c; //~ clippy::suboptimal_flops
+    c + a * b; //~ clippy::suboptimal_flops
+    c - a * b; //~ clippy::suboptimal_flops
+    (a * b) + c; //~ clippy::suboptimal_flops
+    a + 2.0 * 4.0; //~ clippy::suboptimal_flops
+    a * b * c + a; //~ clippy::suboptimal_flops
+    a * b + c * a; //~ clippy::suboptimal_flops
+    s.x * s.y + 1.0; //~ clippy::suboptimal_flops
+    d * 2.0 + 1.0; //~ clippy::suboptimal_flops
+    a + b * f64::from(e); //~ clippy::suboptimal_flops
+    a + b * e as f64; //~ clippy::suboptimal_flops
+    c += a * b; //~ clippy::suboptimal_flops
+    c -= a * b; //~ clippy::suboptimal_flops
+    a.sin() * b + c; //~ clippy::suboptimal_flops
+    1.0 + a * b + c; //~ clippy::suboptimal_flops
+    a * b + c + 1.0; //~ clippy::suboptimal_flops
+    (a * a + b).sqrt(); //~ clippy::suboptimal_flops
+    (a * a + b * b).cbrt(); //~ clippy::suboptimal_flops
+    println!("{}", a * b + c); //~ clippy::suboptimal_flops
+    let f = |x: f64| x * 2.0 + 1.0; //~ clippy::suboptimal_flops
+    let g = a;
+    g * b //~ clippy::suboptimal_flops
+        + c;
+}
+
+fn powers(a: f64, b: f64, d: f32) {
+    a.powi(2) + b; //~ clippy::suboptimal_flops
+    b - a.powi(2); //~ clippy::suboptimal_flops
+    a.powi(2) - b; //~ clippy::suboptimal_flops
+    a + (b.powi(2)); //~ clippy::suboptimal_flops
+    (a.powi(2) + b).sqrt(); //~ clippy::suboptimal_flops
+    2f64.powf(a); //~ clippy::suboptimal_flops
+    2.0_f64.powf(a); //~ clippy::suboptimal_flops
+    E.powf(a); //~ clippy::suboptimal_flops
+    std::f64::consts::E.powf(a); //~ clippy::suboptimal_flops
+    f32::consts::E.powf(d); //~ clippy::suboptimal_flops
+    TWO.powf(a); //~ clippy::suboptimal_flops
+    a.powf(2.0); //~ clippy::suboptimal_flops
+    a.powf(0.5); //~ clippy::suboptimal_flops
+    a.powf(1.0 / 2.0); //~ clippy::suboptimal_flops
+    a.powf(-3.0); //~ clippy::suboptimal_flops
+    a.powf(TWO); //~ clippy::suboptimal_flops
+    d.powf(3.0); //~ clippy::suboptimal_flops
+    2f64.powf(3.0); //~ clippy::suboptimal_flops
+    // Clippy has a finding for this one, which nagz doesn't: for an `f32` it has none, and nagz doesn't tell the two apart.
+    a.powf(20_000_000.0);
+}
+
+fn logarithms(a: f64, b: f64) {
+    a.log(2.0); //~ clippy::suboptimal_flops
+    a.log(10.0); //~ clippy::suboptimal_flops
+    a.log(E); //~ clippy::suboptimal_flops
+    a.log(std::f64::consts::E); //~ clippy::suboptimal_flops
+    a.log(4.0 / 2.0); //~ clippy::suboptimal_flops
+    a.ln() / b.ln(); //~ clippy::suboptimal_flops
+    a.log2() / b.log2(); //~ clippy::suboptimal_flops
+    a.log10() / b.log10(); //~ clippy::suboptimal_flops
+    a.log(5.0) / b.log(5.0); //~ clippy::suboptimal_flops
+}
+
+fn angles(a: f64, b: f32) {
+    a * 180.0 / PI; //~ clippy::suboptimal_flops
+    a * PI / 180.0; //~ clippy::suboptimal_flops
+    b * 180.0 / std::f32::consts::PI; //~ clippy::suboptimal_flops
+    b * f32::consts::PI / 180.0; //~ clippy::suboptimal_flops
+    (a + 1.0) * PI / 180.0; //~ clippy::suboptimal_flops
+    a * PI / (90.0 * 2.0); //~ clippy::suboptimal_flops
+}
+
+fn sizes(a: f64, b: i32, s: S) -> f64 {
+    if a > 0.0 { a } else { -a }; //~ clippy::suboptimal_flops
+    if a < 0.0 { -a } else { a }; //~ clippy::suboptimal_flops
+    if a >= 0.0 { a } else { -a }; //~ clippy::suboptimal_flops
+    if 0.0 < a { a } else { -a }; //~ clippy::suboptimal_flops
+    if 0.0 >= a { a } else { -a }; //~ clippy::suboptimal_flops
+    if a < 0.0 { a } else { -a }; //~ clippy::suboptimal_flops
+    if s.x > 0.0 { s.x } else { -s.x }; //~ clippy::suboptimal_flops
+    if b > 0 { b } else { -b }; //~ clippy::suboptimal_flops
+    if b == 1 {
+    } else if a > 0.0 {
+        a;
+    }
+    let c = if (a > 0.0) { (a) } else { -(a) }; //~ clippy::suboptimal_flops
+    if b == 1 {
+        1.0
+    } else if a > 0.0 { //~ clippy::suboptimal_flops
+        a
+    } else {
+        -a
+    }
+}
+
+const fn constant(a: f64, b: f64) -> f64 {
+    a * b + 1.0 //~ clippy::suboptimal_flops
+}
+
+const fn constant_size(a: f64) -> f64 {
+    if a > 0.0 { a } else { -a } //~ clippy::suboptimal_flops
+}
+
+const fn constant_angle(a: f64) -> f64 {
+    a * PI / 180.0 //~ clippy::suboptimal_flops
+}
+
+#[clippy::msrv = "1.84.0"]
+const fn older(a: f64, b: f64) -> f64 {
+    let c = a * PI / 180.0;
+    let d = if a > 0.0 { a } else { -a };
+    let f = |x: f64| x * 2.0 + 1.0; //~ clippy::suboptimal_flops
+    a * b + 1.0
+}
+
+fn not_found(a: f64, b: f64, mut c: f64, d: u8, e: &f64, s: &S) {
+    a + b;
+    a * b;
+    a * b / c;
+    d * d + d;
+    a * e + b;
+    a * b + e;
+    c *= a * b;
+    (a * a + b * b).sqrt();
+    (a.powi(2) + b.powi(2)).sqrt();
+    a.powi(2);
+    a.powi(2) * b;
+    a.powi(3) + b;
+    c += a.powi(2);
+    a.powf(2.5);
+    a.powf(b);
+    3f64.powf(a);
+    a.log(TWO);
+    a.log(3.0);
+    a.ln() / b.log2();
+    a.log(5.0) / b.log(6.0);
+    a * 180.0 / 3.0;
+    180.0 * a / PI;
+    if a > 0.0 { a } else { a };
+    if a > 1.0 { a } else { -a };
+    if a > 0.0 { b } else { -b };
+    if a > 0.0 { a } else { -a - 1.0 };
+    if a.sin() > 0.0 { a.sin() } else { -a.sin() };
+    a.mul_add(b, c);
+    #[allow(clippy::suboptimal_flops)]
+    a.powf(2.0);
+}

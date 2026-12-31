@@ -80,6 +80,12 @@ pub(super) fn is_taken_for_a_proc_macro_s(of: &Of<'_>, node: &InFile<SyntaxNode>
     if [&first, &last].into_iter().any(|token| within.by_proc_macro(token).is_some()) {
         return true;
     }
+    // One that it put at an argument.
+    if [&first, &last].into_iter().all(|token| within.writer(token).is_none())
+        && within.written_whole(&node.value).is_some_and(|at| !within.is_there(&node.value, at))
+    {
+        return true;
+    }
     let is_a_definition_s = within.place(&node.value).is_some_and(|(_, by_definition)| by_definition);
     is_a_definition_s && (within.is_a_name(&first) || !within.is_by_definition(&last))
 }

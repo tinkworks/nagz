@@ -5,7 +5,7 @@
 //! The two on operators and those on `skip`, `nth`, `repeat` and `is_digit` take a value only from the expression itself (`ConstEvalCtxt::eval_local`): `x + ZERO`
 //! is no finding. The others take that of a named constant too. Only `reversed_empty_ranges` looks at what a macro's definition writes.
 
-use super::bodies::{Site, Verdict, attrs, is_unknown, written_at};
+use super::bodies::{Site, Verdict, attrs, is_unknown, may_be_a_definition_s, within, written_at};
 use super::bounds::{is_taken_for_a_proc_macro_s, node_of};
 use super::comparisons::has_its_end;
 use super::consts::{self, Consts, Int, Local, No};
@@ -188,6 +188,9 @@ pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
                 let range = around.filter(|((of, _), _)| of == file).map_or(*range, |((_, around), _)| around.cover(*range));
                 let attrs = attrs(of.db, node.clone());
                 let key = range.end();
+                let within = within(of.db, node, *file, range);
+                let is_told = within.is_none() || !may_be_a_definition_s(of.db, of.spans, node);
+                let verdict = if is_told { verdict } else { Verdict::Unknown };
                 // Clippy points at what is skipped.
                 let range = match look {
                     Look::Step { lint: Lint::IterSkipZero, by, .. } => argument(of, by, *file).unwrap_or(range),
@@ -195,7 +198,7 @@ pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
                 };
                 // `char::is_ascii_digit` is of 1.24.
                 let since = if lint == Lint::IsDigitAsciiRadix { 24 } else { 0 };
-                out.sites.push((*file, Site { attrs, since, ..Site::of(lint, range, key, verdict) }));
+                out.sites.push((*file, Site { within, attrs, since, ..Site::of(lint, range, key, verdict) }));
             }
         }
     }

@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 334 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
+lints that need a parse and nothing else (or no more than what the syntax settles), 341 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
 only once it is proven to be as correct as clippy's, as few are yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
@@ -475,6 +475,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::impl_trait_in_params` | preview | a corpus compared without it; gap |
 | `clippy::implicit_return` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::impossible_comparisons` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::imprecise_flops` | preview | a corpus compared without it; gap |
 | `clippy::inconsistent_digit_grouping` | preview | gap |
 | `clippy::indexing_slicing` | preview | a difference in the fixtures; a difference on a corpus; gap; known: index:inferred |
 | `clippy::ineffective_bit_mask` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
@@ -501,6 +502,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::iter_nth_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::iter_on_empty_collections` | preview | a corpus compared without it; gap |
 | `clippy::iter_on_single_items` | preview | a corpus compared without it; gap |
+| `clippy::iter_over_hash_type` | preview | a corpus compared without it; gap |
 | `clippy::iter_skip_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::iter_with_drain` | preview | a corpus compared without it; gap |
 | `clippy::iterator_step_by_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
@@ -618,8 +620,10 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::repr_packed_without_abi` | preview | gap |
 | `clippy::reserve_after_initialization` | preview | gap |
 | `clippy::rest_pat_in_fully_bound_structs` | preview | a corpus compared without it; gap |
+| `clippy::return_and_then` | preview | a corpus compared without it; gap |
 | `clippy::reversed_empty_ranges` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::same_functions_in_if_condition` | preview | gap |
+| `clippy::search_is_some` | preview | a corpus compared without it; gap |
 | `clippy::self_assignment` | preview | a difference on a corpus; gap |
 | `clippy::self_named_constructors` | preview | gap |
 | `clippy::self_named_module_files` | preview | a corpus compared without it; a difference in the fixtures; gap |
@@ -628,6 +632,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::semicolon_outside_block` | preview | a corpus compared without it; gap |
 | `clippy::separated_literal_suffix` | preview | a difference on a corpus; gap |
 | `clippy::serde_api_misuse` | preview | gap; nothing generated |
+| `clippy::set_contains_or_insert` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::shadow_reuse` | preview | a corpus compared without it; gap |
 | `clippy::shadow_same` | preview | a corpus compared without it; gap |
 | `clippy::shadow_unrelated` | preview | a corpus compared without it; gap |
@@ -645,6 +650,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::string_slice` | preview | a difference on a corpus; gap |
 | `clippy::struct_excessive_bools` | preview | gap |
 | `clippy::struct_field_names` | preview | a difference on a corpus; gap; nothing generated |
+| `clippy::suboptimal_flops` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::suspicious_arithmetic_impl` | preview | gap |
 | `clippy::suspicious_assignment_formatting` | preview | gap |
 | `clippy::suspicious_doc_comments` | preview | gap |
@@ -676,6 +682,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::unnecessary_literal_bound` | preview | gap; nothing generated |
 | `clippy::unnecessary_safety_doc` | preview | a corpus compared without it; gap |
 | `clippy::unnecessary_self_imports` | preview | gap; nothing generated |
+| `clippy::unnecessary_struct_initialization` | preview | a corpus compared without it; gap |
 | `clippy::unneeded_field_pattern` | preview | gap |
 | `clippy::unneeded_struct_pattern` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::unneeded_wildcard_pattern` | preview | gap |
@@ -844,7 +851,7 @@ kind of machine):
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 334 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 341 lints,
 nearly all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -1189,8 +1196,7 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   function that a call or a path names. So a call on a field, a return value or a closure's argument counts (`self.start.elapsed()`), and so
   does one by an alias, by any crate's `pub use`, or of a method that a trait has; and a path may be one of the crate itself. A package without a list
   has none, and with no list at all nothing is loaded for it. What a macro writes is reported as below, and what a proc macro does at its call,
-  which a `macro_rules!` may have. Nothing says what a proc macro writes, so with a list each body that names one is read, and each that calls a macro
-  when a `macro_rules!` names one.
+  which a `macro_rules!` may have.
 - **`disallowed_types`:** a type, a bound, a `use` of one item and the type in `Vec::new` count by the item that they name, so by an alias
   of a `use` in any file or crate too; a `type` is an item of its own. As in clippy, nothing is said of a `use` in a `{ .. }`, of the trait of an `impl`, of an
   `Enum::Variant`, of `T::Item` (`<T as Iterator>::Item` counts) or of `Self`, and an attribute on a parameter has no say. It infers no types.
@@ -1210,6 +1216,13 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   rules for that. A definition that no build calls has no finding, for clippy either. `manual_c_str_literals` and the six on `print!` and
   `write!` have only what is all from the arguments, as in clippy: a `print!("a\n")` in a definition has none, nor has one that the
   definition puts right in an expression of its own, such as `drop($e)`.
+- **What proc macros write:** a proc macro says where each token is that it writes, and clippy goes by that. What it puts at its call with names of its own
+  (`Span::call_site()`, all of a plain `quote!`) is code of a macro, and only the lints that look at a definition report it, at the call. What it puts at a token
+  that it was given (`quote_spanned!`), or at the call with the names there, is code of the file for clippy: the `expect` that a macro writes at a test's last statement is
+  a finding there, and so is what a derive writes at a field. nagz has these for the 45 lints, at the levels of the call or the item and not of what is at the place. `bad_bit_mask`, `iter_skip_zero`
+  and others compare the text there with the code, as clippy does. Nothing in a file says what a proc macro writes, so each body that names one is read, and
+  each that calls a macro when a `macro_rules!` names one. What is put at an argument that came by a `macro_rules!`'s `$e:expr` or the like is an error:
+  rustc may have that in the definition, and rust-analyzer doesn't tell.
 - **What it does:** it runs `cargo metadata`, builds the build scripts and proc macros with `cargo check` in the workspace's
   `target`, and runs them. Without flags of cargo's, rust-analyzer then reads the workspace with its default features, for this machine's target, with
   `cfg(test)`. A crate whose text may tell the build without it apart, by a `not(test)` say, is read a second time without it, and so
@@ -1235,9 +1248,11 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   or that a `derive` of std's does (`Clone::clone` of a `#[derive(Clone)]`), and so a disallowed type that one of these writes (the `Vec` of a `vec![]`; `fmt::Formatter`,
   `fmt::Result`, `bool` or `Option`) and the `Future` that an `async fn` gives; a disallowed macro that one of std's calls (the `cfg!` of a `debug_assert!`, which
   clippy reports in std's source), and `#[test]` itself, listed as `core::prelude::v1::test`; an `explicit_write` whose result a block names
-  (`{ let r = writeln!(stderr(), "a"); r }.unwrap()`), which nagz misses without the flag too; an `expect` that a proc
-  macro writes at a place of the code it is given, as `#[tokio::test]` does at the test's last statement; and an `include!` in a function that a macro
+  (`{ let r = writeln!(stderr(), "a"); r }.unwrap()`), which nagz misses without the flag too; and an `include!` in a function that a macro
   of a crate outside of the workspace writes, when nothing else in that function is looked at.
+
+- **On another line than clippy's:** what an attribute macro puts at a statement after an `if a { .. }`, a `for` or a `match` without a `;`. rust-analyzer gives the macro one there, so
+  for `#[tokio::test]`, which splits a body at each `;`, the last statement starts later than for rustc.
 
 `tests/types.rs` compares it with clippy, on the fixtures of the twenty-two lints that need types too: in the scoreboard, whose runs are
 without `--types`, clippy alone has what they mark. The runs below are of `unwrap_used` and `expect_used` alone. On an
@@ -1277,7 +1292,7 @@ workspace's own crates, as a CI cache has it. The memory is that of all processe
 | the same | dependencies | 3.4 s | 0.7 GB | 1.0 s | 0.7 GB |
 
 Findings, by file, line, column and message: 27,536 on simee and 72 on clap_builder, the same for both tools; on waaagh both have 464 and clippy 11 more, all the
-`expect` that `#[tokio::test]` writes. Only waaagh has a `disallowed-methods` list: 29 of the 464 are of it.
+`expect` that `#[tokio::test]` writes, which nagz has since (below). Only waaagh has a `disallowed-methods` list: 29 of the 464 are of it.
 
 - **`--max-memory MIB`** ends a run when nagz itself has more than that, with exit code 4 and no findings, where a full machine would
   kill some process. It is looked at once the workspace is loaded, and then before every 8 bodies of a thread, at most every 50 ms, so a
@@ -1299,7 +1314,8 @@ Findings, by file, line, column and message: 27,536 on simee and 72 on clap_buil
 
 Each suggestion that nagz gave for one of the 95 is clippy's; those in a macro's arguments and some others have none (above).
 
-All 14 of the first table are the `expect` that `#[tokio::test]` writes. To compare again: `cargo test --features types --test props types::`, on
+All 14 of the first table are the `expect` that `#[tokio::test]` writes, which nagz has since. On tinkworks/waaagh at a127110, on 2026-12-31 on such a VM, with 42 of the
+45 lints (all but the three with a list) forced on by `--force-warn` for `cargo clippy --workspace --all-targets` and `nagz --types`, both have 544 findings: 541 are the same, and 3 of these `expect`s are on another line. To compare again: `cargo test --features types --test props types::`, on
 random workspaces.
 
 Without the flag nagz has 3,777 of the 4,010 places that clippy reports on mek, and 312 that it doesn't. `--types` beats
@@ -1443,7 +1459,7 @@ targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
 nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 196
-(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 285 of the 334 have a finding in 1,000 generated crates,
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 292 of the 341 have a finding in 1,000 generated crates,
 at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
@@ -2489,6 +2505,56 @@ The three of `float_arithmetic` are a `0.0 / 0.0` that a macro of the file write
 
 **Time**, against main at 1a929a3 with the lints off (2026-12-31, 4 vCPU Intel Xeon @ 2.10GHz, 16 GB, Linux 6.18): with no cache on one thread, waaagh at a127110 takes 4,467 to 4,468 M instructions (+0.01%,
 `valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4` on this repository and on the crate `cc` 1.15.0 finds no metric slower, no real difference for 7, and can't tell for 9: the machine was too noisy. The findings are the same.
+
+### Thirteenth batch of #112: 7 lints on floats, hash tables and what is written the long way round
+
+`iter_over_hash_type` and `return_and_then` of clippy's `restriction` group, `imprecise_flops`, `search_is_some`, `set_contains_or_insert`, `suboptimal_flops` and `unnecessary_struct_initialization` of its `nursery`.
+The two on floats are in `src/syntax/flops.rs`, the others in `src/syntax/shortcuts.rs`, ported from clippy's source at 1.100.0. They are off, as clippy's are, until something turns one on, and in preview.
+
+- **The types** are read as for the eleventh batch, with `Cx::exact` of `src/syntax/options/ty.rs`. It knows now what an iterator is, whether it is a hash table's own (`map.keys()`, and not `map.keys().rev()`), a `BTreeSet`, a `Range`, and whether a struct of the
+  file is a `Copy`. What an `iter`, an `into_iter`, a `chars` or a `lines` gives is taken for an iterator, also of a type that isn't known: a guess, by the name.
+- `suboptimal_flops` has a sum with a product (`a * b + c`) only where all three are known for floats. For `if a > 0 { a } else { -a }`, `a.ln() / b.ln()` and `a * PI / 180.0` it asks for no type, as clippy doesn't. In a `const fn` it goes by the `msrv`, and in
+  a package that names `no_std` only the angles have a finding.
+- `return_and_then` leaves an `and_then` alone that clippy's `bind_instead_of_map` or `unnecessary_lazy_evaluations` is for, one in the body of an `async fn`, and one on an `Option` of a reference (or of what isn't known) where the value may borrow from something that
+  the statement drops.
+- `set_contains_or_insert` stops at the first thing that may change the set, at a macro that names it, and at a new binding of a name that is asked for.
+- `unnecessary_struct_initialization` finds `S { ..a }`, `S { a: b.a, b: b.b }` and `r.start..r.end`, which is a struct to clippy. Where a pointer is made of the struct, it has a finding only if the value itself would do there.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-31, Linux, 4 vCPU, toolchain 1.100.1; with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::imprecise_flops` | 31 | 0 | 0 |
+| `clippy::iter_over_hash_type` | 37 | 0 | 0 |
+| `clippy::return_and_then` | 33 | 0 | 0 |
+| `clippy::search_is_some` | 43 | 0 | 0 |
+| `clippy::set_contains_or_insert` | 18 | 0 | 1 |
+| `clippy::suboptimal_flops` | 86 | 0 | 1 |
+| `clippy::unnecessary_struct_initialization` | 26 | 0 | 0 |
+
+The two that are missed are an `insert` in an `assert!`, and `a.powf(20_000_000.0)` of an `f64`, which has none for an `f32`.
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints <the 7> --work DIR --target DIR --out result.json`, then `table`, on the 317 crates of a local cargo registry
+(2026-12-31, Linux, 4 vCPU, clippy 1.100.1); 168 of them build offline.
+
+| lint | both | nagz only: `cfg` off | nagz only: test code | nagz only: file not read | nagz only: unexplained | clippy only |
+|---|--:|--:|--:|--:|--:|--:|
+| `iter_over_hash_type` | 7 | 1 | 0 | 4 | 0 | 3 |
+| `return_and_then` | 15 | 3 | 0 | 0 | 1 | 14 |
+| `set_contains_or_insert` | 0 | 2 | 0 | 0 | 0 | 0 |
+| `suboptimal_flops` | 13 | 1 | 0 | 0 | 0 | 0 |
+| `unnecessary_struct_initialization` | 4 | 0 | 0 | 0 | 0 | 12 |
+
+- The one that `table` doesn't explain is in rustix 1.1.6, in a module that a feature turns on: with `--no-default-features --features std,time,event` clippy has it.
+- Two false ones that earlier runs of this found are gone, and are in the fixtures: an `Option<&OsStr>` that a function gives for an `"a"`, which clippy takes for something that the statement drops, and `AstPtr { raw: self.raw }`, which
+  makes an `AstPtr<U>` of an `AstPtr<N>`.
+- **The 12 of `unnecessary_struct_initialization` that are missed** are all `r.start..`, `..r.end` and `..=r.end` in winnow's two versions. **`return_and_then` misses 14 of 29**: they have a value of another file's
+  function or trait, or a closure's parameter. The 3 of `iter_over_hash_type` are in the arguments of a macro of the crate's own, and what a `mem::take` gives.
+- On waaagh at a127110 (`--all-targets`) nagz has 7 of the 12 of `return_and_then` and 5 of the 15 of `suboptimal_flops`, and none that clippy hasn't: the others have a field or a function of another file.
+- `imprecise_flops` and `search_is_some` have no finding there, and `set_contains_or_insert` has none that clippy could check: for those the fixtures and the property tests say more.
+
+**Time**, against main at 936421c with the lints off (2026-12-31, 4 vCPU Intel Xeon @ 2.10GHz, 16 GB, Linux 6.18): with no cache on one thread, waaagh at a127110 takes 3,286 M instructions with both (-0.01%,
+`valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4` on this repository and on the crate `cc` 1.15.0 finds no metric slower, no real difference for 10, and can't tell for 6. The findings are the same.
 
 ### First batch of #113: 8 of rustc's own lints
 

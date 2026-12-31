@@ -1,0 +1,157 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::set_contains_or_insert)]
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+struct S {
+    set: HashSet<u8>,
+    other: HashSet<u8>,
+}
+
+impl S {
+    fn within(&mut self, a: u8) {
+        if !self.set.contains(&a) { //~ clippy::set_contains_or_insert
+            self.set.insert(a);
+        }
+        if !self.set.contains(&a) {
+            self.other.insert(a);
+        }
+        if !self.set.contains(&a) { //~ clippy::set_contains_or_insert
+            self.other.insert(a);
+            self.set.insert(a);
+        }
+        if !self.set.contains(&a) { //~ clippy::set_contains_or_insert
+            self.clear();
+            self.set.insert(a);
+        }
+    }
+    fn clear(&mut self) {}
+}
+
+fn found(a: &mut HashSet<u8>, mut b: BTreeSet<u8>, c: u8, d: &u8) {
+    if !a.contains(&c) { //~ clippy::set_contains_or_insert
+        a.insert(c);
+    }
+    if a.contains(&c) { //~ clippy::set_contains_or_insert
+        a.insert(c);
+    }
+    if !!b.contains(&c) { //~ clippy::set_contains_or_insert
+        b.insert(c);
+    }
+    if !(b.contains(&c)) { //~ clippy::set_contains_or_insert
+        println!("a");
+        b.insert(c);
+    } else {
+        println!("b");
+    }
+    if (&b).contains(&c) { //~ clippy::set_contains_or_insert
+        b.insert(c);
+    }
+    if !a.contains(d) { //~ clippy::set_contains_or_insert
+        a.insert(*d);
+    }
+    if !a.contains(&c) { //~ clippy::set_contains_or_insert
+        if c > 1 {
+            let e = a.insert(c);
+        }
+    }
+    if !a.contains(&c) { //~ clippy::set_contains_or_insert
+        let n = a.len();
+        let f = a.contains(&c) || a.is_empty();
+        a.insert(c);
+    }
+    if c > 1 {
+    } else if !a.contains(&c) { //~ clippy::set_contains_or_insert
+        a.insert(c);
+    }
+    if !a.contains(&(c + 1)) { //~ clippy::set_contains_or_insert
+        a.insert(c + 1);
+    }
+    let mut g = HashSet::new();
+    if !g.contains(&c) { //~ clippy::set_contains_or_insert
+        g.insert(c);
+    }
+    if !g.contains(&c) { //~ clippy::set_contains_or_insert
+        let h = || g.insert(c);
+    }
+    let i = if g.contains(&c) { false } else { g.insert(c) };
+    if !a.contains(&c) { a.insert(c); } //~ clippy::set_contains_or_insert
+    if !b
+        .contains(&c) //~ clippy::set_contains_or_insert
+    {
+        b.insert(c);
+    }
+    if !a.contains(&c) {
+        println!("{}", a.len());
+        println!("{a:?}");
+        a.insert(c);
+    }
+    if !a.contains(&c) {
+        // Clippy has a finding for this one, which nagz doesn't: it doesn't look for an `insert` in what a macro is given.
+        assert!(a.insert(c));
+    }
+}
+
+fn text(a: &mut HashSet<String>, b: String, c: &str) {
+    if !a.contains(&b) { //~ clippy::set_contains_or_insert
+        a.insert(b);
+    }
+    if !a.contains(c) {
+        a.insert(c.to_string());
+    }
+}
+
+fn given(a: &mut HashSet<u8>, b: &mut BTreeSet<u8>) {}
+
+fn not_found(a: &mut HashSet<u8>, mut b: BTreeSet<u8>, c: u8, d: u8, mut e: HashMap<u8, u8>, f: Vec<HashSet<u8>>) {
+    if !a.contains(&c) {
+        a.insert(d);
+    }
+    if !a.contains(&c) {
+        a.insert(d);
+        a.insert(c);
+    }
+    if !a.contains(&c) {
+        b.insert(c);
+    }
+    if !a.contains(&c) {
+        a.clear();
+        a.insert(c);
+    }
+    if !a.contains(&c) {
+        given(a, &mut b);
+        a.insert(c);
+    }
+    if !b.contains(&c) {
+        given(a, &mut b);
+        b.insert(c);
+    }
+    if a.contains(&c) {
+    } else {
+        a.insert(c);
+    }
+    if !a.contains(&c) && d > 1 {
+        a.insert(c);
+    }
+    if !a.contains(&c) {
+        a.replace(c);
+    }
+    while !a.contains(&c) {
+        a.insert(c);
+    }
+    if !e.contains_key(&c) {
+        e.insert(c, 1);
+    }
+    if !a.contains(&c) {
+        let c = d;
+        a.insert(c);
+    }
+    if let true = a.contains(&c) {
+        a.insert(c);
+    }
+    #[allow(clippy::set_contains_or_insert)]
+    if !a.contains(&c) {
+        a.insert(c);
+    }
+}

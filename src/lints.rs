@@ -118,6 +118,7 @@ pub enum Lint {
     ImplTraitInParams,
     ImplicitReturn,
     ImpossibleComparisons,
+    ImpreciseFlops,
     InconsistentDigitGrouping,
     IndexingSlicing,
     IneffectiveBitMask,
@@ -144,6 +145,7 @@ pub enum Lint {
     IterNthZero,
     IterOnEmptyCollections,
     IterOnSingleItems,
+    IterOverHashType,
     IterSkipZero,
     IterWithDrain,
     IteratorStepByZero,
@@ -262,8 +264,10 @@ pub enum Lint {
     ReprPackedWithoutAbi,
     ReserveAfterInitialization,
     RestPatInFullyBoundStructs,
+    ReturnAndThen,
     ReversedEmptyRanges,
     SameFunctionsInIfCondition,
+    SearchIsSome,
     SelfAssignment,
     SelfNamedConstructors,
     SelfNamedModuleFiles,
@@ -272,6 +276,7 @@ pub enum Lint {
     SemicolonOutsideBlock,
     SeparatedLiteralSuffix,
     SerdeApiMisuse,
+    SetContainsOrInsert,
     ShadowReuse,
     ShadowSame,
     ShadowUnrelated,
@@ -289,6 +294,7 @@ pub enum Lint {
     StringSlice,
     StructExcessiveBools,
     StructFieldNames,
+    SuboptimalFlops,
     SuspiciousArithmeticImpl,
     SuspiciousAssignmentFormatting,
     SuspiciousDocComments,
@@ -321,6 +327,7 @@ pub enum Lint {
     UnnecessaryLiteralBound,
     UnnecessarySafetyDoc,
     UnnecessarySelfImports,
+    UnnecessaryStructInitialization,
     UnneededFieldPattern,
     UnneededStructPattern,
     UnneededWildcardPattern,
@@ -509,6 +516,7 @@ impl Lint {
         Lint::ImplTraitInParams,
         Lint::ImplicitReturn,
         Lint::ImpossibleComparisons,
+        Lint::ImpreciseFlops,
         Lint::InconsistentDigitGrouping,
         Lint::IndexingSlicing,
         Lint::IneffectiveBitMask,
@@ -535,6 +543,7 @@ impl Lint {
         Lint::IterNthZero,
         Lint::IterOnEmptyCollections,
         Lint::IterOnSingleItems,
+        Lint::IterOverHashType,
         Lint::IterSkipZero,
         Lint::IterWithDrain,
         Lint::IteratorStepByZero,
@@ -653,8 +662,10 @@ impl Lint {
         Lint::ReprPackedWithoutAbi,
         Lint::ReserveAfterInitialization,
         Lint::RestPatInFullyBoundStructs,
+        Lint::ReturnAndThen,
         Lint::ReversedEmptyRanges,
         Lint::SameFunctionsInIfCondition,
+        Lint::SearchIsSome,
         Lint::SelfAssignment,
         Lint::SelfNamedConstructors,
         Lint::SelfNamedModuleFiles,
@@ -663,6 +674,7 @@ impl Lint {
         Lint::SemicolonOutsideBlock,
         Lint::SeparatedLiteralSuffix,
         Lint::SerdeApiMisuse,
+        Lint::SetContainsOrInsert,
         Lint::ShadowReuse,
         Lint::ShadowSame,
         Lint::ShadowUnrelated,
@@ -680,6 +692,7 @@ impl Lint {
         Lint::StringSlice,
         Lint::StructExcessiveBools,
         Lint::StructFieldNames,
+        Lint::SuboptimalFlops,
         Lint::SuspiciousArithmeticImpl,
         Lint::SuspiciousAssignmentFormatting,
         Lint::SuspiciousDocComments,
@@ -712,6 +725,7 @@ impl Lint {
         Lint::UnnecessaryLiteralBound,
         Lint::UnnecessarySafetyDoc,
         Lint::UnnecessarySelfImports,
+        Lint::UnnecessaryStructInitialization,
         Lint::UnneededFieldPattern,
         Lint::UnneededStructPattern,
         Lint::UnneededWildcardPattern,
@@ -872,6 +886,7 @@ impl Lint {
             Lint::ImplTraitInParams => "clippy::impl_trait_in_params",
             Lint::ImplicitReturn => "clippy::implicit_return",
             Lint::ImpossibleComparisons => "clippy::impossible_comparisons",
+            Lint::ImpreciseFlops => "clippy::imprecise_flops",
             Lint::InconsistentDigitGrouping => "clippy::inconsistent_digit_grouping",
             Lint::IndexingSlicing => "clippy::indexing_slicing",
             Lint::IneffectiveBitMask => "clippy::ineffective_bit_mask",
@@ -898,6 +913,7 @@ impl Lint {
             Lint::IterNthZero => "clippy::iter_nth_zero",
             Lint::IterOnEmptyCollections => "clippy::iter_on_empty_collections",
             Lint::IterOnSingleItems => "clippy::iter_on_single_items",
+            Lint::IterOverHashType => "clippy::iter_over_hash_type",
             Lint::IterSkipZero => "clippy::iter_skip_zero",
             Lint::IterWithDrain => "clippy::iter_with_drain",
             Lint::IteratorStepByZero => "clippy::iterator_step_by_zero",
@@ -1016,8 +1032,10 @@ impl Lint {
             Lint::ReprPackedWithoutAbi => "clippy::repr_packed_without_abi",
             Lint::ReserveAfterInitialization => "clippy::reserve_after_initialization",
             Lint::RestPatInFullyBoundStructs => "clippy::rest_pat_in_fully_bound_structs",
+            Lint::ReturnAndThen => "clippy::return_and_then",
             Lint::ReversedEmptyRanges => "clippy::reversed_empty_ranges",
             Lint::SameFunctionsInIfCondition => "clippy::same_functions_in_if_condition",
+            Lint::SearchIsSome => "clippy::search_is_some",
             Lint::SelfAssignment => "clippy::self_assignment",
             Lint::SelfNamedConstructors => "clippy::self_named_constructors",
             Lint::SelfNamedModuleFiles => "clippy::self_named_module_files",
@@ -1026,6 +1044,7 @@ impl Lint {
             Lint::SemicolonOutsideBlock => "clippy::semicolon_outside_block",
             Lint::SeparatedLiteralSuffix => "clippy::separated_literal_suffix",
             Lint::SerdeApiMisuse => "clippy::serde_api_misuse",
+            Lint::SetContainsOrInsert => "clippy::set_contains_or_insert",
             Lint::ShadowReuse => "clippy::shadow_reuse",
             Lint::ShadowSame => "clippy::shadow_same",
             Lint::ShadowUnrelated => "clippy::shadow_unrelated",
@@ -1043,6 +1062,7 @@ impl Lint {
             Lint::StringSlice => "clippy::string_slice",
             Lint::StructExcessiveBools => "clippy::struct_excessive_bools",
             Lint::StructFieldNames => "clippy::struct_field_names",
+            Lint::SuboptimalFlops => "clippy::suboptimal_flops",
             Lint::SuspiciousArithmeticImpl => "clippy::suspicious_arithmetic_impl",
             Lint::SuspiciousAssignmentFormatting => "clippy::suspicious_assignment_formatting",
             Lint::SuspiciousDocComments => "clippy::suspicious_doc_comments",
@@ -1075,6 +1095,7 @@ impl Lint {
             Lint::UnnecessaryLiteralBound => "clippy::unnecessary_literal_bound",
             Lint::UnnecessarySafetyDoc => "clippy::unnecessary_safety_doc",
             Lint::UnnecessarySelfImports => "clippy::unnecessary_self_imports",
+            Lint::UnnecessaryStructInitialization => "clippy::unnecessary_struct_initialization",
             Lint::UnneededFieldPattern => "clippy::unneeded_field_pattern",
             Lint::UnneededStructPattern => "clippy::unneeded_struct_pattern",
             Lint::UnneededWildcardPattern => "clippy::unneeded_wildcard_pattern",
@@ -1217,6 +1238,7 @@ impl Lint {
             | Lint::IgnoreWithoutReason
             | Lint::ImplTraitInParams
             | Lint::ImplicitReturn
+            | Lint::ImpreciseFlops
             | Lint::IndexingSlicing
             | Lint::InfiniteLoop
             | Lint::InlineAlways
@@ -1229,6 +1251,7 @@ impl Lint {
             | Lint::ItemsAfterStatements
             | Lint::IterOnEmptyCollections
             | Lint::IterOnSingleItems
+            | Lint::IterOverHashType
             | Lint::IterWithDrain
             | Lint::LargeDigitGroups
             | Lint::LetUnderscoreUntyped
@@ -1275,12 +1298,15 @@ impl Lint {
             | Lint::RefPatterns
             | Lint::RenamedFunctionParams
             | Lint::RestPatInFullyBoundStructs
+            | Lint::ReturnAndThen
             | Lint::SameFunctionsInIfCondition
+            | Lint::SearchIsSome
             | Lint::SelfNamedModuleFiles
             | Lint::SelfOnlyUsedInRecursion
             | Lint::SemicolonInsideBlock
             | Lint::SemicolonOutsideBlock
             | Lint::SeparatedLiteralSuffix
+            | Lint::SetContainsOrInsert
             | Lint::ShadowReuse
             | Lint::ShadowSame
             | Lint::ShadowUnrelated
@@ -1295,6 +1321,7 @@ impl Lint {
             | Lint::StringSlice
             | Lint::StructExcessiveBools
             | Lint::StructFieldNames
+            | Lint::SuboptimalFlops
             | Lint::SuspiciousOperationGroupings
             | Lint::SuspiciousXorUsedAsPow
             | Lint::TestsOutsideTestModule
@@ -1311,6 +1338,7 @@ impl Lint {
             | Lint::UnnecessaryLiteralBound
             | Lint::UnnecessarySafetyDoc
             | Lint::UnnecessarySelfImports
+            | Lint::UnnecessaryStructInitialization
             | Lint::UnneededFieldPattern
             | Lint::UnnestedOrPatterns
             | Lint::Unreachable
@@ -1742,6 +1770,7 @@ impl Lint {
             | Lint::InlineTraitBounds
             | Lint::IntegerDivision
             | Lint::IntegerDivisionRemainderUsed
+            | Lint::IterOverHashType
             | Lint::LetUnderscoreUntyped
             | Lint::LittleEndianBytes
             | Lint::LossyFloatLiteral
@@ -1774,6 +1803,7 @@ impl Lint {
             | Lint::RefPatterns
             | Lint::RenamedFunctionParams
             | Lint::RestPatInFullyBoundStructs
+            | Lint::ReturnAndThen
             | Lint::SelfNamedModuleFiles
             | Lint::SemicolonInsideBlock
             | Lint::SemicolonOutsideBlock
@@ -1807,16 +1837,21 @@ impl Lint {
             | Lint::DocLinkCode
             | Lint::EmptyEnums
             | Lint::FallibleImplFrom
+            | Lint::ImpreciseFlops
             | Lint::IterOnEmptyCollections
             | Lint::IterOnSingleItems
             | Lint::IterWithDrain
             | Lint::PathBufPushOverwrite
+            | Lint::SearchIsSome
+            | Lint::SetContainsOrInsert
             | Lint::StringLitAsBytes
+            | Lint::SuboptimalFlops
             | Lint::SuspiciousOperationGroupings
             | Lint::TooLongFirstDocParagraph
             | Lint::TrailingEmptyArray
             | Lint::TraitDuplicationInBounds
             | Lint::TypeRepetitionInBounds
+            | Lint::UnnecessaryStructInitialization
             | Lint::UnusedRounding
             | Lint::UselessLetIfSeq
             | Lint::WhileFloat => &["clippy::nursery"],
@@ -2420,6 +2455,12 @@ impl Lint {
             | Lint::IterWithDrain
             | Lint::LossyFloatLiteral
             | Lint::ModuloArithmetic => crate::syntax::arithmetic::gap(self),
+            Lint::ImpreciseFlops | Lint::SuboptimalFlops => crate::syntax::flops::gap(self),
+            Lint::IterOverHashType
+            | Lint::ReturnAndThen
+            | Lint::SearchIsSome
+            | Lint::SetContainsOrInsert
+            | Lint::UnnecessaryStructInitialization => crate::syntax::shortcuts::gap(self),
             Lint::DefaultUnionRepresentation | Lint::TrailingEmptyArray => crate::syntax::layouts::gap(self),
             Lint::ImplicitReturn => crate::syntax::tails::GAP,
             Lint::DebugAssertWithMutCall => crate::syntax::assertions::GAP,

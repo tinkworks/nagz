@@ -9,7 +9,7 @@
 use ra_ap_hir_expand::attrs::AttrId;
 use ra_ap_hir_expand::{AstId, HirFileId, InFile, MacroCallId, MacroCallKind, MacroCallLoc, MacroDefId, MacroDefKind, resolve_span};
 use ra_ap_ide_db::RootDatabase;
-use ra_ap_ide_db::base_db::Crate;
+use ra_ap_ide_db::base_db::{Crate, SourceDatabase};
 use ra_ap_syntax::ast::RangeItem;
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
 use ra_ap_vfs::FileId;
@@ -162,6 +162,32 @@ pub(super) fn ends(db: &RootDatabase, spans: &Spans, file: HirFileId, first: &Sy
     Some((super::disallowed::with_dollar(db, at), by_definition || by_macro))
 }
 
+/// What `expr` goes on from, with a `.b`, a `(..)`, a `[..]` or a `?`.
+fn goes_on_from(expr: &ast::Expr) -> Option<ast::Expr> {
+    match expr {
+        ast::Expr::FieldExpr(e) => e.expr(),
+        ast::Expr::MethodCallExpr(e) => e.receiver(),
+        ast::Expr::CallExpr(e) => e.expr(),
+        ast::Expr::IndexExpr(e) => e.base(),
+        ast::Expr::TryExpr(e) => e.expr(),
+        ast::Expr::AwaitExpr(e) => e.expr(),
+        _ => None,
+    }
+}
+
+/// The call of a proc macro, around what `file` has, that rust-analyzer means by the place `at`: it has a span of the call at the macro's function, whose
+/// file has no code that such a macro may be given.
+pub(super) fn called_at(db: &RootDatabase, file: HirFileId, at: At) -> Option<MacroCallId> {
+    let mut calls = std::iter::successors(file.macro_file(), |call| call.loc(db).kind.file_id().macro_file());
+    calls.find(|call| match call.loc(db).def.kind {
+        MacroDefKind::ProcMacro(definition, ..) => {
+            definition.file_id.file_id().is_some_and(|of| of.file_id(db) == at.0)
+                && definition.to_node(db).syntax().text_range().contains_range(at.1)
+        }
+        _ => false,
+    })
+}
+
 fn solid(token: &SyntaxToken, step: fn(&SyntaxToken) -> Option<SyntaxToken>) -> impl Iterator<Item = SyntaxToken> + use<> {
     std::iter::successors(step(token), step).filter(|t| !t.kind().is_trivia())
 }
@@ -208,8 +234,13 @@ pub(super) fn expression(db: &RootDatabase, spans: &Spans, node: &InFile<SyntaxN
 }
 
 impl Expansion<'_> {
-    /// Where `token` is written.
+    /// Where `token` is written: what a proc macro put at its call is there.
     pub(super) fn written(&self, token: &SyntaxToken) -> At {
+        self.by_proc_macro(token).unwrap_or_else(|| self.resolved(token))
+    }
+
+    /// Where rust-analyzer has `token`. It has what a proc macro put at its call at the macro's function.
+    fn resolved(&self, token: &SyntaxToken) -> At {
         let range = resolve_span(self.db, self.call.expansion_span_map(self.db).span_at(token.text_range().start()));
         (range.file_id.file_id(self.db), range.range)
     }
@@ -278,12 +309,24 @@ impl Expansion<'_> {
     pub(super) fn is_put_around(&self, token: &SyntaxToken) -> bool {
         matches!(token.kind(), SyntaxKind::L_PAREN | SyntaxKind::R_PAREN)
             && self.writer(token) == Some(self.call)
+            && !self.is_a_proc_macro_s()
             && self.in_definition(token, false).is_some_and(|t| t.kind() != token.kind())
     }
 
     /// The tokens of `node` that somebody wrote.
     fn written_tokens(&self, node: &SyntaxNode) -> Vec<SyntaxToken> {
         tokens(node).filter(|t| !self.is_put_around(t)).collect()
+    }
+
+    /// Whether the text `at` begins and ends as `node` does: what a proc macro put at something else doesn't.
+    pub(super) fn is_there(&self, node: &SyntaxNode, (file, range): At) -> bool {
+        let Some(text) = self.db.file_text(file).text(self.db).get(range.start().into()..range.end().into()) else { return false };
+        let all = self.written_tokens(node);
+        let (Some(first), Some(last)) = (all.first(), all.last()) else { return false };
+        // It may have more parentheses around it there.
+        let is_around = |c: char| matches!(c, '(' | ')') || c.is_whitespace();
+        [text, text.trim_start_matches(is_around)].iter().any(|text| text.starts_with(first.text()))
+            && [text, text.trim_end_matches(is_around)].iter().any(|text| text.ends_with(last.text()))
     }
 
     /// Where all of the tokens of `node` are written, if that is one place.
@@ -311,8 +354,24 @@ impl Expansion<'_> {
                 let of = self.definition_file()?;
                 Some(((of, range), true))
             }
-            Span::Argument(..) => Some((self.written_whole(node)?, false)),
+            Span::Argument(..) => Some((self.written_whole(node).or_else(|| self.given_by_a_proc_macro(node))?, false)),
         }
+    }
+
+    /// Where rustc has the expression `node` in a file, though a proc macro made it with a token of its own in the middle: only its ends count, and what
+    /// they are joined through. None for what isn't such a one.
+    pub(super) fn given_by_a_proc_macro(&self, node: &SyntaxNode) -> Option<At> {
+        if !self.is_a_proc_macro_s() || !matches!(self.span(node), Some(Span::Argument(..))) {
+            return None;
+        }
+        self.joined(&[tokens(node).next()?, tokens(node).last()?])
+    }
+
+    /// Where what is from one of `ends` to the other is. None for what a macro has a part in, or two files.
+    pub(super) fn joined(&self, ends: &[SyntaxToken; 2]) -> Option<At> {
+        let ((file, from), (other, to)) = (self.written(&ends[0]), self.written(&ends[1]));
+        let is_one = file == other && from.start() <= to.end() && ends.iter().all(|end| self.writer(end).is_none());
+        is_one.then(|| (file, from.cover(to)))
     }
 
     /// Where rustc says that an item from `first` to `last` is, without the attributes above it, and whether the definition has it.
@@ -341,16 +400,21 @@ impl Expansion<'_> {
         let context = self.call.expansion_span_map(self.db).span_at(token.text_range().start()).ctx;
         // What a `macro_rules!` that a proc macro wrote has in its definition is that proc macro's.
         let contexts = std::iter::successors(Some(context), |context| (!context.is_root()).then(|| context.parent(self.db)));
-        let (call, definition) = contexts.map_while(|context| context.outer_expn(self.db)).find_map(|of| {
+        let by = contexts.map_while(|context| context.outer_expn(self.db)).find_map(|of| {
             let call = MacroCallId::from(of).loc(self.db);
             let MacroDefKind::ProcMacro(definition, ..) = call.def.kind else { return None };
             Some((call, definition))
-        })?;
+        });
         // rust-analyzer has a span of the call at the macro's function.
-        let written = self.written(token);
-        if definition.file_id.file_id().is_none_or(|of| of.file_id(self.db) != written.0) {
-            return Some(written);
-        }
+        let written = self.resolved(token);
+        let call = match by {
+            Some((_, definition)) if definition.file_id.file_id().is_none_or(|of| of.file_id(self.db) != written.0) => {
+                return Some(written);
+            }
+            Some((call, _)) => call,
+            // One that has the names of the arguments is no macro's to rustc, wherever it is.
+            None => called_at(self.db, self.call.into(), written)?.loc(self.db),
+        };
         // What is there of the call, in its file or in what a macro made.
         let parts = call_tokens(self.db, call)?;
         if let MacroCallKind::FnLike { ast_id, .. } = &call.kind
@@ -365,6 +429,25 @@ impl Expansion<'_> {
         };
         let (from, to) = (place(parts.first()?), place(parts.last()?));
         (from.0 == to.0).then(|| (from.0, from.1.cover(to.1)))
+    }
+
+    /// Whether `token`, which a proc macro put at something that it was given, may be in a definition to rustc: what came by an outer macro's `$name:expr`
+    /// is a group to the proc macro, with a place of its own where the definition has the name. rust-analyzer gives it that of the tokens in it.
+    pub(super) fn may_be_a_group_s(&self, token: &SyntaxToken) -> bool {
+        let calls = std::iter::successors(Some(self.call), |call| call.loc(self.db).kind.file_id().macro_file());
+        let Some(by) = calls.map(|call| call.loc(self.db)).find(|call| matches!(call.def.kind, MacroDefKind::ProcMacro(..))) else {
+            return false;
+        };
+        let Some(outer) = self.around(by.kind.file_id()) else { return false };
+        let at = self.written(token);
+        let root = HirFileId::from(outer.call).parse_or_expand(self.db);
+        let mut there = tokens(&root).filter(|t| !outer.is_by_definition(t) && outer.written(t) == at);
+        there.any(|t| matches!(outer.variable(&t), Variable::Of { kind: Kind::Group, .. } | Variable::Unknown))
+    }
+
+    /// Whether a proc macro made this: it has no `$name`s.
+    fn is_a_proc_macro_s(&self) -> bool {
+        matches!(self.call.loc(self.db).def.kind, MacroDefKind::ProcMacro(..))
     }
 
     /// The expansion that `file` is, if it is one.
@@ -478,7 +561,11 @@ impl Expansion<'_> {
             }
             (first, last) => Some(first.to(last)),
         };
-        let from = |base: Option<ast::Expr>, end: &SyntaxToken| Some(self.interpolated(base?.syntax())?.to(self.token(end)?));
+        // `parse_expr_dot_or_call_with`: each of `a.b().c[0]?` starts where the `a` does.
+        let from = |base: Option<ast::Expr>, end: &SyntaxToken| {
+            let first = std::iter::successors(base, goes_on_from).last()?;
+            Some(self.interpolated(first.syntax())?.to(self.token(end)?))
+        };
         // `mk_expr_sp`.
         let operator = |left: Option<ast::Expr>, operator: Option<SyntaxToken>, right: &SyntaxNode| {
             Some(self.interpolated(left?.syntax())?.to(self.token(&operator?)?).to(self.span(right)?))
@@ -491,12 +578,7 @@ impl Expansion<'_> {
             Some(ast::Expr::CastExpr(e)) => operator(e.expr(), e.as_token(), e.ty()?.syntax()),
             Some(ast::Expr::PrefixExpr(e)) => Some(self.token(&first)?.to(self.interpolated(e.expr()?.syntax())?)),
             Some(ast::Expr::RefExpr(e)) => Some(self.token(&first)?.to(self.interpolated(e.expr()?.syntax())?)),
-            Some(ast::Expr::FieldExpr(e)) => from(e.expr(), &last),
-            Some(ast::Expr::MethodCallExpr(e)) => from(e.receiver(), &last),
-            Some(ast::Expr::CallExpr(e)) => from(e.expr(), &last),
-            Some(ast::Expr::IndexExpr(e)) => from(e.base(), &last),
-            Some(ast::Expr::TryExpr(e)) => from(e.expr(), &last),
-            Some(ast::Expr::AwaitExpr(e)) => from(e.expr(), &last),
+            Some(e) if goes_on_from(&e).is_some() => from(goes_on_from(&e), &last),
             _ => ends(),
         }
     }
@@ -614,6 +696,10 @@ impl Expansion<'_> {
         out: &mut HashMap<TextSize, Variable>,
     ) {
         if run.is_empty() {
+            return;
+        }
+        if self.is_a_proc_macro_s() {
+            out.extend(run.iter().map(|token| (token.text_range().start(), Variable::Untold)));
             return;
         }
         let Some(names) = self.names_between(start, end) else { return };

@@ -1,0 +1,111 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::iter_over_hash_type)]
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque, hash_map::RandomState};
+use std::rc::Rc;
+use std::sync::Mutex;
+
+type Map<K, V> = HashMap<K, V, RandomState>;
+type Names = HashSet<String>;
+
+struct S {
+    map: HashMap<u8, String>,
+    set: HashSet<u8>,
+    list: Vec<u8>,
+}
+
+impl S {
+    fn names(&self) -> &HashSet<u8> {
+        &self.set
+    }
+    fn within(&self) {
+        for x in &self.map {} //~ clippy::iter_over_hash_type
+        for x in self.map.values() {} //~ clippy::iter_over_hash_type
+        for x in self.names() {} //~ clippy::iter_over_hash_type
+        for x in &self.list {}
+    }
+}
+
+fn maps(a: HashMap<u8, u8>, b: &HashMap<u8, u8>, c: &mut HashMap<u8, u8>) {
+    for x in &a {} //~ clippy::iter_over_hash_type
+    for (k, v) in a.iter() {} //~ clippy::iter_over_hash_type
+    for x in a.keys() {} //~ clippy::iter_over_hash_type
+    for x in a.values() {} //~ clippy::iter_over_hash_type
+    for x in b {} //~ clippy::iter_over_hash_type
+    for x in b.iter() {} //~ clippy::iter_over_hash_type
+    for x in &*c {} //~ clippy::iter_over_hash_type
+    for x in c.iter_mut() {} //~ clippy::iter_over_hash_type
+    for x in c.values_mut() {} //~ clippy::iter_over_hash_type
+    for x in c.drain() {} //~ clippy::iter_over_hash_type
+    for x in &mut *c {} //~ clippy::iter_over_hash_type
+    for x in a.clone() {} //~ clippy::iter_over_hash_type
+    for x in b.into_iter() {} //~ clippy::iter_over_hash_type
+    for x in (&a) {} //~ clippy::iter_over_hash_type
+    'out: for x in &a { //~ clippy::iter_over_hash_type
+        break 'out;
+    }
+    for x in a {} //~ clippy::iter_over_hash_type
+}
+
+fn sets(a: HashSet<u8>, b: &HashSet<u8>, mut c: HashSet<u8>, d: &Names) {
+    for x in &a {} //~ clippy::iter_over_hash_type
+    for x in a.iter() {} //~ clippy::iter_over_hash_type
+    for x in b {} //~ clippy::iter_over_hash_type
+    for x in c.drain() {} //~ clippy::iter_over_hash_type
+    for x in d {} //~ clippy::iter_over_hash_type
+    for x in b.clone() {} //~ clippy::iter_over_hash_type
+    for x in a {} //~ clippy::iter_over_hash_type
+}
+
+fn made() {
+    let mut a = HashMap::new();
+    a.insert(1, 2);
+    for x in &a {} //~ clippy::iter_over_hash_type
+    let b = HashSet::from([1, 2]);
+    for x in &b {} //~ clippy::iter_over_hash_type
+    for x in HashSet::from([1, 2]) {} //~ clippy::iter_over_hash_type
+    let c: HashMap<u8, u8> = [(1, 2)].into_iter().collect();
+    for x in c.keys() {} //~ clippy::iter_over_hash_type
+    let d = b.iter();
+    for x in d {} //~ clippy::iter_over_hash_type
+    let e = Rc::new(HashSet::from([1]));
+    for x in e.iter() {} //~ clippy::iter_over_hash_type
+    for x in &*e {} //~ clippy::iter_over_hash_type
+}
+
+fn locked(a: &Mutex<HashMap<u8, u8>>) {
+    for x in a.lock().unwrap().iter() {} //~ clippy::iter_over_hash_type
+    let b = a.lock().unwrap();
+    for x in b.values() {} //~ clippy::iter_over_hash_type
+}
+
+macro_rules! each {
+    ($a:expr) => {
+        for x in $a {}
+    };
+}
+
+fn with_an_attribute(a: &HashMap<u8, u8>) {
+    #[allow(clippy::iter_over_hash_type)]
+    for x in a {}
+    each!(a);
+}
+
+fn not_found(a: HashMap<u8, u8>, b: HashSet<u8>, c: BTreeMap<u8, u8>, d: BTreeSet<u8>, e: VecDeque<u8>) {
+    for x in a.iter().map(|x| x) {}
+    for x in a.keys().copied() {}
+    for x in b.iter().take(1) {}
+    for x in a.clone().into_iter() {}
+    for x in a.clone().into_keys() {}
+    for x in a.clone().into_values() {}
+    for x in &c {}
+    for x in c.keys() {}
+    for x in &d {}
+    for x in &e {}
+    for x in b.union(&b) {}
+    b.iter().for_each(|x| {});
+    let f: Vec<&u8> = a.keys().collect();
+    for x in f {}
+    for x in [&a] {}
+}
