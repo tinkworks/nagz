@@ -1356,15 +1356,17 @@ fn keep_summaries(read: &[Option<Read>], written: HashMap<String, Summary>, cach
         cache.insert_summary(key, summary);
     }
     for r in read.iter().flatten() {
-        // A file that the scan answers without a parse keeps no summary.
+        // A file that the scan answers without a parse keeps no summary. One with the word `macro_rules` is parsed, whatever that finds. One that
+        // nests too deep for it keeps none either: the next run has to say so again.
         let Summary { mods, in_macros, made, macros, loaders, .. } = &r.summary;
         let says = !(r.summary.scopes.items.is_empty()
             && mods.is_empty()
             && in_macros.is_empty()
             && made.is_empty()
             && macros.is_empty()
-            && loaders.is_empty());
-        if r.new && (says || std::str::from_utf8(&r.bytes).is_ok_and(may_say_of_its_mod)) {
+            && loaders.is_empty()
+            && !r.summary.has_rules);
+        if r.new && !r.too_deep && (says || std::str::from_utf8(&r.bytes).is_ok_and(may_say_of_its_mod)) {
             cache.insert_summary(r.key.clone(), r.summary.clone());
         }
     }
@@ -2147,11 +2149,19 @@ impl<'a> Shared<'a> {
             let Some(&file) = texts.get(path.as_path()).filter(|_| !names.is_empty() || here.is_some()) else { continue };
             // Those that it calls, and those that what these write may call.
             let known: HashSet<&str> = names.iter().map(|one| one.name).collect();
-            let mut called: HashSet<&str> = HashSet::new();
+            let is_own = |name: &str| {
+                let items = summaries.get(path).map_or(&[][..], |s| &s.scopes.items);
+                items.iter().any(|item| matches!(item, Scoped::Rules { name: own, .. } if own == name))
+            };
+            // What the file has at its start is before its own. One that a `mod` hands on may be the last of its name, and count where only the
+            // file's own would be seen: `outer!(m)` calls it when `outer` writes `$n!()`, and no text has `m!`.
+            let is_handed = |one: &shared_macros::Shared<'_>| one.scope.start > 0 && is_own(one.name);
+            let mut called: HashSet<&str> = names.iter().filter(|one| is_handed(one)).map(|one| one.name).collect();
             let mut by_path: BTreeMap<&str, _> = BTreeMap::new();
             // Each name is looked for once in a text, however often it is called.
             let mut asked: HashSet<(&str, *const str)> = HashSet::new();
             let mut todo = vec![file];
+            todo.extend(names.iter().filter(|one| called.contains(one.name)).filter_map(|one| text_of(one.of.as_ref()?)));
             while let Some(text) = todo.pop() {
                 for name in shared_macros::called(text) {
                     if known.contains(name) && called.insert(name) {
@@ -2172,12 +2182,7 @@ impl<'a> Shared<'a> {
                 }
             }
             let names: Vec<_> = names.into_iter().filter(|one| called.contains(one.name)).collect();
-            let is_own = |name: &str| {
-                let items = summaries.get(path).map_or(&[][..], |s| &s.scopes.items);
-                items.iter().any(|item| matches!(item, Scoped::Rules { name: own, .. } if own == name))
-            };
-            // What the file has at its start is before its own.
-            let handed = names.iter().filter(|one| one.scope.start > 0 && is_own(one.name));
+            let handed = names.iter().filter(|one| is_handed(one));
             let handed: Vec<_> = handed.map(|one| HandedOn { name: one.name.to_string(), scope: one.scope.clone() }).collect();
             if !handed.is_empty() {
                 out.handed.insert(path, handed);
@@ -2382,6 +2387,27 @@ mod tests {
                 })
             });
             assert!(run.is_err(), "{threads} threads: the run must not answer with {run:?}");
+        }
+    }
+
+    /// #302: a file is parsed for its summary when it has the word `macro_rules`, so the cache has the summary, and the next run parses none.
+    #[test]
+    fn a_summary_that_took_a_parse_is_kept() {
+        let deep = format!("// macro_rules\nconst A: u8 = {}1{};\n", "(".repeat(2000), ")".repeat(2000));
+        for (text, kept) in [
+            ("fn f() {\n    macro_rules! m { () => {}; }\n    m!();\n}\n", true),
+            ("// No macro_rules here.\nfn f() {}\n", true),
+            ("const A: &str = \"macro_rules\";\n", true),
+            ("fn f() {}\n", false),
+            // The next run has to say again that it isn't checked.
+            (&deep, false),
+        ] {
+            let files = [("Cargo.toml", "[package]\nname = \"p\"\n"), ("src/lib.rs", text)];
+            let files = files.map(|(path, text)| (PathBuf::from(path), text.as_bytes().to_vec()));
+            let mut cache = Cache::default();
+            let report = lint_files(&Memory::new(files), &Config::with_every_preview(), &mut cache, 1);
+            assert_eq!(report.too_deep.is_empty(), text.len() < 1000, "{text}");
+            assert_eq!(cache.summary(&Cache::bytes_key(text.as_bytes())).is_some(), kept, "{text}");
         }
     }
 
