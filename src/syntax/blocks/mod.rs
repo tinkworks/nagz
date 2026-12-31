@@ -4,7 +4,7 @@ mod collapsible_else_if;
 mod if_not_else;
 mod items_after_statements;
 mod manual_assert;
-mod unsafe_comments;
+pub(super) mod unsafe_comments;
 
 use super::arguments::OwnMacros;
 use super::{Place, Sink};

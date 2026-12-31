@@ -617,8 +617,15 @@ impl Names {
         self.lets.get(first).is_some_and(|(h, l, end)| *h == hash && *l == list && *end <= at)
     }
 
+    /// Where the last `let` of `name` ends that is in the block that starts at `list` and ends before `at`.
+    pub(super) fn last_let(&self, name: &str, list: TextSize, at: TextSize) -> Option<TextSize> {
+        let hash = hash_of(name);
+        let after = self.lets.partition_point(|(h, l, end)| (*h, *l, *end) <= (hash, list, at));
+        self.lets[..after].last().filter(|(h, l, _)| *h == hash && *l == list).map(|(.., end)| *end)
+    }
+
     /// The uses of `name` from `start` on, in their order.
-    fn from(&self, name: &str, start: TextSize) -> impl Iterator<Item = (TextSize, Use)> {
+    pub(super) fn from(&self, name: &str, start: TextSize) -> impl Iterator<Item = (TextSize, Use)> {
         let hash = hash_of(name);
         let first = self.uses.partition_point(|(h, at, _)| (*h, *at) < (hash, start));
         counted(self.uses[first..].iter()).take_while(move |(h, ..)| *h == hash).map(|(_, at, used)| (*at, *used))

@@ -44,6 +44,7 @@ pub(crate) mod lifetimes;
 mod literals;
 pub(crate) mod locals;
 mod macro_calls;
+pub(crate) mod mixed_reads;
 pub(crate) mod naming;
 pub(crate) mod non_expressive_names;
 pub(crate) mod numbers;
@@ -53,9 +54,12 @@ pub(crate) mod panics;
 mod patterns;
 mod pedantic_attrs;
 pub(crate) mod placeholders;
+pub(crate) mod pointers;
 pub(crate) mod pushes;
 pub(crate) mod raw_strings;
 pub(crate) mod restrictions;
+pub(crate) mod safe_comments;
+pub(crate) mod same_names;
 pub(crate) mod scan;
 pub(crate) mod scope;
 pub(crate) use scope::{Name, resolve, segments};
@@ -80,6 +84,7 @@ pub(crate) mod usages;
 pub(crate) mod uses;
 pub(crate) mod values;
 pub(crate) mod walk;
+pub(crate) mod wild_enums;
 
 use crate::preview::LintSet;
 use crate::tokens::Scope;
@@ -478,6 +483,16 @@ static FAMILIES: &[Family] = {
             .of(ordering::LINTS),
         declared("placeholders", placeholders::wants, |node, at, sink| placeholders::check(node, at.config, at.own, at.outside, sink))
             .of(placeholders::LINTS),
+        declared("mixed_reads", mixed_reads::wants, |node, at, sink| mixed_reads::check(node, at.config, at.own, at.outside, sink))
+            .of(mixed_reads::LINTS),
+        declared("safe_comments", safe_comments::wants, |node, at, sink| {
+            safe_comments::check(node, at.config, at.own, at.outside, sink);
+        })
+        .of(safe_comments::LINTS),
+        declared("same_names", same_names::wants, |node, at, sink| same_names::check(node, at.config, at.own, at.outside, sink))
+            .of(same_names::LINTS),
+        declared("wild_enums", wild_enums::wants, |node, at, sink| wild_enums::check(node, at.config, at.own, at.outside, sink))
+            .of(wild_enums::LINTS),
         declared("implicit_return", tails::wants, |node, at, sink| tails::check(node, at.config, at.own, at.outside, sink))
             .of(tails::LINTS),
         declared("shadowing", shadowing::wants, |node, at, sink| shadowing::check(node, at.config, at.own, at.outside, sink))
