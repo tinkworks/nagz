@@ -2185,7 +2185,7 @@ impl Lint {
             }
             Lint::CollapsibleIf => "an `if` that a macro writes; an `if` with a statement beside it that a `cfg` that is off removes",
             Lint::EmptyLoop => {
-                "a loop with statements that a `cfg` that is off removes; one that an attribute macro such as `tracing::instrument` writes; a \
+                "a loop with statements that a `cfg` that nagz can't tell to be off here removes; one with some that a `cfg` removes, in the arguments of a macro; one that an attribute macro such as `tracing::instrument` writes; a \
                  loop in a function with a `cfg_attr` that has `panic_handler` in it, which is left alone whether or not the condition holds"
             }
             Lint::ExcessiveNesting => {

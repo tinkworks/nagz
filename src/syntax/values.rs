@@ -13,15 +13,16 @@ use super::flow::peel_blocks;
 use super::idioms::{around, in_const, msrv_allows, peel_parens};
 use super::options::facts::facts;
 use super::options::ty::{Cx, Ty};
-use super::restrictions::{is_in_no_build, is_statement_left_out};
+use super::restrictions::{is_in_no_build, is_left_out, is_statement_left_out};
 use super::scan::{Demand, wanted};
 use super::scope::{import_of, in_scope, renames_one_of};
 use super::usages::late_start;
-use super::{Name, Place, Sink, bare, segments};
+use super::{At, Name, Place, Sink, bare, segments};
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasLoopBody};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
+use std::cell::Cell;
 
 /// The lints of this module.
 pub(super) const LINTS: &[Lint] =
@@ -37,8 +38,9 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
 }
 
 /// Run the lints of this module on `node`.
-pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+pub(super) fn check(node: &SyntaxNode, at: &At<'_, '_>, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
+    let At { config, own, outside, .. } = *at;
     if !ANY.is_there() {
         return;
     }
@@ -50,7 +52,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, out
     match node.kind() {
         K::EXPR_STMT if wanted(Lint::UnusedResultOk) => dropped_result(node, outside, sink),
         K::IF_EXPR if wanted(Lint::IfThenSomeElseNone) => some_or_none(node, config, own, outside, sink),
-        K::LOOP_EXPR if wanted(Lint::InfiniteLoop) => endless(node, config, own, outside, sink),
+        K::LOOP_EXPR if wanted(Lint::InfiniteLoop) => endless(node, at, sink),
         K::METHOD_CALL_EXPR if ON_ITERATORS.is_there() => iterator_of_one(node, outside, sink),
         _ => {}
     }
@@ -157,7 +159,7 @@ fn some_or_none(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside
         || e.condition().is_none_or(has_let)
         || in_const(node, outside)
         || !msrv_allows(node, outside, config, 50)
-        || (Leaving { own, outside, config, of_a_loop: false }).is_in(then.syntax(), None)
+        || (Leaving { own, outside, config, of_a_loop: false, build: None, differs: Cell::new(false) }).is_in(then.syntax(), None)
     {
         return;
     }
@@ -358,6 +360,10 @@ struct Leaving<'a, 'o> {
     outside: Option<&'a Place<'a>>,
     config: &'a Config,
     of_a_loop: bool,
+    /// The build that is asked: the one with `cfg(test)` or the one without it. `None` for both, where what is in either counts.
+    build: Option<bool>,
+    /// Whether something that was looked at is in one of the two alone.
+    differs: Cell<bool>,
 }
 
 /// A name in a loop's body: where it is, and the labels of the loops around it.
@@ -373,6 +379,16 @@ fn text_of(label: Option<ast::Lifetime>) -> Option<String> {
 }
 
 impl Leaving<'_, '_> {
+    /// Has the build that is asked nothing of `node`, by a `cfg` on it?
+    fn leaves_out(&self, node: &SyntaxNode) -> bool {
+        if let Some(test) = self.build {
+            return is_left_out(node, self.config, test);
+        }
+        let [without, with] = [false, true].map(|test| is_left_out(node, self.config, test));
+        self.differs.set(self.differs.get() || without != with);
+        without && with
+    }
+
     /// May something in `block`, the body of the loop with the label `label`, leave? This is clippy's walk over the code: a `break` of a loop
     /// around this one from a loop in it is none to it, and a `continue` of one is.
     fn is_in(&self, block: &SyntaxNode, label: Option<String>) -> bool {
@@ -380,7 +396,7 @@ impl Leaving<'_, '_> {
         let mut todo = vec![Spot { node: block.clone(), depth: 0, labels: label.clone().into_iter().collect() }];
         while let Some(Spot { node, depth, labels }) = todo.pop() {
             crate::work::step(1);
-            if is_in_no_build(&node, self.config) {
+            if self.leaves_out(&node) {
                 continue;
             }
             let deeper = match node.kind() {
@@ -593,12 +609,22 @@ pub(super) fn never_returns(name: &str, path: impl FnOnce() -> Option<Vec<String
 }
 
 /// `loop { a() }` with nothing that ends it, in a function that doesn't say so with a `!`.
-fn endless(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+fn endless(node: &SyntaxNode, at: &At<'_, '_>, sink: &mut Sink<'_>) {
+    let At { config, own, outside, .. } = *at;
     let Some(e) = ast::LoopExpr::cast(node.clone()) else { return };
     let Some(body) = e.loop_body() else { return };
     let label = text_of(e.label().and_then(|l| l.lifetime()));
-    if (Leaving { own, outside, config, of_a_loop: true }).is_in(body.syntax(), label) {
-        return;
+    let mut leaving = Leaving { own, outside, config, of_a_loop: true, build: None, differs: Cell::new(false) };
+    let mut builds = [true; 2];
+    if leaving.is_in(body.syntax(), label.clone()) {
+        // What ends it may be in one of the builds alone.
+        if !leaving.differs.get() || outside.is_some() {
+            return;
+        }
+        builds = [false, true].map(|test| {
+            leaving.build = Some(test);
+            !leaving.is_in(body.syntax(), label.clone())
+        });
     }
     let around = around(node, outside);
     let returned = around.iter().find_map(|n| match n.kind() {
@@ -614,7 +640,8 @@ fn endless(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Opt
     // A future that nothing awaits here is run by something else, which may end it.
     let is_spawned = || around.iter().any(is_async) && !around.iter().any(|n| n.kind() == SyntaxKind::AWAIT_EXPR);
     if !is_never(returned.and_then(|r| r.ty())) && !is_spawned() {
-        sink(Lint::InfiniteLoop, node, late_start(node), "infinite loop detected".into());
+        let said = || (Lint::InfiniteLoop, node.clone(), late_start(node), "infinite loop detected".into());
+        at.one_build.report(builds.map(|is_endless| is_endless.then(said)), sink);
     }
 }
 
@@ -726,7 +753,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              a body gives another name, or that has one by a glob of the module with that `use` where the file has a function of the name; one that calls \
              a function that has its name from a `use` of one of std's too, each under a `cfg`, which is left alone; one that calls a function with \
              such a name of another module of the file, by the name alone, which is left alone; a loop that calls a macro \
-             that is neither std's nor one that logs, which is left alone, as the macro may end the loop; one that ends only with `cfg(test)`, or only without it, which is left alone; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
+             that is neither std's nor one that logs, which is left alone, as the macro may end the loop; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         Lint::UnusedResultOk => {
             "an `ok()` of a type that isn't `Result`, which is reported where nothing in the file shows the type; a `Result`'s where the file has a function of this name and \
@@ -908,6 +935,10 @@ mod tests {
             "loop { a.await; }",
             // What no build here has ends nothing.
             "loop { #[cfg(target_os = \"none\")] break; }",
+            // One of the two builds has no end, or each lacks one.
+            "loop { #[cfg(test)] break; }",
+            "loop { #[cfg(not(test))] a?; }",
+            "loop { #[cfg(test)] { #[cfg(not(test))] break; } }",
             "loop { match a { #[cfg(target_os = \"none\")] 1 => return, _ => {} } #[cfg(any())] { break; } }",
         ] {
             assert_eq!(columns(body), [1], "{body}");
@@ -927,8 +958,8 @@ mod tests {
             "loop { std::process::exit(1); }",
             "loop { a.exit(); }",
             "loop { #[cfg(not(target_os = \"none\"))] break; }",
-            // A build may have these.
-            "loop { #[cfg(test)] break; }",
+            "loop { #[cfg(test)] break; #[cfg(not(test))] return; }",
+            // A build may have this.
             "loop { #[cfg(target_feature = \"avx\")] break; }",
         ] {
             assert_eq!(columns(body), NONE, "{body}");

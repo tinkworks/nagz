@@ -130,13 +130,33 @@ fn code_that_a_build_may_leave_out_is_silent() {
 }
 
 #[test]
-fn two_items_of_which_a_cfg_picks_one_settle_nothing() {
-    let two = "#[cfg(unix)]\n#[derive(Hash)]\npub struct A;\n#[cfg(windows)]\npub struct A;\nimpl PartialEq for A {}\n";
-    assert_eq!(places(Lint::DerivedHashWithManualEq, two).len(), 0);
-    let apart = "#[derive(Hash)]\npub struct A;\n#[cfg(test)]\nimpl PartialEq for A {}\n";
-    assert_eq!(places(Lint::DerivedHashWithManualEq, apart).len(), 0);
+fn a_type_and_an_impl_are_compared_in_each_build_that_has_both() {
+    // The `cfg`s of two types with one name and of the `impl`, and the lines of the findings.
+    for (one, other, imp, want) in [
+        ("any(unix, windows)", "not(any(unix, windows))", "all()", &[2][..]),
+        ("target_os = \"none\"", "not(target_os = \"none\")", "all()", &[5]),
+        ("test", "not(test)", "all()", &[2, 5]),
+        ("test", "not(test)", "test", &[2]),
+        ("test", "not(test)", "not(test)", &[5]),
+        ("test", "not(test)", "target_os = \"none\"", &[]),
+        // Which of them is there isn't known, or whether the `impl` is.
+        ("target_feature = \"avx\"", "not(target_feature = \"avx\")", "all()", &[]),
+        ("test", "not(test)", "target_feature = \"avx\"", &[]),
+    ] {
+        let two = format!(
+            "#[cfg({one})]\n#[derive(Hash)]\npub struct A;\n#[cfg({other})]\n#[derive(Hash)]\npub struct A(u8);\n#[cfg({imp})]\nimpl PartialEq for A {{}}\n"
+        );
+        let lines: Vec<u32> = places(Lint::DerivedHashWithManualEq, &two).into_iter().map(|(line, _)| line).collect();
+        assert_eq!(lines, want, "{one}, {other}, {imp}");
+    }
+    // Each build has the finding by an `impl` of its own, and it is there once.
+    let twice = "#[derive(Hash)]\npub struct A;\n#[cfg(test)]\nimpl PartialEq for A {}\n#[cfg(not(test))]\nimpl PartialEq for A {}\n";
+    assert_eq!(places(Lint::DerivedHashWithManualEq, twice), [(1, 10)]);
     let derived = "#[derive(PartialOrd)]\npub struct A;\n#[cfg(test)]\nimpl Ord for A {}\n";
-    assert_eq!(places(Lint::DeriveOrdXorPartialOrd, derived).len(), 0);
+    assert_eq!(places(Lint::DeriveOrdXorPartialOrd, derived), [(4, 1)]);
+    // The name is an import in the other build.
+    let import = "#[cfg(test)]\nuse a::A;\n#[cfg(not(test))]\n#[derive(Hash)]\npub struct A;\n#[cfg(not(test))]\nimpl PartialEq for A {}\n";
+    assert_eq!(places(Lint::DerivedHashWithManualEq, import), []);
 }
 
 #[test]
