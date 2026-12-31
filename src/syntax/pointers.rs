@@ -119,7 +119,7 @@ fn is_hidden(call: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
     // Which argument it is.
     let whole = call.ancestors().take_while(|n| n.kind() != SyntaxKind::ARG_LIST).last();
     let before = whole.filter(|w| w.parent().is_some()).map(|w| counted(w.siblings(Direction::Prev)).skip(1).count());
-    !place.format.zip(before).is_some_and(|(format, before)| before < format)
+    place.format.zip(before).is_none_or(|(format, before)| before >= format)
 }
 
 /// Does the `Debug` of a `ty` write a pointer: is it one, or something made of one whose `Debug` is derived? `seen` has the types of the file that are being looked
