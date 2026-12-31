@@ -204,7 +204,7 @@ thread_local! {
 }
 
 /// The tree of the file that `node` is in, which is the one the macro call around it is in when it is in a macro's arguments.
-pub(super) fn file_root(node: &SyntaxNode, outside: Option<&Place<'_>>) -> SyntaxNode {
+pub(in crate::syntax) fn file_root(node: &SyntaxNode, outside: Option<&Place<'_>>) -> SyntaxNode {
     let mut at = node.clone();
     let mut place = outside;
     while let Some(p) = place {

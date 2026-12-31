@@ -740,20 +740,19 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::IterOverHashType => {
             "a `HashMap` or a `HashSet` is known by a written type or by what of std's makes it: one from a function of another file, an alias with parameters, a pattern or a closure's parameter is \
-             missed, and so is a loop that a macro writes or that is in the arguments of one that isn't std's, and code under a `cfg` that nagz can't tell to be on here"
+             missed, and so is a loop that a macro that nagz can't expand writes or gets, and code under a `cfg` that nagz can't tell to be on here"
         }
         Lint::ReturnAndThen => {
             "an `Option` or a `Result` is known by a written type or by a method of std's: one from another file's function or a method of another type is missed, and so is one whose value may be a \
-             reference to something that is dropped with the statement, a closure that uses nothing of what it is given and is no plain call, one that a macro writes or that is in the arguments of \
-             one that isn't std's, and code under a `cfg` that nagz can't tell to be on here"
+             reference to something that is dropped with the statement, a closure that uses nothing of what it is given and is no plain call, one that a macro that nagz can't expand writes or gets, and code under a `cfg` that nagz can't tell to be on here"
         }
         Lint::SearchIsSome => {
             "an iterator is known by the methods of std's types that give one, and what an `iter`, an `into_iter`, a `chars` or a `lines` gives is taken for one: that of another function or method \
-             is missed, and so is a text that isn't known for one, a search that a macro writes or that is in the arguments of one that isn't std's, and code under a `cfg` that nagz can't tell to be on here"
+             is missed, and so is a text that isn't known for one, a search that a macro that nagz can't expand writes or gets, and code under a `cfg` that nagz can't tell to be on here"
         }
         Lint::SetContainsOrInsert => {
             "a set is known by a written type or by what of std's makes it: one from a function of another file, a pattern or a closure's parameter is missed, and so is an `insert` after a macro \
-             that names the set or in the arguments of one, one after a new binding of a name that is asked for, a check that a macro writes or that is in the arguments of one that isn't std's, and \
+             that names the set or in the arguments of one, one after a new binding of a name that is asked for, a check that a macro that nagz can't expand writes or gets, and \
              code under a `cfg` that nagz can't tell to be on here"
         }
         Lint::UnnecessaryStructInitialization => {

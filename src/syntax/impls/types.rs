@@ -20,6 +20,20 @@ pub(super) fn is_adt(node: &SyntaxNode) -> bool {
     matches!(node.kind(), SyntaxKind::STRUCT | SyntaxKind::ENUM | SyntaxKind::UNION)
 }
 
+/// Is there a `struct`, an `enum` or a `union` with the name `name` beside `node`? No node is made for the question.
+pub(super) fn has_adt_beside(node: &SyntaxNode, name: &str) -> bool {
+    let Some(scope) = node.parent() else { return false };
+    let scope = scope.green();
+    let mut items = scope.children().filter_map(NodeOrToken::into_node);
+    items.any(|item| {
+        matches!(SyntaxKind::from(item.kind().0), SyntaxKind::STRUCT | SyntaxKind::ENUM | SyntaxKind::UNION)
+            && item.children().filter_map(NodeOrToken::into_node).any(|n| {
+                SyntaxKind::from(n.kind().0) == SyntaxKind::NAME
+                    && n.children().filter_map(NodeOrToken::into_token).any(|t| crate::syntax::bare(t.text()) == name)
+            })
+    })
+}
+
 /// `ty` without the parentheses around it.
 pub(super) fn unparen(mut ty: ast::Type) -> ast::Type {
     while let ast::Type::ParenType(p) = &ty {
@@ -57,6 +71,17 @@ pub(super) fn own_adt(ty: &ast::Type) -> Option<SyntaxNode> {
         Own::Item(item) if is_adt(&item) => Some(item),
         _ => None,
     }
+}
+
+/// The types of the file that `ty` may name by itself: more than one where `cfg`s pick one of them.
+pub(super) fn own_adts(ty: &ast::Type) -> Vec<SyntaxNode> {
+    let Some((name, path)) = path_of(ty).and_then(|p| Some((single(&p)?, p))) else { return Vec::new() };
+    let all = match scope::own(&name, path.syntax()) {
+        Own::Item(item) => vec![item],
+        Own::Unclear => scope::picked_by_cfg(&name, path.syntax()),
+        _ => Vec::new(),
+    };
+    if all.iter().all(is_adt) { all } else { Vec::new() }
 }
 
 /// As [`own_adt`], for each build here: the one without `cfg(test)` and the one with it. A `cfg` may pick one of several with the name.

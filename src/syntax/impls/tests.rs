@@ -167,6 +167,141 @@ fn a_type_and_an_impl_are_compared_in_each_build_that_has_both() {
 }
 
 #[test]
+fn a_to_string_is_compared_with_the_display_that_each_build_has() {
+    let with = |cfg: &str| DISPLAY.replace("impl", &format!("#[cfg({cfg})]\nimpl")).replace("crate::S", "S");
+    // The `cfg` of the `Display`, and whether each lint has a finding.
+    for (cfg, none, shadows) in [
+        ("all()", 0, 1),
+        ("any(unix, windows)", 0, 1),
+        ("target_os = \"none\"", 1, 0),
+        ("feature = \"off\"", 1, 0),
+        ("test", 1, 1),
+        ("not(test)", 1, 1),
+        ("target_feature = \"avx\"", 0, 0),
+        ("all(test, target_feature = \"avx\")", 1, 0),
+    ] {
+        let apart = format!("mod m;\n{TO_STRING}");
+        let other = with(cfg).replace("for S", "for crate::S");
+        let body = format!("fn f() {{\n{TO_STRING}{}}}\n", with(cfg));
+        let deep = format!("fn f() {{\n{TO_STRING}const _: () = {{\n{}}};\n}}\n", with(cfg));
+        let of = |lint, text: &str| in_crate(&[("src/lib.rs", text), ("src/m.rs", &other)], lint).len();
+        assert_eq!(of(Lint::InherentToString, &format!("{TO_STRING}{}", with(cfg))), none, "{cfg}: beside it");
+        assert_eq!(of(Lint::InherentToStringShadowDisplay, &format!("{TO_STRING}{}", with(cfg))), shadows, "{cfg}: beside it");
+        assert_eq!(of(Lint::InherentToString, &apart), none, "{cfg}: in another file");
+        let on_the_mod = [("src/lib.rs", &*format!("#[cfg({cfg})]\n{apart}")), ("src/m.rs", DISPLAY)];
+        assert_eq!(in_crate(&on_the_mod, Lint::InherentToString).len(), none, "{cfg}: on the `mod`");
+        assert_eq!(places(Lint::InherentToString, &body).len(), none, "{cfg}: in a body");
+        assert_eq!(places(Lint::InherentToStringShadowDisplay, &body).len(), shadows, "{cfg}: in a body");
+        assert_eq!(places(Lint::InherentToString, &deep).len(), none, "{cfg}: in a body's body");
+    }
+    // One of the two is there in each build.
+    let both = format!("{TO_STRING}{}{}", with("test"), with("not(test)"));
+    assert_eq!(in_crate(&[("src/lib.rs", &both)], Lint::InherentToString), Vec::<String>::new());
+    assert_eq!(places(Lint::InherentToStringShadowDisplay, &both), [(3, 5)]);
+    // The method is there only where the `Display` is.
+    let method = TO_STRING.replace("    pub", "    #[cfg(test)]\n    pub");
+    assert_eq!(in_crate(&[("src/lib.rs", &format!("{method}{}", with("test")))], Lint::InherentToString).len(), 0);
+    assert_eq!(in_crate(&[("src/lib.rs", &format!("{method}{}", with("not(test)")))], Lint::InherentToString).len(), 1);
+    // A `cfg` picks the type.
+    let two = TO_STRING.replace("pub struct S;", "#[cfg(test)]\npub struct S;\n#[cfg(not(test))]\npub struct S(u8);");
+    assert_eq!(in_crate(&[("src/lib.rs", &two)], Lint::InherentToString), ["src/lib.rs:6"]);
+    let derived = two.replacen("pub struct", "#[derive(Display)]\npub struct", 1);
+    assert_eq!(in_crate(&[("src/lib.rs", &derived)], Lint::InherentToString).len(), 0);
+}
+
+#[test]
+fn a_display_in_another_module_or_a_body_is_shadowed() {
+    let of = |lib: &str, other: &str| {
+        let lib = format!("mod m;\n{TO_STRING}{lib}");
+        in_crate(&[("src/lib.rs", &lib), ("src/m.rs", other)], Lint::InherentToStringShadowDisplay)
+    };
+    let method = format!("src/lib.rs:{}", 1 + TO_STRING.lines().position(|l| l.contains("fn to_string")).expect("the method") + 1);
+    let display = |of: &str, ty: &str| DISPLAY.replace("std::fmt::Display", of).replace("crate::S", ty);
+    // By its path, by an import, renamed, and by a glob.
+    for other in [
+        DISPLAY.to_string(),
+        format!("use super::S;\n{}", display("std::fmt::Display", "S")),
+        format!("use crate::S as T;\nuse std::fmt::Display as D;\n{}", display("D", "T")),
+        format!("mod n {{\nuse std::fmt;\n{}}}\n", display("fmt::Display", "super::super::S")),
+        format!("use super::*;\n{}", display("std::fmt::Display", "S")),
+    ] {
+        assert_eq!(of("", &other), [method.as_str()], "{other}");
+    }
+    // Another trait of the name, another type, and what isn't sure.
+    for other in [
+        display("crate::Display", "crate::S"),
+        format!("struct S;\n{}", display("std::fmt::Display", "S")),
+        format!("mod n {{ pub struct S; }}\n{}", display("std::fmt::Display", "n::S")),
+        format!("#[a::macro_of_another_crate]\n{DISPLAY}"),
+        format!("#[cfg(target_feature = \"avx\")]\n{DISPLAY}"),
+        format!("#[cfg(target_os = \"none\")]\n{DISPLAY}"),
+        "impl !std::fmt::Display for crate::S {}\n".to_string(),
+    ] {
+        assert_eq!(of("trait Display {}\n", &other), Vec::<String>::new(), "{other}");
+    }
+    // In a body, where another type may have the name.
+    let own = display("std::fmt::Display", "S");
+    assert_eq!(of(&format!("const _: () = {{\n{own}}};\n"), ""), [method.as_str()]);
+    assert_eq!(of(&format!("fn f() {{ if true {{\n{own}}} }}\n"), ""), [method.as_str()]);
+    assert_eq!(of(&format!("fn f() {{ struct S;\n{own}}}\n"), ""), Vec::<String>::new());
+    assert_eq!(of(&format!("fn f() {{\n#[cfg(target_os = \"none\")]\n{own}}}\n"), ""), Vec::<String>::new());
+    // rustc leaves a `#[test]` function out of the build without `cfg(test)`, and so the `Display` in it.
+    let in_a_test = |test: &str| format!("{test}\nfn t() {{ if true {{\n{own}}} }}\n");
+    for (test, without, with) in [
+        ("", 1, 1),
+        ("#[test]", 0, 1),
+        ("#[test]\n#[ignore]", 0, 1),
+        ("#[cfg_attr(unix, test)]", 0, 1),
+        ("#[cfg_attr(all(), ignore)]", 1, 1),
+    ] {
+        for (allowed_in, want) in [("test", without), ("not(test)", with)] {
+            let allow = format!("#![cfg_attr({allowed_in}, allow(clippy::inherent_to_string_shadow_display))]\n");
+            let lib = format!("{allow}{TO_STRING}{}", in_a_test(test));
+            let found = in_crate(&[("src/lib.rs", &lib)], Lint::InherentToStringShadowDisplay).len();
+            assert_eq!(found, want, "{test}: allowed with {allowed_in}");
+        }
+        assert_eq!(of(&in_a_test(test), ""), [method.as_str()], "{test}");
+    }
+    // All of it in the test: it is there, or none of it is.
+    let whole = format!("#[test]\nfn t() {{\n{TO_STRING}const _: () = {{\n{own}}};\n}}\n");
+    assert_eq!(places(Lint::InherentToString, &whole).len(), 0);
+    assert_eq!(places(Lint::InherentToStringShadowDisplay, &whole).len(), 1);
+    // One in each build is one finding.
+    let (here, there) = (format!("#[cfg(test)]\n{own}"), format!("#[cfg(not(test))]\n{DISPLAY}"));
+    assert_eq!(of(&here, &there), [method.as_str()]);
+    // Whether the parameters are those that `Display` is for isn't known.
+    let generic = "mod m;\npub struct G<T>(T);\nimpl G<u8> {\n    pub fn to_string(&self) -> String { String::new() }\n}\n";
+    let other = DISPLAY.replace("crate::S", "crate::G<u16>");
+    assert_eq!(in_crate(&[("src/lib.rs", generic), ("src/m.rs", &other)], Lint::InherentToStringShadowDisplay).len(), 0);
+}
+
+#[test]
+fn a_macro_s_call_takes_the_finding_away_in_the_builds_that_have_it() {
+    let rules = "macro_rules! d { ($t:ty) => { impl std::fmt::Display for $t {} }; }\n";
+    let of = |call: &str| {
+        let lib = format!("{rules}mod m;\n{TO_STRING}");
+        in_crate(&[("src/lib.rs", &lib), ("src/m.rs", &format!("use crate::S;\n{call}\n"))], Lint::InherentToString).len()
+    };
+    for (cfg, want) in [
+        ("all()", 0),
+        ("target_os = \"none\"", 1),
+        ("feature = \"off\"", 1),
+        ("test", 1),
+        ("not(test)", 1),
+        ("target_feature = \"avx\"", 0),
+    ] {
+        assert_eq!(of(&format!("#[cfg({cfg})]\nd!(S);")), want, "{cfg}: an item");
+        assert_eq!(of(&format!("#[cfg({cfg})]\nmod n {{ use crate::S;\nd!(S); }}")), want, "{cfg}: in a module");
+        assert_eq!(of(&format!("fn f() {{\n#[cfg({cfg})]\nd!(S);\n}}")), want, "{cfg}: in a body");
+        assert_eq!(of(&format!("#[cfg({cfg})]\nfn f() {{ let _ = d!(S); }}")), want, "{cfg}: around the body");
+        assert_eq!(of(&format!("fn f() {{\nlet _ = S;\n#[cfg({cfg})]\ninclude!(\"a.in\");\n}}")), want, "{cfg}: an `include!`");
+    }
+    assert_eq!(of("#[cfg(test)]\nd!(S);\n#[cfg(not(test))]\nd!(S);"), 0);
+    // A macro may keep it.
+    assert_eq!(of("#[a::b]\n#[cfg(target_os = \"none\")]\nd!(S);"), 0);
+}
+
+#[test]
 fn names_that_the_file_does_not_settle_are_silent() {
     // A glob may give another `Hash` to the derive, or another `u8`.
     let hash = |uses: &str| {

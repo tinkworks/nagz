@@ -230,13 +230,13 @@ pub(crate) fn lint_shared(
     let mut written = metered("expansions", || crate::expansion::of_given(text, file.syntax(), &own, given));
     if !libraries.is_empty() {
         let all = [given, libraries].concat();
-        // `implicit_return` is about the value of a call, whatever is in it.
+        // Some lints may be about any call, whatever it is given.
         let above = |c: &Crates<'_>| c.views.iter().flat_map(|v| v.above.attrs.iter().chain(v.below.values().flatten())).cloned().collect();
         let may = |c: &Crates<'_>| -> bool {
             let above: Vec<String> = above(c);
-            c.config.may_report(Lint::ImplicitReturn, above.iter())
+            OF_ANY_CALL.iter().any(|lint| c.config.may_report(*lint, above.iter()))
         };
-        let wants_values = text.contains("implicit_return") || text.contains("restriction") || crates.iter().any(may);
+        let wants_values = text.contains("restriction") || names_any(text, OF_ANY_CALL) || crates.iter().any(may);
         let names: Vec<&str> = crates.iter().flat_map(|c| &c.config.items.disallowed_names).map(String::as_str).collect();
         let wanted = crate::expansion::Wanted { values: wants_values, names: &names };
         let of_libraries = || crate::expansion::of_libraries(text, file.syntax(), &own, (&all, handed), wanted);
@@ -935,6 +935,61 @@ fn lint_for(
     out
 }
 
+/// The lints that may be about a plain name or value that a library's macro is given (`v[0]`, `a / b`), or about the value of its call. All of
+/// them are off by default. Where one is on, no call is skipped by what it is given ([`crate::expansion::Wanted::values`]).
+const OF_ANY_CALL: &[Lint] = &[
+    Lint::AsConversions,
+    Lint::AsPtrCastMut,
+    Lint::AsUnderscore,
+    Lint::BigEndianBytes,
+    Lint::CloneOnRefPtr,
+    Lint::CollectionIsNeverRead,
+    Lint::CreateDir,
+    Lint::DebugAssertWithMutCall,
+    Lint::DerefBySlicing,
+    Lint::FiletypeIsFile,
+    Lint::FloatArithmetic,
+    Lint::FnToNumericCastAny,
+    Lint::HostEndianBytes,
+    Lint::ImplicitReturn,
+    Lint::ImpreciseFlops,
+    Lint::IndexingSlicing,
+    Lint::IntegerDivision,
+    Lint::IntegerDivisionRemainderUsed,
+    Lint::IterOnEmptyCollections,
+    Lint::IterOnSingleItems,
+    Lint::IterOverHashType,
+    Lint::IterWithDrain,
+    Lint::LittleEndianBytes,
+    Lint::MapWithUnusedArgumentOverRanges,
+    Lint::MemForget,
+    Lint::MinIdentChars,
+    Lint::MissingAssertMessage,
+    Lint::ModuloArithmetic,
+    Lint::NonZeroSuggestions,
+    Lint::QuestionMarkUsed,
+    Lint::StrToString,
+    Lint::StringLitAsBytes,
+    Lint::StringSlice,
+    Lint::SuboptimalFlops,
+    Lint::SuspiciousXorUsedAsPow,
+    Lint::TryErr,
+    Lint::UnusedResultOk,
+    Lint::VerboseFileReads,
+];
+
+/// Whether `text` names one of `lints` as an attribute does, by its path: `fs::create_dir_all` doesn't name `clippy::create_dir`.
+fn names_any(text: &str, lints: &[Lint]) -> bool {
+    let in_word = |c: char| c == '_' || c.is_alphanumeric();
+    let after_clippy = text.match_indices("clippy").filter(|(at, _)| !text[..*at].ends_with(in_word));
+    let mut paths = after_clippy.filter_map(|(at, word)| text[at + word.len()..].trim_start().strip_prefix("::"));
+    paths.any(|path| {
+        let path = path.trim_start();
+        let name = &path[..path.find(|c| !in_word(c)).unwrap_or(path.len())];
+        lints.iter().any(|lint| lint.name().strip_prefix("clippy::") == Some(name))
+    })
+}
+
 /// What takes a finding with what is around it in a macro's arguments.
 type Report<'a> = dyn FnMut(Lint, &SyntaxNode, TextSize, String, &tokens::Scope) + 'a;
 
@@ -967,6 +1022,8 @@ fn lint_expansions(
         let mut functions = walk::nodes(file.syntax(), |kind| kind == SyntaxKind::FN).filter_map(ast::Fn::cast);
         functions.any(|f| f.name().is_some_and(|n| n.text() == "expect"))
     });
+    // Kept here, as `single_option_map` asks for the names of the expansion each time.
+    let declares = LazyCell::new(|| crate::syntax::declared_in(file.syntax()));
     for made in written {
         let given = |node: &SyntaxNode| made.has(node, Within::Given);
         let own = own.within(&made.text, &made.root, &given);
@@ -974,8 +1031,28 @@ fn lint_expansions(
         lint_nodes(&made.root, config, &own, &mut |lint, node, start, message, inner| {
             crate::work::found(lint);
             let constant = made.constant || inner.constant || tokens::in_const_context(node);
-            let hidden = || constant && is_allowed_in_consts(lint, config) || lint == Lint::ExpectUsed && *has_expect;
-            if !made.has(node, lint.within()) || hidden() {
+            // Clippy says nothing of these in a constant and in a `const fn`, or something else, and the expansion doesn't show what the call is in,
+            // nor what a call around that one is in.
+            let is_not_for_consts = matches!(lint, Lint::CheckedConversions | Lint::EquatableIfLet | Lint::IfThenSomeElseNone);
+            let is_the_file_s = || {
+                // A constant that a pattern names is no variable, and what a function returns may have no name.
+                let asks_what_a_name_is =
+                    lint == Lint::LetUnderscoreUntyped || lint == Lint::NonSnakeCase && node.kind() == SyntaxKind::IDENT_PAT;
+                lint.names_of_std().iter().any(|name| declares(name))
+                    || asks_what_a_name_is
+                        && crate::syntax::any_token(node, |kind, text| kind == SyntaxKind::IDENT as u16 && declares(text))
+            };
+            let hidden = || {
+                constant && is_allowed_in_consts(lint, config)
+                    || is_not_for_consts && made.calls.iter().any(crate::syntax::is_in_const)
+                    || lint == Lint::ExpectUsed && *has_expect
+                    || lint == Lint::ManualCStrLiterals && made.calls.iter().any(is_for_from_ptr)
+                    || is_the_file_s()
+            };
+            // The finding on a `write!(..).unwrap()` comes with the `write!` alone.
+            let is_whole = |n: &SyntaxNode| lint == Lint::ExplicitWrite && n.kind() == SyntaxKind::METHOD_CALL_EXPR;
+            let whole = node.ancestors().find(is_whole);
+            if !made.has(whole.as_ref().unwrap_or(node), lint.within()) || hidden() {
                 return;
             }
             let Some(start) = made.place(node, start, lint) else { return };
@@ -1002,6 +1079,15 @@ fn lint_expansions(
             });
         });
     }
+}
+
+/// Is the macro call `call` what a `CStr::from_ptr` is given? Clippy has its finding on a literal in there at that alone.
+fn is_for_from_ptr(call: &SyntaxNode) -> bool {
+    use SyntaxKind as K;
+    let is_a_part = |n: &SyntaxNode| matches!(n.kind(), K::ARG_LIST | K::CAST_EXPR | K::MACRO_EXPR | K::METHOD_CALL_EXPR | K::PAREN_EXPR);
+    let around = call.ancestors().skip(1).find(|n| !is_a_part(n)).and_then(ast::CallExpr::cast);
+    let callee = around.and_then(|call| if let ast::Expr::PathExpr(callee) = call.expr()? { callee.path() } else { None });
+    callee.and_then(|path| path.segment()?.name_ref()).is_some_and(|name| name.text() == "from_ptr")
 }
 
 /// The attributes on `node` and on what is around it in what a macro writes, outermost first.
@@ -1892,5 +1978,35 @@ mod cfg_return_tests {
         // The expect is fulfilled by the finding, which it then allows: no output, as in clippy.
         let expect = "fn f() -> u8 {\n    #[expect(clippy::needless_return)]\n    return 1;\n}\n";
         assert_eq!(lint_source(expect, &c), []);
+    }
+}
+
+#[cfg(test)]
+mod names_any_tests {
+    use super::*;
+
+    /// One that is on by default would have every call of a library's macro expanded, in every run.
+    #[test]
+    fn those_of_any_call_are_off_by_default() {
+        let on: Vec<_> = OF_ANY_CALL.iter().filter(|l| l.default_level() != Level::Allow).map(|l| l.name()).collect();
+        assert!(on.is_empty(), "{on:?}");
+    }
+
+    #[test]
+    fn a_function_with_a_lints_name_in_its_own_names_no_lint() {
+        for text in [
+            "fs::create_dir_all(p)",
+            "fs::create_dir(p)",
+            "clippy::create_dirs",
+            "my_clippy::create_dir",
+            "clippy::all",
+            "clippy",
+            "clippy::",
+        ] {
+            assert!(!names_any(text, OF_ANY_CALL), "{text}");
+        }
+        for text in ["#![warn(clippy::create_dir)]", "#[deny(clippy::all, clippy :: try_err)]", "clippy::\n    try_err"] {
+            assert!(names_any(text, OF_ANY_CALL), "{text}");
+        }
     }
 }

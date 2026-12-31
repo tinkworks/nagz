@@ -609,8 +609,8 @@ pub(crate) fn may_say_of_its_mod(text: &str) -> bool {
 /// What the calls of macros among a file's items write, and those in that ([`crate::expansion::of_items`]).
 pub(crate) type Written = HashMap<SyntaxNode, SyntaxNode>;
 
-/// The [`Summary`] of a file's text. A file with no `mod name;`, no `#![..]` that sets a level and no macro of one of std's names needs no
-/// parse. One that nests too deep to be parsed ([`Report::too_deep`](crate::Report::too_deep)) has an empty summary, whatever it declares.
+/// The [`Summary`] of a file's text. A file with no `mod name;`, no `include!`, no `#![..]` that sets a level, no macro of one of std's
+/// names and no word `macro_rules`, in a comment or a string too, needs no parse. One that nests too deep to be parsed ([`Report::too_deep`](crate::Report::too_deep)) has an empty summary, whatever it declares.
 #[must_use]
 pub fn summarize(text: &str) -> Summary {
     let (modules, macros) = (declares_file_module(text), arguments::may_rename_std(text));

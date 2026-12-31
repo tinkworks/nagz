@@ -21,7 +21,7 @@ pub(crate) use written::{Renamed, Written, names_of};
 
 use super::scope;
 use super::{OneBuild, Place, Sink, bare};
-use crate::gated::{Candidate, Implemented};
+use crate::gated::{self, Candidate, Implemented};
 use crate::source::own_attrs;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasGenericArgs};
@@ -59,7 +59,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     }
 }
 
-/// The findings of `item` that wait for the crate: those that an `impl` in another file takes away.
+/// The findings of `item` that wait for the crate: those that an `impl` in another file takes away, or makes.
 pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
     let Some(imp) = ast::Impl::cast(item.clone()) else { return };
     if imp.trait_().is_some() {
@@ -68,6 +68,14 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
         }
     } else {
         constructors::to_string(&imp, out);
+    }
+}
+
+/// The methods of `item`, an inherent `impl`, that are a `to_string`, as far as its file says in which builds the type has a `Display`.
+/// What waits for the crate is a candidate.
+pub(super) fn to_string(item: &SyntaxNode, config: &Config, one_build: &OneBuild, sink: &mut Sink<'_>) {
+    if let Some(imp) = ast::Impl::cast(item.clone()).filter(|i| i.trait_().is_none()) {
+        constructors::to_string_here(&imp, config, one_build, sink);
     }
 }
 
@@ -85,6 +93,18 @@ pub(crate) fn implemented(imp: &ast::Impl) -> Option<Implemented> {
     }
     let ty = crate::outline::type_path(imp.self_ty()).pop()?;
     Some(Implemented { of: of.to_string(), ty })
+}
+
+/// The path of the type that `imp`, in a module, is surely an `impl` of std's `Display` for, from that module. Empty where that isn't sure, and
+/// for one beside its type, which the file sees by itself.
+pub(crate) fn displayed(imp: &ast::Impl) -> Vec<String> {
+    let path = crate::outline::type_path(imp.self_ty().map(types::unparen));
+    // This is first: most are beside it, and what a name means is read of the whole scope.
+    let is_beside = matches!(path.as_slice(), [name] if types::has_adt_beside(imp.syntax(), name));
+    if is_beside || !gated::in_modules(imp.syntax()) || !implements(imp, super::Std::Display) || may_be_rewritten(imp.syntax()) {
+        return Vec::new();
+    }
+    path
 }
 
 /// The types that a `macro_rules!` may implement `Display` or `From` for by itself: the names after a `for`.
@@ -189,16 +209,27 @@ fn cfgs(node: &SyntaxNode) -> Vec<String> {
     own_attrs(node).filter_map(|a| crate::source::predicate(&a).map(str::to_string)).collect()
 }
 
+/// Those of `node` and of what it is in, in its file.
+fn cfgs_around(node: &SyntaxNode) -> Vec<String> {
+    node.ancestors().flat_map(|n| cfgs(&n)).collect()
+}
+
+/// May the build here with `cfg(test)`, or without it, as `test` says, have what is under all of `cfgs`? A feature or a name that something
+/// else may set is one that it may have.
+pub(crate) fn may_be_there(cfgs: &[String], test: bool, config: &Config) -> bool {
+    cfgs.iter().all(|when| config.surely_here(when, test) != Some(false))
+}
+
 /// Is `node` known to be in a build here? What is under a `cfg` that is off, or that isn't known, may be code that clippy doesn't
 /// see.
 pub(crate) fn is_built(node: &SyntaxNode, config: &Config) -> bool {
-    let cfgs: Vec<String> = node.ancestors().flat_map(|n| cfgs(&n)).collect();
+    let cfgs = cfgs_around(node);
     config.surely_built(cfgs.iter())
 }
 
 /// Is `node` in the build here without `cfg(test)`, and in the one with it, as far as its file says? `None` where that isn't known.
 pub(super) fn built_in(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
-    let cfgs: Vec<String> = node.ancestors().flat_map(|n| cfgs(&n)).collect();
+    let cfgs = cfgs_around(node);
     [false, true].map(|test| {
         let is = |c: &String, on: bool| config.built_here(c, test) == Some(on);
         if cfgs.iter().any(|c| is(c, false)) { Some(false) } else { cfgs.iter().all(|c| is(c, true)).then_some(true) }
@@ -247,7 +278,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::FromOverInto => {
             "an `impl` for a type that isn't a primitive, a reference, a tuple, an array, `String`, `Vec` or a type of the file; one with a \
              macro among its items; one that a macro writes; a type with the last name of one that has an `impl<T> From<T>`, or that a \
-             macro of the crate names, which is left alone; a name that a glob of another file of the crate may give (`use super::*`); a crate with a file that isn't found, or whose macros may load one from anywhere"
+             macro of the crate names, which is left alone, as is one whose `impl<T> From<T>` is under a `cfg` that isn't known to be on or off here; a name that a glob of another file of the crate may give (`use super::*`); a crate with a file that isn't found, or whose macros may load one from anywhere"
         }
         Lint::InfallibleTryFrom => {
             "an `impl` that an attribute may rewrite; an error that has no value but isn't written as `Infallible`, `!` or an `enum` of the file with no variants: an alias, a `struct` \
@@ -256,8 +287,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::InherentToString | Lint::InherentToStringShadowDisplay => {
             "a type that another file has, or an alias of `String`; a `String` where a glob of another file of the crate may give the name \
              (`use super::*`); a type with a derive that isn't std's or serde's, or an attribute that may \
-             be a macro, which may give it a `Display`; a type whose `Display` is in another module or in a body, or that has generic parameters and a \
-             `Display`; a type with the last name of one that has a `Display` elsewhere in the crate, or that a call of a macro names; a crate with a \
+             be a macro, which may give it a `Display`; a type whose `Display` is in a body of another module, is for an alias of it, or is written by a macro; one that has generic \
+             parameters and a `Display`; a type or a `Display` under a `cfg` that isn't known to be on or off here; a type with the last name of one that has a `Display` elsewhere in the crate, or that a call of a macro names; a crate with a \
              file that isn't found, or whose macros may load one from anywhere"
         }
         Lint::ManualAsyncFn => {

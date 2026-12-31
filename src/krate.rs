@@ -24,6 +24,8 @@ pub(crate) struct Module<'a> {
     pub(crate) end: usize,
     /// A block: a name that isn't in it is looked for in what is around it.
     pub(crate) block: bool,
+    /// The innermost module, of it and those that it is in, that is there only once a macro is expanded ([`Item::is_late`]).
+    pub(crate) late: Option<usize>,
     /// The module each `mod` item is, by the item's index; several when a `cfg_attr` picks the file.
     pub(crate) children: HashMap<usize, Vec<usize>>,
     /// Where its `mod name;`s without a `#[path]` are looked for.
@@ -110,7 +112,12 @@ impl<'a> Crate<'a> {
         out.own_macros.extend(outline.own_macros.iter().map(String::as_str));
         let dir = Dir { dir: root.parent().unwrap_or(Path::new("")).to_path_buf(), stem: None };
         let mut walk = Walk { outlines, files, out, active: vec![root], around: 0, above: above.cfg.len() };
-        walk.module(Place { file: root, name: "", parent: None, block: false }, &outline.items, above.then(&outline.attrs), &dir);
+        walk.module(
+            Place { file: root, name: "", parent: None, block: false, late: false },
+            &outline.items,
+            above.then(&outline.attrs),
+            &dir,
+        );
         walk.out
     }
 
@@ -160,6 +167,8 @@ struct Place<'a> {
     name: &'a str,
     parent: Option<usize>,
     block: bool,
+    /// Whether its `mod` is ([`Item::is_late`]).
+    late: bool,
 }
 
 struct Walk<'a, 'f> {
@@ -176,7 +185,7 @@ struct Walk<'a, 'f> {
 
 impl<'a> Walk<'a, '_> {
     fn module(&mut self, place: Place<'a>, items: &'a [Item], attrs: Attrs, dir: &Dir) -> usize {
-        let Place { file, name, parent, block } = place;
+        let Place { file, name, parent, block, late } = place;
         let me = self.out.modules.len();
         let module = Module {
             file,
@@ -187,6 +196,7 @@ impl<'a> Walk<'a, '_> {
             parent,
             end: 0,
             block,
+            late: if late { Some(me) } else { parent.and_then(|parent| self.out.modules[parent].late) },
             children: HashMap::new(),
             dir: dir.children(),
         };
@@ -201,7 +211,7 @@ impl<'a> Walk<'a, '_> {
         for (i, item) in items.iter().enumerate() {
             match item {
                 Item::Block { attrs: own, items } => {
-                    self.module(Place { file, name: "", parent: Some(me), block: true }, items, attrs.then(own), dir);
+                    self.module(Place { file, name: "", parent: Some(me), block: true, late: false }, items, attrs.then(own), dir);
                 }
                 Item::Mod(m) => {
                     let children = self.child(file, m, &attrs.then(&m.attrs), me, dir);
@@ -230,7 +240,12 @@ impl<'a> Walk<'a, '_> {
                     Some(path) => Dir { dir: normalize(&dir.dir.join(path), self.files), stem: None },
                     None => Dir { dir: dir.children().join(&m.name), stem: None },
                 };
-                children.push(self.module(Place { file, name: &m.name, parent: Some(parent), block: false }, items, attrs, &dir));
+                children.push(self.module(
+                    Place { file, name: &m.name, parent: Some(parent), block: false, late: m.late },
+                    items,
+                    attrs,
+                    &dir,
+                ));
             } else if let Some((found, inside)) = self.find(&m.name, path, dir) {
                 children.extend(self.load(file, m, (&found, path.is_some()), attrs, parent, &inside));
             }
@@ -298,7 +313,8 @@ impl<'a> Walk<'a, '_> {
             own_levels: outline.attrs.levels.len(),
         });
         self.active.push(file);
-        let child = self.module(Place { file, name: &m.name, parent: Some(parent), block: false }, &outline.items, attrs, dir);
+        let child =
+            self.module(Place { file, name: &m.name, parent: Some(parent), block: false, late: m.late }, &outline.items, attrs, dir);
         self.active.pop();
         self.above = above;
         Some(child)

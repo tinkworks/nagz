@@ -156,7 +156,7 @@ impl<'a> At<'a> {
         }
         let (Some(a), Some(b)) = (whole.lhs().and_then(peel_parens), whole.rhs().and_then(peel_parens)) else { return };
         let of = (self.cx().expr(&a), self.cx().expr(&b));
-        if op == ArithOp::Div && !sets && of.0.is_integer() && of.1.is_integer() {
+        if op == ArithOp::Div && !sets && of.0.is_integer() && (of.1.is_integer() || of.1 == Ty::NonZero) {
             self.report(Lint::IntegerDivision, "integer division", sink);
         }
         if of.0.clone().peeled().is_integer() && of.1.clone().peeled().is_integer() {
@@ -604,6 +604,9 @@ mod tests {
             assert_eq!(columns(Lint::IntegerDivision, parameters, body).len(), division, "{body}");
             assert_eq!(columns(Lint::IntegerDivisionRemainderUsed, parameters, body).len(), any, "{body}");
         }
+        let text = "use std::num::NonZeroU8;\nfn f(a: u8, b: NonZeroU8) { a / b; a / NonZeroU8::from(b); }";
+        assert_eq!(places(Lint::IntegerDivision, text), [(2, 29), (2, 36)]);
+        assert_eq!(places(Lint::IntegerDivisionRemainderUsed, text), []);
         assert_eq!(found(Lint::IntegerDivision, "const A: u8 = 5 / 2;"), [(1, 15, "integer division".to_string())]);
         let message = "use of `%` has been disallowed in this context".to_string();
         assert_eq!(found(Lint::IntegerDivisionRemainderUsed, "const A: u8 = 5 % 2;"), [(1, 15, message)]);

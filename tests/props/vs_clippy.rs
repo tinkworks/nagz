@@ -106,14 +106,17 @@ const KNOWN: &[Known] = &[
 /// The lints that say nothing of code under a `cfg` that nagz can't tell to be on, such as one that a build script may set.
 const NEED_A_BUILD: &[&str] = &[
     "clippy::absolute_paths",
+    "clippy::arbitrary_source_item_ordering",
     "clippy::as_conversions",
     "clippy::as_pointer_underscore",
+    "clippy::as_ptr_cast_mut",
     "clippy::as_underscore",
     "clippy::big_endian_bytes",
     "clippy::borrowed_box",
     "clippy::cfg_not_test",
     "clippy::clear_with_drain",
     "clippy::clone_on_ref_ptr",
+    "clippy::collection_is_never_read",
     "clippy::create_dir",
     "clippy::debug_assert_with_mut_call",
     "clippy::decimal_literal_representation",
@@ -126,6 +129,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::empty_enum_variants_with_brackets",
     "clippy::empty_enums",
     "clippy::empty_structs_with_brackets",
+    "clippy::equatable_if_let",
     "clippy::error_impl_error",
     "clippy::fallible_impl_from",
     "clippy::field_scoped_visibility_modifiers",
@@ -153,6 +157,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::iter_with_drain",
     "clippy::let_underscore_untyped",
     "clippy::linkedlist",
+    "clippy::literal_string_with_formatting_args",
     "clippy::little_endian_bytes",
     "clippy::lossy_float_literal",
     "clippy::many_single_char_names",
@@ -165,8 +170,10 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::must_use_unit",
     "clippy::mutex_atomic",
     "clippy::mutex_integer",
+    "clippy::needless_type_cast",
     "clippy::new_ret_no_self",
     "clippy::no_mangle_with_rust_abi",
+    "clippy::non_zero_suggestions",
     "clippy::partial_pub_fields",
     "clippy::path_buf_push_overwrite",
     "clippy::pathbuf_init_then_push",
@@ -175,7 +182,9 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::pub_with_shorthand",
     "clippy::pub_without_shorthand",
     "clippy::question_mark_used",
+    "clippy::read_zero_byte_vec",
     "clippy::redundant_test_prefix",
+    "clippy::redundant_type_annotations",
     "clippy::ref_patterns",
     "clippy::renamed_function_params",
     "clippy::rest_pat_in_fully_bound_structs",
@@ -191,6 +200,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::shadow_unrelated",
     "clippy::similar_names",
     "clippy::single_char_lifetime_names",
+    "clippy::single_option_map",
     "clippy::str_to_string",
     "clippy::string_add",
     "clippy::string_add_assign",
@@ -208,6 +218,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::unnecessary_struct_initialization",
     "clippy::unneeded_field_pattern",
     "clippy::unseparated_literal_suffix",
+    "clippy::unused_peekable",
     "clippy::unused_result_ok",
     "clippy::unused_rounding",
     "clippy::unwrap_in_result",
@@ -1269,6 +1280,48 @@ pub mod b15 { use a::*; pub use self::a::*; mod a { pub fn f() {} } }
 pub mod b16 { use self::a::*; pub use self::a::*; mod a { pub fn f() {} } pub fn g() { f() } }
 ";
 
+/// #42, seed 18002: of the modules that a module's globs name, the one of the first glob gives a name that two have, and other crates have it
+/// where any glob of that module is `pub`. Every order of up to three globs of two modules, for the crate or not, in both builds or in one.
+#[test]
+fn the_first_glob_gives_a_name_however_often_a_module_is_named() {
+    let globs: Vec<(&str, &str, &str)> = ["a", "b"]
+        .into_iter()
+        .flat_map(|of| ["", "pub "].map(|vis| (of, vis)))
+        .flat_map(|(of, vis)| ["", "#[cfg(test)] ", "#[cfg(not(test))] "].map(|cfg| (of, vis, cfg)))
+        .collect();
+    let mut orders: Vec<Vec<(&str, &str, &str)>> = vec![Vec::new()];
+    let mut from = 0;
+    for _ in 0..3 {
+        let to = orders.len();
+        for order in from..to {
+            orders.extend(globs.iter().map(|glob| orders[order].iter().copied().chain([*glob]).collect::<Vec<_>>()).collect::<Vec<_>>());
+        }
+        from = to;
+    }
+    let (mut lib, mut of_line) = (String::new(), Vec::new());
+    for (n, order) in orders.iter().enumerate() {
+        let uses: Vec<String> = order.iter().map(|(of, vis, cfg)| format!("{cfg}{vis}use self::{of}::*;")).collect();
+        lib += &format!("pub mod m{n} {{ mod a {{ pub fn f() {{}} }}\nmod b {{ pub fn f() {{}} }}\n{} }}\n", uses.join(" "));
+        let has_a_cfg = order.iter().any(|(.., cfg)| !cfg.is_empty());
+        of_line.extend([(format!("a of {uses:?}"), has_a_cfg), (format!("b of {uses:?}"), has_a_cfg), (String::new(), false)]);
+    }
+    let manifest = format!("{MANIFEST_2021}[lints.clippy]\nmissing_inline_in_public_items = \"warn\"\n[workspace]\n");
+    let files = [("Cargo.toml", manifest), ("src/lib.rs", lib)];
+    let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    let of = |found: BTreeSet<Found>| {
+        let lines = found.into_iter().filter(|f| f.2 == "clippy::missing_inline_in_public_items").map(|f| f.1);
+        lines.map(|line| &of_line[line as usize - 1]).collect::<BTreeSet<_>>()
+    };
+    let (theirs, ours) = (of(theirs), of(ours));
+    let missed: Vec<_> = theirs.difference(&ours).collect();
+    let extra: Vec<_> = ours.difference(&theirs).collect();
+    assert!(missed.is_empty(), "clippy alone: {missed:#?}");
+    // Also what two globs hide between them, each in one build.
+    assert!(extra.is_empty(), "nagz alone: {extra:#?}");
+    assert!(theirs.len() > 1000, "{} of clippy", theirs.len());
+}
+
 /// #42: seed 1002, which had a finding of nagz alone.
 #[test]
 fn a_glob_is_exported_by_a_pub_one_after_it() {
@@ -1691,6 +1744,34 @@ fn unused_self_is_found_on_a_private_type_of_another_module_where_a_macro_writes
     assert_eq!(at, ["src/a.rs", "src/b.rs"], "{theirs:?}");
 }
 
+/// #306: what a `use` names, or a module on its path, may be left out of a build in which something else has the name, whose type the crate
+/// exports. The build here has the private type, or the other one.
+#[test]
+fn unused_self_is_silent_where_another_build_has_another_type_by_the_path_of_a_use() {
+    let b = "pub mod b {\n    pub struct Q;\n    pub mod m {\n        pub struct Q;\n    }\n}\n";
+    let private = "mod m {\n    pub(super) struct Q;\n}";
+    for (first, other, import, always) in [
+        (private, "pub use b::*;", "super::m::Q", false),
+        (private, "pub use b::m;", "super::m::Q", false),
+        (private, "mod m {\n    pub use super::b::m::Q;\n}", "super::m::Q", false),
+        (private, private, "super::m::Q", true),
+        ("struct Q;", "pub use b::*;", "super::Q", false),
+    ] {
+        for (here, there, is_here) in [("windows", "not(windows)", cfg!(windows)), ("not(windows)", "windows", !cfg!(windows))] {
+            let z = format!("mod z {{\n    use {import};\n    impl Q {{\n        pub fn f(&self) {{}}\n    }}\n}}\n");
+            let lib = format!("#[cfg({here})]\n{first}\n#[cfg({there})]\n{other}\n{b}{z}");
+            let files = [
+                ("Cargo.toml".to_string(), format!("{MANIFEST_2021}[lints.clippy]\nunused_self = \"warn\"\n[workspace]\n")),
+                ("src/lib.rs".to_string(), lib.clone()),
+            ];
+            let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+            assert_eq!(ours, theirs, "{lib}");
+            let found = theirs.iter().any(|f| f.2 == "clippy::unused_self");
+            assert_eq!(found, is_here || always, "{lib}{theirs:?}");
+        }
+    }
+}
+
 /// #42: seed 3 at 300 cases. No build of an example has `cfg(test)`, so rustc never loads the file; a library's has.
 #[test]
 fn a_file_that_only_a_test_build_would_load_is_left_alone_in_a_target_that_has_none() {
@@ -1901,6 +1982,91 @@ fn an_attribute_that_is_known_to_be_given_here_is_looked_at_as_any_other() {
     }
 }
 
+/// #42: whether a type has a `Display`, or an `impl<T> From<T>`, is another thing in each build, wherever in the crate the `impl` is.
+#[test]
+fn an_impl_under_a_cfg_takes_a_finding_away_in_the_builds_that_have_it() {
+    let lints = ["inherent_to_string", "inherent_to_string_shadow_display", "from_over_into"];
+    let to_string = "impl ZZ {\n    pub fn to_string(&self) -> String {\n        String::new()\n    }\n}\n";
+    let display = "impl std::fmt::Display for ZZ {\n    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        Ok(())\n    }\n}\n";
+    let from = "impl<T: Copy> From<T> for ZZ<T> {\n    fn from(_: T) -> Self {\n        todo!()\n    }\n}\n";
+    let into = "impl Into<P> for ZZ<u8> {\n    fn into(self) -> P {\n        P\n    }\n}\n";
+    let cfgs =
+        ["unix", "windows", "feature = \"off\"", "not(feature = \"off\")", "test", "not(test)", "any(test, windows)", "debug_assertions"];
+    // The code of a file, and what is apart from it. nagz goes by a type's last name, so each has one of its own, with `file` in it.
+    let code_of = |file: &str| {
+        let by_macro = format!("display{file}");
+        let mut code = format!("macro_rules! {by_macro} {{\n($t:ident) => {{\n{}}};\n}}\n", display.replace("ZZ", "$t"));
+        let mut apart = String::new();
+        for (i, cfg) in cfgs.iter().enumerate() {
+            let shapes = [
+                format!("pub struct ZZ;\n{to_string}#[cfg({cfg})]\n{display}"),
+                format!("pub struct ZZ;\n{to_string}#[cfg({cfg})]\npub mod m {{\nuse super::ZZ;\n{display}}}\n"),
+                format!("pub struct ZZ;\n{to_string}pub fn f() {{\n#[cfg({cfg})]\n{display}}}\n"),
+                format!("pub struct ZZ;\n#[cfg({cfg})]\n{to_string}#[cfg(not({cfg}))]\n{display}"),
+                format!("pub struct ZZ;\n#[cfg({cfg})]\n{to_string}#[cfg(test)]\n{display}"),
+                format!("#[cfg({cfg})]\npub struct ZZ;\n#[cfg(not({cfg}))]\npub struct ZZ(pub u8);\n{to_string}#[cfg({cfg})]\n{display}"),
+                format!("pub struct ZZ;\n{to_string}#[cfg({cfg})]\n{display}#[cfg(not({cfg}))]\n{display}"),
+                format!("pub fn f() {{\npub struct ZZ;\n{to_string}#[cfg({cfg})]\n{display}ZZ.to_string();\n}}\n"),
+                format!("pub fn f() {{\npub struct ZZ;\n{to_string}#[cfg({cfg})]\nconst _: () = {{\n{display}}};\nZZ.to_string();\n}}\n"),
+                format!("pub struct P;\npub struct ZZ<T>(pub T);\n{into}#[cfg({cfg})]\n{from}"),
+                format!("pub struct P;\npub struct ZZ<T>(pub T);\n{into}pub fn f() {{\n#[cfg({cfg})]\n{from}}}\n"),
+                format!("pub struct ZZ;\n{to_string}#[cfg({cfg})]\n{by_macro}!(ZZ);\n"),
+                format!("pub struct ZZ;\n{to_string}pub fn f() {{\n#[cfg({cfg})]\n{by_macro}!(ZZ);\n}}\n"),
+                format!(
+                    "pub struct ZZ;\n{to_string}pub mod m {{\nuse super::ZZ as QZZ;\n#[cfg({cfg})]\n{}}}\n",
+                    display.replace("ZZ", "QZZ")
+                ),
+                format!("pub struct ZZ;\n{to_string}#[cfg({cfg})]\npub mod m {{\npub fn f() {{\nuse super::ZZ;\n{display}}}\n}}\n"),
+                format!("pub struct ZZ;\n{to_string}"),
+            ];
+            let name = |n: usize| format!("S{i}x{n}{file}");
+            for (n, shape) in shapes.iter().enumerate() {
+                code += &format!("pub mod m{i}_{n} {{\n{}}}\n", shape.replace("ZZ", &name(n)));
+            }
+            let last = shapes.len() - 1;
+            apart += &format!("#[cfg({cfg})]\n{}", display.replace("ZZ", &format!("super::m{i}_{last}::{}", name(last))));
+        }
+        (code, apart)
+    };
+    let warned = format!("#![warn({})]\n", lints.map(|l| format!("clippy::{l}")).join(", "));
+    let allowed = |when: &str| format!("#![cfg_attr({when}, allow({}))]\n", lints.map(|l| format!("clippy::{l}")).join(", "));
+    let with_all = |file: &str| {
+        let (code, apart) = code_of(file);
+        format!("{code}pub mod apart {{\n{apart}}}\n")
+    };
+    let (code, apart) = code_of("A");
+    let main = "fn main() {}\n";
+    let files = [
+        ("Cargo.toml", format!("{MANIFEST_2021}[features]\noff = []\n[workspace]\n")),
+        ("src/lib.rs", format!("{warned}pub mod by_tests;\npub mod by_others;\npub mod apart;\n{code}")),
+        ("src/apart.rs", apart.replace("super::", "crate::")),
+        ("src/by_tests.rs", format!("{}{}", allowed("not(test)"), with_all("B"))),
+        ("src/by_others.rs", format!("{}{}", allowed("test"), with_all("C"))),
+        ("src/main.rs", format!("{warned}{}{main}", with_all("D"))),
+        ("tests/it.rs", format!("{warned}{}", with_all("E"))),
+        ("examples/ex.rs", format!("{warned}{}{main}", with_all("F"))),
+    ];
+    let files: std::collections::BTreeMap<String, String> = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    // A `Display` in a body of another module, or that a macro writes, is a gap of the lint that asks for one (`Lint::gap`).
+    let shape_of = |(file, line, _): &Found| {
+        let text = &files[file];
+        let above = text.lines().take(*line as usize).filter_map(|l| l.strip_prefix("pub mod m")?.strip_suffix(" {")?.split_once('_'));
+        above.last().map_or(0, |(_, n)| n.parse::<usize>().expect("a shape's number"))
+    };
+    for lint in lints {
+        let of = |all: &BTreeSet<Found>| all.iter().filter(|f| f.2 == format!("clippy::{lint}")).cloned().collect::<BTreeSet<_>>();
+        let (theirs, ours) = (of(&theirs), of(&ours));
+        assert_eq!(ours.difference(&theirs).collect::<Vec<_>>(), Vec::<&Found>::new(), "{lint}: nagz only");
+        let missed: BTreeSet<usize> = theirs.difference(&ours).map(shape_of).collect();
+        let gap = if lint == "inherent_to_string_shadow_display" { BTreeSet::from([11, 12, 14]) } else { BTreeSet::new() };
+        assert_eq!(missed, gap, "{lint}: the shapes that clippy only finds");
+        for file in ["src/lib.rs", "src/by_tests.rs", "src/by_others.rs", "src/main.rs", "tests/it.rs", "examples/ex.rs"] {
+            assert!(ours.iter().any(|f| f.0 == file), "{lint} in {file}");
+        }
+    }
+}
+
 /// #124: seed 81118 of the weekly run. The item that is off in clippy's build isn't on the line of the finding.
 #[test]
 fn an_item_that_is_off_after_a_test_module_is_a_known_difference() {
@@ -2002,7 +2168,7 @@ fn every_snippet(attr: &str) -> (String, Vec<(usize, &'static str)>) {
     for (ix, (lint, _)) in snippets::SNIPPETS.iter().enumerate() {
         let n = u32::try_from(ix).expect("a small number");
         starts.push((lib.lines().count() + 1, *lint));
-        let text = snippets::items(u8::try_from(ix).expect("at most 256 snippets"), n).concat().join("\n");
+        let text = snippets::items(u16::try_from(ix).expect("a small number"), n).concat().join("\n");
         // A lint on what a crate exports has nothing to find in a private module.
         let vis = if EXPORTED.contains(lint) { "pub " } else { "" };
         lib += &format!("{attr}{vis}mod n{n} {{\n{text}\n}}\n");

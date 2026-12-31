@@ -850,6 +850,32 @@ fn a_manifest_that_cargo_refuses_is_an_error_and_one_it_warns_about_a_warning() 
     assert_eq!(d.nagz(&["--base", "main"]).status.code(), Some(4));
 }
 
+/// As clippy 1.100.1 answers them (2026-12-31): a value of the wrong kind is refused in any case, a group that there isn't only where the
+/// lint is on.
+#[test]
+fn an_order_of_items_that_clippy_refuses_is_an_error() {
+    let lint = "clippy::arbitrary_source_item_ordering";
+    let (warn, allow) = (format!("#![warn({lint})]\n"), format!("#![allow({lint})]\n"));
+    let (expect, on) = (format!("#![expect({lint})]\n"), ["-W", lint]);
+    let (letter, group) = ("source-item-ordering = [\"enums\"]\n", "module-items-ordered-within-groupings = [\"nope\"]\n");
+    for (toml, lib, args, why) in [
+        (letter, "", &[][..], Some("`enums` in `source-item-ordering` is none of")),
+        (group, "", &[], None),
+        (group, "", &on, Some("`nope` in `module-items-ordered-within-groupings` is none of")),
+        (group, &warn, &[], Some("`nope`")),
+        (group, &expect, &[], Some("`nope`")),
+        (group, &allow, &on, None),
+    ] {
+        let (_, code, errors) = run(&[("Cargo.toml", PACKAGE), ("clippy.toml", toml), ("src/lib.rs", lib)], args);
+        assert_eq!(
+            (code, errors.len()),
+            (Some(if why.is_some() { 4 } else { 0 }), usize::from(why.is_some())),
+            "{toml}{lib}{args:?} {errors:?}"
+        );
+        assert!(why.is_none_or(|why| errors[0].contains("clippy.toml wasn't checked: ") && errors[0].contains(why)), "{errors:?}");
+    }
+}
+
 /// A test's data, or another tool's: cargo never reads it.
 #[test]
 fn a_broken_manifest_that_no_member_has_is_a_warning() {
@@ -1573,6 +1599,42 @@ fn a_cfg_attr_in_a_file_that_is_off_here_is_not_judged_by_this_run() {
     let file = format!("#![cfg_attr({on}, allow(dead_code))]\n");
     assert_eq!(of(&lib(off), &file), [""; 0]);
     assert_eq!(of(&lib(on), &file), ["warning duplicated_attributes src/a.rs:1"]);
+}
+
+/// #344: two packages have one file, and only one of them has it in a build here. What the `cfg`s say of an item is asked for each of them.
+#[test]
+fn a_file_of_two_packages_is_judged_by_the_cfgs_of_each() {
+    let (on, off) = if cfg!(windows) { ("windows", "unix") } else { ("unix", "windows") };
+    let root = "[workspace]\nresolver = \"3\"\nmembers = [\"a\", \"b\"]\n";
+    let package = |name: &str, level: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nedition = \"2024\"\n[lints.clippy]\nignore_without_reason = \"{level}\"\ninline_always = \"{level}\"\n"
+        )
+    };
+    let (a, b) = (package("a", "warn"), package("b", "deny"));
+    let lib = |cfg: &str| format!("#[cfg({cfg})]\n#[path = \"../../s.rs\"]\npub mod s;\n");
+    let ignored = format!("#[test]\n#[cfg_attr({on}, ignore)]\nfn t() {{}}\n");
+    let inline = format!("#[cfg_attr({on}, inline(always))]\npub fn f() -> u8 {{\n    1 + 2\n}}\n");
+    // What a macro of the file writes is asked about in the same way.
+    let written = format!(
+        "macro_rules! m {{\n    () => {{\n        #[test]\n        #[cfg_attr({on}, ignore)]\n        fn t() {{}}\n    }};\n}}\nm!();\n"
+    );
+    for (file, found) in
+        [(&ignored, "ignore_without_reason s.rs:2"), (&inline, "inline_always s.rs:1"), (&written, "ignore_without_reason s.rs:4")]
+    {
+        for (of_a, of_b, level) in [(off, on, "error"), (on, off, "warning")] {
+            let (of_a, of_b) = (lib(of_a), lib(of_b));
+            let files = [
+                ("Cargo.toml", root),
+                ("a/Cargo.toml", &a),
+                ("a/src/lib.rs", &of_a),
+                ("b/Cargo.toml", &b),
+                ("b/src/lib.rs", &of_b),
+                ("s.rs", file),
+            ];
+            assert_eq!(run(&files, &["--check-cfg-off"]).0, [format!("{level} {found}")], "{file}");
+        }
+    }
 }
 
 /// What a derive writes is no reason to say nothing of items after the test module, since clippy 1.101.0, whether a `cfg_attr`

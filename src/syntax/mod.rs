@@ -31,6 +31,7 @@ pub(crate) mod flops;
 pub(crate) mod flow;
 mod formatting;
 pub(crate) mod groupings;
+pub(crate) mod handling;
 mod idioms;
 pub(crate) mod impls;
 pub(crate) mod imports;
@@ -41,14 +42,17 @@ pub(crate) mod layouts;
 pub(crate) mod leftovers;
 pub(crate) mod lifetimes;
 mod literals;
+pub(crate) mod locals;
 mod macro_calls;
 pub(crate) mod naming;
 pub(crate) mod non_expressive_names;
 pub(crate) mod numbers;
 pub(crate) mod options;
+pub(crate) mod ordering;
 pub(crate) mod panics;
 mod patterns;
 mod pedantic_attrs;
+pub(crate) mod placeholders;
 pub(crate) mod pushes;
 pub(crate) mod raw_strings;
 pub(crate) mod restrictions;
@@ -94,7 +98,7 @@ pub(crate) use arguments::printed;
 pub(crate) use attributes::levels_of_file;
 pub(crate) use doc_markdown::is_rewritten;
 pub(crate) use docs::{Footnote, Footnotes, exported as exported_docs, footnotes, gap as docs_gap};
-pub(crate) use empty_lines::{Gap, gaps, stays};
+pub(crate) use empty_lines::{Gap, gaps, leaves_the_code, stays};
 pub(crate) use flow::{last_reserve, peel_blocks, peel_blocks_with_stmt, repeated_operand};
 #[cfg(feature = "types")]
 pub(crate) use idioms::{
@@ -463,6 +467,13 @@ static FAMILIES: &[Family] = {
         declared("flops", flops::wants, |node, at, sink| flops::check(node, at.config, at.own, at.outside, sink)).of(flops::LINTS),
         declared("shortcuts", shortcuts::wants, |node, at, sink| shortcuts::check(node, at.config, at.own, at.outside, sink))
             .of(shortcuts::LINTS),
+        declared("handling", handling::wants, |node, at, sink| handling::check(node, at.config, at.own, at.outside, sink))
+            .of(handling::LINTS),
+        declared("locals", locals::wants, |node, at, sink| locals::check(node, at.config, at.own, at.outside, sink)).of(locals::LINTS),
+        declared("ordering", ordering::wants, |node, at, sink| ordering::check(node, at.config, at.own, at.outside, sink))
+            .of(ordering::LINTS),
+        declared("placeholders", placeholders::wants, |node, at, sink| placeholders::check(node, at.config, at.own, at.outside, sink))
+            .of(placeholders::LINTS),
         declared("implicit_return", tails::wants, |node, at, sink| tails::check(node, at.config, at.own, at.outside, sink))
             .of(tails::LINTS),
         declared("shadowing", shadowing::wants, |node, at, sink| shadowing::check(node, at.config, at.own, at.outside, sink))
@@ -477,6 +488,7 @@ static FAMILIES: &[Family] = {
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
                 crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));
+                impls::to_string(node, at.config, &at.one_build, sink);
             }
         }),
         Family {
@@ -671,6 +683,17 @@ fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, out
     }
 }
 
+/// What says of a name whether the file `root` gives it a meaning of its own, or imports it from another crate than std.
+pub(crate) fn declared_in(root: &SyntaxNode) -> impl Fn(&str) -> bool + use<> {
+    let facts = options::facts::facts(root, None);
+    move |name| facts.declares(name)
+}
+
+/// Is `node` where a constant is computed, a `const fn` too?
+pub(crate) fn is_in_const(node: &SyntaxNode) -> bool {
+    idioms::in_const(node, None)
+}
+
 /// Is `lint` one of the doc lints, which read the docs of a node and its attributes together?
 pub(crate) fn is_doc_lint(lint: Lint) -> bool {
     matches!(
@@ -690,7 +713,7 @@ pub(crate) fn is_doc_lint(lint: Lint) -> bool {
 /// Does a token of `node` satisfy `wanted`, given its kind as a number (`SyntaxKind::X as u16`) and its text? It looks in the
 /// green tree, which allocates nothing: a lint that has something to say only where a word or a sign is written asks here
 /// first, and the walk that would make a tree of nodes is for the few places that have it.
-pub(super) fn any_token(node: &SyntaxNode, mut wanted: impl FnMut(u16, &str) -> bool) -> bool {
+pub(crate) fn any_token(node: &SyntaxNode, mut wanted: impl FnMut(u16, &str) -> bool) -> bool {
     let green = node.green();
     let mut stack = vec![green.children()];
     while let Some(children) = stack.last_mut() {

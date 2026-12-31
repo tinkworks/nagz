@@ -58,12 +58,14 @@ pub(in crate::syntax) enum Ty {
     Int(Sign),
     /// A function, by its name or by a pointer to one.
     Fn,
-    /// A `HashSet`, a `BTreeSet` or a `BinaryHeap`.
+    /// A `HashSet`, a `BTreeSet`, a `BinaryHeap` or a `LinkedList`.
     Bag(Bag),
     /// An iterator, and whether it is one of a `HashMap`'s or a `HashSet`'s own, such as its `keys`, with nothing around it.
     Iter(bool),
     /// The `Weak` of an `Rc` or an `Arc`.
     Weak,
+    /// A `NonZero` of an integer.
+    NonZero,
     /// The generic parameter of this name.
     Param(String),
 }
@@ -83,6 +85,7 @@ pub(in crate::syntax) enum Bag {
     BTreeSet,
     BinaryHeap,
     HashSet,
+    LinkedList,
 }
 
 /// Which type of std's a [`Ty::Keyed`] is.
@@ -159,7 +162,7 @@ impl Ty {
     /// Is a value of this type copied when it is used twice? `Unknown` is not known to be.
     pub(super) fn is_copy(&self) -> bool {
         match self {
-            Ty::Prim | Ty::Float | Ty::Int(_) | Ty::Ref(_, false) => true,
+            Ty::Prim | Ty::Float | Ty::Int(_) | Ty::NonZero | Ty::Ref(_, false) => true,
             Ty::Option(inner) => inner.is_copy(),
             _ => false,
         }
@@ -533,7 +536,7 @@ impl<'a> Cx<'a> {
     }
 
     /// What `function` returns, as it writes it.
-    fn returned(&self, function: &ast::Fn) -> Ty {
+    pub(in crate::syntax) fn returned(&self, function: &ast::Fn) -> Ty {
         if function.async_token().is_some() {
             return Ty::Unknown;
         }
@@ -599,6 +602,8 @@ impl<'a> Cx<'a> {
             },
             (Ty::Owner(_, Pointer::Arc | Pointer::Rc), "downgrade") | (Ty::Weak, "clone" | "default" | "new") => Some(Ty::Weak),
             (Ty::Float, "from" | "from_bits") => Some(Ty::Float),
+            (Ty::NonZero, "new") => Some(Ty::Option(Box::new(Ty::NonZero))),
+            (Ty::NonZero, "from" | "new_unchecked") => Some(Ty::NonZero),
             (on @ Ty::Int(_), "from_str_radix" | "try_from") => Some(Ty::Result(Box::new(on))),
             _ => None,
         }
@@ -887,10 +892,15 @@ impl<'a> Cx<'a> {
 
     /// Is the type `adt` of the file a `Copy`? `None` where a parameter or a `cfg` decides it.
     pub(in crate::syntax) fn is_a_copy(&self, adt: &str) -> Option<bool> {
+        self.has_a_trait(adt, "Copy")
+    }
+
+    /// Has the type `adt` of the file the trait of std's called `name`, one that can be derived? `None` where a parameter or a `cfg` decides it.
+    pub(in crate::syntax) fn has_a_trait(&self, adt: &str, name: &str) -> Option<bool> {
         let item = self.facts.adt(adt)?;
-        let is_it = |i: &&ast::Impl| matches!(i.trait_(), Some(ast::Type::PathType(p)) if p.path().and_then(|p| p.segment()?.name_ref()).is_some_and(|n| n.text() == "Copy"));
+        let is_it = |i: &&ast::Impl| matches!(i.trait_(), Some(ast::Type::PathType(p)) if p.path().and_then(|p| p.segment()?.name_ref()).is_some_and(|n| n.text() == name));
         let attributes: Vec<String> = crate::source::own_attrs(item).collect();
-        let names_it = |a: &String| a.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == "Copy");
+        let names_it = |a: &String| a.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == name);
         let is_derived = attributes.iter().any(|a| a.starts_with("derive(") && names_it(a));
         let written = self.facts.impls.get(adt).and_then(|all| all.iter().find(is_it));
         if !is_derived && written.is_none() {
@@ -989,7 +999,10 @@ impl<'a> Cx<'a> {
         }
         let is_more = |b: &str, c: &str| {
             self.exact.is_some()
-                && matches!((b, c), ("ops", "Range") | ("rc" | "sync", "Weak") | ("collections", "BTreeSet" | "BinaryHeap" | "HashSet"))
+                && (matches!(
+                    (b, c),
+                    ("ops", "Range") | ("rc" | "sync", "Weak") | ("collections", "BTreeSet" | "BinaryHeap" | "HashSet" | "LinkedList")
+                ) || (b == "num" && c.starts_with("NonZero")))
         };
         // `alloc` has the same types under the same names.
         let is_one = |p: &[String]| matches!(p, [a, b, .., c] if matches!(a.as_str(), "std" | "alloc") && (CONTAINERS.contains(&(b, c)) || is_more(b, c)));
@@ -998,9 +1011,11 @@ impl<'a> Cx<'a> {
             "BTreeSet" => Some(Ty::Bag(Bag::BTreeSet)),
             "BinaryHeap" => Some(Ty::Bag(Bag::BinaryHeap)),
             "HashSet" => Some(Ty::Bag(Bag::HashSet)),
+            "LinkedList" => Some(Ty::Bag(Bag::LinkedList)),
             // Of the iterators it is the one with fields, `start` and `end`, that are `pub`.
             "Range" => Some(Ty::Iter(false)),
             "Weak" => Some(Ty::Weak),
+            name if name.starts_with("NonZero") => Some(Ty::NonZero),
             name => container(name, argument),
         }
     }

@@ -1,0 +1,124 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::single_option_map)]
+
+const TWO: u8 = 2;
+
+fn plus(a: u8) -> u8 {
+    a + 1
+}
+
+fn made() -> fn(u8) -> u8 {
+    plus
+}
+
+fn product(a: Option<u8>) -> Option<u8> { //~ clippy::single_option_map
+    a.map(|x| x * 2)
+}
+
+/// Docs.
+#[inline]
+pub fn documented(a: Option<u8>) -> Option<u8> { //~ clippy::single_option_map
+    a.map(|x| { plus(x) })
+}
+
+fn in_a_block(a: Option<u8>) -> Option<u8> { //~ clippy::single_option_map
+    { a.map(|x| plus(1)) }
+}
+
+fn of_a_constant(a: Option<u8>) -> Option<u8> { //~ clippy::single_option_map
+    a.map(|x| x.max(TWO))
+}
+
+fn text(a: Option<u8>) -> Option<String> { //~ clippy::single_option_map
+    (a).map(|x| format!("{x}"))
+}
+
+fn list(a: Option<u8>) -> Option<Vec<u8>> { //~ clippy::single_option_map
+    a.map(|x| vec![x])
+}
+
+fn by_what_is_made(a: Option<u8>) -> Option<u8> { //~ clippy::single_option_map
+    a.map(made())
+}
+
+fn with_another(a: std::option::Option<u8>, b: u8) -> Option<u8> { //~ clippy::single_option_map
+    a.map(|x| plus(x + b))
+}
+
+trait Doubles {
+    fn doubled(self) -> Option<u8>;
+
+    fn given(&self, a: Option<u8>) -> Option<u8> { //~ clippy::single_option_map
+        a.map(|x| x * 2)
+    }
+}
+
+impl Doubles for Option<u8> {
+    fn doubled(self) -> Option<u8> { //~ clippy::single_option_map
+        self.map(|x| x * 2)
+    }
+}
+
+// In a pattern the type isn't known here.
+fn of_a_pattern((a, b): (Option<u8>, u8)) -> Option<u8> {
+    a.map(|x| x + b)
+}
+
+fn by_name(a: Option<u8>) -> Option<u8> {
+    a.map(plus)
+}
+
+fn only_calls(a: Option<u8>, b: u8) -> Option<u8> {
+    a.map(|x| u8::max(x, b))
+}
+
+fn only_calls_a_method(a: Option<u8>, b: u8) -> Option<u8> {
+    a.map(|x| (x.max(b)))
+}
+
+fn a_range(a: Option<u8>) -> Option<std::ops::RangeInclusive<u8>> {
+    a.map(|x| x..=x)
+}
+
+fn returned(a: Option<u8>) -> Option<u8> {
+    return a.map(|x| x + 1);
+}
+
+fn after_a_statement(a: Option<u8>) -> Option<u8> {
+    let b = a;
+    b.map(|x| x + 1)
+}
+
+fn lent(a: &Option<u8>) -> Option<u8> {
+    a.map(|x| x + 1)
+}
+
+fn a_result(a: Result<u8, u8>) -> Result<u8, u8> {
+    a.map(|x| x + 1)
+}
+
+fn an_iterator(a: std::vec::IntoIter<u8>) -> impl Iterator<Item = u8> {
+    a.map(|x| x + 1)
+}
+
+fn more(a: Option<u8>) -> Option<u8> {
+    a.map(|x| x + 1).or(None)
+}
+
+fn no_type(a: Option<u8>) {
+    a.map(|x| x + 1);
+}
+
+unsafe fn in_unsafe(a: Option<u8>) -> Option<u8> {
+    unsafe { a.map(|x| x + 1) }
+}
+
+async fn waits(a: Option<u8>) -> Option<u8> {
+    a.map(|x| x + 1)
+}
+
+#[allow(clippy::single_option_map)]
+fn allowed(a: Option<u8>) -> Option<u8> {
+    a.map(|x| x + 1)
+}

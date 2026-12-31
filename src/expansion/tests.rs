@@ -348,3 +348,169 @@ fn types_of_numbers_are_told_apart_where_a_rule_does() {
         assert_eq!(zeros(&format!("{rules}{more}\n")), [3], "{more}");
     }
 }
+
+/// rustc has the parentheses that a call gives as a part of the value, and not those that the definition writes around it.
+#[test]
+fn the_parentheses_of_a_call_are_a_part_of_its_value() {
+    let lint = Lint::AsConversions;
+    let rules = "macro_rules! a { ($e:expr) => { let _ = $e; }; }\nmacro_rules! b { ($e:expr) => { let _ = ($e); }; }\n";
+    let text = format!("{rules}fn f(n: u32) {{\n    a!((n as u8));\n    a!(((n as u8)));\n    b!(n as u8);\n    b!((n as u8));\n}}\n");
+    assert_eq!(found(&[lint], &text), [(lint, 4, 8), (lint, 5, 8), (lint, 6, 8), (lint, 7, 8)]);
+}
+
+/// The first time that a `$t:tt` puts a token somewhere, rustc has it where the call does, and after that at the `$t`. In `$($t)*` it always has it there.
+#[test]
+fn a_token_that_is_put_twice_is_found_once() {
+    let lint = Lint::LossyFloatLiteral;
+    let rules = "macro_rules! a { ($t:tt) => { let _ = $t; let _ = $t; }; }\nmacro_rules! b { ($t:tt) => { c!($t); }; }\n\
+                 macro_rules! c { ($t:tt) => { let _ = $t; }; }\nmacro_rules! d { ($($t:tt)*) => { e!($($t)*); }; }\n\
+                 macro_rules! e { ($($t:tt)*) => { $(let _ = $t;)* }; }\n";
+    let at = |call: &str| found(&[lint], &format!("{rules}fn f() {{\n    {call}\n}}\n"));
+    assert_eq!(at("a!(33554441.0_f32);"), [(lint, 7, 8)]);
+    assert_eq!(at("b!(33554441.0_f32);"), []);
+    assert_eq!(at("c!(33554441.0_f32);"), [(lint, 7, 8)]);
+    assert_eq!(at("d!(33554441.0_f32);"), [(lint, 7, 8)]);
+}
+
+/// `integer_division` is about one of the two, whichever is called first.
+#[test]
+fn floats_and_integers_are_told_apart() {
+    let lint = Lint::IntegerDivision;
+    let rules = "macro_rules! a {\n    ($t:ty) => { const _: $t = (4 as $t) / (2 as $t); };\n}\n";
+    for calls in ["a!(f32); a!(u32);", "a!(u32); a!(f32);", "a!(u8); a!(u32);"] {
+        assert_eq!(found(&[lint], &format!("{rules}{calls}\n")), [(lint, 2, 32)], "{calls}");
+    }
+}
+
+/// `16777217.0` is lost in an `f32` alone, whichever is called first.
+#[test]
+fn types_of_floats_are_told_apart() {
+    let lint = Lint::LossyFloatLiteral;
+    let rules = "macro_rules! a { ($t:ty) => { const _: $t = 16777217.0; }; }\n";
+    for calls in ["a!(f64); a!(f32);", "a!(f32); a!(f64);"] {
+        assert_eq!(found(&[lint], &format!("{rules}{calls}\n")), [(lint, 1, 45)], "{calls}");
+    }
+}
+
+/// In the arguments of `debug_assert_eq!`, where an expansion has only tokens.
+#[test]
+fn a_value_that_a_definition_goes_on_with_is_left_alone_in_arguments() {
+    let lint = Lint::IntegerDivision;
+    let rules = "macro_rules! a {\n    ($n:expr) => { fn f(b: u32) { debug_assert_eq!(b, $n / 8); } };\n}\n";
+    for value in ["256", "9", "(9)", "id(9)"] {
+        assert_eq!(found(&[lint], &format!("{rules}a!({value});\n")), [], "{value}");
+    }
+    let given = "macro_rules! a {\n    ($($n:tt)*) => { fn f(b: u32) { debug_assert_eq!(b, $($n)*); } };\n}\n";
+    assert_eq!(found(&[lint], &format!("{given}a!(256 / 8);\n")), [(lint, 4, 4)]);
+}
+
+/// A finding on what the call gives alone, whatever operator of the definition's is after it.
+#[test]
+fn a_whole_value_in_arguments_is_found_before_an_operator() {
+    for (lint, value, after) in [
+        (Lint::ApproxConstant, "3.14159", "- x < 0.1"),
+        (Lint::ApproxConstant, "3.14159", "== x"),
+        (Lint::ZeroPrefixedLiteral, "012", "== x"),
+        (Lint::ZeroPrefixedLiteral, "012", "as u8 == x"),
+        (Lint::IntPlusOne, "a + 1 <= b", "&& x"),
+        (Lint::AlmostCompleteRange, "'a'..'z'", "== x"),
+        (Lint::OptionEnvUnwrap, "option_env!(\"A\").unwrap()", "== x"),
+    ] {
+        let text = format!("macro_rules! m {{ ($e:expr) => {{ assert!($e {after}) }}; }}\nfn f() {{\n    m!({value});\n}}\n");
+        assert_eq!(found(&[lint], &text), [(lint, 3, 8)], "{value} {after}");
+    }
+    // An operator that is in a call's arguments isn't the value's own.
+    for (value, after) in [("a", "+ 1 <= b"), ("id(a <= c)", "+ 1 <= b")] {
+        let text = format!("macro_rules! m {{ ($e:expr) => {{ assert!($e {after}) }}; }}\nfn f() {{\n    m!({value});\n}}\n");
+        assert_eq!(found(&[Lint::IntPlusOne], &text), [], "{value} {after}");
+    }
+    let pattern = "macro_rules! m { ($p:pat) => { assert!(matches!(x, $p | (2, _))) }; }\nfn f() {\n    m!((1, _));\n}\n";
+    assert_eq!(found(&[Lint::UnnestedOrPatterns], pattern), []);
+}
+
+/// The function around a call may read a collection that the call makes.
+#[test]
+fn what_a_call_makes_may_be_read_after_it() {
+    let lint = Lint::CollectionIsNeverRead;
+    let rules = "macro_rules! m { ($($t:tt)*) => { $($t)* } }\n";
+    let of = |text: &str| found(&[lint], &format!("{rules}{text}\n"));
+    assert_eq!(of("fn f() -> usize { m! { let mut a = Vec::new(); a.push(1); } a.len() }"), []);
+    assert_eq!(of("m! { fn f() { let mut a = Vec::new(); a.push(1); } }"), [(lint, 2, 15)]);
+}
+
+/// The call is in a constant, which what it writes doesn't show.
+#[test]
+fn a_call_in_a_constant_has_no_finding_that_needs_code_at_run_time() {
+    let rules = "macro_rules! m { ($e:expr) => { $e } }\n";
+    for (lint, value) in [
+        (Lint::CheckedConversions, "5 <= i32::MAX as u32"),
+        (Lint::IfThenSomeElseNone, "if B { Some(1) } else { None }"),
+        (Lint::EquatableIfLet, "if let Some(1) = C { 1 } else { 2 }"),
+    ] {
+        let column = if lint == Lint::EquatableIfLet { 21 } else { 18 };
+        let of = |before: &str, after: &str| found(&[lint], &format!("{rules}{before}m!({value}){after}\n"));
+        assert_eq!(of("const A: T = ", ";"), [], "{value}");
+        assert_eq!(of("const fn f() -> T { ", " }"), [], "{value}");
+        assert_eq!(of("fn f() -> T { ", " }"), [(lint, 2, column)], "{value}");
+        // In what another call writes, which is in the constant or has it.
+        let plain = "macro_rules! plain { ($($t:tt)*) => { $($t)* } }\n";
+        let of = |before: &str, after: &str| found(&[lint], &format!("{rules}{plain}{before}m!({value}){after}\n"));
+        assert_eq!(of("plain! { const A: T = ", "; }"), [], "{value}");
+        assert_eq!(of("plain! { const fn f() -> T { ", " } }"), [], "{value}");
+        assert_eq!(of("plain! { plain! { const fn f() -> T { ", " } } }"), [], "{value}");
+        assert_eq!(of("const fn f() -> T { plain!(", ") }"), [], "{value}");
+        assert_eq!(of("plain! { fn f() -> T { ", " } }"), [(lint, 3, column + 9)], "{value}");
+    }
+}
+
+/// A name that the lint takes for std's is the file's own, which is around the call and not in what it writes.
+#[test]
+fn a_name_of_the_file_s_own_is_not_std_s_in_what_a_macro_writes() {
+    let rules = "macro_rules! m { ($($t:tt)*) => { $($t)* } }\n";
+    for (lint, code, own, at) in [
+        (Lint::SingleOptionMap, "fn f(a: Option<u8>) -> Option<u8> { a.map(|b| b) }", "struct Option<T>(T);", "fn f"),
+        (Lint::OptionOption, "fn f(a: Option<Option<u8>>) {}", "struct Option<T>(T);", "Option"),
+        (Lint::IfThenSomeElseNone, "fn f(a: bool) -> T { if a { Some(1) } else { None } }", "use a::{None, Some};", "if"),
+        (Lint::LegacyNumericConstants, "fn f() -> u32 { std::u32::MAX }", "mod std {}", "std"),
+        (Lint::CollectionIsNeverRead, "fn f() { let mut a = Vec::new(); a.push(1); }", "use heapless::Vec;", "let"),
+        (Lint::CollectionIsNeverRead, "fn f() { let mut a = String::new(); a.push('b'); }", "use heapless::String;", "let"),
+        (Lint::ReadZeroByteVec, "fn f(r: &mut R) { let mut a = Vec::new(); r.read(&mut a); }", "use heapless::Vec;", "r.read"),
+        (Lint::LetUnderscoreUntyped, "fn f() { let _ = later(); }", "async fn later() {}", "let"),
+        (Lint::NonSnakeCase, "fn f(a: u8) { let Camel = a; }", "struct Camel;", "Camel"),
+    ] {
+        let column = 6 + u32::try_from(code.find(at).expect("the code has it")).expect("a short text");
+        assert_eq!(found(&[lint], &format!("{rules}m! {{ {code} }}\n{own}\n")), [], "{code}");
+        assert_eq!(found(&[lint], &format!("{rules}m! {{ {code} }}\n")), [(lint, 2, column)], "{code}");
+    }
+    // Something beside the call, such as a glob, may give the name of a constant to a pattern that can fail.
+    assert_eq!(found(&[Lint::NonSnakeCase], &format!("{rules}m! {{ fn f(a: T) {{ if let Some(Camel) = a {{}} }} }}\n")), []);
+}
+
+/// Clippy says nothing of a `<$t>::min_value()`, which a definition and its call write together.
+#[test]
+fn a_path_of_two_writers_is_left_alone() {
+    let lint = Lint::LegacyNumericConstants;
+    let rules =
+        "macro_rules! m { ($t:ty) => { fn f() { <$t>::min_value(); } } }\nmacro_rules! n { () => { fn g() { u8::min_value(); } } }\n";
+    assert_eq!(found(&[lint], &format!("{rules}m!(u8);\nn!();\n")), [(lint, 2, 35)]);
+    // Clippy has this one in the definition, which `--types` says.
+    let unwraps = "macro_rules! m { ($e:expr) => { fn f() { $e.unwrap(); } } }\nm!(writeln!(std::io::stderr(), \"a\"));\n";
+    assert_eq!(found(&[Lint::ExplicitWrite], unwraps), []);
+}
+
+/// Clippy has a literal that a `CStr::from_ptr` is given at that call, which is outside of the macro's.
+#[test]
+fn a_literal_for_a_from_ptr_around_the_call_is_left_alone() {
+    let lint = Lint::ManualCStrLiterals;
+    let rules = "macro_rules! m { ($e:expr) => { $e } }\n";
+    let of = |code: &str| found(&[lint], &format!("{rules}fn f() {{ {code}; }}\n"));
+    assert_eq!(of("CStr::from_ptr(m!(b\"a\\0\".as_ptr().cast()))"), []);
+    assert_eq!(of("CStr::from_ptr(m!(b\"a\\0\".as_ptr()).cast())"), []);
+    assert_eq!(of("g(m!(b\"a\\0\".as_ptr().cast()))"), [(lint, 2, 15)]);
+    // In what another call writes.
+    let plain = "macro_rules! plain { ($($t:tt)*) => { $($t)* } }\n";
+    let of = |code: &str| found(&[lint], &format!("{rules}{plain}plain! {{ fn f() {{ {code}; }} }}\n"));
+    assert_eq!(of("CStr::from_ptr(m!(b\"a\\0\".as_ptr().cast()))"), []);
+    assert_eq!(of("CStr::from_ptr(plain!(m!(b\"a\\0\".as_ptr().cast())))"), []);
+    assert_eq!(of("g(m!(b\"a\\0\".as_ptr().cast()))"), [(lint, 3, 24)]);
+}

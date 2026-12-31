@@ -404,6 +404,27 @@ mod tests {
         assert_eq!(zeros(&[&twice[..], &[("src/a.rs", &of_a), ("src/a/b.rs", "")]].concat()), ["src/a.rs:1"]);
     }
 
+    /// #302: no text has `m!`, as the macro that gets the name writes the `!`.
+    #[test]
+    fn a_name_that_is_given_to_a_macro_is_the_last_one_too() {
+        let other = "macro_rules! m { () => { pub const A: u8 = 2; }; }\n";
+        let outer = "macro_rules! outer { ($n:ident) => { $n!(); }; }\n";
+        let a = |of_b: &str| format!("{ONE}{of_b}outer!(m);\n");
+        let zeros_of = |a: &str, b: &str| zeros(&[("src/lib.rs", &format!("{outer}mod a;\n")), ("src/a.rs", a), ("src/a/b.rs", b)]);
+        assert_eq!(zeros_of(&a(""), other), ["src/a.rs:1"]);
+        assert_eq!(zeros_of(&a("#[macro_use]\nmod b;\n"), other), [""; 0]);
+        assert_eq!(zeros_of(&a("mod b;\n"), &format!("#![macro_use]\n{other}")), [""; 0]);
+        assert_eq!(zeros_of(&a("mod b;\n"), other), ["src/a.rs:1"]);
+        // The other way round, the finding is where the last one is, and in what that calls.
+        assert_eq!(zeros_of(&a("#[macro_use]\nmod b;\n").replace("01", "1"), ONE), ["src/a/b.rs:1"]);
+        let calls = format!("{}macro_rules! m {{ () => {{ n!(); }}; }}\n", ONE.replace("! m", "! n"));
+        assert_eq!(zeros_of(&a("#[macro_use]\nmod b;\n").replace("01", "1"), &calls), ["src/a/b.rs:1"]);
+        // The file's own `outer`.
+        let own = |of_b: &str| format!("{outer}{}", a(of_b));
+        assert_eq!(zeros(&[("src/lib.rs", &own("#[macro_use]\nmod b;\n")), ("src/b.rs", other)]), [""; 0]);
+        assert_eq!(zeros(&[("src/lib.rs", &own("mod b;\n")), ("src/b.rs", other)]), ["src/lib.rs:2"]);
+    }
+
     /// The cache has the answer by what the module hands on.
     #[test]
     fn a_module_that_starts_to_hand_on_a_macro_changes_the_answer() {

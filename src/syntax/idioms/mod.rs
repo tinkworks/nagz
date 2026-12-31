@@ -6,7 +6,7 @@ mod approx_constant;
 mod casts_and_ranges;
 mod comparisons;
 mod concat;
-mod format_string;
+pub(super) mod format_string;
 pub(super) mod print;
 pub(in crate::syntax) mod resolve;
 mod std_calls;
@@ -211,7 +211,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::ExplicitWrite => {
             "`stdout` or `stderr` from a macro's `use` or from a glob of another crate; a `format_args!` inside another expression \
              before `write_fmt`; a block that names the result (`{ let r = writeln!(stderr(), \"a\"); r }.unwrap()`), with `--types` too; \
-             code that a macro writes or in the arguments of a macro that isn't std's, which `--types` finds"
+             code that a macro that nagz can't expand writes or gets, which `--types` finds"
         }
         Lint::ManualCStrLiterals => {
             "an `edition` that a `[lib]` or a `[[bin]]` sets of its own isn't read; a `#[clippy::msrv]` on a `mod` of another file isn't applied in \

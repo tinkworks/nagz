@@ -45,12 +45,27 @@ struct Refused;
 
 /// The pieces of a format string. Adjacent text is one piece, as rustc has it.
 pub(super) fn parse(input: &str) -> Option<Vec<Piece>> {
-    pieces(input).ok()
+    let mut out = Vec::new();
+    pieces(input, &mut out).ok().map(|()| out)
 }
 
-fn pieces(input: &str) -> Result<Vec<Piece>, Refused> {
+/// Where the placeholders of `input` start, in characters, up to the first thing that rustc refuses, and where that is, if there is one: how
+/// far the parser came, which is in what it refuses or right after it.
+pub(in crate::syntax) fn holes(input: &str) -> (Vec<usize>, Option<usize>) {
+    let mut out = Vec::new();
+    let refused = pieces(input, &mut out).err().map(|Stopped(at)| at);
+    let starts = out.into_iter().filter_map(|piece| match piece {
+        Piece::Hole(hole) => Some(hole.at.start),
+        Piece::Text(_) => None,
+    });
+    (starts.collect(), refused)
+}
+
+/// Where the parser was when it refused the string.
+struct Stopped(usize);
+
+fn pieces(input: &str, out: &mut Vec<Piece>) -> Result<(), Stopped> {
     let mut parser = Parser { chars: input.chars().collect(), at: 0, next_argument: 0, star: false, counted: false, debug: false };
-    let mut out: Vec<Piece> = Vec::new();
     let text = |out: &mut Vec<Piece>, more: &str| match out.last_mut() {
         Some(Piece::Text(last)) => last.push_str(more),
         _ => out.push(Piece::Text(more.to_string())),
@@ -60,13 +75,13 @@ fn pieces(input: &str) -> Result<Vec<Piece>, Refused> {
             '{' => {
                 parser.at += 1;
                 if parser.consume('{') {
-                    text(&mut out, "{");
+                    text(out, "{");
                 } else {
                     let start = parser.at - 1;
-                    let mut hole = parser.argument()?;
+                    let mut hole = parser.argument().map_err(|Refused| Stopped(parser.at))?;
                     parser.skip_space();
                     if !parser.consume('}') {
-                        return Err(Refused);
+                        return Err(Stopped(parser.at));
                     }
                     hole.at = start..parser.at;
                     out.push(Piece::Hole(hole));
@@ -75,9 +90,9 @@ fn pieces(input: &str) -> Result<Vec<Piece>, Refused> {
             '}' => {
                 parser.at += 1;
                 if !parser.consume('}') {
-                    return Err(Refused);
+                    return Err(Stopped(parser.at));
                 }
-                text(&mut out, "}");
+                text(out, "}");
             }
             _ => {
                 let start = parser.at;
@@ -85,11 +100,11 @@ fn pieces(input: &str) -> Result<Vec<Piece>, Refused> {
                     parser.at += 1;
                 }
                 let run: String = parser.chars[start..parser.at].iter().collect();
-                text(&mut out, &run);
+                text(out, &run);
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 struct Parser {
@@ -262,7 +277,7 @@ impl Parser {
 
 #[cfg(test)]
 mod tests {
-    use super::{Piece, Position, parse};
+    use super::{Piece, Position, holes, parse};
 
     /// The pieces as `text` and `{index or name, plain}`.
     fn shape(input: &str) -> Option<String> {
@@ -302,6 +317,13 @@ mod tests {
         ] {
             assert_eq!(shape(input).as_deref(), Some(want), "{input}");
         }
+    }
+
+    #[test]
+    fn the_placeholders_before_an_error_are_there() {
+        assert_eq!(holes("é{a} {{ {b:?}"), (vec![1, 8], None));
+        assert_eq!(holes("{a} {"), (vec![0], Some(5)));
+        assert_eq!(holes("{a} } {b}"), (vec![0], Some(5)));
     }
 
     #[test]

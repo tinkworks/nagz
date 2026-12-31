@@ -1,17 +1,17 @@
 //! `self_named_constructors`, `new_ret_no_self`, `inherent_to_string` and `inherent_to_string_shadow_display`: what a method
 //! is called and what it gives.
 
-use super::super::Sink;
 use super::super::std_items::Std;
-use super::conversions::{candidate, lacks};
-use super::types::{Holds, holds_self, may_be_given_impls, own_adt, parameters, std_type, unparen};
-use super::{bare, implements, may_be_rewritten, scope};
-use crate::Lint;
-use crate::gated::{Candidate, Via, When};
+use super::super::{OneBuild, Sink};
+use super::conversions::candidate;
+use super::types::{Holds, holds_self, may_be_given_impls, own_adt, own_adt_in, own_adts, parameters, std_type, unparen};
+use super::{bare, built_in, implements, may_be_rewritten, scope};
+use crate::gated::{Candidate, Implemented, Via, When, in_modules};
 use crate::modtree::squeeze;
-use crate::source::head_start;
+use crate::source::{cfg_attr, head_start, is_test, own_attrs};
+use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
-use ra_ap_syntax::{AstNode, SyntaxKind};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 
 /// Run `self_named_constructors` and `new_ret_no_self` on a function.
 pub(super) fn check(function: &ast::Fn, sink: &mut Sink<'_>) {
@@ -59,35 +59,107 @@ fn has_implicit_self(function: &ast::Fn) -> bool {
 }
 
 /// The methods of `imp`, an inherent `impl`, that are a `to_string` as `Display` gives one.
+fn methods(imp: &ast::Impl) -> impl Iterator<Item = ast::Fn> {
+    imp.assoc_item_list().into_iter().flat_map(|l| l.assoc_items()).filter_map(|item| match item {
+        ast::AssocItem::Fn(f) if f.name().is_some_and(|n| n.text() == "to_string") => {
+            (gives_a_string_of_self(&f) && !may_be_rewritten(f.syntax())).then_some(f)
+        }
+        _ => None,
+    })
+}
+
+/// The type of `imp` as it is written, for the messages.
+fn written(self_ty: &ast::Type) -> String {
+    super::type_name(self_ty).unwrap_or_else(|| squeeze(self_ty.syntax()))
+}
+
+fn shadows_a_display(self_ty: &ast::Type) -> String {
+    let ty = written(self_ty);
+    format!("type `{ty}` implements inherent method `to_string(&self) -> String` which shadows the implementation of `Display`")
+}
+
+fn lacks_a_display(self_ty: &ast::Type) -> String {
+    format!("implementation of inherent method `to_string(&self) -> String` for type `{}`", written(self_ty))
+}
+
+/// The `impl`s of std's `Display` for `adt` beside `imp`.
+fn displays(imp: &ast::Impl, adt: &SyntaxNode) -> Vec<ast::Impl> {
+    let Some(name) = ast::AnyHasName::cast(adt.clone()).and_then(|n| n.name()) else { return Vec::new() };
+    let mut all = scope::impls(imp.syntax(), "Display", bare(name.text()));
+    all.retain(|d| implements(d, Std::Display));
+    all
+}
+
+/// Is `imp`, which isn't beside the type, an `impl` of std's `Display` for `adt` in the build that `build` says?
+fn is_display_of(imp: &ast::Impl, adt: &SyntaxNode, config: &Config, build: usize) -> bool {
+    imp.self_ty().is_some_and(|ty| own_adt_in(&unparen(ty), config)[build].as_ref() == Some(adt))
+        && implements(imp, Std::Display)
+        && !may_be_rewritten(imp.syntax())
+}
+
+/// The methods of `imp`, in a module, that wait to hear in which builds the crate has a `Display` for the type, and in which it has none.
 pub(super) fn to_string(imp: &ast::Impl, out: &mut Vec<Candidate>) {
-    for item in imp.assoc_item_list().into_iter().flat_map(|l| l.assoc_items()) {
-        let ast::AssocItem::Fn(function) = item else { continue };
-        if function.name().is_none_or(|n| n.text() != "to_string")
-            || !gives_a_string_of_self(&function)
-            || may_be_rewritten(function.syntax())
-        {
+    if !in_modules(imp.syntax()) {
+        return;
+    }
+    for function in methods(imp) {
+        let Some(self_ty) = imp.self_ty().map(unparen) else { continue };
+        let adts = own_adts(&self_ty);
+        let Some(adt) = adts.first() else { continue };
+        // One that is there whenever the method is settles it.
+        if displays(imp, adt).iter().any(|d| super::cfgs(d.syntax()).is_empty()) {
             continue;
         }
-        let Some(self_ty) = imp.self_ty().map(unparen) else { continue };
-        let Some(adt) = own_adt(&self_ty) else { continue };
-        let written = super::type_name(&self_ty).unwrap_or_else(|| squeeze(self_ty.syntax()));
         let Some(name) = ast::AnyHasName::cast(adt.clone()).and_then(|n| n.name()) else { continue };
-        let displays = scope::impls(imp.syntax(), "Display", bare(name.text()));
-        let settled = displays.iter().all(|d| super::cfgs(d.syntax()).is_empty());
-        if displays.iter().any(|d| implements(d, Std::Display)) {
-            // With parameters, whether these are such as `Display` is for isn't known.
-            if settled && parameters(&adt).is_empty() {
-                let message = format!(
-                    "type `{written}` implements inherent method `to_string(&self) -> String` which shadows the implementation of `Display`"
-                );
-                out.push(candidate(Lint::InherentToStringShadowDisplay, function.syntax(), message, When::Always, Via::Never));
-            }
-        } else if !may_be_given_impls(&adt)
-            && let Some(via) = lacks("Display", &adt, imp.syntax())
-        {
-            let message = format!("implementation of inherent method `to_string(&self) -> String` for type `{written}`");
-            out.push(candidate(Lint::InherentToString, function.syntax(), message, When::Always, via));
+        let what = || Implemented { of: "Display".to_string(), ty: bare(name.text()).to_string() };
+        if !adts.iter().any(may_be_given_impls) {
+            let message = lacks_a_display(&self_ty);
+            out.push(candidate(Lint::InherentToString, function.syntax(), message, When::Always, Via::Lacks(what())));
         }
+        // With parameters, whether these are such as `Display` is for isn't known.
+        if adts.len() == 1 && parameters(adt).is_empty() {
+            let message = shadows_a_display(&self_ty);
+            out.push(candidate(Lint::InherentToStringShadowDisplay, function.syntax(), message, When::Always, Via::Has(what())));
+        }
+    }
+}
+
+/// [`built_in`], where a `#[test]` on `node` or around it counts as a `cfg(test)`: rustc leaves such a function out of any other build.
+fn built_with_tests(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
+    let [without, with] = built_in(node, config);
+    let may_give_a_test = |a: &str| is_test(a) || cfg_attr(a).is_some_and(|(_, given)| given.into_iter().any(is_test));
+    // Whether a `cfg_attr` gives it isn't asked: then the build without tests isn't known to have it.
+    let in_a_test = without == Some(true) && node.ancestors().any(|n| own_attrs(&n).any(|a| may_give_a_test(&a)));
+    [without.filter(|_| !in_a_test), with]
+}
+
+/// What the file says by itself of the methods of `imp`, in each build: that a `Display` beside it, or in a body, is shadowed, and in a body, where nothing
+/// else sees the type, that there is none too.
+pub(super) fn to_string_here(imp: &ast::Impl, config: &Config, one_build: &OneBuild, sink: &mut Sink<'_>) {
+    for function in methods(imp) {
+        let Some(self_ty) = imp.self_ty().map(unparen) else { continue };
+        let (adts, has) = (own_adt_in(&self_ty, config), built_with_tests(function.syntax(), config));
+        let in_build = |build: usize| {
+            let adt = adts[build].as_ref().filter(|_| has[build] == Some(true))?;
+            let said = |lint, message: String| Some((lint, function.syntax().clone(), head_start(function.syntax()), message.into()));
+            let is_there = |d: &ast::Impl| built_with_tests(d.syntax(), config)[build] == Some(true);
+            if displays(imp, adt).iter().any(is_there)
+                || scope::displays_in_bodies(imp.syntax()).iter().any(|d| is_there(d) && is_display_of(d, adt, config, build))
+            {
+                // With parameters, whether these are such as `Display` is for isn't known.
+                return parameters(adt).is_empty().then(|| said(Lint::InherentToStringShadowDisplay, shadows_a_display(&self_ty)))?;
+            }
+            if in_modules(imp.syntax()) || may_be_given_impls(adt) {
+                return None;
+            }
+            let list = adt.parent().filter(|list| imp.syntax().parent().as_ref() == Some(list))?;
+            let name = ast::AnyHasName::cast(adt.clone())?.name()?;
+            let body = scope::written(&list);
+            let under = body.under("Display", bare(name.text()), &super::Renamed::new());
+            let is_there = under.iter().any(|cfgs| super::may_be_there(cfgs, build == 1, config));
+            if is_there { None } else { said(Lint::InherentToString, lacks_a_display(&self_ty)) }
+        };
+        one_build.report([0, 1].map(in_build), sink);
     }
 }
 

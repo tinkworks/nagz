@@ -40,7 +40,7 @@ pub(super) fn lacks(of: &str, adt: &SyntaxNode, imp: &SyntaxNode) -> Option<Via>
         return Some(Via::Lacks(Implemented { of: of.to_string(), ty }));
     }
     let list = adt.parent().filter(|list| imp.parent().as_ref() == Some(list))?;
-    (!super::scope::written(&list).may_have(of, &ty, &super::Renamed::new())).then_some(Via::Never)
+    super::scope::written(&list).under(of, &ty, &super::Renamed::new()).is_empty().then_some(Via::Never)
 }
 
 /// The finding of `lint` on `node`.
