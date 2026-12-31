@@ -154,6 +154,13 @@ fn a_type_and_an_impl_are_compared_in_each_build_that_has_both() {
     assert_eq!(places(Lint::DerivedHashWithManualEq, twice), [(1, 10)]);
     let derived = "#[derive(PartialOrd)]\npub struct A;\n#[cfg(test)]\nimpl Ord for A {}\n";
     assert_eq!(places(Lint::DeriveOrdXorPartialOrd, derived), [(4, 1)]);
+    // One `cfg` holds both: what isn't known to be on here is left alone, as all of this module's findings are.
+    for (cfg, want) in
+        [("any(unix, windows)", 1), ("test", 1), ("debug_assertions", 0), ("target_feature = \"avx\"", 0), ("target_os = \"none\"", 0)]
+    {
+        let both = format!("#[cfg({cfg})]\nmod m {{\n    #[derive(Hash)]\n    pub struct A;\n    impl PartialEq for A {{}}\n}}\n");
+        assert_eq!(places(Lint::DerivedHashWithManualEq, &both).len(), want, "{cfg}");
+    }
     // The name is an import in the other build.
     let import = "#[cfg(test)]\nuse a::A;\n#[cfg(not(test))]\n#[derive(Hash)]\npub struct A;\n#[cfg(not(test))]\nimpl PartialEq for A {}\n";
     assert_eq!(places(Lint::DerivedHashWithManualEq, import), []);
