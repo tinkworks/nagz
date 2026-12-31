@@ -20,7 +20,7 @@ pub(crate) use names::{HERE, raw, type_name};
 pub(crate) use written::{Renamed, Written, names_of};
 
 use super::scope;
-use super::{Place, Sink, bare};
+use super::{OneBuild, Place, Sink, bare};
 use crate::gated::{Candidate, Implemented};
 use crate::source::own_attrs;
 use crate::{Config, Lint};
@@ -33,7 +33,7 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
 }
 
 /// Run the lints of this module on `node`.
-pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, one_build: &OneBuild, sink: &mut Sink<'_>) {
     if outside.is_some() || !matches!(node.kind(), SyntaxKind::IMPL | SyntaxKind::FN) {
         return;
     }
@@ -48,8 +48,8 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
             return;
         }
         match name {
-            "PartialEq" | "PartialOrd" | "Ord" => derives::check(&imp, config, &mut sink),
-            "Borrow" => derives::hash_and_borrow(&imp, config, &mut sink),
+            "PartialEq" | "PartialOrd" | "Ord" => derives::check(&imp, config, one_build, &mut sink),
+            "Borrow" => derives::hash_and_borrow(&imp, config, one_build, &mut sink),
             "TryFrom" => conversions::infallible_try_from(&imp, &mut sink),
             _ => {}
         }
@@ -196,6 +196,15 @@ pub(crate) fn is_built(node: &SyntaxNode, config: &Config) -> bool {
     config.surely_built(cfgs.iter())
 }
 
+/// Is `node` in the build here without `cfg(test)`, and in the one with it, as far as its file says? `None` where that isn't known.
+fn built_in(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
+    let cfgs: Vec<String> = node.ancestors().flat_map(|n| cfgs(&n)).collect();
+    [false, true].map(|test| {
+        let is = |c: &String, on: bool| config.built_here(c, test) == Some(on);
+        if cfgs.iter().any(|c| is(c, false)) { Some(false) } else { cfgs.iter().all(|c| is(c, true)).then_some(true) }
+    })
+}
+
 /// Is what `other` is always there when `node` is? Its own `cfg`s, and those of what holds it and not `node`, are on.
 pub(super) fn is_there_with(other: &SyntaxNode, node: &SyntaxNode, config: &Config) -> bool {
     let shared = other.ancestors().find(|a| a.text_range().contains_range(node.text_range()));
@@ -227,8 +236,8 @@ fn is_no_macro(attribute: &str) -> bool {
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::DerivedHashWithManualEq | Lint::DeriveOrdXorPartialOrd => {
-            "a type that another file has, or an alias of one; a derive in a `cfg_attr`; a type and an `impl` of which a `cfg` may take \
-             one away; a type with the name of the derive (`struct Hash`); an \
+            "a type that another file has, or an alias of one; a derive in a `cfg_attr`; a type or an `impl` under a `cfg` \
+             that isn't known to be on or off here; a type whose name an import has in another build; a type with the name of the derive (`struct Hash`); an \
              `impl` whose generic parameters aren't named as the type's are; an `impl` that a macro writes; either under an attribute that may be a macro"
         }
         Lint::ImplHashBorrowWithStrAndBytes => {

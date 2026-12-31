@@ -721,7 +721,8 @@ pub(super) fn check(
     }
     let unexpected = config.on.has(Lint::UnexpectedCfgs);
     for node in super::walk::nodes(&root, super::wants_in_arguments) {
-        super::check(&node, config, own, Some(&place), &mut |lint, at, start, message| {
+        // A finding that one build alone has is none in a macro's arguments: the lints that give one leave it alone there.
+        super::check(&node, config, own, Some(&place), &mut |lint, at, start, message, _| {
             if let Some(start) = in_file(start) {
                 sink(lint, start, message, attrs(at));
             }

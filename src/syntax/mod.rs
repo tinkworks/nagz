@@ -81,6 +81,7 @@ use crate::work::metered;
 use crate::{Config, Lint};
 use ra_ap_syntax::{NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -108,6 +109,35 @@ pub(crate) use uses::{is_trait_of, say_disallowed};
 
 /// What takes a finding: the lint, the node whose attributes set its level, where clippy points, and what it says.
 type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, TextSize, Cow<'static, str>) + 'a;
+
+/// A [`Sink`] that is told too which build alone has the finding: the one with `cfg(test)`, or the one without it.
+type BuildSink<'a> = dyn FnMut(Lint, &SyntaxNode, TextSize, Cow<'static, str>, Option<bool>) + 'a;
+
+/// What a [`Sink`] takes.
+type Said = (Lint, SyntaxNode, TextSize, Cow<'static, str>);
+
+/// The one build that has the finding that is given to a [`Sink`], for a lint whose answer a `cfg` in the code changes. `None`, as it is for
+/// nearly all: every build that has the code.
+#[derive(Default)]
+struct OneBuild(Cell<Option<bool>>);
+
+impl OneBuild {
+    /// Give `sink` what a lint says in the build here without `cfg(test)` and in the one with it: once, if that is the same.
+    fn report(&self, [without, with]: [Option<Said>; 2], sink: &mut Sink<'_>) {
+        if without == with {
+            if let Some((lint, at, start, message)) = with {
+                sink(lint, &at, start, message);
+            }
+            return;
+        }
+        for (test, said) in [(false, without), (true, with)] {
+            let Some((lint, at, start, message)) = said else { continue };
+            self.0.set(Some(test));
+            sink(lint, &at, start, message);
+            self.0.set(None);
+        }
+    }
+}
 
 /// The macro call that a tree of arguments is from, and where that call is.
 #[derive(Clone, Copy)]
@@ -176,13 +206,18 @@ pub(crate) fn lint(
             });
         });
     }
-    let mut sink = |lint, at: &SyntaxNode, start, message: Cow<'static, str>| {
-        let sure = lint == Lint::ItemsAfterTestModule && test_module::passes_over_a_module(at, config);
-        report(lint, at, start, message.into_owned(), &Scope { sure, ..Scope::default() });
-    };
     if node.kind() != SyntaxKind::MACRO_CALL {
-        check(node, config, own, None, &mut sink);
-    } else if let Some((name, tree)) = arguments::name_and_tree(node) {
+        check(node, config, own, None, &mut |lint, at, start, message, build| {
+            let sure = lint == Lint::ItemsAfterTestModule && test_module::passes_over_a_module(at, config);
+            let of_build = under(build.map(|test| if test { "cfg(test)" } else { "cfg(not(test))" }));
+            report(lint, at, start, message.into_owned(), &Scope { sure, ..of_build });
+        });
+        return;
+    }
+    let mut sink = |lint, at: &SyntaxNode, start, message: Cow<'static, str>| {
+        report(lint, at, start, message.into_owned(), &Scope::default());
+    };
+    if let Some((name, tree)) = arguments::name_and_tree(node) {
         if name.text() == "dbg" {
             dbg_call(node, own, &mut sink);
         }
@@ -209,6 +244,7 @@ struct At<'a, 'o> {
     own: &'a arguments::OwnMacros<'o>,
     /// The macro call whose arguments the node is in.
     outside: Option<&'a Place<'a>>,
+    one_build: OneBuild,
 }
 
 /// Lints that look at the same nodes.
@@ -270,7 +306,7 @@ const fn metering(wants: fn(SyntaxKind) -> bool, check: fn(&SyntaxNode, &At<'_, 
 static FAMILIES: &[Family] = {
     use SyntaxKind as K;
     &[
-        declared("flow", flow::wants, |node, at, sink| flow::check(node, at.config, at.outside, sink)).of(&[
+        declared("flow", flow::wants, |node, at, sink| flow::check(node, at.config, at.outside, &at.one_build, sink)).of(&[
             Lint::BlockScrutinee,
             Lint::BlocksInConditions,
             Lint::CollapsibleIf,
@@ -394,7 +430,7 @@ static FAMILIES: &[Family] = {
             Lint::SuspiciousOpAssignImpl,
             Lint::ToStringTraitImpl,
         ]),
-        declared("impls", impls::wants, |node, at, sink| impls::check(node, at.config, at.outside, sink)).of(&[
+        declared("impls", impls::wants, |node, at, sink| impls::check(node, at.config, at.outside, &at.one_build, sink)).of(&[
             Lint::DeriveOrdXorPartialOrd,
             Lint::DerivedHashWithManualEq,
             Lint::ImplHashBorrowWithStrAndBytes,
@@ -410,7 +446,7 @@ static FAMILIES: &[Family] = {
         declared("constructs", constructs::wants, |node, at, sink| constructs::check(node, at.config, at.outside, sink))
             .of(constructs::LINTS),
         declared("calls", calls::wants, |node, at, sink| calls::check(node, at.config, at.outside, sink)).of(calls::LINTS),
-        declared("values", values::wants, |node, at, sink| values::check(node, at.config, at.own, at.outside, sink)).of(values::LINTS),
+        declared("values", values::wants, |node, at, sink| values::check(node, at, sink)).of(values::LINTS),
         declared("trait_names", trait_names::wants, |node, at, sink| trait_names::check(node, at.config, at.outside, sink))
             .of(trait_names::LINTS),
         declared("bounds", bounds::wants, |node, at, sink| bounds::check(node, at.config, at.outside, sink)).of(bounds::LINTS),
@@ -596,9 +632,9 @@ pub(crate) fn wants(kind: SyntaxKind) -> bool {
 }
 
 /// Run on `node` itself the lints for its kind. `outside` is the macro call whose arguments `node` is in.
-fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    let at = At { config, own, outside };
-    let run = |family: &Family, sink: &mut Sink<'_>| {
+fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut BuildSink<'_>) {
+    let at = At { config, own, outside, one_build: OneBuild::default() };
+    let run = |family: &Family, sink: &mut BuildSink<'_>| {
         // One that doesn't say its lints has none that are for what a macro writes.
         if !family.is_on(&config.on) || own.is_within() && family.lints.is_none() {
             return;
@@ -606,13 +642,14 @@ fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, out
         if family.lints.as_ref().is_some_and(|lints| lints.meets(&OF_A_WHOLE)) && own.is_written(node) {
             return;
         }
+        let one_build = &at.one_build;
         let sink = &mut |lint: Lint, at: &SyntaxNode, start: TextSize, message: Cow<'static, str>| {
             debug_assert!(
                 family.lints.as_ref().is_none_or(|lints| lints.has(lint)),
                 "`{}` is not among the lints that FAMILIES says of its family (`of`)",
                 lint.name()
             );
-            sink(lint, at, start, message);
+            sink(lint, at, start, message, one_build.0.get());
         };
         match family.meter {
             Some(meter) => metered(meter, || (family.check)(node, &at, sink)),

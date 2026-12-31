@@ -22,7 +22,7 @@ pub(crate) use branches::peel_blocks_with_stmt;
 pub(crate) use options::Flow;
 pub(crate) use patterns::peel_blocks;
 
-use super::{Place, Sink};
+use super::{OneBuild, Place, Sink};
 use crate::Config;
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
@@ -53,7 +53,7 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
 }
 
 /// Run the lints of this module on `node` itself.
-pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, one_build: &OneBuild, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
     match node.kind() {
         K::SOURCE_FILE if outside.is_none() => crate::work::metered("excessive_nesting", || nesting::check(node, config, sink)),
@@ -94,7 +94,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
             branches::block_scrutinee(node, config, outside, sink);
         }
         K::LET_EXPR => branches::block_scrutinee(node, config, outside, sink),
-        K::LOOP_EXPR => loops::empty_loop(node, sink),
+        K::LOOP_EXPR => loops::empty_loop(node, config, outside, one_build, sink),
         K::FOR_EXPR => loops::single_element_loop(node, config, sink),
         K::FN => units::return_type(node, config, sink),
         K::RETURN_EXPR | K::BREAK_EXPR => units::returned_unit(node, sink),
@@ -226,6 +226,38 @@ mod tests {
         let handler = "#[cfg_attr(not(test), panic_handler)]\nfn p() -> ! { loop {} }\n";
         assert_eq!(places(Lint::EmptyLoop, handler), []);
         assert_eq!(places(Lint::EmptyLoop, "#[cfg_attr(not(test), inline)]\nfn p() -> ! { loop {} }\n"), [(2, 15)]);
+    }
+
+    #[test]
+    fn a_loop_is_empty_where_a_build_has_nothing_of_it() {
+        let count = |body: &str| places(Lint::EmptyLoop, &format!("fn f() {{ loop {{ {body} }} }}\n")).len();
+        for body in [
+            "",
+            ";",
+            "#[cfg(target_os = \"none\")] a();",
+            "#[cfg(target_os = \"none\")] a()",
+            "#[cfg(test)] a();",
+            "#[cfg(not(test))] let _a = 1;",
+            "; #[cfg(test)] println!(); /* a */ #[cfg(target_os = \"none\")] fn b() {}",
+        ] {
+            assert_eq!(count(body), 1, "{body}");
+        }
+        for body in [
+            "a();",
+            "#[allow(unused)] a();",
+            "#[cfg(not(target_os = \"none\"))] a();",
+            "#[cfg(test)] a(); #[cfg(not(test))] b();",
+            "#[cfg(target_os = \"none\")] a(); b();",
+            // A build may have it.
+            "#[cfg(target_feature = \"avx\")] a();",
+        ] {
+            assert_eq!(count(body), 0, "{body}");
+        }
+        // In a macro's arguments one build alone doesn't count.
+        for (cfg, want) in [("target_os = \"none\"", 1), ("test", 0)] {
+            let text = format!("fn f() {{ let _a = vec![{{ loop {{ #[cfg({cfg})] a(); }} }}]; }}\n");
+            assert_eq!(places(Lint::EmptyLoop, &text).len(), want, "{cfg}");
+        }
     }
 
     #[test]
