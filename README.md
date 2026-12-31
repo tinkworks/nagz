@@ -1377,7 +1377,7 @@ given by a call as `$e:expr`, `$t:ty`, `$x:tt` and the like, 3,127 crates that c
 `scripts/in_macros.py --parts SEED` makes such crates since, by a seed: one macro that is given parts of a fixture, the same in a library, and one call for each part, which leaves the rest of the file, its
 names and its locals outside. 29 more lints were added by it (2026-12-31, 4 vCPU on Linux, clippy 1.100.1). With seed 31, which no rule was chosen on,
 nagz has 25,047 of clippy's findings in 724 crates where it had 24,093, and the same 76 that clippy doesn't have.
-What is outside of a call isn't in what it writes, so three things are asked where the call is: whether that is in a constant, for the lints that say nothing there; whether the file has a name that a lint takes for
+What is outside of a call isn't in what it writes, so three things are asked where the call is, and where each call around it is: whether that is in a constant, for the lints that say nothing there; whether the file has a name that a lint takes for
 std's, such as an `Option` of its own (`Lint::names_of_std`); and whether it has the function or the constant that `let_underscore_untyped` and `non_snake_case` find named there. The four doc lints that
 agree on the fixtures aren't among them: on real crates clippy reads docs of several lines that a macro is given in another way. The script takes each `clippy::msrv` out
 of the fixtures, as nagz expands nothing in a file that has one.

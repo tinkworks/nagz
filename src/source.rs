@@ -1022,6 +1022,8 @@ fn lint_expansions(
         let mut functions = walk::nodes(file.syntax(), |kind| kind == SyntaxKind::FN).filter_map(ast::Fn::cast);
         functions.any(|f| f.name().is_some_and(|n| n.text() == "expect"))
     });
+    // Kept here, as `single_option_map` asks for the names of the expansion each time.
+    let declares = LazyCell::new(|| crate::syntax::declared_in(file.syntax()));
     for made in written {
         let given = |node: &SyntaxNode| made.has(node, Within::Given);
         let own = own.within(&made.text, &made.root, &given);
@@ -1029,10 +1031,10 @@ fn lint_expansions(
         lint_nodes(&made.root, config, &own, &mut |lint, node, start, message, inner| {
             crate::work::found(lint);
             let constant = made.constant || inner.constant || tokens::in_const_context(node);
-            // Clippy says nothing of these in a constant and in a `const fn`, or something else, and the expansion doesn't show what the call is in.
+            // Clippy says nothing of these in a constant and in a `const fn`, or something else, and the expansion doesn't show what the call is in,
+            // nor what a call around that one is in.
             let is_not_for_consts = matches!(lint, Lint::CheckedConversions | Lint::EquatableIfLet | Lint::IfThenSomeElseNone);
             let is_the_file_s = || {
-                let declares = |name: &str| crate::syntax::declares(&made.call, name);
                 // A constant that a pattern names is no variable, and what a function returns may have no name.
                 let asks_what_a_name_is =
                     lint == Lint::LetUnderscoreUntyped || lint == Lint::NonSnakeCase && node.kind() == SyntaxKind::IDENT_PAT;
@@ -1042,9 +1044,9 @@ fn lint_expansions(
             };
             let hidden = || {
                 constant && is_allowed_in_consts(lint, config)
-                    || is_not_for_consts && crate::syntax::is_in_const(&made.call)
+                    || is_not_for_consts && made.calls.iter().any(crate::syntax::is_in_const)
                     || lint == Lint::ExpectUsed && *has_expect
-                    || lint == Lint::ManualCStrLiterals && is_for_from_ptr(&made.call)
+                    || lint == Lint::ManualCStrLiterals && made.calls.iter().any(is_for_from_ptr)
                     || is_the_file_s()
             };
             // The finding on a `write!(..).unwrap()` comes with the `write!` alone.

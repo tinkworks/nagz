@@ -414,7 +414,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              associated type of an inherent `impl`, which is unstable; an item under a `cfg` that nagz can't tell to be off here, which is reported"
         }
         Lint::NonSnakeCase => {
-            "a name that a macro writes or that is in another macro's arguments; the crate's own name; a name alone in a pattern that can fail and that a glob of another module than the one around it, \
+            "a name that a macro that nagz can't expand writes or gets; the crate's own name; a name alone in a pattern that can fail and that a glob of another module than the one around it, \
              a macro or a `use` may give, which is left alone unless it is written `likeThis`; a unit struct of another module that `let` names by a glob, which \
              is taken for a variable; a name in capitals in a pattern of a file that an `include!` loads, which is left alone; a `no_mangle` in a `cfg_attr`, which counts whatever its predicate; an item under a `cfg` that nagz can't tell to be off here, which is reported"
         }

@@ -683,9 +683,10 @@ fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, out
     }
 }
 
-/// Is `name` something that the file of `node` gives a meaning of its own, or imports from another crate than std?
-pub(crate) fn declares(node: &SyntaxNode, name: &str) -> bool {
-    options::facts::facts(node, None).declares(name)
+/// What says of a name whether the file `root` gives it a meaning of its own, or imports it from another crate than std.
+pub(crate) fn declared_in(root: &SyntaxNode) -> impl Fn(&str) -> bool + use<> {
+    let facts = options::facts::facts(root, None);
+    move |name| facts.declares(name)
 }
 
 /// Is `node` where a constant is computed, a `const fn` too?

@@ -449,6 +449,14 @@ fn a_call_in_a_constant_has_no_finding_that_needs_code_at_run_time() {
         assert_eq!(of("const A: T = ", ";"), [], "{value}");
         assert_eq!(of("const fn f() -> T { ", " }"), [], "{value}");
         assert_eq!(of("fn f() -> T { ", " }"), [(lint, 2, column)], "{value}");
+        // In what another call writes, which is in the constant or has it.
+        let plain = "macro_rules! plain { ($($t:tt)*) => { $($t)* } }\n";
+        let of = |before: &str, after: &str| found(&[lint], &format!("{rules}{plain}{before}m!({value}){after}\n"));
+        assert_eq!(of("plain! { const A: T = ", "; }"), [], "{value}");
+        assert_eq!(of("plain! { const fn f() -> T { ", " } }"), [], "{value}");
+        assert_eq!(of("plain! { plain! { const fn f() -> T { ", " } } }"), [], "{value}");
+        assert_eq!(of("const fn f() -> T { plain!(", ") }"), [], "{value}");
+        assert_eq!(of("plain! { fn f() -> T { ", " } }"), [(lint, 3, column + 9)], "{value}");
     }
 }
 
@@ -461,6 +469,9 @@ fn a_name_of_the_file_s_own_is_not_std_s_in_what_a_macro_writes() {
         (Lint::OptionOption, "fn f(a: Option<Option<u8>>) {}", "struct Option<T>(T);", "Option"),
         (Lint::IfThenSomeElseNone, "fn f(a: bool) -> T { if a { Some(1) } else { None } }", "use a::{None, Some};", "if"),
         (Lint::LegacyNumericConstants, "fn f() -> u32 { std::u32::MAX }", "mod std {}", "std"),
+        (Lint::CollectionIsNeverRead, "fn f() { let mut a = Vec::new(); a.push(1); }", "use heapless::Vec;", "let"),
+        (Lint::CollectionIsNeverRead, "fn f() { let mut a = String::new(); a.push('b'); }", "use heapless::String;", "let"),
+        (Lint::ReadZeroByteVec, "fn f(r: &mut R) { let mut a = Vec::new(); r.read(&mut a); }", "use heapless::Vec;", "r.read"),
         (Lint::LetUnderscoreUntyped, "fn f() { let _ = later(); }", "async fn later() {}", "let"),
         (Lint::NonSnakeCase, "fn f(a: u8) { let Camel = a; }", "struct Camel;", "Camel"),
     ] {
@@ -493,4 +504,10 @@ fn a_literal_for_a_from_ptr_around_the_call_is_left_alone() {
     assert_eq!(of("CStr::from_ptr(m!(b\"a\\0\".as_ptr().cast()))"), []);
     assert_eq!(of("CStr::from_ptr(m!(b\"a\\0\".as_ptr()).cast())"), []);
     assert_eq!(of("g(m!(b\"a\\0\".as_ptr().cast()))"), [(lint, 2, 15)]);
+    // In what another call writes.
+    let plain = "macro_rules! plain { ($($t:tt)*) => { $($t)* } }\n";
+    let of = |code: &str| found(&[lint], &format!("{rules}{plain}plain! {{ fn f() {{ {code}; }} }}\n"));
+    assert_eq!(of("CStr::from_ptr(m!(b\"a\\0\".as_ptr().cast()))"), []);
+    assert_eq!(of("CStr::from_ptr(plain!(m!(b\"a\\0\".as_ptr().cast())))"), []);
+    assert_eq!(of("g(m!(b\"a\\0\".as_ptr().cast()))"), [(lint, 3, 24)]);
 }

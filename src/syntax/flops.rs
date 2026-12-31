@@ -398,12 +398,11 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::ImpreciseFlops => {
             "a float is known by a literal, a written type, a cast, one of std's constants or a method of another: a call on one that isn't known so is missed, and so is one with a constant of \
-             another file, one in a package that names `no_std`, one that a macro writes or that is in the arguments of one that isn't std's, and code under a `cfg` that nagz can't tell to be on here"
+             another file, one in a package that names `no_std`, one that a macro that nagz can't expand writes or gets, and code under a `cfg` that nagz can't tell to be on here"
         }
         Lint::SuboptimalFlops => {
             "a float is known by a literal, a written type, a cast, one of std's constants or a method of another: a sum, a product or a call of one that isn't known so is missed, and so is one with a \
-             constant of another file, a `powf` by a whole number of 16,777,216 or more, one in a package that names `no_std`, one that a macro writes or that is in the arguments of one that isn't \
-             std's, and code under a `cfg` that nagz can't tell to be on here"
+             constant of another file, a `powf` by a whole number of 16,777,216 or more, one in a package that names `no_std`, one that a macro that nagz can't expand writes or gets, and code under a `cfg` that nagz can't tell to be on here"
         }
         _ => "",
     }

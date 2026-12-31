@@ -201,6 +201,8 @@ pub(crate) struct Expanded {
     pub(crate) call: SyntaxNode,
     /// The call that this is of: that one, or one in what another call writes.
     pub(crate) of: SyntaxNode,
+    /// The calls that this is in, each in what the one before it writes: `call` first and `of` last.
+    pub(crate) calls: Rc<Vec<SyntaxNode>>,
     /// The attributes around this one in what other calls write, outermost first.
     pub(crate) attrs: Rc<Vec<String>>,
     /// Whether the call is where a constant is computed.
@@ -647,6 +649,8 @@ struct Call<'c> {
     unseen: &'c [usize],
     /// The call in the file.
     root: &'c SyntaxNode,
+    /// The calls that it is in, outermost first.
+    outside: Rc<Vec<SyntaxNode>>,
     attrs: Rc<Vec<String>>,
     constant: bool,
     depth: usize,
@@ -831,6 +835,7 @@ impl<'a> Expander<'a> {
             text,
             call: call.root.clone(),
             of: call.node.clone(),
+            calls: Rc::new(call.outside.iter().chain([call.node]).cloned().collect()),
             attrs: Rc::clone(&call.attrs),
             constant: call.constant,
             pieces,
@@ -852,6 +857,7 @@ impl<'a> Expander<'a> {
                     pieces: Some(&made.pieces),
                     unseen: &made.unseen,
                     root: call.root,
+                    outside: Rc::clone(&made.calls),
                     attrs: Rc::new(attrs),
                     constant: call.constant || crate::tokens::in_const_context(&node),
                     depth: call.depth + 1,
@@ -1063,6 +1069,7 @@ fn written(
                 pieces: None,
                 unseen: &[],
                 root: &node,
+                outside: Rc::default(),
                 attrs: Rc::default(),
                 constant,
                 depth: 0,

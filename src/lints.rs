@@ -1977,9 +1977,11 @@ impl Lint {
     pub(crate) fn names_of_std(self) -> &'static [&'static str] {
         match self {
             Lint::IfThenSomeElseNone => &["None", "Option", "Some"],
+            Lint::CollectionIsNeverRead => &["Option", "String", "Vec"],
             Lint::EquatableIfLet | Lint::OptionOption | Lint::ReturnAndThen | Lint::SingleOptionMap => &["Option"],
             Lint::LegacyNumericConstants => &["core", "std"],
             Lint::ManualCStrLiterals => &["CStr"],
+            Lint::ReadZeroByteVec => &["Vec"],
             _ => &[],
         }
     }
