@@ -1945,6 +1945,30 @@ fn code_that_is_on_for_this_target_has_the_findings_of_clippy() {
     }
 }
 
+/// #331: a binding that is there with `cfg(test)` alone and one that is there without it are in no build together.
+#[test]
+fn bindings_of_two_builds_shadow_nothing_for_both() {
+    let (on, off) = if cfg!(windows) { ("windows", "unix") } else { ("unix", "windows") };
+    let lints = ["shadow_reuse", "shadow_same", "shadow_unrelated"].map(|l| format!("{l} = \"warn\"\n")).concat();
+    let manifest = format!("{MANIFEST_2021}[lints.clippy]\n{lints}[workspace]\n");
+    let mut lib = String::new();
+    let pairs = [
+        ("test".to_string(), "not(test)".to_string()),
+        (format!("any(test, {off})"), format!("not(any(test, {off}))")),
+        (format!("all({on}, test)"), format!("all({on}, not(test))")),
+    ];
+    for (n, (first, second)) in pairs.iter().enumerate() {
+        let two = format!("    #[cfg({first})]\n    let b = 1;\n    #[cfg({second})]\n    let b = 2;\n");
+        lib += &format!("pub fn apart_{n}() -> u8 {{\n{two}    b\n}}\n");
+        lib += &format!("pub fn after_{n}() -> u8 {{\n{two}    let b = b + 1;\n    b\n}}\n");
+    }
+    let files = [("Cargo.toml", manifest), ("src/lib.rs", lib)].map(|(path, text)| (path.to_string(), text)).into_iter().collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let shadows = theirs.iter().filter(|f| f.2.starts_with("clippy::shadow_")).count();
+    assert_eq!(shadows, pairs.len(), "{theirs:?}");
+}
+
 /// #42: seed 12001. A module after the test module silences the lint only where the build here has it.
 #[test]
 fn a_module_that_a_feature_leaves_out_is_not_after_the_test_module() {
