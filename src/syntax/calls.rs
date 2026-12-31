@@ -458,8 +458,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::MapWithUnusedArgumentOverRanges => {
             "a closure that has the name of its parameter for something else, or in a string, which is left alone; code under a `cfg` in its file that \
-             isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in the arguments \
-             of a macro that isn't std's"
+             isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code that a macro that nagz can't expand writes or gets"
         }
         Lint::UseDebug => {
             "a format string that a macro writes, such as `concat!`; a call that a macro writes or that is in the arguments of a macro that isn't std's; \

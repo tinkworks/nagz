@@ -746,7 +746,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::IfThenSomeElseNone => {
             "a block that calls a macro that is neither std's nor one that logs, which is left alone, as the macro may return; whether the message says `then` or `then_some`, \
              where only a type or what a function does decides that; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which \
-             is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
+             is left alone; code that a macro that nagz can't expand writes or gets"
         }
         Lint::InfiniteLoop => {
             "a loop that calls a function of another file or crate that returns `!`, which is reported unless the function has the name of one of std's, and one of std's that a `use` in \

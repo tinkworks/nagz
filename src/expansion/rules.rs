@@ -102,7 +102,7 @@ pub(crate) fn arguments(group: &SyntaxNode, text: &str) -> Result<Vec<Tree>, Uns
 pub(super) const KEYWORDS: Edition = Edition::Edition2024;
 
 /// Whether `token` is the name of a type of numbers.
-fn is_number_type(token: &str) -> bool {
+pub(super) fn is_number_type(token: &str) -> bool {
     let size = token.strip_prefix(['i', 'u', 'f']);
     size.is_some_and(|size| matches!(size, "8" | "16" | "32" | "64" | "128" | "size")) && token != "f8" && token != "fsize"
 }
