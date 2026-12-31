@@ -20,7 +20,6 @@ use ring::digest;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fmt::Write as _;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -36,7 +35,7 @@ fn hex(head: &[u8], bytes: &[u8]) -> String {
     ctx.update(bytes);
     let mut hex = String::with_capacity(64);
     for byte in ctx.finish().as_ref() {
-        let _ = write!(hex, "{byte:02x}");
+        hex.extend([byte >> 4, byte & 15].map(|digit| char::from(b"0123456789abcdef"[usize::from(digit)])));
     }
     hex
 }
@@ -379,10 +378,14 @@ impl Cache {
         self.shared.insert(key, Kept::new(found));
     }
 
-    /// `key`, a file's, with a hash of the macros of others that it may call.
-    pub(crate) fn key_with(key: &str, given: &[Given<'_>]) -> String {
+    /// `key`, a file's, with a hash of the macros of others that it may call, and with `libraries`, the hash of what it may call of those. Most
+    /// files have no macro of others, and that needs no hash.
+    pub(crate) fn key_with(key: &str, given: &[Given<'_>], libraries: &str) -> String {
+        if given.is_empty() {
+            return format!("{key}{libraries}");
+        }
         let levels = key.get(..LEVELS).unwrap_or_default().to_owned();
-        levels + &hex(format!("{key}\n{given:?}").as_bytes(), &[])
+        levels + &hex(format!("{key}{libraries}\n{given:?}").as_bytes(), &[])
     }
 
     /// The key of `bytes` alone, for what doesn't depend on the levels: a module summary.

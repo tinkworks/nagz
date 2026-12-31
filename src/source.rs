@@ -215,7 +215,6 @@ pub(crate) fn lint_shared(
     (given, handed, libraries): (&[crate::expansion::Given<'_>], &[crate::expansion::HandedOn], &[crate::expansion::Given<'_>]),
     found: &[Finding],
 ) -> Vec<ByShared> {
-    let lines = LineIndex::new(text);
     let attrs = AttrsAbove::default();
     let own = OwnMacros::new(text, file.syntax(), macros, crates.first().map_or(2024, |c| c.config.edition));
     let mut out = Vec::new();
@@ -235,6 +234,10 @@ pub(crate) fn lint_shared(
         let of_libraries = || crate::expansion::of_libraries(text, file.syntax(), &own, (&all, handed), wants_values);
         written.extend(metered("expansions", of_libraries));
     }
+    if written.is_empty() {
+        return out;
+    }
+    let lines = LineIndex::new(text);
     let there: BTreeSet<_> = found.iter().map(|f| (f.lint, f.level, f.line, f.column)).collect();
     let mut known = BTreeSet::new();
     for at in 0..crates.len() {

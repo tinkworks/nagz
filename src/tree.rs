@@ -8,7 +8,7 @@ use crate::expansion::{Given, HandedOn};
 use crate::files::{Dir, Files};
 use crate::generated::{Guessed, guess};
 use crate::idle::{Text, idle};
-use crate::library_macros::{Calls as LibraryCalls, Libraries as LibraryMacros, OfTree};
+use crate::library_macros::{Calls as LibraryCalls, Libraries as LibraryMacros, OfTree, names_called};
 use crate::macros::{library, rust_files_in};
 use crate::manifest::{self, Lints};
 use crate::maybe_std::{self, Calls, Dependencies, Library, Maybe, Named};
@@ -891,7 +891,8 @@ fn write_modules(
         let (package, _) = tree.views(path).first()?;
         let year = packages.by_dir.get(&packages.dirs[*package]).copied().flatten().map_or(2024, |at| packages.configs[at].edition);
         let given = shared.given.get(path.as_path()).map_or(&[][..], Vec::as_slice);
-        let calls = (!r.summary.in_macros.is_empty() && year >= 2018).then(|| libraries.calls(&packages.dirs[*package], text, given, None));
+        let calls = (!r.summary.in_macros.is_empty() && year >= 2018)
+            .then(|| libraries.calls(&packages.dirs[*package], names_called(text), given, None));
         let lent = calls.flatten().map_or_default(|calls| libraries.lent(&calls, text, given));
         let all = [given, &lent.given()].concat();
         let others = (all.as_slice(), shared.handed.get(path.as_path()).map_or(&[][..], Vec::as_slice));
@@ -1504,7 +1505,7 @@ pub(crate) fn lint_scoped(
         .collect();
     let libraries = LibraryMacros::new(source);
     let run = (&packages, &tree, &summaries);
-    metered("expansions", || add_library_calls(&mut work, (&files, &read), run, &libraries, scope, &counts_anywhere, threads));
+    metered("expansions", || add_library_calls(&mut work, (&files, &read), run, (&libraries, cache), scope, &counts_anywhere, threads));
     look_below_each(&mut work, &files, &summaries, source);
     let (in_crates, is_linted): (Vec<bool>, Vec<bool>) = work.iter().map(|w| (w.in_crates, w.lint)).unzip();
     let mut done = lint_all(&work, &libraries, cache, threads);
@@ -2053,7 +2054,9 @@ fn exported_macros<'a>(
     configs: &[Config],
 ) -> OfTree<'a> {
     let mut out = OfTree::new();
-    for ((path, package), read) in files.iter().zip(read) {
+    let exports = |s: &Summary| s.scopes.items.iter().any(|item| matches!(item, Scoped::Rules { exported: true, .. }));
+    let exporting: HashSet<&OsStr> = summaries.iter().filter(|(_, s)| exports(s)).map(|(path, _)| path.as_os_str()).collect();
+    for ((path, package), read) in files.iter().zip(read).filter(|((path, _), _)| exporting.contains(path.as_os_str())) {
         let (Some(summary), Some(read)) = (summaries.get(path), read) else { continue };
         for item in &summary.scopes.items {
             if let Scoped::Rules { name, at, exported: true, .. } = item {
@@ -2071,7 +2074,7 @@ fn add_library_calls(
     work: &mut [Work<'_>],
     (files, read): (&[(PathBuf, usize)], &[Option<Read>]),
     (packages, tree, summaries): (&Packages<'_>, &ModTree, &HashMap<PathBuf, Summary>),
-    libraries: &LibraryMacros<'_>,
+    (libraries, cache): (&LibraryMacros<'_>, &Cache),
     scope: Option<&Scope>,
     counts: &(dyn Fn(&PathBuf) -> bool + Sync),
     threads: usize,
@@ -2080,7 +2083,7 @@ fn add_library_calls(
     let one = |((path, _), w): &(&(PathBuf, usize), &Work<'_>)| {
         let is_built = || counts(path) && !w.crates.iter().all(Crates::is_left_out);
         let asked = w.lint || scope.is_some_and(|s| s.by_library) && is_built();
-        let calls = asked.then(|| library_calls(path, w, libraries, (packages, tree), of_tree.as_ref())).flatten();
+        let calls = asked.then(|| library_calls(path, w, (libraries, cache), (packages, tree), of_tree.as_ref())).flatten();
         calls.filter(|calls| w.lint || calls.of_tree)
     };
     let called = on_threads(&files.iter().zip(&*work).collect::<Vec<_>>(), threads, one);
@@ -2094,7 +2097,7 @@ fn add_library_calls(
 fn library_calls(
     path: &Path,
     work: &Work<'_>,
-    libraries: &LibraryMacros<'_>,
+    (libraries, cache): (&LibraryMacros<'_>, &Cache),
     (packages, tree): (&Packages<'_>, &ModTree),
     of_tree: Option<&OfTree<'_>>,
 ) -> Option<LibraryCalls> {
@@ -2102,7 +2105,11 @@ fn library_calls(
     if others.iter().any(|(other, _)| other != package) || work.crates.iter().any(|c| c.config.edition < 2018) {
         return None;
     }
-    libraries.calls(&packages.dirs[*package], std::str::from_utf8(&work.read?.bytes).ok()?, &work.given, of_tree)
+    let (dir, Read { bytes, key, .. }) = (&packages.dirs[*package], work.read?);
+    if let Some(outline) = cache.outline(key) {
+        return libraries.calls(dir, outline.calls.iter().map(String::as_str), &work.given, of_tree);
+    }
+    libraries.calls(dir, names_called(std::str::from_utf8(bytes).ok()?), &work.given, of_tree)
 }
 
 /// The macros that files call and that other files of their crates define ([`shared_macros`]).
@@ -2291,7 +2298,7 @@ fn lint_one(work: &Work<'_>, keys: &HashMap<usize, String>, libraries: &LibraryM
     }
     let of_libraries = work.library.as_ref().map_or("", |calls| &calls.key);
     let calls = !work.given.is_empty() || work.library.is_some();
-    let by_shared = calls.then(|| Cache::key_with(&format!("{key}{of_libraries}"), &work.given));
+    let by_shared = calls.then(|| Cache::key_with(&key, &work.given, of_libraries));
     let had = known.get(&key);
     let had_shared = by_shared.as_ref().map(|key| known.shared(key));
     if let Some(found) = had

@@ -20,11 +20,12 @@ use crate::syntax::walk;
 use paths::ByPath;
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
-use rules::Definition;
+use rules::{Body, Definition};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 
 /// How many calls may be in each other: a macro that calls itself for each of its tokens is as deep as they are many.
 const DEEPEST: usize = 16;
@@ -61,7 +62,7 @@ const ON_VISIBILITIES: [Lint; 5] = [
 pub(crate) type Source = usize;
 
 /// A `macro_rules!` of another file of the crate that this one may call by the name alone, or one of the crate that a path names.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug)]
 pub(crate) struct Given<'a> {
     pub(crate) name: &'a str,
     /// Where the name has it here, in bytes.
@@ -75,13 +76,25 @@ pub(crate) struct Given<'a> {
 }
 
 /// Where a macro of another crate is from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct InLibrary<'a> {
     /// The name that the file has for the library.
     pub(crate) name: &'a str,
     pub(crate) year: u16,
     /// Whether the calls in what it writes are of its library's macros first.
     pub(crate) inner: bool,
+    pub(crate) read: Shelf<'a>,
+}
+
+/// The rules of a library's macro, which the first file that expands a call of it reads for all of them.
+#[derive(Clone, Copy)]
+pub(crate) struct Shelf<'a>(pub(crate) &'a OnceLock<Option<Arc<Body>>>);
+
+/// The text of a macro says what its rules are, and whether they were read is no part of a key.
+impl std::fmt::Debug for Shelf<'_> {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Ok(())
+    }
 }
 
 /// A name that a `mod name;` of the file gives to a macro of what it loads, as an attribute there says, and where it does, in bytes: a
@@ -157,9 +170,9 @@ fn given_text(call: &Call<'_>) -> Option<String> {
     Some(parts.map(|p| &call.text[p.at.start.max(from)..p.at.end.min(to)]).collect::<Vec<_>>().join("\n"))
 }
 
-/// What the call `node` gives its macro.
-fn made_tree(node: &SyntaxNode) -> Option<String> {
-    Some(node.children().find(|n| n.kind() == SyntaxKind::TOKEN_TREE)?.text().to_string())
+/// What `call` gives its macro.
+fn made_tree<'c>(call: &Call<'c>) -> Option<&'c str> {
+    Some(&call.text[call.node.children().find(|n| n.kind() == SyntaxKind::TOKEN_TREE)?.text_range()])
 }
 
 /// What one call writes.
@@ -418,7 +431,9 @@ impl<'a> Known<'a> {
     }
 
     fn definition(&self, year: u16) -> Option<&Definition<'a>> {
-        self.definition.get_or_init(|| self.group(year).map(|group| Definition::new(group, self.text))).as_ref()
+        let read = || self.group(year).map(|group| Arc::new(Body::new(group, self.text)));
+        let body = || self.library.map_or_else(read, |library| library.read.0.get_or_init(read).clone());
+        self.definition.get_or_init(|| body().map(|body| Definition { text: self.text, body })).as_ref()
     }
 
     /// The text of its rules, or of the whole definition where they aren't read yet.
@@ -672,14 +687,14 @@ impl<'a> Expander<'a> {
 
     /// Whether what `call`, of the macro `of`, writes is asked for: any, one that may write a `mod`, or one that may call a library's.
     fn is_asked(&self, of: &Known<'_>, call: &Call<'_>) -> bool {
-        let text = || call.node.text().to_string();
+        let text = || &call.text[call.node.text_range()];
         match self.asked {
             Asked::Own | Asked::Others => true,
-            Asked::Items => self.leading.contains(&of.name) || may_have_a_module(&text()),
+            Asked::Items => self.leading.contains(&of.name) || may_have_a_module(text()),
             Asked::Libraries => {
-                let leads = |text: String| crate::shared_macros::called(&text).any(|name| self.leading.contains(name));
+                let leads = |text: &str| crate::shared_macros::called(text).any(|name| self.leading.contains(name));
                 if of.library.is_none() {
-                    return call.of_others || self.leading.contains(&of.name) || made_tree(call.node).is_some_and(leads);
+                    return call.of_others || self.leading.contains(&of.name) || made_tree(call).is_some_and(leads);
                 }
                 let whose = |name: &str| self.names.get(name).copied();
                 self.wants_values || given_text(call).is_none_or(|text| telling::may_tell(&text, &whose))
@@ -700,11 +715,11 @@ impl<'a> Expander<'a> {
             return None;
         }
         let given = made.token_tree()?;
-        let written = given.syntax().text().to_string();
+        let written = &call.text[given.syntax().text_range()];
         // Of the same scope and under the same attributes, one is enough.
         let tells_types = || known.iter().filter_map(|k| k.definition(self.year)).any(Definition::tells_number_types);
         let alike = !*self.tells_types.get_or_init(tells_types);
-        if let Some(key) = rules::but_for_number_types(&written).filter(|_| alike) {
+        if let Some(key) = rules::but_for_number_types(written).filter(|_| alike) {
             let is_call = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR | SyntaxKind::EXPR_STMT);
             let around = call.root.ancestors().find(|n| !is_call(n));
             let attrs = own_attrs(call.root).chain(call.attrs.iter().cloned()).chain(own_attrs(call.node)).collect();
@@ -845,6 +860,14 @@ pub(crate) fn of_items(
     written(text, file, own, others, (Asked::Items, true)).into_iter().map(|made| (made.of, made.root)).collect()
 }
 
+/// The names among those `given` by a path that `text` defines somewhere else than where `times` counts them.
+fn unseen_in(text: &str, given: &[Given<'_>], times: &HashMap<String, usize>) -> HashSet<String> {
+    let mut all: HashMap<&str, usize> = HashMap::new();
+    defined(text).for_each(|name| *all.entry(name).or_default() += 1);
+    let by_path = given.iter().filter(|g| g.by.is_some() || g.library.is_some()).map(|g| g.name);
+    by_path.filter(|name| times.get(*name) != all.get(name)).map(str::to_string).collect()
+}
+
 /// The name of each `macro_rules!` in `text`, those in what a macro writes or takes among them.
 pub(crate) fn defined(text: &str) -> impl Iterator<Item = &str> {
     let after = text.split("macro_rules").skip(1).filter_map(|after| after.trim_start().strip_prefix('!'));
@@ -867,7 +890,14 @@ fn written(
     let mut known: Vec<Known<'_>> = Vec::new();
     // Those that some build doesn't have, or that aren't read.
     let mut unsure: HashSet<String> = HashSet::new();
-    for node in walk::nodes(file, |kind| kind == SyntaxKind::MACRO_RULES) {
+    // One walk over the file for all three.
+    let (mut modules, mut calls) = (Vec::new(), Vec::new());
+    for node in walk::nodes(file, |kind| matches!(kind, SyntaxKind::MACRO_RULES | SyntaxKind::MODULE | SyntaxKind::MACRO_CALL)) {
+        match node.kind() {
+            SyntaxKind::MODULE => modules.push(node.clone()),
+            SyntaxKind::MACRO_CALL => calls.push(node.clone()),
+            _ => {}
+        }
         let Some(rules) = ast::MacroRules::cast(node.clone()) else { continue };
         let Some(name) = rules.name().map(|n| n.text().trim_start_matches("r#").to_string()) else { continue };
         let (Some(around), Some(group)) = (node.parent(), rules.token_tree()) else { continue };
@@ -889,9 +919,7 @@ fn written(
     if known.iter().all(|k| matches!(k.group.get(), Some(None))) && given.is_empty() {
         return Vec::new();
     }
-    let is_seen = |name: &str| times.get(name).copied().unwrap_or_default() == defined(text).filter(|n| *n == name).count();
-    let by_path: HashSet<&str> = given.iter().filter(|g| g.by.is_some() || g.library.is_some()).map(|g| g.name).collect();
-    let unseen = by_path.into_iter().filter(|name| !is_seen(name)).map(str::to_string).collect();
+    let unseen = unseen_in(text, given, &times);
     known.extend(given.iter().enumerate().map(|(at, given)| Known::given(at, given, own.year)));
     // The last one that is before a call is its macro. What another file hands on is there from the end of the `mod`.
     known.sort_by_key(|k| k.scope.start);
@@ -918,7 +946,8 @@ fn written(
         known: Rc::new(known),
         scopes: paths::Scopes::default(),
         unseen,
-        open: walk::nodes(file, |kind| kind == SyntaxKind::MODULE)
+        open: modules
+            .into_iter()
             .filter(|m| !is_in_a_file(m) || given.is_empty() && matches!(asked, Asked::Own | Asked::Others))
             .filter_map(Open::of)
             .collect(),
@@ -938,7 +967,7 @@ fn written(
     };
     // One that nests too deep is no reason to refuse the file.
     nesting::watch(|| {
-        for node in walk::nodes(file, |kind| kind == SyntaxKind::MACRO_CALL) {
+        for node in calls {
             if of_items && !is_among_items(&node) {
                 continue;
             }

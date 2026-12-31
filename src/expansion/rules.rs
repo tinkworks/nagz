@@ -3,8 +3,8 @@
 use crate::nesting;
 use ra_ap_syntax::ast::{self, HasModuleItem};
 use ra_ap_syntax::{Edition, NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
-use std::cell::OnceCell;
 use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
 /// The most bytes that a call may expand to, and the most tokens it may be given: one past them isn't looked into.
 const LONGEST: usize = 1 << 16;
@@ -48,23 +48,28 @@ impl Tree {
     }
 }
 
-/// What is between the delimiters of `group`, a `TOKEN_TREE`. The places are from the start of the file of `group`.
-pub(crate) fn trees(group: &SyntaxNode) -> Vec<Tree> {
+/// What is between the delimiters of `group`, a `TOKEN_TREE`. The places are from the start of the file of `group`. `None` when more than `left`
+/// nodes and tokens are in it, which this counts down.
+fn trees(group: &SyntaxNode, left: &mut usize) -> Option<Vec<Tree>> {
     let mut out: Vec<Tree> = Vec::new();
-    let mut children = group.children_with_tokens().skip(1).peekable();
-    while let Some(child) = children.next() {
-        if children.peek().is_none() {
+    let mut children = group.children_with_tokens();
+    *left = left.checked_sub(usize::from(children.next().is_some()))?;
+    let mut next = children.next();
+    while let Some(child) = next {
+        *left = left.checked_sub(1)?;
+        next = children.next();
+        if next.is_none() {
             break;
         }
         let (kind, range) = (child.kind(), child.text_range());
         let at = usize::from(range.start())..usize::from(range.end());
         match child {
-            NodeOrToken::Node(node) => out.push(Tree { at, kind, inner: Some(trees(&node)) }),
+            NodeOrToken::Node(node) => out.push(Tree { at, kind, inner: Some(trees(&node, left)?) }),
             NodeOrToken::Token(token) if token.kind().is_trivia() => {}
             NodeOrToken::Token(_) => out.push(Tree { at, kind, inner: None }),
         }
     }
-    out
+    Some(out)
 }
 
 /// `trees` with the punctuation that rustc joins as one token.
@@ -74,7 +79,9 @@ fn joined(trees: Vec<Tree>, text: &str) -> Vec<Tree> {
     while let Some(mut tree) = rest.next() {
         if let Some(inner) = tree.inner.take() {
             tree.inner = Some(joined(inner, text));
-        } else if let Some(whole) = JOINED.iter().find(|j| text[tree.at.start..].starts_with(**j)).filter(|_| tree.kind.is_punct()) {
+        } else if tree.kind.is_punct()
+            && let Some(whole) = JOINED.iter().find(|j| text[tree.at.start..].starts_with(**j))
+        {
             let end = tree.at.start + whole.len();
             while rest.next_if(|next| next.inner.is_none() && next.at.end <= end).is_some() {}
             tree.at.end = end;
@@ -86,10 +93,9 @@ fn joined(trees: Vec<Tree>, text: &str) -> Vec<Tree> {
 
 /// [`trees`], joined, for a call's arguments; `None` when there are too many.
 pub(crate) fn arguments(group: &SyntaxNode, text: &str) -> Result<Vec<Tree>, Unsure> {
-    if group.descendants_with_tokens().take(MOST_TOKENS + 1).count() > MOST_TOKENS {
-        return Err(Unsure);
-    }
-    Ok(joined(trees(group), text))
+    // The group is one of them.
+    let trees = trees(group, &mut (MOST_TOKENS - 1)).ok_or(Unsure)?;
+    Ok(joined(trees, text))
 }
 
 /// The edition whose keywords are looked for: the one that has the most.
@@ -244,8 +250,8 @@ fn parts(trees: &[Tree], text: &str, matcher: bool) -> Result<Vec<Part>, Unsure>
 struct Rule {
     matches: Tree,
     writes: Tree,
-    matcher: OnceCell<Result<Vec<Part>, Unsure>>,
-    writer: OnceCell<Result<Vec<Part>, Unsure>>,
+    matcher: OnceLock<Result<Vec<Part>, Unsure>>,
+    writer: OnceLock<Result<Vec<Part>, Unsure>>,
 }
 
 impl Rule {
@@ -268,7 +274,7 @@ fn rules(definition: &[Tree], text: &str) -> Result<Vec<Rule>, Unsure> {
         if matches.inner.is_none() || writes.inner.is_none() || arrow.text(text) != "=>" {
             return Err(Unsure);
         }
-        out.push(Rule { matches: matches.clone(), writes: writes.clone(), matcher: OnceCell::new(), writer: OnceCell::new() });
+        out.push(Rule { matches: matches.clone(), writes: writes.clone(), matcher: OnceLock::new(), writer: OnceLock::new() });
     }
     Ok(out)
 }
@@ -481,6 +487,10 @@ impl Matcher<'_> {
         };
         let from = trees.first().ok_or(Unsure)?.at.start;
         let whole = |n: &usize| {
+            // A name is all of these, but for a keyword.
+            if *n == 1 && trees[0].kind == SyntaxKind::IDENT && around == ("(", ")") {
+                return true;
+            }
             let text = trees.get(n - 1).map_or("", |last| &self.call[from..last.at.end]);
             statement(&format!("{}{text}{}", around.0, around.1), self.year).is_some()
         };
@@ -702,22 +712,34 @@ impl Expansion {
     }
 }
 
-/// A definition's text and what is between its delimiters.
+/// What is between the delimiters of a definition, by its places in the text.
+pub(crate) struct Body {
+    trees: Vec<Tree>,
+    at: TextSize,
+    rules: OnceLock<Result<Vec<Rule>, Unsure>>,
+}
+
+impl Body {
+    pub(crate) fn new(group: &SyntaxNode, text: &str) -> Body {
+        let trees = trees(group, &mut usize::MAX.clone()).unwrap_or_default();
+        Body { trees: joined(trees, text), at: group.text_range().start(), rules: OnceLock::new() }
+    }
+}
+
+/// A definition's text and what is between its delimiters, which the files that call a library's macro have together.
 pub(crate) struct Definition<'t> {
     pub(crate) text: &'t str,
-    pub(crate) trees: Vec<Tree>,
-    at: TextSize,
-    rules: OnceCell<Result<Vec<Rule>, Unsure>>,
+    pub(crate) body: Arc<Body>,
 }
 
 impl<'t> Definition<'t> {
     pub(crate) fn new(group: &SyntaxNode, text: &'t str) -> Definition<'t> {
-        Definition { text, trees: joined(trees(group), text), at: group.text_range().start(), rules: OnceCell::new() }
+        Definition { text, body: Arc::new(Body::new(group, text)) }
     }
 
     /// Where it is, which tells it from the file's others.
     pub(crate) fn at(&self) -> TextSize {
-        self.at
+        self.body.at
     }
 
     /// Whether a rule asks for a type of numbers by its name: calls that differ only in those may be of different rules then.
@@ -729,7 +751,7 @@ impl<'t> Definition<'t> {
     }
 
     fn rules(&self) -> Result<&[Rule], Unsure> {
-        self.rules.get_or_init(|| rules(&self.trees, self.text)).as_deref().map_err(|unsure| *unsure)
+        self.body.rules.get_or_init(|| rules(&self.body.trees, self.text)).as_deref().map_err(|unsure| *unsure)
     }
 
     /// What a call with the arguments `given`, in the text `call`, writes in the edition `year`. With `alike`, rounds that differ only in

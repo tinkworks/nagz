@@ -6,7 +6,8 @@
 //! runs cargo or asks the network: of a library whose source isn't there, no macro is known, and its calls are left alone.
 
 use crate::Cache;
-use crate::expansion::{Given, InLibrary, defined};
+use crate::expansion::rules::Body;
+use crate::expansion::{Given, InLibrary, Shelf as Rules, defined};
 use crate::files::Files;
 use crate::macros::{library, rust_files_in};
 use crate::maybe_std::{self, Dependencies, Library};
@@ -76,6 +77,8 @@ struct Macro {
     text: Option<String>,
     /// `#[macro_export(local_inner_macros)]`: the calls in what it writes are of its library's macros first.
     inner: bool,
+    /// Its rules, once a file calls it.
+    read: OnceLock<Option<Arc<Body>>>,
 }
 
 /// What a library exports, by name.
@@ -135,7 +138,7 @@ impl Exported {
             all.dedup();
             // The code compiles, so one under a `cfg` is there. Of two, a `cfg` picks one.
             let (text, inner) = all.pop().filter(|_| all.is_empty() && !unsure.contains(&name)).unzip();
-            (name, Macro { text, inner: inner == Some(true) })
+            (name, Macro { text, inner: inner == Some(true), read: OnceLock::new() })
         };
         Exported { macros: found.into_iter().map(one).collect(), year }
     }
@@ -178,15 +181,20 @@ pub(crate) struct Libraries<'a> {
     manifests: Mutex<(Dependencies<'a>, Manifests<'a>)>,
     named: Mutex<HashMap<PathBuf, Arc<Named>>>,
     exported: Mutex<HashMap<Library, Shelf>>,
-    /// What cargo's directory has of the lock's packages.
+    /// See [`Libraries::outside`].
     outside: OnceLock<String>,
-    /// What the manifest of each package and the root's say.
+    /// A hash of that, and of what the manifest of each package says.
     said: Mutex<HashMap<PathBuf, Arc<str>>>,
 }
 
 /// What `of` guards: a worker that panicked ends the run.
 fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The names of the macros that a file with the text `text` may call, but for std's.
+pub(crate) fn names_called(text: &str) -> BTreeSet<&str> {
+    called(text).filter(|name| !OF_STD.contains(name)).collect()
 }
 
 /// The macros of libraries that one file may call.
@@ -196,7 +204,7 @@ pub(crate) struct Calls {
     /// The names of the macros that it may call, but for std's.
     names: BTreeSet<String>,
     /// What its findings by them hang on beside its text: which libraries there are, and the text of those macros that the tree has.
-    pub(crate) key: String,
+    pub(crate) key: Arc<str>,
     /// Whether a library of the tree may have one of them.
     pub(crate) of_tree: bool,
 }
@@ -218,7 +226,7 @@ impl Lent {
         for Shelved { library, exported, names } in &self.0 {
             let Some(exported) = exported.get() else { continue };
             for (name, of) in exported.macros.iter().filter(|(name, _)| names.contains(*name)) {
-                let library = Some(InLibrary { name: library, year: exported.year, inner: of.inner });
+                let library = Some(InLibrary { name: library, year: exported.year, inner: of.inner, read: Rules(&of.read) });
                 out.push(Given { name, scope: 0..u32::MAX, by: None, text: of.text.as_deref(), library });
             }
         }
@@ -226,21 +234,27 @@ impl Lent {
     }
 }
 
-/// Whether `text` may name one of the macros `names` by the library `library`: in a call's path, or in a `use`. A scan that may say yes for nothing:
-/// all of a library's files are read for one that does.
-fn may_name(text: &str, library: &str, names: &BTreeSet<String>) -> bool {
-    if !has_word(text, library) {
-        return false;
+/// The names in `text` that may be a library's which has one of the macros `names`: what is before `::` in the path of a call of one, and each word
+/// of a `use` that may bring one in. A scan that may give more: all of a library's files are read for one that is among them.
+fn may_be_libraries<'t>(text: &'t str, names: &BTreeSet<String>) -> HashSet<&'t str> {
+    let is_other = |c: char| !(c == '_' || c.is_alphanumeric());
+    let last_word = |text: &'t str| text.rsplit(is_other).next().unwrap_or_default();
+    let mut out = HashSet::new();
+    for (at, _) in text.match_indices('!') {
+        let before = text[..at].trim_end();
+        let name = last_word(before);
+        let path = before[..before.len() - name.len()].trim_end().strip_suffix("::");
+        if let Some(path) = path.filter(|_| names.contains(name)) {
+            out.insert(last_word(path.trim_end()));
+        }
     }
-    let in_word = |c: char| c == '_' || c.is_alphanumeric();
-    let is_called = |(at, _): (usize, &str)| {
-        let Some(after) = text[at + library.len()..].trim_start().strip_prefix("::") else { return false };
-        let after = after.trim_start();
-        let (name, rest) = after.split_at(after.find(|c| !in_word(c)).unwrap_or(after.len()));
-        rest.trim_start().starts_with('!') && names.contains(name)
-    };
-    let brings_in = |import: &str| has_word(import, library) && (import.contains('*') || names.iter().any(|name| has_word(import, name)));
-    text.match_indices(library).any(is_called) || imports(text).any(brings_in)
+    for import in imports(text) {
+        let words = || import.split(is_other);
+        if import.contains('*') || words().any(|word| names.contains(word)) {
+            out.extend(words());
+        }
+    }
+    out
 }
 
 /// `names` and those that the macros of these names call, where `texts` has what the macro of a name is.
@@ -266,12 +280,18 @@ impl<'a> Libraries<'a> {
         }
     }
 
-    /// The macros of libraries that a file with the text `text`, of the package in the directory `package`, may call by itself or in what the
+    /// The macros of libraries that a file which calls the macros `own` ([`names_called`]), of the package in the directory `package`, may call by itself or in what the
     /// macros with the texts `given` write. `of_tree` has the whole tree's; without it those of the package's libraries are read. `None` when
     /// it calls nothing but std's.
-    pub(crate) fn calls(&self, package: &Path, text: &str, given: &[Given<'_>], of_tree: Option<&OfTree<'_>>) -> Option<Calls> {
-        let texts = [text].into_iter().chain(given.iter().filter_map(|given| given.text));
-        let names: BTreeSet<&str> = texts.flat_map(called).filter(|name| !OF_STD.contains(name)).collect();
+    pub(crate) fn calls<'t>(
+        &self,
+        package: &Path,
+        own: impl IntoIterator<Item = &'t str>,
+        given: &'t [Given<'_>],
+        of_tree: Option<&OfTree<'_>>,
+    ) -> Option<Calls> {
+        let by_given = given.iter().filter_map(|given| given.text).flat_map(names_called);
+        let names: BTreeSet<&str> = own.into_iter().chain(by_given).collect();
         if names.is_empty() {
             return None;
         }
@@ -290,7 +310,9 @@ impl<'a> Libraries<'a> {
         };
         let needed = with_called(names.iter().copied(), &|name| defined(name).into_iter().map(|(text, _)| text).collect());
         let of_macros: Vec<_> = needed.iter().map(|name| (name, defined(name))).collect();
-        let key = Cache::bytes_key(format!("{}\n{}\n{of_macros:?}", self.outside(), self.said(package)).as_bytes());
+        let said = self.said(package);
+        // Few files call a macro of the tree's, and the others of a package have one key together.
+        let key = if needed.is_empty() { said } else { Cache::bytes_key(format!("{said}\n{of_macros:?}").as_bytes()).into() };
         let names = names.iter().map(ToString::to_string).collect();
         Some(Calls { package: package.to_path_buf(), names, key, of_tree: !needed.is_empty() })
     }
@@ -298,9 +320,13 @@ impl<'a> Libraries<'a> {
     /// The macros that `calls` may be of, in a file that has the texts `texts`. On a worker, whose stack is deep enough for a parse.
     pub(crate) fn lent(&self, calls: &Calls, text: &str, given: &[Given<'_>]) -> Lent {
         let mut out = Vec::new();
+        let texts = [text].into_iter().chain(given.iter().filter_map(|given| given.text));
+        let named: HashSet<&str> = texts.flat_map(|text| may_be_libraries(text, &calls.names)).collect();
+        if named.is_empty() {
+            return Lent(out);
+        }
         for (library, of) in self.named(&calls.package).iter() {
-            let mut texts = [text].into_iter().chain(given.iter().filter_map(|given| given.text));
-            if !texts.any(|text| may_name(text, library, &calls.names)) {
+            if !named.contains(library.as_str()) {
                 continue;
             }
             let shelf = self.exported(of);
@@ -354,18 +380,19 @@ impl<'a> Libraries<'a> {
         shelf
     }
 
-    /// Which packages the lock has, and which of them cargo's directory has.
+    /// Which packages the lock has, which of them cargo's directory has, and what the root's manifest says.
     fn outside(&self) -> &str {
         self.outside.get_or_init(|| {
             let lock = self.files.text(&self.files.root().join("Cargo.lock")).unwrap_or_default();
             let there = self.files.cargo_home.as_deref().map_or_default(|home| outside::there(&lock, home));
-            Cache::bytes_key(format!("{lock}\n{there}").as_bytes())
+            let root = self.files.text(&self.files.root().join("Cargo.toml")).unwrap_or_default();
+            Cache::bytes_key(format!("{lock}\n{there}\n{root}").as_bytes())
         })
     }
 
     fn said(&self, package: &Path) -> Arc<str> {
-        let text = |dir: &Path| self.files.text(&dir.join("Cargo.toml")).unwrap_or_default();
-        let read = || Cache::bytes_key(format!("{}\n{}", text(package), text(self.files.root())).as_bytes()).into();
+        let text = || self.files.text(&package.join("Cargo.toml")).unwrap_or_default();
+        let read = || Cache::bytes_key(format!("{}\n{}", self.outside(), text()).as_bytes()).into();
         Arc::clone(locked(&self.said).entry(package.to_path_buf()).or_insert_with(read))
     }
 }
@@ -497,6 +524,33 @@ mod tests {
         let mut files = crate_with(library, &calls).to_vec();
         files.extend([("src/a.rs", one), ("src/b.rs", one), ("src/c.rs", one)]);
         assert_eq!(found_here(&files, Lint::UnwrapUsed), ["src/b.rs:1"]);
+    }
+
+    #[test]
+    fn a_library_is_looked_for_by_what_a_call_or_a_use_names() {
+        let names = ["pass".to_string()].into();
+        for (text, want) in [
+            ("a::pass!()", true),
+            ("::a :: pass ! ()", true),
+            ("use a::pass;", true),
+            ("use { b::c, a::* };", true),
+            ("a::other!()", false),
+            ("use a::other;", false),
+            ("a::pass()", false),
+            ("aa::pass!()", false),
+        ] {
+            assert_eq!(super::may_be_libraries(text, &names).contains("a"), want, "{text}");
+        }
+    }
+
+    /// The cache has the names in the file's outline: a run that reads them there must have those that the text has.
+    #[test]
+    fn an_outline_has_the_macros_that_its_file_calls() {
+        let calls = "fn f() { println!(); a::one!(); two! {} }\n";
+        // Of the second, the attributes say that no build has it, and its outline has no items.
+        for text in [calls.to_string(), format!("#![cfg(miri)]\n{calls}")] {
+            assert_eq!(crate::outline::outline(&text, 2024).calls, ["one", "two"], "{text}");
+        }
     }
 
     #[test]

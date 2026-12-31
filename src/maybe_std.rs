@@ -145,13 +145,13 @@ impl<'a> Dependencies<'a> {
     fn named(&self, of: &Library, doc: &Table, key: &str, manifests: &mut Manifests<'_>) -> Vec<(bool, Named)> {
         let root = self.tree.root();
         let workspace = match of {
-            Library::Tree(_) => manifests.of(root).get("workspace").and_then(|w| w.get("dependencies")).cloned(),
-            Library::Outside(package) => self.sources.get(package).cloned().flatten().and_then(|source| source.shared.clone()),
+            Library::Tree(_) => manifests.of(root).get("workspace").and_then(|w| w.get("dependencies")?.get(key)).cloned(),
+            Library::Outside(package) => self.sources.get(package).and_then(|source| source.as_ref()?.shared.as_ref()?.get(key)).cloned(),
         };
         let mut out = Vec::new();
         for (_, _, own) in dependency_tables(doc).filter(|(_, name, _)| *name == key) {
             let inherits = own.get("workspace").and_then(Value::as_bool) == Some(true);
-            let says = if inherits { workspace.as_ref().and_then(|w| w.get(key)) } else { Some(own) };
+            let says = if inherits { workspace.as_ref() } else { Some(own) };
             let text = |name: &str| says.and_then(|s| s.get(name)).and_then(Value::as_str);
             let package = text("package").unwrap_or(key);
             let mut named = Named::default();

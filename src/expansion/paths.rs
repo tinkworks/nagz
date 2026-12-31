@@ -7,7 +7,7 @@ use crate::source::own_attrs;
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// Where a macro is had by a path, and the file that asks: each a module by its path from the crate's root, which is empty.
@@ -27,6 +27,7 @@ type Uses = Rc<Vec<(Import, bool)>>;
 #[derive(Default)]
 pub(super) struct Scopes {
     uses: RefCell<HashMap<SyntaxNode, Uses>>,
+    modules: RefCell<HashMap<SyntaxNode, Rc<HashSet<String>>>>,
 }
 
 /// Whether names are looked up in `node` by itself: a block, a module with its items or a file.
@@ -66,6 +67,17 @@ impl Scopes {
         let uses: Uses = Rc::new(of_scope.collect());
         self.uses.borrow_mut().insert(scope.clone(), Rc::clone(&uses));
         uses
+    }
+
+    /// The names of the modules among the items of `scope`.
+    fn modules(&self, scope: &SyntaxNode) -> Rc<HashSet<String>> {
+        if let Some(known) = self.modules.borrow().get(scope) {
+            return Rc::clone(known);
+        }
+        let names = scope.children().filter_map(ast::Module::cast).filter_map(|m| m.name());
+        let modules: Rc<HashSet<String>> = Rc::new(names.map(|name| name.text().trim_start_matches("r#").to_string()).collect());
+        self.modules.borrow_mut().insert(scope.clone(), Rc::clone(&modules));
+        modules
     }
 
     /// What the `use`s by name in `scope`, in `module`, say of `name`.
@@ -168,8 +180,7 @@ pub(super) fn named<'k, 'a>(known: &'k [Known<'a>], scopes: &Scopes, call: &Call
 /// Whether `library` is that library at `node`, in the file: no module or `use` in the scopes around it has the name.
 fn is_library(scopes: &Scopes, node: &SyntaxNode, library: &str) -> bool {
     for scope in node.ancestors().filter(is_scope) {
-        let mut modules = scope.children().filter_map(ast::Module::cast).filter_map(|m| m.name());
-        if modules.any(|name| name.text().trim_start_matches("r#") == library) {
+        if scopes.modules(&scope).contains(library) {
             return false;
         }
         match scopes.said(&scope, "", library) {
