@@ -850,6 +850,102 @@ fn a_glob_that_leads_elsewhere_gives_no_name_of_another_module() {
     }
 }
 
+/// #42: the same in one file. A name in another module in braces is the import's, or the item's, only where a glob there leads to its module.
+#[test]
+fn a_glob_of_a_module_in_braces_that_leads_elsewhere_gives_no_name_of_the_file() {
+    // What is in the root, what is in `mod a`, and whether the import and the function of the root are unused.
+    let word = "pub fn f(x: u32) -> u32 {\n    let helper = x;\n    helper\n}\n";
+    let uses = "pub fn g() -> u32::Error {\n    helper();\n    u32::Error\n}\n";
+    let cases = [
+        ("", format!("pub use self::inner::*;\npub mod inner {{\n    pub fn g() {{}}\n}}\n{word}"), true),
+        ("", format!("pub use std::cmp::*;\n{word}pub fn g(a: u8) -> u8 {{\n    min(a, 1)\n}}\n"), true),
+        ("", format!("pub enum E {{\n    A,\n}}\npub use self::E::*;\n{word}"), true),
+        ("pub mod other {\n    pub fn o() {}\n}\n", format!("pub use super::other::*;\n{word}"), true),
+        ("", format!("pub mod b {{\n    pub use super::*;\n    {word}}}\n"), true),
+        // The glob gives the names of the root: by itself, by another path, through another module, and in a body.
+        ("", format!("use super::*;\n{uses}"), false),
+        ("", format!("use crate::*;\n{uses}"), false),
+        ("", format!("use super::{{*}};\n{uses}"), false),
+        ("pub mod other {\n    pub(crate) use super::*;\n}\n", format!("use super::other::*;\n{uses}"), false),
+        ("", format!("pub mod b {{\n    use super::super::*;\n    {uses}}}\n"), false),
+        ("", "pub use std::cmp::*;\npub fn g() {\n    use crate::*;\n    helper();\n    let _ = u32::Error;\n}\n".to_string(), false),
+        ("macro_rules! m {\n    () => {\n        use crate::*;\n    };\n}\n", format!("m!();\npub use std::cmp::*;\n{uses}"), false),
+        (
+            "macro_rules! m {\n    () => {\n        use crate::*;\n    };\n}\n",
+            "pub use std::cmp::*;\npub fn g() {\n    m!();\n    helper();\n    let _ = u32::Error;\n}\n".to_string(),
+            false,
+        ),
+    ];
+    for (n, (root, of_a, is_unused)) in cases.into_iter().enumerate() {
+        let lib = format!("use std::fmt as u32;\nfn helper() {{}}\n{root}pub mod a {{\n{of_a}}}\n");
+        let files = [("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", lib)];
+        let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+        let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("{n}: it doesn't compile:\n{e}"));
+        let of = |found: BTreeSet<Found>| {
+            let is_one = |f: &Found| (f.1, f.2.as_str()) == (1, "unused_imports") || (f.1, f.2.as_str()) == (2, "dead_code");
+            found.into_iter().filter(is_one).count()
+        };
+        let want = if is_unused { 2 } else { 0 };
+        assert_eq!((of(theirs), of(ours)), (want, want), "{n}: {root}{of_a}");
+    }
+}
+
+/// #42: seed 9825. A type that an item has as a parameter is none of the module's, whatever an import there is called.
+#[test]
+fn a_parameter_hides_the_import_of_its_name() {
+    // What is beside the import, and whether that is unused.
+    let cases = [
+        ("pub fn f<short>(a: short) -> short {\n    a\n}\n", true),
+        (
+            "pub struct S<short>(pub Vec<short>);\nimpl<short: Clone> S<short> {\n    pub fn g(&self) -> Vec<short> {\n        self.0.clone()\n    }\n}\n",
+            true,
+        ),
+        ("pub trait T<short> {\n    fn g(&self) -> short;\n}\n", true),
+        ("pub fn f<short: Iterator>(a: short) -> Option<short::Item> {\n    a.last()\n}\n", true),
+        // Another item, a value of the name, a path in an expression and one that names the module beside the parameter.
+        ("pub fn f<short>(a: short) -> short {\n    a\n}\npub fn g() -> short::Result {\n    Ok(())\n}\n", false),
+        ("pub fn f<T>(a: T) -> (T, short::Error) {\n    (a, short::Error)\n}\n", false),
+        (
+            "pub mod m {\n    pub fn f<short>(a: short) -> short {\n        a\n    }\n    pub fn g() -> super::short::Result {\n        Ok(())\n    }\n}\n",
+            false,
+        ),
+    ];
+    for (n, (rest, is_unused)) in cases.into_iter().enumerate() {
+        let lib = format!("#![allow(non_camel_case_types)]\nuse std::fmt as short;\n{rest}");
+        let files = [("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", lib)];
+        let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+        let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("{n}: it doesn't compile:\n{e}"));
+        let of = |found: BTreeSet<Found>| found.into_iter().filter(|f| f.2 == "unused_imports").count();
+        assert_eq!((of(theirs), of(ours)), (usize::from(is_unused), usize::from(is_unused)), "{n}: {rest}");
+    }
+}
+
+/// #42: a macro of another file may write a glob beside a name, in a body or among the items of a module.
+#[test]
+fn a_glob_that_a_macro_writes_may_give_a_name() {
+    let macros = "macro_rules! up {\n    () => {\n        use super::*;\n    };\n}\nmacro_rules! none {\n    () => {\n        let _ = 1;\n    };\n}\n";
+    // What is in the module beside the function, and whether it is one in braces.
+    let of_body = "pub fn g() {\n    up!();\n    none!();\n    helper();\n}\n";
+    let of_items = "up!();\npub fn g() {\n    none!();\n    helper();\n}\n";
+    for rest in [of_body.to_string(), of_items.to_string(), format!("pub use std::cmp::*;\n{of_body}")] {
+        for is_a_file in [false, true] {
+            let x =
+                if is_a_file { "fn helper() {}\npub mod a;\n".to_string() } else { format!("fn helper() {{}}\npub mod a {{\n{rest}}}\n") };
+            let mut files = vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
+                ("src/lib.rs", "#[macro_use]\nmod m;\npub mod x;\n".to_string()),
+                ("src/m.rs", macros.to_string()),
+                ("src/x.rs", x),
+            ];
+            files.extend(is_a_file.then(|| ("src/x/a.rs", rest.clone())));
+            let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+            let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}\n{rest}"));
+            let of = |found: BTreeSet<Found>| found.into_iter().filter(|f| f.2 == "dead_code" || f.2 == "unused_imports").count();
+            assert_eq!((of(theirs), of(ours)), (0, 0), "in a file: {is_a_file}\n{rest}");
+        }
+    }
+}
+
 /// #42: seeds 9431 and 9448. Clippy asks what is around a struct or a function whether it is test code: its own `#[cfg(test)]` doesn't count.
 #[test]
 fn the_cfg_test_of_an_item_itself_makes_it_no_test_code() {

@@ -224,6 +224,9 @@ pub(crate) struct Outline {
     /// The names of std's macros that a macro defined in it has ([`crate::deprecated::own_macros`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub own_macros: Vec<String>,
+    /// Whether a macro defined in it writes a glob ([`crate::unused_imports::writes_a_glob`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub writes_globs: bool,
     pub items: Vec<Item>,
 }
 
@@ -357,10 +360,12 @@ fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<(&
     let calls_main = text.contains("main(") || text.contains("main (") || text.contains("main as ");
     let lines = LineIndex::new(text);
     // The outline with the demanded candidates is read for those alone.
-    let imports = if demanded.is_some() {
-        Vec::new()
+    let (imports, writes_globs) = if demanded.is_some() {
+        (Vec::new(), false)
     } else {
-        crate::work::metered("unused_imports", || unused_imports::unused(text, file.syntax(), &lines))
+        crate::work::metered("unused_imports", || {
+            (unused_imports::unused(text, file.syntax(), &lines), unused_imports::writes_a_glob(text, file.syntax()))
+        })
     };
     let written = demanded.map_or_default(|(config, others)| exported_items::written(text, file.syntax(), config, others));
     let reader = Reader {
@@ -387,7 +392,7 @@ fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<(&
     let long_docs = crate::work::metered("exported_docs", || exported_docs::too_long(file.syntax()));
     let (deprecates, own_macros) =
         crate::work::metered("deprecated", || (crate::deprecated::deprecates(text, file.syntax()), crate::deprecated::own_macros(text)));
-    Outline { attrs, long_docs: long_docs.map(|at| reader.at(at)), deprecates, own_macros, items }
+    Outline { attrs, long_docs: long_docs.map(|at| reader.at(at)), deprecates, own_macros, writes_globs, items }
 }
 
 /// An attribute that applies to `node`, with the predicate of the `cfg_attr` around it when a clippy run doesn't

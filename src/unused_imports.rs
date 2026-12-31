@@ -24,7 +24,7 @@ use crate::syntax::walk::nodes;
 use crate::texts::{Texts, Wanted};
 use crate::{Config, Finding, Lint, nesting};
 use ra_ap_parser::LexedStr;
-use ra_ap_syntax::ast::{self, HasName};
+use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, Edition, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
@@ -197,6 +197,22 @@ pub(crate) struct Leaf {
     /// what `tests` says.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub under: Vec<Vec<String>>,
+    /// The other modules of the file that name it if a glob there gives it: the crate says where the globs lead.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_globs: Vec<ByGlob>,
+    /// Another module of the file has the name beside a macro's call, and names it if a macro of the crate writes a glob.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_a_macro: bool,
+}
+
+/// A module in braces, with a glob, that has the name of an import or an item of another module of its file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ByGlob {
+    /// The names of the modules from the file to it.
+    pub module: Vec<String>,
+    /// Only tests have the code there that has the name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tests: bool,
 }
 
 /// Whether an import of `path` may bring in a trait.
@@ -382,6 +398,8 @@ struct Code {
     cfgs: RefCell<HashMap<SyntaxNode, Option<Vec<String>>>>,
     /// What a module itself has in every build, by its list of items.
     names: RefCell<HashMap<SyntaxNode, Rc<HashMap<String, Own>>>>,
+    /// Whether a macro is called in the place of a statement or an item of a list.
+    calls: RefCell<HashMap<SyntaxNode, bool>>,
 }
 
 /// What a module's own items have a name for, which hides what a glob gives for the same.
@@ -457,6 +475,23 @@ impl Spot {
             SyntaxKind::MACRO_CALL => MACROS,
             _ => ALL,
         }
+    }
+
+    /// Whether it is a type that an item around it has as a parameter: `fn f<T>(x: T)`, whatever `T` is outside.
+    fn is_a_parameter(&self) -> bool {
+        let path = self.node.ancestors().take(6).find(|a| a.kind() == SyntaxKind::PATH_TYPE);
+        // The first name of a path, which may be all of it: `T` and `T::Item`.
+        let is_a_type = path.is_some_and(|of| of.first_token().as_ref() == Some(&self.token));
+        let has_it = |list: ast::GenericParamList| {
+            let mut names = list.generic_params().filter_map(|param| match param {
+                ast::GenericParam::TypeParam(param) => param.name(),
+                _ => None,
+            });
+            names.any(|name| name.text().trim_start_matches("r#") == self.token.text().trim_start_matches("r#"))
+        };
+        is_a_type
+            && matches!(self.how, Written::Alone)
+            && self.node.ancestors().filter_map(ast::AnyHasGenericParams::cast).filter_map(|item| item.generic_param_list()).any(has_it)
     }
 
     fn is_in_tokens(&self) -> bool {
@@ -780,7 +815,37 @@ impl Code {
             tests: RefCell::default(),
             cfgs: RefCell::default(),
             names: RefCell::default(),
+            calls: RefCell::default(),
         }
+    }
+
+    /// Whether `spot`, in another module than `import`, means it if a macro called around it writes a glob: `m!(); name();`.
+    fn may_be_by_a_macro(&self, spot: &Spot, import: &Import<'_>) -> bool {
+        let is_elsewhere = match import.seen {
+            Seen::Own(scope, own) => {
+                let at = spot.node.text_range();
+                let is_seen = import.shared || scope.list.text_range().contains_range(at);
+                is_seen && spot.module != scope.module && !own.iter().any(|own| own.contains_range(at))
+            }
+            Seen::Below => true,
+            Seen::Macros => false,
+        };
+        let has_a_call = |list: &SyntaxNode| {
+            let of_a_statement = |c: SyntaxNode| if c.kind() == SyntaxKind::EXPR_STMT { c.first_child() } else { Some(c) };
+            let mut all = list.children().filter_map(of_a_statement);
+            all.any(|c| matches!(c.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR))
+        };
+        let is_a_list = |a: &SyntaxNode| matches!(a.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE);
+        // Those outside of the module are of what is around it.
+        let is_in_it = |a: &SyntaxNode| spot.module.as_ref().is_none_or(|of| of.text_range().contains_range(a.text_range()));
+        is_elsewhere
+            && !import.is_a_macro
+            && matches!(spot.how, Written::Alone)
+            && spot.spaces() & import.spaces != 0
+            && spot.node.ancestors().filter(is_a_list).take_while(is_in_it).any(|list| {
+                let mut known = self.calls.borrow_mut();
+                *known.entry(list).or_insert_with_key(has_a_call)
+            })
     }
 
     /// Whether a `use` in `range` has a glob.
@@ -906,7 +971,7 @@ impl Code {
 
     /// In which builds `spot` may mean `import`.
     fn names(&self, spot: &Spot, import: &Import<'_>) -> Named {
-        if spot.spaces() & import.spaces == 0 || !self.may_mean(spot, import) {
+        if spot.spaces() & import.spaces == 0 || !self.may_mean(spot, import) || spot.is_a_parameter() {
             return Named::No;
         }
         if self.is_for_tests(&spot.node) { Named::Tests } else { Named::Yes }
@@ -923,6 +988,30 @@ impl Code {
         };
         let is_elsewhere = import.is_a_macro || spot.in_a_macro || (import.is_root && spot.is_in_a_use()) || is_in_tokens();
         matches!(spot.how, Written::Alone) && !is_elsewhere && self.globs.iter().all(is_an_item)
+    }
+
+    /// The names of the modules from the file to the one that has `spot`, where that is another than the one of `scope`, which has
+    /// `import`, and only a glob there can make the word mean it. `None` where this is no question for the crate: one that the file answers
+    /// too (`use super::*;`), and code under a `cfg`.
+    fn asks_the_globs(&self, spot: &Spot, import: &Import<'_>, scope: &Scope) -> Option<Vec<String>> {
+        let (list, of) = (spot.module.as_ref()?, scope.module.as_ref()?);
+        if list == of || !self.is_by_a_glob(spot, import) || spot.is_in_a_use() || !crate::gated::in_modules(list) {
+            return None;
+        }
+        // The module `ups` above `list` in the file.
+        let above = |ups: usize| std::iter::successors(Some(list.clone()), module_around).nth(ups);
+        let leads_there = |item: &ast::Use| {
+            let tree = item.use_tree().filter(|tree| tree.star_token().is_some());
+            let path = tree.and_then(|tree| tree.path()).and_then(|path| segments(&path));
+            path.is_some_and(|path| path.iter().all(|name| name == "super") && above(path.len()).as_ref() == Some(of))
+        };
+        if list.children().filter_map(ast::Use::cast).any(|item| leads_there(&item)) || !self.cfgs_around(&spot.node).is_empty() {
+            return None;
+        }
+        let name = |m: ast::Module| Some(m.name()?.text().trim_start_matches("r#").to_string());
+        let mut names: Vec<String> = list.ancestors().filter_map(ast::Module::cast).map(name).collect::<Option<_>>()?;
+        names.reverse();
+        Some(names)
     }
 
     fn may_mean(&self, spot: &Spot, import: &Import<'_>) -> bool {
@@ -1224,14 +1313,19 @@ struct Candidate {
     if_alike: bool,
     if_root: bool,
     if_std: u8,
-    /// [`Leaf::if_open`], [`Leaf::if_first`] and [`Leaf::under`].
+    /// [`Leaf::if_open`], [`Leaf::if_first`], [`Leaf::under`], [`Leaf::by_globs`] and [`Leaf::by_a_macro`].
     if_open: Vec<Vec<String>>,
     if_first: Vec<Vec<String>>,
     under: Vec<Vec<String>>,
+    by_globs: Vec<ByGlob>,
+    by_a_macro: bool,
 }
 
 /// The most places under a `cfg` that are kept of a name: one with more is taken for used. Of the globs around one too.
 const MOST_UNDER_A_CFG: usize = 8;
+
+/// The most modules that are kept of a name in [`Leaf::by_globs`]: one with more is taken for used.
+const MOST_BY_GLOBS: usize = 8;
 
 /// Each name of a `use` of the file and each item of it that may be a finding, in the order of the file.
 fn candidates(text: &str, tree: &SyntaxNode, code: &Code) -> Vec<Candidate> {
@@ -1281,6 +1375,8 @@ fn candidates(text: &str, tree: &SyntaxNode, code: &Code) -> Vec<Candidate> {
             if_open: Vec::new(),
             if_first: Vec::new(),
             under: Vec::new(),
+            by_globs: Vec::new(),
+            by_a_macro: false,
         };
         found.extend(leaves.map(|(tree, path, name)| candidate(&tree, path, name, false)));
         if code.has_a_glob_in(item.syntax().text_range()) {
@@ -1318,6 +1414,8 @@ fn candidates(text: &str, tree: &SyntaxNode, code: &Code) -> Vec<Candidate> {
             if_open: Vec::new(),
             if_first: Vec::new(),
             under: Vec::new(),
+            by_globs: Vec::new(),
+            by_a_macro: false,
         });
     }
     // In the order of the file, as the outline takes them.
@@ -1446,6 +1544,11 @@ pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(S
                 seen,
             };
             let named = code.names(&spot, &import);
+            // The crate says where the globs of another module that has the word lead.
+            let of_globs = if named == Named::No { None } else { code.asks_the_globs(&spot, &import, &c.scope) };
+            // Where the globs that are seen settle it, one that a macro writes may still give it.
+            let is_asked = !c.by_a_macro && (named == Named::No || of_globs.is_some());
+            let by_a_macro = is_asked && code.may_be_by_a_macro(&spot, &import);
             // What only the crate can say: its module's name and those around it, and whether it is the root of one of edition 2015.
             let (if_alike, if_root, if_std) = if named == Named::No {
                 let is_of_a_file = c.scope.list.kind() == SyntaxKind::SOURCE_FILE;
@@ -1463,8 +1566,16 @@ pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(S
             found[i].if_alike |= if_alike;
             found[i].if_root |= if_root;
             found[i].if_std |= if_std;
+            found[i].by_a_macro |= by_a_macro;
             let c = &found[i];
             let named = if named == Named::Tests && c.scope.is_for_tests { Named::Yes } else { named };
+            if let Some(module) = of_globs.filter(|_| c.by_globs.len() < MOST_BY_GLOBS) {
+                let by = ByGlob { module, tests: named == Named::Tests };
+                if !c.by_globs.contains(&by) {
+                    found[i].by_globs.push(by);
+                }
+                return true;
+            }
             // The crate says whether a build here has what is under a `cfg`, unless the candidate is under the same.
             let around: &Vec<String> = if named == Named::Yes { cfgs.get_or_init(|| code.cfgs_around(&spot.node)) } else { &Vec::new() };
             let is_told = around.is_empty() || c.under.len() == MOST_UNDER_A_CFG || {
@@ -1520,6 +1631,8 @@ fn by_use(found: Vec<Candidate>, text: &str, tree: &SyntaxNode, lines: &LineInde
             if_open: c.if_open,
             if_first: c.if_first,
             under: c.under,
+            by_globs: c.by_globs,
+            by_a_macro: c.by_a_macro,
         };
         if let Some((_, unused)) = out.last_mut() {
             unused.leaves.push(leaf);
@@ -1527,6 +1640,13 @@ fn by_use(found: Vec<Candidate>, text: &str, tree: &SyntaxNode, lines: &LineInde
     }
     out.reverse();
     out
+}
+
+/// Whether a macro defined in the file writes a `use` with a glob, by the text of its definition.
+pub(crate) fn writes_a_glob(text: &str, tree: &SyntaxNode) -> bool {
+    let has_a_glob = |at: &usize| text[*at..].split(';').next().is_some_and(|item| item.contains('*'));
+    let is_in_a_macro = |at: usize| token_at(tree, at, "use").is_some_and(|t| t.parent_ancestors().any(|a| is_a_macro(a.kind())));
+    may_define(text) && use_places(text).filter(has_a_glob).any(is_in_a_macro)
 }
 
 /// Whether `text` has an `include!`, whose file may name anything.
@@ -1970,6 +2090,16 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         if open == Named::Yes || (only_tests && open == Named::Tests) {
             return Named::Yes;
         }
+        if leaf.by_a_macro && self.krate.writes_globs {
+            return Named::Yes;
+        }
+        let mut by_globs = Named::No;
+        for by in leaf.by_globs.iter().filter(|by| self.may_be_given_in(m, &by.module)) {
+            by_globs = by_globs.or(if by.tests { Named::Tests } else { Named::Yes });
+        }
+        if by_globs == Named::Yes || (only_tests && by_globs == Named::Tests) {
+            return Named::Yes;
+        }
         // The modules that see the import, by their files.
         let is_shared = found.vis != Vis::Private && !found.block;
         let seers = if is_shared { 0..self.krate.modules.len() } else { m..self.krate.modules[m].end };
@@ -1983,7 +2113,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
             Import { name, path: &leaf.path, shared: is_shared, is_alike, std_around, is_root, is_a_macro, spaces, seen: Seen::Below };
         // Where only tests have it, one of them that names it is all there is to know: the macros are read for no more.
         let is_told = |all: Named| all == Named::Yes || (only_tests && all == Named::Tests);
-        let mut all = under.or(open).or(if leaf.tests { Named::Tests } else { Named::No });
+        let mut all = under.or(open).or(by_globs).or(if leaf.tests { Named::Tests } else { Named::No });
         // The answer is the same in any order, and a parse costs the most: every file's text is asked first, then the files that are
         // parsed already.
         let most = |test: bool| if test { Named::Tests } else { Named::Yes };
@@ -2207,7 +2337,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
                         return Told::Named(Named::Yes);
                     }
                     // Without a glob a name that stands alone is the file's own, but for one that a macro has.
-                    if import.is_a_macro || of.is_some() || uses.has_a_glob || uses.defines {
+                    if import.is_a_macro || of.is_some() || uses.has_a_glob || uses.defines || self.krate.writes_globs {
                         rest.push(at);
                     }
                 }
@@ -2240,19 +2370,38 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         if rest.is_empty() { Told::Named(Named::No) } else { Told::Asks(Asks { places: rest, known: known.clone() }) }
     }
 
-    /// Whether a glob of a module in `file` may give what the module `m` has. Yes for a file that isn't one of the crate's.
-    fn may_be_given(&self, file: &Path, m: usize) -> bool {
-        if let Some(given) = self.given.borrow().get(file) {
-            return given.as_ref().is_none_or(|given| given.contains(&m));
-        }
-        let of_file = self.of_files.get_or_init(|| {
+    /// The modules that `file` is, those in braces in it too.
+    fn modules_of(&self, file: &Path) -> Option<&Vec<usize>> {
+        let read = || {
             let mut all: HashMap<&Path, Vec<usize>> = HashMap::new();
             for (m, module) in self.krate.modules.iter().enumerate() {
                 all.entry(module.file).or_default().push(m);
             }
             all
-        });
-        let given = of_file.get(file).and_then(|of| self.names().given_from(of, is_std));
+        };
+        self.of_files.get_or_init(read).get(file)
+    }
+
+    /// Whether a glob of the module that `names` lead to, from the file of the module `m`, may give what `m` has. Yes for one that the crate
+    /// doesn't know.
+    fn may_be_given_in(&self, m: usize, names: &[String]) -> bool {
+        let modules = &self.krate.modules;
+        let file = modules[m].file;
+        let leads_to = |of: usize| {
+            let in_braces = |m: &usize| modules[*m].parent.is_some_and(|above| modules[above].file == file);
+            let around = std::iter::successors(Some(of), |m| modules[*m].parent).take_while(in_braces);
+            around.map(|m| modules[m].name).eq(names.iter().rev().map(String::as_str))
+        };
+        let of: Vec<usize> = self.modules_of(file).into_iter().flatten().copied().filter(|of| leads_to(*of)).collect();
+        of.is_empty() || self.names().given_from(&of, is_std).is_none_or(|given| given.contains(&m))
+    }
+
+    /// Whether a glob of a module in `file` may give what the module `m` has. Yes for a file that isn't one of the crate's.
+    fn may_be_given(&self, file: &Path, m: usize) -> bool {
+        if let Some(given) = self.given.borrow().get(file) {
+            return given.as_ref().is_none_or(|given| given.contains(&m));
+        }
+        let given = self.modules_of(file).and_then(|of| self.names().given_from(of, is_std));
         let may_be = given.as_ref().is_none_or(|given| given.contains(&m));
         self.given.borrow_mut().insert(file.to_path_buf(), given);
         may_be
@@ -2263,12 +2412,12 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         let Some(code) = self.code(file, &known) else { return Named::Yes };
         let mut all = Named::No;
         for spot in places.into_iter().filter_map(|at| code.spot(at, import.name)) {
-            let named = code.names(&spot, import);
-            if all.or(named) == all {
-                continue;
+            let mut named = code.names(&spot, import);
+            if named != Named::No && code.is_by_a_glob(&spot, import) && !self.may_be_given(file, m) {
+                named = Named::No;
             }
-            if code.is_by_a_glob(&spot, import) && !self.may_be_given(file, m) {
-                continue;
+            if named == Named::No && self.krate.writes_globs && code.may_be_by_a_macro(&spot, import) {
+                named = if code.is_for_tests(&spot.node) { Named::Tests } else { Named::Yes };
             }
             all = all.or(named);
             if all == Named::Yes {
