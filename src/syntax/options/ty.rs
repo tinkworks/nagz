@@ -58,8 +58,10 @@ pub(in crate::syntax) enum Ty {
     Int(Sign),
     /// A function, by its name or by a pointer to one.
     Fn,
-    /// A `HashSet` or a `BinaryHeap`.
+    /// A `HashSet`, a `BTreeSet` or a `BinaryHeap`.
     Bag(Bag),
+    /// An iterator, and whether it is one of a `HashMap`'s or a `HashSet`'s own, such as its `keys`, with nothing around it.
+    Iter(bool),
     /// The `Weak` of an `Rc` or an `Arc`.
     Weak,
     /// The generic parameter of this name.
@@ -78,6 +80,7 @@ pub(in crate::syntax) enum Sign {
 /// Which type of std's a [`Ty::Bag`] is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::syntax) enum Bag {
+    BTreeSet,
     BinaryHeap,
     HashSet,
 }
@@ -292,6 +295,7 @@ impl<'a> Cx<'a> {
             }
             ast::Expr::MatchExpr(m) => self.branches(m.match_arm_list().into_iter().flat_map(|l| l.arms()).filter_map(|arm| arm.expr())),
             ast::Expr::ArrayExpr(a) if self.exact.is_some() => self.array(a),
+            ast::Expr::RangeExpr(r) if self.exact.is_some() && ast::RangeItem::start(r).is_some() => Ty::Iter(false),
             ast::Expr::MacroExpr(m) => self.exact.zip(m.macro_call()).map_or(Ty::Unknown, |(own, call)| written_by(&call, own)),
             _ => Ty::Unknown,
         }
@@ -615,7 +619,8 @@ impl<'a> Cx<'a> {
             (Ty::Str | Ty::String, "trim_end_matches" | "trim_matches" | "trim_start_matches", 1) => {
                 Some(Ty::Ref(Box::new(Ty::Str), false))
             }
-            (Ty::Owner(_, Pointer::Arc | Pointer::Box | Pointer::Rc) | Ty::Bag(_) | Ty::Weak, "clone", 0) => Some(on.clone()),
+            (Ty::Str | Ty::String, "strip_prefix" | "strip_suffix", 1) => Some(Ty::Option(Box::new(Ty::Ref(Box::new(Ty::Str), false)))),
+            (Ty::Owner(_, Pointer::Arc | Pointer::Box | Pointer::Rc) | Ty::Bag(_) | Ty::Iter(_) | Ty::Weak, "clone", 0) => Some(on.clone()),
             (Ty::Keyed(of, _), "get" | "get_mut", 1) => Some(Ty::Option(Box::new(Ty::Ref(of.clone(), name == "get_mut")))),
             (Ty::Slice(of) | Ty::Vec(of) | Ty::Array(of, _), "first" | "last", 0) => Some(Ty::Option(Box::new(Ty::Ref(of.clone(), false)))),
             (Ty::Float, name, _) if FLOAT_METHODS.contains(&name) => Some(Ty::Float),
@@ -640,12 +645,66 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// What `on.name(..)` gives where one of the two is an iterator. `is_lent` says that `on` is behind a reference.
+    fn iterated(&self, on: &Ty, is_lent: bool, name: &str, m: &ast::MethodCallExpr) -> Option<Ty> {
+        let is_hashed = matches!(on, Ty::Keyed(_, Keys::HashMap) | Ty::Bag(Bag::HashSet));
+        match (on, name) {
+            (Ty::Iter(_), "by_ref" | "into_iter") => Some(on.clone()),
+            (Ty::Iter(_), name) if ADAPTERS.contains(&name) => Some(Ty::Iter(false)),
+            (Ty::Iter(_), "last" | "max" | "max_by" | "max_by_key" | "min" | "min_by" | "min_by_key" | "reduce") => {
+                Some(Ty::Option(Box::new(Ty::Unknown)))
+            }
+            (Ty::Iter(_), "position" | "rposition") => Some(Ty::Option(Box::new(Ty::Int(Sign::Unsigned)))),
+            // A pointer has no such method of its own.
+            (Ty::Owner(inner, _), "drain" | "iter" | "iter_mut" | "keys" | "values" | "values_mut") if **inner != Ty::Unknown => {
+                self.iterated(&inner.clone().peeled(), true, name, m)
+            }
+            (Ty::Keyed(..) | Ty::Bag(_), "into_iter") => Some(Ty::Iter(is_hashed && is_lent)),
+            (Ty::Keyed(..) | Ty::Bag(_), "drain" | "iter" | "iter_mut") | (Ty::Keyed(..), "keys" | "values" | "values_mut") => {
+                Some(Ty::Iter(is_hashed))
+            }
+            (Ty::Keyed(..), "into_keys" | "into_values")
+            | (Ty::Bag(_), "difference" | "intersection" | "symmetric_difference" | "union")
+            | (
+                Ty::Slice(_) | Ty::Vec(_) | Ty::Array(..),
+                "chunks" | "chunks_exact" | "drain" | "into_iter" | "iter" | "iter_mut" | "rchunks" | "split" | "windows",
+            )
+            | (
+                Ty::Str | Ty::String,
+                "bytes"
+                | "char_indices"
+                | "chars"
+                | "lines"
+                | "match_indices"
+                | "matches"
+                | "rsplit"
+                | "rsplitn"
+                | "split"
+                | "split_ascii_whitespace"
+                | "split_inclusive"
+                | "split_terminator"
+                | "split_whitespace"
+                | "splitn",
+            )
+            | (Ty::Option(_) | Ty::Result(_), "into_iter" | "iter" | "iter_mut") => Some(Ty::Iter(false)),
+            // A guess, which `shortcuts::gap` names: that of a type that isn't known may be no iterator.
+            (Ty::Named | Ty::Param(_) | Ty::Unknown, "char_indices" | "chars" | "into_iter" | "iter" | "iter_mut" | "lines")
+                if m.arg_list().is_none_or(|l| l.args().next().is_none()) && !self.facts.defs.contains_key(name) =>
+            {
+                Some(Ty::Iter(false))
+            }
+            _ => None,
+        }
+    }
+
     fn method(&self, m: &ast::MethodCallExpr) -> Ty {
         let (Some(receiver), Some(name)) = (m.receiver(), m.name_ref()) else { return Ty::Unknown };
         let name = bare(name.text()).to_string();
-        let mut on = self.expr(&receiver).peeled();
+        let given = self.expr(&receiver);
+        let is_lent = matches!(given, Ty::Ref(..));
+        let mut on = given.peeled();
         if self.exact.is_some()
-            && let Some(found) = self.exact_method(&on, &name, m)
+            && let Some(found) = self.exact_method(&on, &name, m).or_else(|| self.iterated(&on, is_lent, &name, m))
         {
             return found;
         }
@@ -826,6 +885,22 @@ impl<'a> Cx<'a> {
         (!crate::source::own_attrs(found.syntax()).any(|a| a.starts_with("cfg"))).then_some(true)
     }
 
+    /// Is the type `adt` of the file a `Copy`? `None` where a parameter or a `cfg` decides it.
+    pub(in crate::syntax) fn is_a_copy(&self, adt: &str) -> Option<bool> {
+        let item = self.facts.adt(adt)?;
+        let is_it = |i: &&ast::Impl| matches!(i.trait_(), Some(ast::Type::PathType(p)) if p.path().and_then(|p| p.segment()?.name_ref()).is_some_and(|n| n.text() == "Copy"));
+        let attributes: Vec<String> = crate::source::own_attrs(item).collect();
+        let names_it = |a: &String| a.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == "Copy");
+        let is_derived = attributes.iter().any(|a| a.starts_with("derive(") && names_it(a));
+        let written = self.facts.impls.get(adt).and_then(|all| all.iter().find(is_it));
+        if !is_derived && written.is_none() {
+            return if attributes.iter().any(names_it) { None } else { Some(false) };
+        }
+        let is_generic = ast::AnyHasGenericParams::cast(item.clone()).is_some_and(|i| i.generic_param_list().is_some());
+        let is_under_a_cfg = written.is_some_and(|i| crate::source::own_attrs(i.syntax()).any(|a| a.starts_with("cfg")));
+        (!is_generic && !is_under_a_cfg).then_some(true)
+    }
+
     /// The type that the path `path`, written in a type's place at `at`, names.
     fn type_of_path(&self, path: &ast::Path, at: &SyntaxNode) -> Option<Ty> {
         let names = path_names(path)?;
@@ -913,14 +988,18 @@ impl<'a> Cx<'a> {
             CONTAINERS.iter().find(|(_, name)| *name == last.text())?;
         }
         let is_more = |b: &str, c: &str| {
-            self.exact.is_some() && matches!((b, c), ("rc" | "sync", "Weak") | ("collections", "BinaryHeap" | "HashSet"))
+            self.exact.is_some()
+                && matches!((b, c), ("ops", "Range") | ("rc" | "sync", "Weak") | ("collections", "BTreeSet" | "BinaryHeap" | "HashSet"))
         };
         // `alloc` has the same types under the same names.
         let is_one = |p: &[String]| matches!(p, [a, b, .., c] if matches!(a.as_str(), "std" | "alloc") && (CONTAINERS.contains(&(b, c)) || is_more(b, c)));
         let found = std_path(path, Ns::Type, at, self.outside, &is_one).filter(|p| is_one(p))?;
         match found.last()?.as_str() {
+            "BTreeSet" => Some(Ty::Bag(Bag::BTreeSet)),
             "BinaryHeap" => Some(Ty::Bag(Bag::BinaryHeap)),
             "HashSet" => Some(Ty::Bag(Bag::HashSet)),
+            // Of the iterators it is the one with fields, `start` and `end`, that are `pub`.
+            "Range" => Some(Ty::Iter(false)),
             "Weak" => Some(Ty::Weak),
             name => container(name, argument),
         }
@@ -1273,6 +1352,32 @@ const FLOAT_METHODS: &[&str] = &[
     "to_degrees",
     "to_radians",
     "trunc",
+];
+
+/// The methods of an iterator that give another.
+const ADAPTERS: &[&str] = &[
+    "chain",
+    "cloned",
+    "copied",
+    "cycle",
+    "enumerate",
+    "filter",
+    "filter_map",
+    "flat_map",
+    "flatten",
+    "fuse",
+    "inspect",
+    "map",
+    "map_while",
+    "peekable",
+    "rev",
+    "scan",
+    "skip",
+    "skip_while",
+    "step_by",
+    "take",
+    "take_while",
+    "zip",
 ];
 
 /// The methods of an integer that give one of its type.

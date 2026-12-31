@@ -100,7 +100,7 @@ enum Sure {
 
 /// The value of an expression to clippy, which folds some.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Folded {
+pub(super) enum Folded {
     Int(i128, From),
     Float(f64, From),
     /// It has a part that no constant is made of.
@@ -111,7 +111,7 @@ enum Folded {
 
 /// Where the parts of a constant are.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum From {
+pub(super) enum From {
     Here,
     /// One is another constant's.
     Item,
@@ -124,7 +124,7 @@ impl From {
 }
 
 /// How many constants and operators one value is folded through.
-const DEEPEST: usize = 16;
+pub(super) const DEEPEST: usize = 16;
 
 impl<'a> At<'a> {
     fn cx(&self) -> Cx<'a> {
@@ -398,7 +398,7 @@ fn is_lost_in_f64(whole: &str, digits: &str) -> bool {
 }
 
 /// The value that clippy has for `e`.
-fn fold(e: &ast::Expr, cx: &Cx<'_>, depth: usize) -> Folded {
+pub(super) fn fold(e: &ast::Expr, cx: &Cx<'_>, depth: usize) -> Folded {
     let Some(depth) = depth.checked_sub(1) else { return Folded::Unknown };
     let of = |e: Option<ast::Expr>| e.map_or(Folded::Unknown, |e| fold(&e, cx, depth));
     // A part that isn't one makes the whole none; of the others the value isn't worked out.

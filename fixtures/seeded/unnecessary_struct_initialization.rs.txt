@@ -1,0 +1,142 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::unnecessary_struct_initialization)]
+
+use std::ops::Range;
+
+struct S {
+    a: String,
+}
+
+#[derive(Clone, Copy)]
+struct T {
+    a: u8,
+}
+
+struct W {
+    a: u8,
+    b: u8,
+}
+
+struct V {
+    a: u8,
+}
+
+impl Copy for V {}
+
+impl Clone for V {
+    fn clone(&self) -> V {
+        Self { ..*self } //~ clippy::unnecessary_struct_initialization
+    }
+}
+
+struct U {
+    a: u8,
+}
+
+impl Clone for U {
+    fn clone(&self) -> U {
+        Self { ..*self }
+    }
+}
+
+struct Pair(u8, u8);
+
+struct G<A> {
+    a: A,
+}
+
+const K: T = T { a: 1 };
+
+fn make() -> W {
+    W { a: 1, b: 2 }
+}
+
+fn give(a: W) {}
+
+fn all_of_a_base(a: S, mut b: S, c: S, d: W, e: T) {
+    let f = S { ..a }; //~ clippy::unnecessary_struct_initialization
+    let g = &mut S { ..b }; //~ clippy::unnecessary_struct_initialization
+    let h = &S { ..c }; //~ clippy::unnecessary_struct_initialization
+    let i = W { ..make() }; //~ clippy::unnecessary_struct_initialization
+    let j = T { ..e }; //~ clippy::unnecessary_struct_initialization
+    let k = T { ..K }; //~ clippy::unnecessary_struct_initialization
+    give(W { ..d }); //~ clippy::unnecessary_struct_initialization
+    let l = &T { ..K }; //~ clippy::unnecessary_struct_initialization
+    let m = (S { ..f }); //~ clippy::unnecessary_struct_initialization
+}
+
+fn all_fields(a: W, b: W, c: W, d: Pair, e: G<u8>, f: T) {
+    let g = W { a: a.a, b: a.b }; //~ clippy::unnecessary_struct_initialization
+    let h = W { b: b.b, a: b.a }; //~ clippy::unnecessary_struct_initialization
+    let i = W { a: c.a, ..c }; //~ clippy::unnecessary_struct_initialization
+    let j = &W { a: g.a, b: g.b }; //~ clippy::unnecessary_struct_initialization
+    let k = Pair { 0: d.0, 1: d.1 }; //~ clippy::unnecessary_struct_initialization
+    let l = G { a: e.a }; //~ clippy::unnecessary_struct_initialization
+    let m = T { a: f.a }; //~ clippy::unnecessary_struct_initialization
+    let n = T { a: K.a }; //~ clippy::unnecessary_struct_initialization
+}
+
+struct Own {
+    start: u8,
+    end: u8,
+}
+
+fn ranges(a: Range<u8>, b: &[u8], c: Range<usize>, d: std::ops::Range<u8>, mut e: Range<u8>) {
+    let f = a.start..a.end; //~ clippy::unnecessary_struct_initialization
+    &b[c.start..c.end]; //~ clippy::unnecessary_struct_initialization
+    let g = &(d.start..d.end); //~ clippy::unnecessary_struct_initialization
+    let h = &mut (e.start..e.end); //~ clippy::unnecessary_struct_initialization
+    let i = 0..5;
+    let j = i.start..i.end; //~ clippy::unnecessary_struct_initialization
+    for x in (j.start..j.end) {} //~ clippy::unnecessary_struct_initialization
+    println!("{:?}", f.start..f.end); //~ clippy::unnecessary_struct_initialization
+}
+
+fn ranges_not_found(a: &Range<u8>, b: Own, c: Range<u8>, d: Range<u8>) {
+    let e = a.start..a.end;
+    let f = b.start..b.end;
+    let g = c.start..=c.end;
+    let h = c.end..c.start;
+    let i = c.start..d.end;
+    let j = &mut (c.start..c.end);
+    let k = c.start..c.end + 1;
+}
+
+struct Raw<A: Kind> {
+    a: A::Of,
+}
+
+trait Kind {
+    type Of;
+}
+
+impl<A: Kind> Raw<A> {
+    fn cast<B: Kind<Of = A::Of>>(self) -> Raw<B> {
+        Raw { a: self.a }
+    }
+}
+
+fn behind(a: &T, b: &W) {
+    let c = T { ..*a }; //~ clippy::unnecessary_struct_initialization
+    let d = T { a: a.a, ..*a };
+}
+
+fn not_found(a: S, b: T, c: W, d: W, e: &W, f: Pair, g: V, mut h: T) {
+    let i = &mut S { ..a };
+    let j = &T { ..b };
+    let k = &mut T { ..h };
+    let l = W { a: c.a, b: d.b };
+    let m = W { a: c.b, b: c.a };
+    let n = W { a: 1, ..make() };
+    let o = W { a: c.a, ..d };
+    let p = W { a: e.a, b: e.b };
+    let q = W { a: 1, b: c.b };
+    let r = &V { ..g };
+    let s = Pair(f.0, f.1);
+    let t = W { a: make().a, b: make().b };
+    let u = W { a: 1, ..*e };
+    let v = &T { a: b.a };
+    #[allow(clippy::unnecessary_struct_initialization)]
+    let w = W { ..c };
+}

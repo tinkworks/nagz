@@ -1,0 +1,97 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::search_is_some)]
+
+use std::collections::{HashMap, HashSet};
+
+struct S {
+    all: Vec<u8>,
+}
+
+struct Own;
+
+impl Own {
+    fn find(&self, a: impl Fn(&u8) -> bool) -> Option<u8> {
+        None
+    }
+    fn position(&self, a: u8) -> Option<usize> {
+        None
+    }
+}
+
+fn some(a: &[u8], b: Vec<u8>, c: &HashSet<u8>, d: &HashMap<u8, u8>, e: S, f: &str) {
+    a.iter().find(|x| **x > 1).is_some(); //~ clippy::search_is_some
+    a.iter().position(|x| *x > 1).is_some(); //~ clippy::search_is_some
+    a.iter().rposition(|x| *x > 1).is_some(); //~ clippy::search_is_some
+    b.iter().find(|&x| *x > 1).is_some(); //~ clippy::search_is_some
+    b.iter().map(|x| x + 1).find(|x| *x > 1).is_some(); //~ clippy::search_is_some
+    b.iter().copied().enumerate().filter(|x| x.0 > 1).find(|x| x.1 > 1).is_some(); //~ clippy::search_is_some
+    c.iter().find(|x| **x > 1).is_some(); //~ clippy::search_is_some
+    d.keys().find(|x| **x > 1).is_some(); //~ clippy::search_is_some
+    d.values().position(|x| *x > 1).is_some(); //~ clippy::search_is_some
+    e.all.iter().find(|x| **x > 1).is_some(); //~ clippy::search_is_some
+    (0..3).find(|x| *x > 1).is_some(); //~ clippy::search_is_some
+    (0..=3).rev().position(|x| x > 1).is_some(); //~ clippy::search_is_some
+    f.chars().find(|x| *x == 'a').is_some(); //~ clippy::search_is_some
+    f.bytes().position(|x| x == b'a').is_some(); //~ clippy::search_is_some
+    f.lines().find(|x| x.is_empty()).is_some(); //~ clippy::search_is_some
+    f.split(',').find(|x| x.is_empty()).is_some(); //~ clippy::search_is_some
+    f.split_whitespace().position(|x| x == "a").is_some(); //~ clippy::search_is_some
+    f.char_indices().find(|x| x.0 > 1).is_some(); //~ clippy::search_is_some
+    b.clone().into_iter().find(|x| *x > 1).is_some(); //~ clippy::search_is_some
+    let g = a.iter().find(|x| **x > 1).is_some(); //~ clippy::search_is_some
+    if a.iter().position(|x| *x > 1).is_some() {} //~ clippy::search_is_some
+    println!("{}", a.iter().find(|x| **x > 1).is_some()); //~ clippy::search_is_some
+    a.iter()
+        .find(|x| **x > 1) //~ clippy::search_is_some
+        .is_some();
+    let mut h = a.iter();
+    h.find(|x| **x > 1).is_some(); //~ clippy::search_is_some
+    [1, 2].iter().find(|x| **x > 1).is_some(); //~ clippy::search_is_some
+    a.windows(2).position(|x| x[0] > 1).is_some(); //~ clippy::search_is_some
+}
+
+fn none(a: &[u8], b: Vec<u8>, c: bool) {
+    a.iter().find(|x| **x > 1).is_none(); //~ clippy::search_is_some
+    b.iter().position(|x| *x > 1).is_none(); //~ clippy::search_is_some
+    b.iter().rposition(|x| *x > 1).is_none(); //~ clippy::search_is_some
+    let d = b.iter().find(|x| **x > 1).is_none(); //~ clippy::search_is_some
+    !a.iter().find(|x| **x > 1).is_none(); //~ clippy::search_is_some
+    a.iter() //~ clippy::search_is_some
+        .find(|x| **x > 1)
+        .is_none();
+    if c && a.iter().find(|x| **x > 1).is_none() {} //~ clippy::search_is_some
+    if (a.iter().find(|x| **x > 1).is_none()) {} //~ clippy::search_is_some
+}
+
+fn texts(a: &str, b: String, c: &String) {
+    a.find("b").is_some(); //~ clippy::search_is_some
+    a.find("b").is_none(); //~ clippy::search_is_some
+    b.find("b").is_some(); //~ clippy::search_is_some
+    b.find(c).is_none(); //~ clippy::search_is_some
+    b.find(c.as_str()).is_some(); //~ clippy::search_is_some
+    "abc".find(a).is_some(); //~ clippy::search_is_some
+    a.find(&b).is_some(); //~ clippy::search_is_some
+    a[1..].find("b").is_some(); //~ clippy::search_is_some
+    a.trim().find("b").is_none(); //~ clippy::search_is_some
+}
+
+fn not_found(a: &[u8], b: &str, c: Own, d: Option<u8>) {
+    b.find('a').is_some();
+    b.find(|x: char| x == 'a').is_none();
+    b.find(char::is_whitespace).is_some();
+    b.find(['a', 'b']).is_some();
+    b.rfind("a").is_some();
+    c.find(|x| *x > 1).is_some();
+    c.position(1).is_none();
+    d.is_some();
+    a.iter().find_map(|x| Some(x)).is_some();
+    a.iter().find(|x| **x > 1).is_some_and(|x| *x > 2);
+    a.iter().any(|x| *x > 1);
+    a.iter().find(|x| **x > 1).copied().is_some();
+    let e = a.iter().find(|x| **x > 1);
+    e.is_some();
+    a.iter().max().is_some();
+    #[allow(clippy::search_is_some)]
+    a.iter().find(|x| **x > 1).is_some();
+}

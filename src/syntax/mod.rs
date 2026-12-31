@@ -27,6 +27,7 @@ pub(crate) mod doc_markdown;
 mod docs;
 mod empty_lines;
 mod expressions;
+pub(crate) mod flops;
 pub(crate) mod flow;
 mod formatting;
 pub(crate) mod groupings;
@@ -57,6 +58,7 @@ pub(crate) use scope::{Name, resolve, segments};
 pub(crate) use std_items::{Std, which};
 pub(crate) mod shadowing;
 pub(crate) mod shadows;
+pub(crate) mod shortcuts;
 pub(crate) mod single_imports;
 mod std_items;
 pub(crate) mod std_values;
@@ -457,6 +459,9 @@ static FAMILIES: &[Family] = {
         declared("typed", typed::wants, |node, at, sink| typed::check(node, at.config, at.own, at.outside, sink)).of(typed::LINTS),
         declared("arithmetic", arithmetic::wants, |node, at, sink| arithmetic::check(node, at.config, at.own, at.outside, sink))
             .of(arithmetic::LINTS),
+        declared("flops", flops::wants, |node, at, sink| flops::check(node, at.config, at.own, at.outside, sink)).of(flops::LINTS),
+        declared("shortcuts", shortcuts::wants, |node, at, sink| shortcuts::check(node, at.config, at.own, at.outside, sink))
+            .of(shortcuts::LINTS),
         declared("implicit_return", tails::wants, |node, at, sink| tails::check(node, at.config, at.own, at.outside, sink))
             .of(tails::LINTS),
         declared("shadowing", shadowing::wants, |node, at, sink| shadowing::check(node, at.config, at.own, at.outside, sink))

@@ -1,0 +1,82 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::imprecise_flops)]
+
+const ONE: f64 = 1.0;
+const TWO: i32 = 2;
+
+struct S {
+    x: f64,
+    y: f64,
+}
+
+fn logarithms(a: f64, b: f32, s: &S) {
+    (1.0 + a).ln(); //~ clippy::imprecise_flops
+    (a + 1.0).ln(); //~ clippy::imprecise_flops
+    (1f32 + b).ln(); //~ clippy::imprecise_flops
+    (1.0 + a * 2.0).ln(); //~ clippy::imprecise_flops
+    (ONE + a).ln(); //~ clippy::imprecise_flops
+    (1.0 + s.x).ln(); //~ clippy::imprecise_flops
+    ((1.0 + a)).ln(); //~ clippy::imprecise_flops
+    (a + (2.0 - 1.0)).ln(); //~ clippy::imprecise_flops
+}
+
+fn exponents(a: f64, b: f32, s: &S) {
+    a.exp() - 1.0; //~ clippy::imprecise_flops
+    b.exp() - 1.0; //~ clippy::imprecise_flops
+    a.exp() - ONE; //~ clippy::imprecise_flops
+    s.x.exp() - 1.0; //~ clippy::imprecise_flops
+    (a * 2.0).exp() - 1.0; //~ clippy::imprecise_flops
+    (a.exp()) - (1.0); //~ clippy::imprecise_flops
+    a.exp() - 1.0 - 1.0; //~ clippy::imprecise_flops
+    println!("{}", a.exp() - 1.0); //~ clippy::imprecise_flops
+}
+
+fn roots(a: f64, b: f32, s: &S) {
+    a.powf(1.0 / 3.0); //~ clippy::imprecise_flops
+    b.powf(1.0 / 3.0); //~ clippy::imprecise_flops
+    (a + 1.0).powf(1.0 / 3.0); //~ clippy::imprecise_flops
+    s.x.powf(1.0 / 3.0); //~ clippy::imprecise_flops
+}
+
+fn sides(a: f64, b: f64, c: f32, s: &S) {
+    (a * a + b * b).sqrt(); //~ clippy::imprecise_flops
+    (a.powi(2) + b.powi(2)).sqrt(); //~ clippy::imprecise_flops
+    (s.x * s.x + s.y * s.y).sqrt(); //~ clippy::imprecise_flops
+    ((a + 1.0) * (a + 1.0) + b * b).sqrt(); //~ clippy::imprecise_flops
+    (c * c + 2.0 * 2.0).sqrt(); //~ clippy::imprecise_flops
+    a.mul_add(a, b * b).sqrt(); //~ clippy::imprecise_flops
+    (a.powi(TWO) + b.powi(1 + 1)).sqrt(); //~ clippy::imprecise_flops
+    let d = (a * a + b * b) //~ clippy::imprecise_flops
+        .sqrt();
+}
+
+const fn constant(a: f64) -> f64 {
+    let f = |b: f64| b.exp() - 1.0; //~ clippy::imprecise_flops
+    a
+}
+
+fn not_found(a: f64, b: f64, s: &S) {
+    (2.0 + a).ln();
+    (a - 1.0).ln();
+    (1.0 + a).log2();
+    a.exp() + 1.0;
+    a.exp() - 2.0;
+    1.0 - a.exp();
+    a.exp2() - 1.0;
+    a.powf(1.0 / 4.0);
+    a.powf(b);
+    (a * a - b * b).sqrt();
+    (a * b + b * b).sqrt();
+    (a * a + b).sqrt();
+    (a.powi(2) + b.powi(3)).sqrt();
+    (a.powi(2) + b * b).sqrt();
+    a.mul_add(b, b * b).sqrt();
+    (a.sin() * a.sin() + b * b).sqrt();
+    a.ln_1p();
+    a.hypot(b);
+    #[allow(clippy::imprecise_flops)]
+    a.exp_m1();
+    #[allow(clippy::imprecise_flops)]
+    a.powf(1.0 / 3.0);
+}
