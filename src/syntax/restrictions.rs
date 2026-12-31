@@ -8,7 +8,7 @@ use super::attributes::is_item_kind;
 use super::items::{is_no_item, visibility};
 use super::literals::{is_expression, suffix};
 use super::scan::{Demand, wanted};
-use super::{Place, Sink};
+use super::{Place, Sink, leading};
 use crate::source::{cfg_attr, head_start, own_attrs, predicate};
 use crate::work::counted;
 use crate::{Config, Lint};
@@ -107,6 +107,17 @@ pub(super) fn is_built(node: &SyntaxNode, config: &Config, outside: Option<&Plac
         }
         config.surely_built(predicates.iter())
     })
+}
+
+/// Does a `cfg` on `node` itself leave it out of the build here with `cfg(test)`, or without it, as `test` says? Where that isn't known, no.
+pub(super) fn is_left_out(node: &SyntaxNode, config: &Config, test: bool) -> bool {
+    // Nearly none has an attribute: the green tree says so without a node made.
+    leading(node).next().is_some() && own_attrs(node).any(|a| predicate(&a).is_some_and(|p| config.surely_here(p, test) == Some(false)))
+}
+
+/// Is `node` known to be in no build here, by a `cfg` on itself?
+pub(super) fn is_in_no_build(node: &SyntaxNode, config: &Config) -> bool {
+    [false, true].iter().all(|&test| is_left_out(node, config, test))
 }
 
 /// Is the attribute `cfg_attr(a, cfg(b))`? `cfg_attr(a, doc(cfg(b)))` isn't.

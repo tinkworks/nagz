@@ -1339,13 +1339,7 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
         Item::Piece(p) => matches!(p.kind, Kind::WildcardModule | Kind::WildcardPub | Kind::EnumGlob),
         Item::Mod(_) => false,
     });
-    // Which of the loads of a file loaded twice are real depends on the target or on a feature.
-    let undecided = |k: &&Child| {
-        let mut cfgs = k.attrs.iter().filter_map(Attr::cfg);
-        matches!(k.form, Form::File | Form::Twice) && cfgs.any(|p| !matches!(p, Pred::Test | Pred::NotTest | Pred::On | Pred::Off))
-    };
     let twice = children.iter().any(|k| k.form == Form::Twice);
-    let twice_cfg = twice && children.iter().any(undecided);
     let mut again: Vec<&'static str> = Vec::new();
     let mut imported: Vec<String> = Vec::new();
     for item in items {
@@ -1375,7 +1369,7 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
                 if !children.iter().any(|k| std::ptr::eq(*k, c)) {
                     continue;
                 }
-                write_mod(tree, file, place, c, name, (&mut again, twice, twice_cfg));
+                write_mod(tree, file, place, c, name, (&mut again, twice));
             }
             Item::Import { child, named, public } => {
                 if children.is_empty() {
@@ -1443,14 +1437,7 @@ fn tag_inside(t: &mut Vec<&'static str>, inner: &[Attr], outer: &[&'static str])
     }
 }
 
-fn write_mod(
-    tree: &mut Tree,
-    file: &str,
-    place: &Place,
-    c: &Child,
-    name: &str,
-    (again, shared, twice_cfg): (&mut Vec<&'static str>, bool, bool),
-) {
+fn write_mod(tree: &mut Tree, file: &str, place: &Place, c: &Child, name: &str, (again, shared): (&mut Vec<&'static str>, bool)) {
     let vis = if c.public { "pub " } else { "" };
     let mut form = c.form;
     // `Twice` loads again the first file module beside it that may be loaded twice.
@@ -1461,7 +1448,6 @@ fn write_mod(
                 let path = if rel.is_empty() { format!("{target}.rs") } else { format!("{rel}/{target}.rs") };
                 let mut tags = place.tags.clone();
                 tags.push(form.tag());
-                tags.extend(twice_cfg.then_some("twice-cfg"));
                 let tags = with_cfg(&tags, &c.attrs);
                 attr_lines(tree, file, &c.attrs, false, &tags);
                 tree.push(file, format!("#[path = \"{path}\"]"), &tags);
@@ -1480,17 +1466,12 @@ fn write_mod(
     }
     let mut tags = place.tags.clone();
     tags.push(form.tag());
-    tags.extend((twice_cfg && form == Form::File).then_some("twice-cfg"));
     let tags = with_cfg(&tags, &c.attrs);
     attr_lines(tree, file, &c.attrs, false, &tags);
     let mut child_tags = place.tags.clone();
     if shared && form == Form::File {
         // Loaded again by a sibling, under that sibling's attributes.
         child_tags.push("loaded-twice");
-    }
-    if twice_cfg && form == Form::File && !is_loaded_once(&c.items) {
-        // The sibling loads again what the file loads by a `#[path]` too.
-        child_tags.push("twice-cfg");
     }
     tag_inside(&mut child_tags, &c.inner, &tags);
     match form {
