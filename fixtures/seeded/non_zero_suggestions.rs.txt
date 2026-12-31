@@ -1,0 +1,86 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::non_zero_suggestions)]
+
+use std::num::{NonZero, NonZeroI32, NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64};
+
+struct Holds {
+    a: NonZeroU32,
+    b: u32,
+}
+
+impl Holds {
+    fn get(&self) -> u32 {
+        self.b
+    }
+
+    fn divided(&self, b: u64) -> u64 {
+        b / u64::from(self.a.get()) //~ clippy::non_zero_suggestions
+    }
+}
+
+fn found(a: u64, b: NonZeroU32, c: NonZero<u16>, d: NonZeroI32) {
+    a / u64::from(b.get()); //~ clippy::non_zero_suggestions
+    a % u64::from(b.get()); //~ clippy::non_zero_suggestions
+    a / (u64::from(b.get())); //~ clippy::non_zero_suggestions
+    1 + a / u64::from(b.get()); //~ clippy::non_zero_suggestions
+    let e = u64::from(b.get()); //~ clippy::non_zero_suggestions
+    let e = (u64::from(b.get())); //~ clippy::non_zero_suggestions
+    let e = u32::from(c.get()); //~ clippy::non_zero_suggestions
+    let e = i64::from(d.get()); //~ clippy::non_zero_suggestions
+    let e = u32::from_be(b.get()); //~ clippy::non_zero_suggestions
+    let e = u64::from(NonZeroU32::new(5).unwrap().get()); //~ clippy::non_zero_suggestions
+    let f = NonZeroU8::new(1).unwrap();
+    let e = u16::from(f.get()); //~ clippy::non_zero_suggestions
+    let mut e = 1;
+    e /= u64::from(b.get()); //~ clippy::non_zero_suggestions
+    let e = !u64::from(b.get()); //~ clippy::non_zero_suggestions
+    let e = [u64::from(b.get())]; //~ clippy::non_zero_suggestions
+    let e = std::primitive::u64::from(b.get()); //~ clippy::non_zero_suggestions
+    println!("{}", u64::from(b.get())); //~ clippy::non_zero_suggestions
+    assert_eq!(u64::from(b.get()), 1); //~ clippy::non_zero_suggestions
+    if a > 1 {
+        takes(u64::from(b.get())); //~ clippy::non_zero_suggestions
+    }
+}
+
+fn takes(a: u64) {}
+
+fn halved(a: u32) -> u8 {
+    1
+}
+
+fn not_found(a: u64, b: NonZeroU32, c: &NonZeroU32, d: NonZeroI32, e: u32, f: Holds) {
+    u64::from(b.get()) / a;
+    a + u64::from(b.get());
+    a - u64::from(b.get());
+    a << u64::from(b.get());
+    a > u64::from(b.get());
+    1 / i64::from(d.get());
+    1 % i64::from(d.get());
+    a / u64::from(b.get()).pow(2);
+    a / u64::from(e);
+    a / NonZeroU64::from(b);
+    let g = u64::from(c.get());
+    let g = u64::from(f.get());
+    let g = f64::from(b.get());
+    let g = u64::try_from(b.get());
+    let g = u32::max(b.get(), 1);
+    let g = Some(b.get());
+    let g = b.get();
+    assert!(u64::from(b.get()) == 1);
+    let g = 1 + {
+        takes(u64::from(b.get()));
+        1
+    };
+    #[allow(clippy::non_zero_suggestions)]
+    let g = u64::from(b.get());
+}
+
+// Of the functions only those of the integers by their names are looked at, and those that give one of their type.
+fn missed(b: NonZeroU32) {
+    let c = halved(b.get());
+    let c = <u64>::from(b.get());
+    let c: u64 = From::from(b.get());
+    let c = u32::count_ones(b.get());
+}
