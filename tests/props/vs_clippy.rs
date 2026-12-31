@@ -1945,6 +1945,27 @@ fn code_that_is_on_for_this_target_has_the_findings_of_clippy() {
     }
 }
 
+/// #42: seed 12001. A module after the test module silences the lint only where the build here has it.
+#[test]
+fn a_module_that_a_feature_leaves_out_is_not_after_the_test_module() {
+    let script = "fn main() {\n    println!(\"cargo::rustc-cfg=feature=\\\"off\\\"\");\n}\n";
+    for (after, script, is_found) in [
+        ("#[cfg(feature = \"off\")]\nmod a {}\n", None, true),
+        ("#[cfg(all(any(unix, windows), feature = \"off\"))]\nmod a {}\n#[cfg(any())]\nmod b {}\n", None, true),
+        ("#[cfg(feature = \"on\")]\nmod a {}\n", None, false),
+        ("#[cfg(feature = \"off\")]\nmod a {}\nmod b {}\n", None, false),
+        ("#[cfg(feature = \"off\")]\nmod a {}\n", Some(script), false),
+    ] {
+        let manifest = format!("{MANIFEST_2021}[features]\ndefault = [\"on\"]\non = []\noff = []\n[workspace]\n");
+        let lib = format!("#[cfg(test)]\nmod tests {{}}\npub fn f() {{}}\n{after}");
+        let files = [("Cargo.toml", manifest), ("src/lib.rs", lib)].into_iter().chain(script.map(|s| ("build.rs", s.to_string())));
+        let files = files.map(|(path, text)| (path.to_string(), text)).collect();
+        let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("{after} doesn't compile:\n{e}"));
+        assert_eq!(ours, theirs, "{after}");
+        assert_eq!(theirs.iter().any(|f| f.2 == "clippy::items_after_test_module"), is_found, "{after}");
+    }
+}
+
 /// Each snippet breaks the lint that it is there for, and nagz and clippy find the same in all of them, with every group on.
 #[test]
 fn each_snippet_breaks_its_lint_for_both() {
