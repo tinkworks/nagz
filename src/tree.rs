@@ -1505,7 +1505,7 @@ pub(crate) fn lint_scoped(
         .collect();
     let libraries = LibraryMacros::new(source);
     let run = (&packages, &tree, &summaries);
-    metered("expansions", || add_library_calls(&mut work, (&files, &read), run, (&libraries, cache), scope, &counts_anywhere, threads));
+    metered("expansions", || add_library_calls(&mut work, &files, run, (&libraries, cache), scope, &counts_anywhere, threads));
     look_below_each(&mut work, &files, &summaries, source);
     let (in_crates, is_linted): (Vec<bool>, Vec<bool>) = work.iter().map(|w| (w.in_crates, w.lint)).unzip();
     let mut done = lint_all(&work, &libraries, cache, threads);
@@ -2047,22 +2047,19 @@ struct Work<'a> {
     handed: Vec<HandedOn>,
 }
 
-/// The macros that the crates of the tree export, where `configs` has the configurations of the packages.
-fn exported_macros<'a>(
-    (files, read): (&'a [(PathBuf, usize)], &'a [Option<Read>]),
-    summaries: &'a HashMap<PathBuf, Summary>,
-    configs: &[Config],
-) -> OfTree<'a> {
-    let mut out = OfTree::new();
-    let exports = |s: &Summary| s.scopes.items.iter().any(|item| matches!(item, Scoped::Rules { exported: true, .. }));
-    let exporting: HashSet<&OsStr> = summaries.iter().filter(|(_, s)| exports(s)).map(|(path, _)| path.as_os_str()).collect();
-    for ((path, package), read) in files.iter().zip(read).filter(|((path, _), _)| exporting.contains(path.as_os_str())) {
-        let (Some(summary), Some(read)) = (summaries.get(path), read) else { continue };
-        for item in &summary.scopes.items {
-            if let Scoped::Rules { name, at, exported: true, .. } = item {
-                let text = std::str::from_utf8(&read.bytes).ok().and_then(|text| text.get(at.start as usize..at.end as usize));
-                out.entry(name).or_default().extend(text.map(|text| (text, configs[*package].edition)));
-            }
+/// The macros that `files` export.
+fn exported_macros<'a>(files: &'a [(PathBuf, usize)], summaries: &'a HashMap<PathBuf, Summary>) -> OfTree<'a> {
+    let mut out = OfTree::default();
+    for (path, _) in files {
+        let items = summaries.get(path).map_or(&[][..], |summary| &summary.scopes.items);
+        let mut exported = items.iter().filter_map(|item| match item {
+            Scoped::Rules { name, exported: true, .. } => Some(name.as_str()),
+            _ => None,
+        });
+        if let Some(first) = exported.next() {
+            out.files.push(path);
+            out.names.insert(first);
+            out.names.extend(exported);
         }
     }
     out
@@ -2072,14 +2069,14 @@ fn exported_macros<'a>(
 /// changed, those that call one of the tree's. `counts` says whether a file is one that some crate may have.
 fn add_library_calls(
     work: &mut [Work<'_>],
-    (files, read): (&[(PathBuf, usize)], &[Option<Read>]),
+    files: &[(PathBuf, usize)],
     (packages, tree, summaries): (&Packages<'_>, &ModTree, &HashMap<PathBuf, Summary>),
     (libraries, cache): (&LibraryMacros<'_>, &Cache),
     scope: Option<&Scope>,
     counts: &(dyn Fn(&PathBuf) -> bool + Sync),
     threads: usize,
 ) {
-    let of_tree = scope.is_none_or(|s| s.all).then(|| exported_macros((files, read), summaries, &packages.configs));
+    let of_tree = scope.is_none_or(|s| s.all).then(|| exported_macros(files, summaries));
     let one = |((path, _), w): &(&(PathBuf, usize), &Work<'_>)| {
         let is_built = || counts(path) && !w.crates.iter().all(Crates::is_left_out);
         let asked = w.lint || scope.is_some_and(|s| s.by_library) && is_built();

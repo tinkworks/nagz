@@ -536,6 +536,18 @@ enum Asked {
     Items,
 }
 
+/// What a file's crates want of the calls of libraries' macros ([`of_libraries`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Wanted<'a> {
+    /// Whether the value that a call has may be a finding, whatever it is given.
+    pub(crate) values: bool,
+    /// The names that `clippy.toml` disallows.
+    pub(crate) names: &'a [&'a str],
+}
+
+/// Each call.
+const EVERY: Wanted<'_> = Wanted { values: true, names: &[] };
+
 struct Expander<'a> {
     known: Rc<Vec<Known<'a>>>,
     /// Their names, each with whether only libraries have a macro by it.
@@ -546,8 +558,7 @@ struct Expander<'a> {
     open: Vec<Open>,
     handed: &'a [HandedOn],
     asked: Asked,
-    /// Whether the value that a call has may be a finding, whatever it is given.
-    wants_values: bool,
+    wanted: Wanted<'a>,
     /// The macros that may write a `mod` by themselves for [`Asked::Items`], and those that may call a library's for [`Asked::Libraries`].
     leading: HashSet<String>,
     /// Whether one of the macros asks for a type of numbers by its name ([`Definition::tells_number_types`]).
@@ -697,7 +708,7 @@ impl<'a> Expander<'a> {
                     return call.of_others || self.leading.contains(&of.name) || made_tree(call).is_some_and(leads);
                 }
                 let whose = |name: &str| self.names.get(name).copied();
-                self.wants_values || given_text(call).is_none_or(|text| telling::may_tell(&text, &whose))
+                self.wanted.values || given_text(call).is_none_or(|text| telling::may_tell(&text, self.wanted.names, &whose))
             }
         }
     }
@@ -781,7 +792,7 @@ impl<'a> Expander<'a> {
             // A macro that takes one token after another hands on all that it is given, once for each.
             Asked::Libraries => {
                 let is_passed = |p: &Piece| p.outside || passed.iter().any(|at| at.start <= p.at.start && p.at.end <= at.end);
-                of_others && (self.wants_values || !made.pieces.iter().all(is_passed))
+                of_others && (self.wanted.values || !made.pieces.iter().all(is_passed))
             }
         };
         if is_asked {
@@ -793,26 +804,26 @@ impl<'a> Expander<'a> {
 
 /// What the calls in `file`, whose text is `text`, of its own macros write, where none of those `handed` on to it has the name.
 pub(crate) fn of_file(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, handed: &[HandedOn]) -> Vec<Expanded> {
-    if text.contains("macro_rules") { written(text, file, own, (&[], handed), (Asked::Own, true)) } else { Vec::new() }
+    if text.contains("macro_rules") { written(text, file, own, (&[], handed), (Asked::Own, EVERY)) } else { Vec::new() }
 }
 
 /// What the calls in `file` of the macros `given` write, and the calls in that: not what [`of_file`] has.
 pub(crate) fn of_given(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_>]) -> Vec<Expanded> {
-    if given.iter().any(|g| g.text.is_some()) { written(text, file, own, (given, &[]), (Asked::Others, true)) } else { Vec::new() }
+    if given.iter().any(|g| g.text.is_some()) { written(text, file, own, (given, &[]), (Asked::Others, EVERY)) } else { Vec::new() }
 }
 
 /// What the calls in `file` of the macros of libraries write, those in what other macros write among them. `others` are first the macros
-/// that the file has of its crate's other files, and then those of libraries. Without `wants_values`, a call that gives nothing which a lint is
+/// that the file has of its crate's other files, and then those of libraries. Where no values are `wanted`, a call that gives nothing which a lint is
 /// about isn't expanded.
 pub(crate) fn of_libraries(
     text: &str,
     file: &SyntaxNode,
     own: &OwnMacros<'_>,
     others: (&[Given<'_>], &[HandedOn]),
-    wants_values: bool,
+    wanted: Wanted<'_>,
 ) -> Vec<Expanded> {
     if others.0.iter().any(|g| g.library.is_some() && g.text.is_some()) {
-        written(text, file, own, others, (Asked::Libraries, wants_values))
+        written(text, file, own, others, (Asked::Libraries, wanted))
     } else {
         Vec::new()
     }
@@ -857,7 +868,7 @@ pub(crate) fn of_items(
     own: &OwnMacros<'_>,
     others: (&[Given<'_>], &[HandedOn]),
 ) -> HashMap<SyntaxNode, SyntaxNode> {
-    written(text, file, own, others, (Asked::Items, true)).into_iter().map(|made| (made.of, made.root)).collect()
+    written(text, file, own, others, (Asked::Items, EVERY)).into_iter().map(|made| (made.of, made.root)).collect()
 }
 
 /// The names among those `given` by a path that `text` defines somewhere else than where `times` counts them.
@@ -880,7 +891,7 @@ fn written(
     file: &SyntaxNode,
     own: &OwnMacros<'_>,
     (given, handed): (&[Given<'_>], &[HandedOn]),
-    (asked, wants_values): (Asked, bool),
+    (asked, wanted): (Asked, Wanted<'_>),
 ) -> Vec<Expanded> {
     let of_items = asked == Asked::Items;
     // What a `clippy::msrv` in the file is on isn't followed into what a macro writes. A module has it from its own file's place.
@@ -953,7 +964,7 @@ fn written(
             .collect(),
         handed,
         asked,
-        wants_values,
+        wanted,
         leading,
         // One of the calls that differ in types alone is enough for a finding, and not for the modules. To know whether a library's macros tell
         // types apart, all of them would be read.

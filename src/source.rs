@@ -231,7 +231,9 @@ pub(crate) fn lint_shared(
             c.config.may_report(Lint::ImplicitReturn, above.iter())
         };
         let wants_values = text.contains("implicit_return") || text.contains("restriction") || crates.iter().any(may);
-        let of_libraries = || crate::expansion::of_libraries(text, file.syntax(), &own, (&all, handed), wants_values);
+        let names: Vec<&str> = crates.iter().flat_map(|c| &c.config.items.disallowed_names).map(String::as_str).collect();
+        let wanted = crate::expansion::Wanted { values: wants_values, names: &names };
+        let of_libraries = || crate::expansion::of_libraries(text, file.syntax(), &own, (&all, handed), wanted);
         written.extend(metered("expansions", of_libraries));
     }
     if written.is_empty() {

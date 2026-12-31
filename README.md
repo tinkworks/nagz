@@ -1360,8 +1360,8 @@ an item or a function that the macro has a part in. nagz expands a call of a mac
 file, and so finds the `unwrap` in a `json!`, the `return` in a `cfg_if!` and the `1u32` in a `bitflags!`. The library is another package of the tree, or one of `Cargo.lock` whose source cargo has in its
 own directory: nothing is fetched, and where a source isn't there, its macros' calls are left alone. A file in a `mod` that a library's `cfg_if!` writes has its place in the module tree. A library is read only when a file
 that has to be linted names one of its macros, and a call that gives nothing which a lint is about (`json!({ "a": 1, "b": name })`) isn't expanded (`src/expansion/telling.rs`).
-The calls of libraries' macros may write eight times the file's length and 64 KiB, at most 256 KiB. The cache keeps a file's answer by `Cargo.lock`, by which of its packages are there, and by the text of the macros of the tree that
-the file calls. With `--base`, a change to a macro that a package of the tree exports is asked of its callers in the packages that depend on it, but another version of a library in `Cargo.lock` isn't.
+The calls of libraries' macros may write eight times the file's length and 64 KiB, at most 256 KiB. The cache keeps a file's answer by `Cargo.lock`, by which of its packages are there, and by what the package's libraries in the tree export
+by the names that the file calls: whose each macro is, its text, and whether nagz can tell which one it is. With `--base`, a change to a macro that a package of the tree exports is asked of its callers in the packages that depend on it, but another version of a library in `Cargo.lock` isn't.
 
 Left alone, without a word:
 

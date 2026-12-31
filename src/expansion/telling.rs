@@ -2,6 +2,7 @@
 //! texts and small numbers, and a macro that takes one token after another writes many times what it is given.
 
 use super::rules::{KEYWORDS, TELLING};
+use crate::reexports::has_word;
 use ra_ap_syntax::SyntaxKind;
 
 /// Keywords that no lint which looks into expansions ([`crate::Lint::within`]) has a finding for by themselves.
@@ -42,12 +43,19 @@ fn is_plain_number(word: &str, rest: &str) -> bool {
 
 /// Whether a lint that looks into expansions may have a finding in `text`, the tokens that a file or a macro of its crate gives a library's.
 /// `whose` says of the name of a macro that is known whether only libraries have it: one of the crate's own may be given by its name, for the
-/// library's to call. It may say yes for nothing, and says yes to what it doesn't know.
-pub(super) fn may_tell(text: &str, whose: &dyn Fn(&str) -> Option<bool>) -> bool {
+/// library's to call. `names` are those that `clippy.toml` disallows. It may say yes for nothing, and says yes to what it doesn't know.
+pub(super) fn may_tell(text: &str, names: &[&str], whose: &dyn Fn(&str) -> Option<bool>) -> bool {
     let mut rest = text;
-    // The word before, when only spaces and one `:` or `=` are after it, and whether there is a `=` since the last `,`.
+    // The word before, when only spaces and one `:` are after it, and whether there is a `=` since the last `,`.
     let (mut before, mut joins, mut assigns) = ("", false, false);
+    // What follows the last `,`, and the part of it before a `=` until a word comes: `x.a = x.a` starts with the same word on both sides.
+    let (mut piece, mut assigned) = (text, "");
+    // Whether a value may end here, so that a `-` takes something from it.
+    let mut ends_value = false;
     while let Some(first) = rest.chars().next() {
+        let after_value = ends_value;
+        ends_value =
+            in_word(first) || matches!(first, '"' | ')' | ']' | '}' | '?') || (first.is_whitespace() || first == '/') && after_value;
         if in_word(first) {
             let (word, after) = rest.split_at(rest.find(|c: char| !in_word(c)).unwrap_or(rest.len()));
             let next = after.trim_start();
@@ -65,12 +73,14 @@ pub(super) fn may_tell(text: &str, whose: &dyn Fn(&str) -> Option<bool>) -> bool
             let is_call = next.starts_with('!') && !next.starts_with("!=");
             let tells = word.chars().all(|c| c == '_' || c.is_ascii_digit())
                 || TELLING.contains(&word)
+                || names.contains(&word)
                 || METHODS.contains(&word)
                 || SyntaxKind::from_keyword(word, KEYWORDS).is_some() && !PLAIN.contains(&word)
                 || whose(word) == Some(false)
                 || is_call && !PLAIN_MACROS.contains(&word) && whose(word).is_none()
-                // `r".."`, `b'a'`, `r#name` and `a = a` or `S { a: a }`.
+                // `r".."`, `b'a'`, `r#name`, `a = a` and `S { a: a }`.
                 || after.starts_with(['"', '\'', '#'])
+                || has_word(std::mem::take(&mut assigned), word)
                 || joins && word == before;
             if tells {
                 return true;
@@ -87,13 +97,13 @@ pub(super) fn may_tell(text: &str, whose: &dyn Fn(&str) -> Option<bool>) -> bool
             '/' if rest.starts_with('/') => rest = rest.split_once('\n').map_or("", |(_, after)| after),
             '=' if rest.starts_with('=') => (rest, before) = (&rest[1..], ""),
             '=' if rest.starts_with('>') || assigns => return true,
-            '=' => (joins, assigns) = (!before.is_empty(), true),
+            '=' => (assigned, joins, assigns) = (&piece[..piece.len() - rest.len() - 1], false, true),
             ':' if rest.starts_with(':') => (rest, before) = (&rest[1..], ""),
             ':' => joins = !before.is_empty(),
-            ',' => (before, joins, assigns) = ("", false, false),
+            ',' => (piece, assigned, before, joins, assigns) = (rest, "", "", false, false),
             '.' if rest.starts_with('.') => return true,
             // A sign, and not what takes one from another.
-            '-' if rest.starts_with(|c: char| c.is_ascii_digit()) && before.is_empty() => {}
+            '-' if rest.starts_with(|c: char| c.is_ascii_digit()) && before.is_empty() && !after_value => {}
             // A reference, and not what takes two numbers' bits or two conditions.
             '&' if !rest.starts_with(|c: char| c.is_whitespace() || c.is_ascii_digit() || matches!(c, '&' | '=')) => before = "",
             '*' | '%' if !rest.starts_with('=') => before = "",
@@ -111,7 +121,7 @@ mod tests {
     use super::may_tell;
 
     fn tells(text: &str) -> bool {
-        may_tell(text, &|name| match name {
+        may_tell(text, &["widget"], &|name| match name {
             "json" => Some(true),
             "mine" => Some(false),
             _ => None,
@@ -126,6 +136,8 @@ mod tests {
             "(a == b, \"{a:?}\", &x, *y, z as u32)",
             r#"({ "a": json!({}), "b": format!("{x}"), "c": vec![1, 2] })"#,
             "(a // because of 0x1F\n, b)",
+            "(-1, [-1, 2], a == -1, \"b\": -1)",
+            "(x.a = y.a, b = x.a, c = b.c)",
             "",
         ] {
             assert!(!tells(text), "{text}");
@@ -150,10 +162,20 @@ mod tests {
             "'a'..'z'",
             "x + 1 >= y",
             "x - 1 >= y",
+            "a.len() -1 >= b",
+            "a[0] -1 >= b",
+            "a? -1 >= b",
+            "x.0 -1 >= b",
+            "a() // b\n -1 >= c",
+            "a -1 >= b",
             "a || b",
             "a && b",
             "|x| x",
             "a = a",
+            "x.a = x.a",
+            "f, x.a.b = x.a.b",
+            "x[a] = x[a]",
+            "*a = *a",
             "a = b = c",
             "a += a + b",
             "a *= a * b",
@@ -173,6 +195,7 @@ mod tests {
             "&'a u8",
             "#[allow(a)] b",
             "foo",
+            "widget",
             "__1",
             "_",
             "A => b",
