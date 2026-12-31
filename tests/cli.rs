@@ -2708,7 +2708,9 @@ fn a_file_that_other_code_names_is_not_guessed_to_be_a_build_script_s() {
         let files: Vec<_> = files.into_iter().chain([("build.rs", script)]).collect();
         let (found, notes) = with_a_script(&files);
         assert_eq!(found, want.iter().map(|path| format!("{path}:1")).collect::<Vec<_>>(), "{files:#?}");
-        assert!(notes.len() == want.len() && notes.iter().all(|note| note.contains(": linted by itself:")), "{notes:?}");
+        // A crate is seen to have those that a macro of its own writes the `mod` of.
+        let alone = if files.iter().any(|(_, text)| text.contains("mods!")) { 0 } else { want.len() };
+        assert!(notes.len() == alone && notes.iter().all(|note| note.contains(": linted by itself:")), "{notes:?}");
     }
     // An `include!` of the build script's own counts, and the strings in its macros don't: they are what the guess goes by.
     let own = "include!(\"src/sys/a.rs\");\nfn main() {}\n";

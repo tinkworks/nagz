@@ -629,7 +629,7 @@ impl Tier {
             };
             out.extend(crates.iter().map(|of| {
                 let views = of.views.iter().map(|view| view.included(&place.of_file, &place.around)).collect();
-                Crates { config: of.config, views, seen: of.seen }
+                Crates::new(of.config, views, of.seen)
             }));
         }
         within.pop();

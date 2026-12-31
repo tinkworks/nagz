@@ -113,7 +113,8 @@ was renamed to, as it does for rustc, and `--force-warn`, `--preview` and nagz's
 Like cargo and rustc, nagz follows a symbolic link, a `mod`, a `#[path]` and a workspace member wherever they lead in the
 root, an inline module's `#[path]` and `cfg_attr(.., path = ..)` included. Nothing else in `target/`, `vendor/`, `node_modules/` or a hidden directory is
 looked at, and a `**` in `members` isn't followed into one. A `mod name;` in the tokens of a macro called or defined among a file's
-items (`cfg_if! { .. }`) counts, and its file is linted by itself, with the levels on that `mod` and without what the modules above it hand down. A file in such a directory that only an `include!` or a
+items (`cfg_if! { .. }`) counts. When the macro is one of the crate's own, its file has its place in the module tree ("What a file's macros write");
+else it is linted by itself, with the levels on that `mod` and without what the modules above it hand down. A file in such a directory that only an `include!` or a
 name given to a macro (`modules!(vendor)`) loads is missed without a word. A package with a `.cargo-checksum.json`, which
 `cargo vendor` writes, is left out in a directory of any name, unless it is a member of the workspace, the root, or directly in a root
 that has no readable `Cargo.toml` (`nagz third_party`).
@@ -731,7 +732,8 @@ nagz's table, or pass `--check-cfg-off`.
 
 - nagz can't tell either, and checks the code, for: `debug_assertions`, `panic = ".."`, `target_feature`, a name with a value that isn't a
   feature's, a feature that only some builds of the package have, and a package that is in no run over the workspace. A file that nagz only
-  guesses to be loaded by a `mod`, or that a macro may load, is judged by its own `cfg`s alone.
+  guesses to be loaded by a `mod`, or that a macro of another crate may load, is judged by its own `cfg`s alone. So is any file that a macro
+  may load by a name that it is given (`mod $name;`), as nagz doesn't follow each use of such a macro.
 - Five lints report in such code by default too, as clippy runs them before it applies a `cfg`: `deprecated_cfg_attr`,
   `deprecated_clippy_cfg_attr`, `non_minimal_cfg`, `nonstandard_macro_braces` and `unnecessary_clippy_cfg`. In a file whose `mod` is switched off
   they don't: rustc never loads it.
@@ -1323,6 +1325,17 @@ file. A finding in the definition is in its file, once, at the levels of the cal
 **A macro by a path.** A `pub(crate) use m;` after a definition gives the macro to its module, and a `#[macro_export]` gives it to the crate's root. nagz follows both, and the `use`s that hand
 one on, under another name or by a `*` too (`src/shared_macros/paths.rs`), so it expands `crate::macros::m!()`, `$crate::m!()` in what a macro writes, and `m!()` after a `use crate::macros::m;` or a
 `use crate::macros::*;` in the block or the module around it (`src/expansion/paths.rs`).
+
+**The modules that a macro writes.** `cfg_rt! { mod a; }`, `modules!(a, b);` and a `cfg_if!` of the crate's own load files. nagz puts what such a call writes
+in its place (`write_modules` in `src/tree.rs`), so `a.rs` has the levels and the `cfg`s of the modules above the call and those that the macro writes around
+the `mod`, and may call the crate's macros. It does so again until nothing changes, as the next macro may be in a file that the last one loads, and keeps the answer in the cache by the
+text of the definitions. An attribute on the call itself hands down no level, as rustc has it, but a `cfg` counts. A call may be 64 deep: a `cfg_if!` with more branches than
+some 60 has the rest of its files linted by themselves. With `--base`, a file whose place in the tree differs between the two sides is linted on both.
+`fixtures/seeded/written_modules.rs.txt` has the cases.
+
+On the 300 most downloaded crates of crates.io (299 on 2026-12-30, 4 vCPU on Linux, each ported lint forced on, against the build before), this took away 31,027 findings in 8 crates (`libc`
+22,294, `tokio` 6,296, `mio` 774), in files that clippy's build leaves out, and added 195 in 8. Clippy 1.100.1 has none of the first by line and column and 149 of the others; the other 46 are in code
+under a `cfg` or in targets that its build left out. `libc`, nearly all of whose files are loaded so, takes 0.9 s where it took 0.3 s, and 0.1 s with a cache.
 
 Left alone, without a word:
 

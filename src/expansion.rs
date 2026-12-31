@@ -35,6 +35,11 @@ const MOST_WRITTEN: usize = 1 << 18;
 const FOR_EACH_BYTE: usize = 4;
 const FOR_A_FILE: usize = 1 << 14;
 
+/// The same for [`of_items`], which few files are asked for: a `cfg_if!` writes what is left of it again for each of its branches, and a
+/// crate for many systems has dozens of them.
+const DEEPEST_FOR_ITEMS: usize = 64;
+const FOR_EACH_BYTE_OF_ITEMS: usize = 64;
+
 /// The most calls that are expanded for one file, those in what others write among them.
 const MOST_CALLS: usize = 1 << 12;
 
@@ -349,6 +354,9 @@ struct Expander<'a> {
     open: Vec<Open>,
     /// Whether only what a macro of another file has a part in is asked for: the calls of one, and those in what it writes.
     of_others: bool,
+    /// The macros that may write a `mod` by themselves, when only the calls that stand where the items of a module do and may write one are
+    /// asked for ([`of_items`]).
+    of_items: Option<HashSet<String>>,
     /// Whether one of the macros asks for a type of numbers by its name ([`Definition::tells_number_types`]).
     tells_types: OnceCell<bool>,
     year: u16,
@@ -398,6 +406,11 @@ impl<'a> Expander<'a> {
         Some(known)
     }
 
+    /// Whether what `call`, of the macro `of`, writes is asked for: any, or one that may write a `mod`.
+    fn is_asked(&self, of: &Known<'_>, call: &Call<'_>) -> bool {
+        self.of_items.as_ref().is_none_or(|own| own.contains(&of.name) || may_have_a_module(&call.node.text().to_string()))
+    }
+
     /// Expand `call` and the calls in what it writes.
     fn expand(&mut self, call: &Call<'_>) -> Option<()> {
         let made = ast::MacroCall::cast(call.node.clone())?;
@@ -406,7 +419,7 @@ impl<'a> Expander<'a> {
         let (definition, source) = (known_as.definition()?, known_as.source());
         let of_others = call.of_others || source != 0;
         self.count += 1;
-        if self.count > MOST_CALLS || self.written > self.most {
+        if !self.is_asked(known_as, call) || self.count > MOST_CALLS || self.written > self.most {
             return None;
         }
         let given = made.token_tree()?;
@@ -476,8 +489,11 @@ impl<'a> Expander<'a> {
             written: before.len()..before.len() + expansion.text.len(),
             nested: call.depth > 0,
         };
-        if call.depth < DEEPEST {
+        if call.depth < if self.of_items.is_some() { DEEPEST_FOR_ITEMS } else { DEEPEST } {
             for node in walk::nodes(&made.root, |kind| kind == SyntaxKind::MACRO_CALL) {
+                if self.of_items.is_some() && !is_among_items(&node) {
+                    continue;
+                }
                 let attrs = made.attrs.iter().cloned().chain(attrs_within(&node)).collect();
                 self.expand(&Call {
                     node: &node,
@@ -501,12 +517,47 @@ impl<'a> Expander<'a> {
 
 /// What the calls in `file`, whose text is `text`, of its own macros write.
 pub(crate) fn of_file(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>) -> Vec<Expanded> {
-    if text.contains("macro_rules") { written(text, file, own, &[]) } else { Vec::new() }
+    if text.contains("macro_rules") { written(text, file, own, &[], false) } else { Vec::new() }
 }
 
 /// What the calls in `file` of the macros `given` write, and the calls in that: not what [`of_file`] has.
 pub(crate) fn of_given(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_>]) -> Vec<Expanded> {
-    if given.iter().any(|g| g.text.is_some()) { written(text, file, own, given) } else { Vec::new() }
+    if given.iter().any(|g| g.text.is_some()) { written(text, file, own, given, false) } else { Vec::new() }
+}
+
+/// Whether the call `node` stands where a module has its items.
+fn is_among_items(node: &SyntaxNode) -> bool {
+    node.parent().is_some_and(|p| matches!(p.kind(), SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST | SyntaxKind::MACRO_ITEMS))
+}
+
+/// Whether `text` has the word `mod`, or a `macro_rules!`: one that a macro writes takes the name from another.
+fn may_have_a_module(text: &str) -> bool {
+    let is_in_a_word = |c: char| c == '_' || c.is_alphanumeric();
+    let is_word = |at: usize| !text[..at].ends_with(is_in_a_word) && !text[at + "mod".len()..].starts_with(is_in_a_word);
+    text.contains("macro_rules") || text.match_indices("mod").any(|(at, _)| is_word(at))
+}
+
+/// The names of those of `known` that may write a `mod` whatever they are given: they have the word, or call one that does.
+fn writing_modules(known: &[Known<'_>]) -> HashSet<String> {
+    let text = |k: &Known<'_>| k.group.as_ref().map(|(_, _, group)| (k.name.clone(), group.text().to_string()));
+    let mut others: Vec<(String, String)> = known.iter().filter_map(text).collect();
+    let mut out: HashSet<String> = HashSet::new();
+    loop {
+        let writes =
+            |(_, text): &(String, String)| may_have_a_module(text) || crate::shared_macros::called(text).any(|name| out.contains(name));
+        let (more, rest): (Vec<_>, Vec<_>) = others.into_iter().partition(writes);
+        if more.is_empty() {
+            return out;
+        }
+        out.extend(more.into_iter().map(|(name, _)| name));
+        others = rest;
+    }
+}
+
+/// The items that the calls among the items of `file` write, of its own macros and of those `given`: for each call that may write a `mod`,
+/// and each such in what one writes, the file that has them.
+pub(crate) fn of_items(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_>]) -> HashMap<SyntaxNode, SyntaxNode> {
+    written(text, file, own, given, true).into_iter().map(|made| (made.of, made.root)).collect()
 }
 
 /// How many `macro_rules! name` are in `text`, those in what a macro writes or takes among them.
@@ -516,9 +567,9 @@ fn defined(text: &str, name: &str) -> usize {
     names.filter(|after| after.strip_prefix(name).is_some_and(|rest| !rest.starts_with(|c: char| c == '_' || c.is_alphanumeric()))).count()
 }
 
-fn written(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_>]) -> Vec<Expanded> {
-    // What a `clippy::msrv` in the file is on isn't followed into what a macro writes.
-    if text.contains("msrv") {
+fn written(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_>], of_items: bool) -> Vec<Expanded> {
+    // What a `clippy::msrv` in the file is on isn't followed into what a macro writes. A module has it from its own file's place.
+    if !of_items && text.contains("msrv") {
         return Vec::new();
     }
     let mut known: Vec<Known<'_>> = Vec::new();
@@ -552,7 +603,9 @@ fn written(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_
     known.extend(given.iter().enumerate().map(|(at, given)| Known::given(at, given, own.year)));
     // The last one that is before a call is its macro. What another file hands on is there from the end of the `mod`.
     known.sort_by_key(|k| k.scope.start);
-    let most = MOST_WRITTEN.min(FOR_A_FILE + FOR_EACH_BYTE * text.len());
+    let for_each_byte = if of_items { FOR_EACH_BYTE_OF_ITEMS } else { FOR_EACH_BYTE };
+    let most = MOST_WRITTEN.min(FOR_A_FILE + for_each_byte * text.len());
+    let writes = of_items.then(|| writing_modules(&known));
     let mut expander = Expander {
         known: Rc::new(known),
         scopes: paths::Scopes::default(),
@@ -561,8 +614,10 @@ fn written(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_
             .filter(|m| given.is_empty() || !is_in_a_file(m))
             .filter_map(Open::of)
             .collect(),
-        of_others: !given.is_empty(),
-        tells_types: OnceCell::new(),
+        of_others: !given.is_empty() && !of_items,
+        of_items: writes,
+        // One of the calls that differ in types alone is enough for a finding, and not for the modules.
+        tells_types: if of_items { OnceCell::from(true) } else { OnceCell::new() },
         year: own.year,
         written: 0,
         most,
@@ -573,6 +628,9 @@ fn written(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_
     // One that nests too deep is no reason to refuse the file.
     nesting::watch(|| {
         for node in walk::nodes(file, |kind| kind == SyntaxKind::MACRO_CALL) {
+            if of_items && !is_among_items(&node) {
+                continue;
+            }
             let constant = crate::tokens::in_const_context(&node);
             expander.expand(&Call {
                 node: &node,

@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 #[cfg(feature = "types")]
 use std::{borrow::Cow, collections::HashSet};
 
@@ -89,7 +89,7 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
         elsewhere: false,
         below: BTreeMap::new(),
     };
-    let crates = [Crates { config, views: vec![view], seen: true }];
+    let crates = [Crates::new(config, vec![view], true)];
     let (found, too_deep) = nesting::watch(|| {
         let file = nesting::tree_in(text, config.edition)?;
         Some((lint_syntax(text, &file, &crates, &StdNames::default()), crate::crate_lints::lint_alone(text, &file, config, above)))
@@ -110,9 +110,39 @@ pub(crate) struct Crates<'a> {
     pub(crate) views: Vec<View>,
     /// Whether a crate is seen to have the file, so that `views` says which builds do. A macro may load any other.
     pub(crate) seen: bool,
+    /// See [`Crates::lacks`].
+    lacking: OnceLock<Vec<[bool; 2]>>,
 }
 
-impl Crates<'_> {
+impl<'a> Crates<'a> {
+    pub(crate) fn new(config: &'a Config, views: Vec<View>, seen: bool) -> Crates<'a> {
+        Crates { config, views, seen, lacking: OnceLock::new() }
+    }
+
+    /// Whether what is above the file counts: it is known how a crate has it, as `view` says, and that nothing else loads it.
+    fn knows(&self, view: &View) -> bool {
+        self.config.only_built && self.seen && !view.unsure && !view.elsewhere
+    }
+
+    /// For each of the views, whether what is above the file leaves it out of the build without `cfg(test)` and of the one with it. Worked out once for all findings: a file that a
+    /// `cfg_if!` with many branches loads is under a long predicate.
+    fn lacks(&self) -> &[[bool; 2]] {
+        self.lacking.get_or_init(|| {
+            let of = |view: &View| {
+                let known = self.knows(view);
+                [false, true].map(|test| known && self.config.leaves_out(test, view.above.attrs.iter().map(String::as_str)))
+            };
+            self.views.iter().map(of).collect()
+        })
+    }
+
+    /// Whether no build here has the file, for a file that isn't a crate's root: nothing in it is reported.
+    pub(crate) fn is_left_out(&self) -> bool {
+        let is_out =
+            |(view, lacks): (&View, &[bool; 2])| view.of_mod.is_some() && view.builds.all().iter().all(|&test| lacks[usize::from(test)]);
+        !self.views.is_empty() && self.views.iter().zip(self.lacks()).all(is_out)
+    }
+
     /// Whether one is seen to have the file, and to load it by a `mod`.
     fn seen_as(&self) -> (bool, bool) {
         (self.seen, self.seen && self.views.iter().any(|v| v.of_mod.is_some()))
@@ -1005,10 +1035,8 @@ fn restriction_group(
     attrs: &AttrsAbove,
     macros: &LazyCell<HashMap<String, bool>, impl FnOnce() -> HashMap<String, bool>>,
 ) -> Vec<Finding> {
-    let roots: Vec<Crates<'_>> = crates
-        .iter()
-        .map(|c| Crates { config: c.config, views: c.views.iter().filter(|v| v.of_mod.is_none()).cloned().collect(), seen: c.seen })
-        .collect();
+    let roots: Vec<Crates<'_>> =
+        crates.iter().map(|c| Crates::new(c.config, c.views.iter().filter(|v| v.of_mod.is_none()).cloned().collect(), c.seen)).collect();
     let first = tokens::Scope { head: attrs_above(root, TextSize::from(0)), ..tokens::Scope::default() };
     let lint = Lint::BlanketClippyRestrictionLints;
     let suggestion = crate::suggest::always_of(lint);
@@ -1300,25 +1328,24 @@ fn levels(
     };
     // What is above the file counts where it is known how a crate has it, and that nothing else loads it. A lint that clippy runs before it takes away what a `cfg` leaves
     // out sees all of a file that some build of the crate loads.
-    let left_out = |of: &Crates<'_>, view: &View, test: bool| {
-        let known = of.config.only_built && of.seen && !view.unsure && !view.elsewhere;
-        let above = || view.above.attrs.iter().filter(|_| known).map(String::as_str);
+    let left_out = |of: &Crates<'_>, (place, view): (usize, &View), test: bool| {
+        let (known, above) = (of.knows(view), |build: bool| of.lacks()[place][usize::from(build)]);
         let here = || own.iter().chain(inner.attrs.iter()).map(String::as_str);
         if early {
             // A `#[cfg(test)]` on a `mod` above is in `test` alone.
-            let lacks = |build: bool| (view.above.test && !build) || of.config.leaves_out(build, above());
-            return known && view.builds.all().iter().all(|&build| lacks(build));
+            return known && view.builds.all().iter().all(|&build| (view.above.test && !build) || above(build));
         }
-        (known && !view.builds.all().contains(&test)) || of.config.leaves_out(test, above().chain(here()))
+        (known && !view.builds.all().contains(&test)) || above(test) || of.config.leaves_out(test, here())
     };
-    let some_crate = crates.iter().any(|of| of.views.iter().any(|view| having(of, view).any()));
+    let is_left_out = crates[at].is_left_out();
+    let some_crate = is_left_out || crates.iter().any(|of| of.views.iter().any(|view| having(of, view).any()));
     // Code that no build has is reported all the same. An attribute that no build is given isn't there to report: one in a
     // `cfg_attr(not(test), ..)` of an integration test.
-    if inner.given && !some_crate && crates[at].seen {
+    if is_left_out || inner.given && !some_crate && crates[at].seen {
         return BTreeSet::new();
     }
     let mut levels = BTreeSet::new();
-    for view in &crates[at].views {
+    for (place, view) in crates[at].views.iter().enumerate() {
         if inner.sure {
             let attrs = view.above.attrs.iter().chain(own).map(String::as_str);
             let built = view.builds.all().contains(&true) && !view.unsure;
@@ -1353,7 +1380,7 @@ fn levels(
         // `cfg(all(test, ..))` leaves out of it, nor code that no build has.
         let builds: Vec<bool> =
             if skips_test_builds { vec![false; usize::from(having.has_a_build_without_test())] } else { builds.to_vec() };
-        let builds: Vec<bool> = builds.into_iter().filter(|&test| !left_out(&crates[at], view, test)).collect();
+        let builds: Vec<bool> = builds.into_iter().filter(|&test| !left_out(&crates[at], (place, view), test)).collect();
         let above = &view.above.attrs;
         // What clippy has when it loads a file is the `mod` that loads it, expanded, and the file as it is written. A crate's
         // own attributes are expanded too.
