@@ -17,6 +17,7 @@ pub enum Lint {
     AsPointerUnderscore,
     AsPtrCastMut,
     AsUnderscore,
+    AssertionsOnResultStates,
     AwaitHoldingInvalidType,
     AwaitHoldingLock,
     AwaitHoldingRefcellRef,
@@ -106,6 +107,7 @@ pub enum Lint {
     FieldScopedVisibilityModifiers,
     FiletypeIsFile,
     FloatArithmetic,
+    FloatCmpConst,
     FnParamsExcessiveBools,
     FnToNumericCastAny,
     FormatPushString,
@@ -185,10 +187,12 @@ pub enum Lint {
     MinMax,
     MisrefactoredAssignOp,
     MissingAssertMessage,
+    MissingAssertsForIndexing,
     MissingEnforcedImportRenames,
     MissingErrorsDoc,
     MissingInlineInPublicItems,
     MissingSafetyDoc,
+    MissingTraitMethods,
     MistypedLiteralSuffixes,
     MixedAttributesStyle,
     MixedCaseHexLiterals,
@@ -330,6 +334,7 @@ pub enum Lint {
     TrailingEmptyArray,
     TraitDuplicationInBounds,
     TryErr,
+    TupleArrayConversions,
     TypeComplexity,
     TypeRepetitionInBounds,
     UndocumentedUnsafeBlocks,
@@ -433,6 +438,7 @@ impl Lint {
         Lint::AsPointerUnderscore,
         Lint::AsPtrCastMut,
         Lint::AsUnderscore,
+        Lint::AssertionsOnResultStates,
         Lint::AwaitHoldingInvalidType,
         Lint::AwaitHoldingLock,
         Lint::AwaitHoldingRefcellRef,
@@ -522,6 +528,7 @@ impl Lint {
         Lint::FieldScopedVisibilityModifiers,
         Lint::FiletypeIsFile,
         Lint::FloatArithmetic,
+        Lint::FloatCmpConst,
         Lint::FnParamsExcessiveBools,
         Lint::FnToNumericCastAny,
         Lint::FormatPushString,
@@ -601,10 +608,12 @@ impl Lint {
         Lint::MinMax,
         Lint::MisrefactoredAssignOp,
         Lint::MissingAssertMessage,
+        Lint::MissingAssertsForIndexing,
         Lint::MissingEnforcedImportRenames,
         Lint::MissingErrorsDoc,
         Lint::MissingInlineInPublicItems,
         Lint::MissingSafetyDoc,
+        Lint::MissingTraitMethods,
         Lint::MistypedLiteralSuffixes,
         Lint::MixedAttributesStyle,
         Lint::MixedCaseHexLiterals,
@@ -746,6 +755,7 @@ impl Lint {
         Lint::TrailingEmptyArray,
         Lint::TraitDuplicationInBounds,
         Lint::TryErr,
+        Lint::TupleArrayConversions,
         Lint::TypeComplexity,
         Lint::TypeRepetitionInBounds,
         Lint::UndocumentedUnsafeBlocks,
@@ -819,6 +829,7 @@ impl Lint {
             Lint::AsPointerUnderscore => "clippy::as_pointer_underscore",
             Lint::AsPtrCastMut => "clippy::as_ptr_cast_mut",
             Lint::AsUnderscore => "clippy::as_underscore",
+            Lint::AssertionsOnResultStates => "clippy::assertions_on_result_states",
             Lint::AwaitHoldingInvalidType => "clippy::await_holding_invalid_type",
             Lint::AwaitHoldingLock => "clippy::await_holding_lock",
             Lint::AwaitHoldingRefcellRef => "clippy::await_holding_refcell_ref",
@@ -908,6 +919,7 @@ impl Lint {
             Lint::FieldScopedVisibilityModifiers => "clippy::field_scoped_visibility_modifiers",
             Lint::FiletypeIsFile => "clippy::filetype_is_file",
             Lint::FloatArithmetic => "clippy::float_arithmetic",
+            Lint::FloatCmpConst => "clippy::float_cmp_const",
             Lint::FnParamsExcessiveBools => "clippy::fn_params_excessive_bools",
             Lint::FnToNumericCastAny => "clippy::fn_to_numeric_cast_any",
             Lint::FormatPushString => "clippy::format_push_string",
@@ -987,10 +999,12 @@ impl Lint {
             Lint::MinMax => "clippy::min_max",
             Lint::MisrefactoredAssignOp => "clippy::misrefactored_assign_op",
             Lint::MissingAssertMessage => "clippy::missing_assert_message",
+            Lint::MissingAssertsForIndexing => "clippy::missing_asserts_for_indexing",
             Lint::MissingEnforcedImportRenames => "clippy::missing_enforced_import_renames",
             Lint::MissingErrorsDoc => "clippy::missing_errors_doc",
             Lint::MissingInlineInPublicItems => "clippy::missing_inline_in_public_items",
             Lint::MissingSafetyDoc => "clippy::missing_safety_doc",
+            Lint::MissingTraitMethods => "clippy::missing_trait_methods",
             Lint::MistypedLiteralSuffixes => "clippy::mistyped_literal_suffixes",
             Lint::MixedAttributesStyle => "clippy::mixed_attributes_style",
             Lint::MixedCaseHexLiterals => "clippy::mixed_case_hex_literals",
@@ -1132,6 +1146,7 @@ impl Lint {
             Lint::TrailingEmptyArray => "clippy::trailing_empty_array",
             Lint::TraitDuplicationInBounds => "clippy::trait_duplication_in_bounds",
             Lint::TryErr => "clippy::try_err",
+            Lint::TupleArrayConversions => "clippy::tuple_array_conversions",
             Lint::TypeComplexity => "clippy::type_complexity",
             Lint::TypeRepetitionInBounds => "clippy::type_repetition_in_bounds",
             Lint::UndocumentedUnsafeBlocks => "clippy::undocumented_unsafe_blocks",
@@ -1242,6 +1257,7 @@ impl Lint {
             | Lint::AsPointerUnderscore
             | Lint::AsPtrCastMut
             | Lint::AsUnderscore
+            | Lint::AssertionsOnResultStates
             | Lint::BigEndianBytes
             | Lint::CfgNotTest
             | Lint::CheckedConversions
@@ -1282,6 +1298,7 @@ impl Lint {
             | Lint::FieldScopedVisibilityModifiers
             | Lint::FiletypeIsFile
             | Lint::FloatArithmetic
+            | Lint::FloatCmpConst
             | Lint::FnParamsExcessiveBools
             | Lint::FnToNumericCastAny
             | Lint::FormatPushString
@@ -1322,8 +1339,10 @@ impl Lint {
             | Lint::MemForget
             | Lint::MinIdentChars
             | Lint::MissingAssertMessage
+            | Lint::MissingAssertsForIndexing
             | Lint::MissingErrorsDoc
             | Lint::MissingInlineInPublicItems
+            | Lint::MissingTraitMethods
             | Lint::MixedReadWriteInExpression
             | Lint::ModModuleFiles
             | Lint::ModuloArithmetic
@@ -1394,6 +1413,7 @@ impl Lint {
             | Lint::TrailingEmptyArray
             | Lint::TraitDuplicationInBounds
             | Lint::TryErr
+            | Lint::TupleArrayConversions
             | Lint::TypeRepetitionInBounds
             | Lint::UndocumentedUnsafeBlocks
             | Lint::UnicodeNotNfc
@@ -1799,6 +1819,7 @@ impl Lint {
             | Lint::AsConversions
             | Lint::AsPointerUnderscore
             | Lint::AsUnderscore
+            | Lint::AssertionsOnResultStates
             | Lint::BigEndianBytes
             | Lint::CfgNotTest
             | Lint::CloneOnRefPtr
@@ -1823,6 +1844,7 @@ impl Lint {
             | Lint::FieldScopedVisibilityModifiers
             | Lint::FiletypeIsFile
             | Lint::FloatArithmetic
+            | Lint::FloatCmpConst
             | Lint::FnToNumericCastAny
             | Lint::GetUnwrap
             | Lint::HostEndianBytes
@@ -1846,7 +1868,9 @@ impl Lint {
             | Lint::MemForget
             | Lint::MinIdentChars
             | Lint::MissingAssertMessage
+            | Lint::MissingAssertsForIndexing
             | Lint::MissingInlineInPublicItems
+            | Lint::MissingTraitMethods
             | Lint::MixedReadWriteInExpression
             | Lint::ModModuleFiles
             | Lint::ModuloArithmetic
@@ -1931,6 +1955,7 @@ impl Lint {
             | Lint::TooLongFirstDocParagraph
             | Lint::TrailingEmptyArray
             | Lint::TraitDuplicationInBounds
+            | Lint::TupleArrayConversions
             | Lint::TypeRepetitionInBounds
             | Lint::UnnecessaryStructInitialization
             | Lint::UnusedPeekable
@@ -2695,6 +2720,11 @@ impl Lint {
             Lint::SameNameMethod => crate::syntax::same_names::GAP,
             Lint::UnnecessarySafetyComment => crate::syntax::safe_comments::GAP,
             Lint::WildcardEnumMatchArm => crate::syntax::wild_enums::GAP,
+            Lint::AssertionsOnResultStates => crate::syntax::result_states::GAP,
+            Lint::FloatCmpConst => crate::syntax::float_consts::GAP,
+            Lint::MissingAssertsForIndexing => crate::syntax::slice_asserts::GAP,
+            Lint::MissingTraitMethods => crate::syntax::provided_methods::GAP,
+            Lint::TupleArrayConversions => crate::syntax::tuple_arrays::GAP,
             Lint::ArbitrarySourceItemOrdering => crate::syntax::ordering::GAP,
             Lint::LiteralStringWithFormattingArgs => crate::syntax::placeholders::GAP,
             Lint::DefaultUnionRepresentation | Lint::TrailingEmptyArray => crate::syntax::layouts::gap(self),
