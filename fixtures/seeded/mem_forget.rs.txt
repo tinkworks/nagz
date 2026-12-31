@@ -1,0 +1,109 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::mem_forget)]
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fs::File;
+use std::mem::{self, forget as leak};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+struct Plain(u8);
+
+struct Dropped(u8);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {}
+}
+
+impl Dropped {
+    fn leak(self) {
+        mem::forget(self); //~ clippy::mem_forget
+    }
+}
+
+struct Holds {
+    a: u8,
+    b: Plain,
+    c: Option<Dropped>,
+}
+
+enum Either {
+    A(u8),
+    B { a: Vec<u8> },
+}
+
+enum Small {
+    A(u8),
+    B,
+}
+
+struct Guard<T>(T);
+
+impl<T> Drop for Guard<T> {
+    fn drop(&mut self) {}
+}
+
+impl<T> Guard<T> {
+    fn leak(self) {
+        std::mem::forget(self); //~ clippy::mem_forget
+    }
+}
+
+fn found(a: Vec<u8>, b: String, c: Box<u8>, d: Rc<u8>, e: Arc<str>, f: File, g: PathBuf, h: Holds, i: Either) {
+    mem::forget(a); //~ clippy::mem_forget
+    std::mem::forget(b); //~ clippy::mem_forget
+    core::mem::forget(c); //~ clippy::mem_forget
+    leak(d); //~ clippy::mem_forget
+    leak((e)); //~ clippy::mem_forget
+    mem::forget(f); //~ clippy::mem_forget
+    mem::forget(g); //~ clippy::mem_forget
+    mem::forget(h); //~ clippy::mem_forget
+    mem::forget(i); //~ clippy::mem_forget
+}
+
+fn found_in_more(a: HashMap<u8, u8>, b: BTreeMap<u8, u8>, c: VecDeque<u8>, d: Option<String>, e: [String; 2], f: Dropped) {
+    mem::forget(a); //~ clippy::mem_forget
+    mem::forget(b); //~ clippy::mem_forget
+    mem::forget(c); //~ clippy::mem_forget
+    mem::forget(d); //~ clippy::mem_forget
+    mem::forget(e); //~ clippy::mem_forget
+    mem::forget(f); //~ clippy::mem_forget
+    let g = Rc::new(1);
+    mem::forget(g.clone()); //~ clippy::mem_forget
+    println!("{:?}", mem::forget(g)); //~ clippy::mem_forget
+    mem::forget(String::new()); //~ clippy::mem_forget
+    mem::forget(vec![1]); //~ clippy::mem_forget
+    mem::forget(format!("a")); //~ clippy::mem_forget
+    #[allow(clippy::mem_forget)]
+    mem::forget(String::new());
+}
+
+fn found_of_a_parameter<T, U: Clone + 'static, V>(a: T, b: U, c: V, d: Option<T>)
+where
+    V: Send,
+{
+    mem::forget(a); //~ clippy::mem_forget
+    mem::forget(b); //~ clippy::mem_forget
+    mem::forget(c); //~ clippy::mem_forget
+    mem::forget(d); //~ clippy::mem_forget
+}
+
+fn forget(a: String) {}
+
+fn not_found<T: Copy, U>(a: u8, b: Plain, c: &String, d: T, e: Small, f: U, g: Option<u8>)
+where
+    U: Copy,
+{
+    mem::forget(a);
+    mem::forget(b);
+    mem::forget(c);
+    mem::forget(d);
+    mem::forget(e);
+    mem::forget(f);
+    mem::forget(g);
+    mem::forget(1);
+    mem::drop(String::new());
+    forget(String::new());
+}

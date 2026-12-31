@@ -31,7 +31,7 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
 /// Run every lint of this module on `node` itself. `outside` is the macro call whose arguments `node` is in.
 pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     match node.kind() {
-        SyntaxKind::INDEX_EXPR if looks_at_indices() => metered("indices", || index(node, config, outside, sink)),
+        SyntaxKind::INDEX_EXPR if looks_at_indices() => metered("indices", || index(node, config, own, outside, sink)),
         SyntaxKind::CALL_EXPR => {
             if wanted(Lint::Panic) {
                 metered("panic_any", || panic_any(node, outside, sink));
@@ -62,12 +62,14 @@ pub(super) fn may_matter(text: &str) -> bool {
 }
 
 /// `indexing_slicing` and `string_slice` on the index `node`.
-fn index(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+fn index(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     let Some(expr) = ast::IndexExpr::cast(node.clone()) else { return };
     let (Some(base), Some(index)) = (expr.base(), expr.index().and_then(peel_parens)) else { return };
     let cx = Cx::new(node, outside);
     let ty = cx.expr(&base);
-    if is_text(&ty) {
+    // One that std makes, as by a `format!`, is only known when more is asked.
+    let is_made_text = || ty == Ty::Unknown && wanted(Lint::StringSlice) && is_text(&Cx::new(node, outside).exact(own).expr(&base));
+    if is_text(&ty) || is_made_text() {
         let message = "indexing into a string may panic if the index is within a UTF-8 character";
         sink(Lint::StringSlice, node, expr_start(node), message.into());
         return;
@@ -99,7 +101,7 @@ fn index(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: 
 fn is_text(ty: &Ty) -> bool {
     match ty {
         Ty::Str | Ty::String => true,
-        Ty::Ref(inner, _) | Ty::Owner(inner) => is_text(inner),
+        Ty::Ref(inner, _) | Ty::Owner(inner, _) => is_text(inner),
         _ => false,
     }
 }
@@ -108,12 +110,12 @@ fn is_text(ty: &Ty) -> bool {
 /// where the type isn't a reference.
 fn has_get(ty: &Ty) -> bool {
     let mut at = ty;
-    while let Ty::Ref(inner, _) | Ty::Owner(inner) = at {
+    while let Ty::Ref(inner, _) | Ty::Owner(inner, _) = at {
         at = inner;
     }
     match at {
         Ty::Slice(_) | Ty::Array(..) | Ty::Vec(_) => true,
-        Ty::Keyed(_) => !matches!(ty, Ty::Ref(..)),
+        Ty::Keyed(..) => !matches!(ty, Ty::Ref(..)),
         _ => false,
     }
 }

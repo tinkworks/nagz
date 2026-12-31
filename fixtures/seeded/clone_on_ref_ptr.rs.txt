@@ -1,0 +1,81 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::clone_on_ref_ptr)]
+
+use std::rc::{Rc, Weak as RcWeak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+struct S {
+    a: Arc<str>,
+    b: Option<Rc<u8>>,
+    c: Vec<Rc<u8>>,
+    d: Box<u8>,
+}
+
+impl S {
+    fn shared(&self) -> Arc<str> {
+        self.a.clone() //~ clippy::clone_on_ref_ptr
+    }
+
+    fn found(&self) {
+        self.shared().clone(); //~ clippy::clone_on_ref_ptr
+        self.b.as_ref().unwrap().clone(); //~ clippy::clone_on_ref_ptr
+        self.c[0].clone(); //~ clippy::clone_on_ref_ptr
+        self.c.first().unwrap().clone(); //~ clippy::clone_on_ref_ptr
+        self.b.clone();
+        self.c.clone();
+        self.d.clone();
+    }
+}
+
+#[derive(Clone)]
+struct Own;
+
+type Shared = Rc<u8>;
+
+fn found(mut a: Rc<u8>, b: &Arc<u8>, c: &mut Rc<str>, d: RcWeak<u8>, e: &Weak<u8>, f: Shared, g: &&Rc<u8>) {
+    a.clone(); //~ clippy::clone_on_ref_ptr
+    b.clone(); //~ clippy::clone_on_ref_ptr
+    c.clone(); //~ clippy::clone_on_ref_ptr
+    d.clone(); //~ clippy::clone_on_ref_ptr
+    e.clone(); //~ clippy::clone_on_ref_ptr
+    f.clone(); //~ clippy::clone_on_ref_ptr
+    g.clone(); //~ clippy::clone_on_ref_ptr
+    (a).clone(); //~ clippy::clone_on_ref_ptr
+    (&a).clone(); //~ clippy::clone_on_ref_ptr
+    (&mut a).clone(); //~ clippy::clone_on_ref_ptr
+    a.clone().clone(); //~ clippy::clone_on_ref_ptr
+    let _: Rc<dyn std::fmt::Debug> = a.clone(); //~ clippy::clone_on_ref_ptr
+}
+
+fn found_in_a_variable(m: &Mutex<Arc<u8>>, guard: MutexGuard<'_, u8>) {
+    let a = Rc::new(1);
+    let b = a.clone(); //~ clippy::clone_on_ref_ptr
+    let c = Arc::clone(&Arc::new(1));
+    let d = c.clone(); //~ clippy::clone_on_ref_ptr
+    let e = Rc::downgrade(&a);
+    let f = e.clone(); //~ clippy::clone_on_ref_ptr
+    let g: Arc<[u8]> = Arc::from([1, 2]);
+    println!("{:?} {}", g.clone(), g.clone().len()); //~ clippy::clone_on_ref_ptr
+    let h = RcWeak::<u8>::new();
+    drop(h.clone()); //~ clippy::clone_on_ref_ptr
+    let i = std::rc::Rc::<u8>::default();
+    i //~ clippy::clone_on_ref_ptr
+        .clone();
+    #[allow(clippy::clone_on_ref_ptr)]
+    i.clone();
+    let j = move || i.clone(); //~ clippy::clone_on_ref_ptr
+}
+
+fn not_found(a: Rc<u8>, b: Box<u8>, c: Rc<Own>, d: Own, e: Option<Rc<u8>>, f: String, g: &[Rc<u8>]) {
+    Rc::clone(&a);
+    b.clone();
+    (*c).clone();
+    d.clone();
+    e.clone();
+    f.clone();
+    g.to_vec();
+    a.as_ref().clone();
+    let a = 1;
+    a.clone();
+}

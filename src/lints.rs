@@ -31,6 +31,7 @@ pub enum Lint {
     CharsLastCmp,
     CharsNextCmp,
     CheckedConversions,
+    CloneOnRefPtr,
     CmpNull,
     CognitiveComplexity,
     CollapsibleElseIf,
@@ -49,6 +50,7 @@ pub enum Lint {
     DeprecatedCfgAttr,
     DeprecatedClippyCfgAttr,
     DeprecatedSemver,
+    DerefBySlicing,
     DeriveOrdXorPartialOrd,
     DerivedHashWithManualEq,
     DisallowedFields,
@@ -102,6 +104,7 @@ pub enum Lint {
     FormatPushString,
     FourForwardSlashes,
     FromOverInto,
+    GetUnwrap,
     HostEndianBytes,
     IdentityOp,
     IfNotElse,
@@ -163,6 +166,7 @@ pub enum Lint {
     MapUnwrapOr,
     MapWithUnusedArgumentOverRanges,
     MatchSingleBinding,
+    MemForget,
     MinIdentChars,
     MinMax,
     MisrefactoredAssignOp,
@@ -249,6 +253,7 @@ pub enum Lint {
     RepeatOnce,
     ReprPackedWithoutAbi,
     ReserveAfterInitialization,
+    RestPatInFullyBoundStructs,
     ReversedEmptyRanges,
     SameFunctionsInIfCondition,
     SelfAssignment,
@@ -268,6 +273,9 @@ pub enum Lint {
     SingleComponentPathImports,
     SingleElementLoop,
     SomeFilter,
+    StrToString,
+    StringAdd,
+    StringAddAssign,
     StringLitAsBytes,
     StringLitCharsAny,
     StringSlice,
@@ -337,6 +345,7 @@ pub enum Lint {
     UselessLetIfSeq,
     VerboseBitMask,
     VerboseFileReads,
+    WhileFloat,
     WhileTrue,
     WildcardImports,
     WriteLiteral,
@@ -405,6 +414,7 @@ impl Lint {
         Lint::CharsLastCmp,
         Lint::CharsNextCmp,
         Lint::CheckedConversions,
+        Lint::CloneOnRefPtr,
         Lint::CmpNull,
         Lint::CognitiveComplexity,
         Lint::CollapsibleElseIf,
@@ -423,6 +433,7 @@ impl Lint {
         Lint::DeprecatedCfgAttr,
         Lint::DeprecatedClippyCfgAttr,
         Lint::DeprecatedSemver,
+        Lint::DerefBySlicing,
         Lint::DeriveOrdXorPartialOrd,
         Lint::DerivedHashWithManualEq,
         Lint::DisallowedFields,
@@ -476,6 +487,7 @@ impl Lint {
         Lint::FormatPushString,
         Lint::FourForwardSlashes,
         Lint::FromOverInto,
+        Lint::GetUnwrap,
         Lint::HostEndianBytes,
         Lint::IdentityOp,
         Lint::IfNotElse,
@@ -537,6 +549,7 @@ impl Lint {
         Lint::MapUnwrapOr,
         Lint::MapWithUnusedArgumentOverRanges,
         Lint::MatchSingleBinding,
+        Lint::MemForget,
         Lint::MinIdentChars,
         Lint::MinMax,
         Lint::MisrefactoredAssignOp,
@@ -623,6 +636,7 @@ impl Lint {
         Lint::RepeatOnce,
         Lint::ReprPackedWithoutAbi,
         Lint::ReserveAfterInitialization,
+        Lint::RestPatInFullyBoundStructs,
         Lint::ReversedEmptyRanges,
         Lint::SameFunctionsInIfCondition,
         Lint::SelfAssignment,
@@ -642,6 +656,9 @@ impl Lint {
         Lint::SingleComponentPathImports,
         Lint::SingleElementLoop,
         Lint::SomeFilter,
+        Lint::StrToString,
+        Lint::StringAdd,
+        Lint::StringAddAssign,
         Lint::StringLitAsBytes,
         Lint::StringLitCharsAny,
         Lint::StringSlice,
@@ -711,6 +728,7 @@ impl Lint {
         Lint::UselessLetIfSeq,
         Lint::VerboseBitMask,
         Lint::VerboseFileReads,
+        Lint::WhileFloat,
         Lint::WhileTrue,
         Lint::WildcardImports,
         Lint::WriteLiteral,
@@ -751,6 +769,7 @@ impl Lint {
             Lint::CharsLastCmp => "clippy::chars_last_cmp",
             Lint::CharsNextCmp => "clippy::chars_next_cmp",
             Lint::CheckedConversions => "clippy::checked_conversions",
+            Lint::CloneOnRefPtr => "clippy::clone_on_ref_ptr",
             Lint::CmpNull => "clippy::cmp_null",
             Lint::CognitiveComplexity => "clippy::cognitive_complexity",
             Lint::CollapsibleElseIf => "clippy::collapsible_else_if",
@@ -769,6 +788,7 @@ impl Lint {
             Lint::DeprecatedCfgAttr => "clippy::deprecated_cfg_attr",
             Lint::DeprecatedClippyCfgAttr => "clippy::deprecated_clippy_cfg_attr",
             Lint::DeprecatedSemver => "clippy::deprecated_semver",
+            Lint::DerefBySlicing => "clippy::deref_by_slicing",
             Lint::DeriveOrdXorPartialOrd => "clippy::derive_ord_xor_partial_ord",
             Lint::DerivedHashWithManualEq => "clippy::derived_hash_with_manual_eq",
             Lint::DisallowedFields => "clippy::disallowed_fields",
@@ -822,6 +842,7 @@ impl Lint {
             Lint::FormatPushString => "clippy::format_push_string",
             Lint::FourForwardSlashes => "clippy::four_forward_slashes",
             Lint::FromOverInto => "clippy::from_over_into",
+            Lint::GetUnwrap => "clippy::get_unwrap",
             Lint::HostEndianBytes => "clippy::host_endian_bytes",
             Lint::IdentityOp => "clippy::identity_op",
             Lint::IfNotElse => "clippy::if_not_else",
@@ -883,6 +904,7 @@ impl Lint {
             Lint::MapUnwrapOr => "clippy::map_unwrap_or",
             Lint::MapWithUnusedArgumentOverRanges => "clippy::map_with_unused_argument_over_ranges",
             Lint::MatchSingleBinding => "clippy::match_single_binding",
+            Lint::MemForget => "clippy::mem_forget",
             Lint::MinIdentChars => "clippy::min_ident_chars",
             Lint::MinMax => "clippy::min_max",
             Lint::MisrefactoredAssignOp => "clippy::misrefactored_assign_op",
@@ -969,6 +991,7 @@ impl Lint {
             Lint::RepeatOnce => "clippy::repeat_once",
             Lint::ReprPackedWithoutAbi => "clippy::repr_packed_without_abi",
             Lint::ReserveAfterInitialization => "clippy::reserve_after_initialization",
+            Lint::RestPatInFullyBoundStructs => "clippy::rest_pat_in_fully_bound_structs",
             Lint::ReversedEmptyRanges => "clippy::reversed_empty_ranges",
             Lint::SameFunctionsInIfCondition => "clippy::same_functions_in_if_condition",
             Lint::SelfAssignment => "clippy::self_assignment",
@@ -988,6 +1011,9 @@ impl Lint {
             Lint::SingleComponentPathImports => "clippy::single_component_path_imports",
             Lint::SingleElementLoop => "clippy::single_element_loop",
             Lint::SomeFilter => "clippy::some_filter",
+            Lint::StrToString => "clippy::str_to_string",
+            Lint::StringAdd => "clippy::string_add",
+            Lint::StringAddAssign => "clippy::string_add_assign",
             Lint::StringLitAsBytes => "clippy::string_lit_as_bytes",
             Lint::StringLitCharsAny => "clippy::string_lit_chars_any",
             Lint::StringSlice => "clippy::string_slice",
@@ -1058,6 +1084,7 @@ impl Lint {
             Lint::UselessLetIfSeq => "clippy::useless_let_if_seq",
             Lint::VerboseBitMask => "clippy::verbose_bit_mask",
             Lint::VerboseFileReads => "clippy::verbose_file_reads",
+            Lint::WhileFloat => "clippy::while_float",
             Lint::WhileTrue => "while_true",
             Lint::WildcardImports => "clippy::wildcard_imports",
             Lint::WriteLiteral => "clippy::write_literal",
@@ -1121,6 +1148,7 @@ impl Lint {
             | Lint::BigEndianBytes
             | Lint::CfgNotTest
             | Lint::CheckedConversions
+            | Lint::CloneOnRefPtr
             | Lint::CognitiveComplexity
             | Lint::CollapsibleElseIf
             | Lint::CreateDir
@@ -1130,6 +1158,7 @@ impl Lint {
             | Lint::DecimalLiteralRepresentation
             | Lint::DefaultUnionRepresentation
             | Lint::DefinitionInModuleRoot
+            | Lint::DerefBySlicing
             | Lint::DocBrokenLink
             | Lint::DocCommentDoubleSpaceLinebreaks
             | Lint::DocIncludeWithoutCfg
@@ -1154,6 +1183,7 @@ impl Lint {
             | Lint::FiletypeIsFile
             | Lint::FnParamsExcessiveBools
             | Lint::FormatPushString
+            | Lint::GetUnwrap
             | Lint::HostEndianBytes
             | Lint::IfNotElse
             | Lint::IfThenSomeElseNone
@@ -1180,6 +1210,7 @@ impl Lint {
             | Lint::MapErrIgnore
             | Lint::MapUnwrapOr
             | Lint::MapWithUnusedArgumentOverRanges
+            | Lint::MemForget
             | Lint::MinIdentChars
             | Lint::MissingAssertMessage
             | Lint::MissingErrorsDoc
@@ -1211,6 +1242,7 @@ impl Lint {
             | Lint::RefOptionRef
             | Lint::RefPatterns
             | Lint::RenamedFunctionParams
+            | Lint::RestPatInFullyBoundStructs
             | Lint::SameFunctionsInIfCondition
             | Lint::SelfNamedModuleFiles
             | Lint::SelfOnlyUsedInRecursion
@@ -1223,6 +1255,9 @@ impl Lint {
             | Lint::ShouldPanicWithoutExpect
             | Lint::SimilarNames
             | Lint::SingleCharLifetimeNames
+            | Lint::StrToString
+            | Lint::StringAdd
+            | Lint::StringAddAssign
             | Lint::StringLitAsBytes
             | Lint::StringLitCharsAny
             | Lint::StringSlice
@@ -1261,6 +1296,7 @@ impl Lint {
             | Lint::UselessLetIfSeq
             | Lint::VerboseBitMask
             | Lint::VerboseFileReads
+            | Lint::WhileFloat
             | Lint::WildcardImports => Level::Allow,
             Lint::AbsurdExtremeComparisons
             | Lint::ApproxConstant
@@ -1638,12 +1674,14 @@ impl Lint {
             | Lint::AsUnderscore
             | Lint::BigEndianBytes
             | Lint::CfgNotTest
+            | Lint::CloneOnRefPtr
             | Lint::CognitiveComplexity
             | Lint::CreateDir
             | Lint::DbgMacro
             | Lint::DecimalLiteralRepresentation
             | Lint::DefaultUnionRepresentation
             | Lint::DefinitionInModuleRoot
+            | Lint::DerefBySlicing
             | Lint::DocIncludeWithoutCfg
             | Lint::DocParagraphsMissingPunctuation
             | Lint::ElseIfWithoutElse
@@ -1657,6 +1695,7 @@ impl Lint {
             | Lint::ExpectUsed
             | Lint::FieldScopedVisibilityModifiers
             | Lint::FiletypeIsFile
+            | Lint::GetUnwrap
             | Lint::HostEndianBytes
             | Lint::IfThenSomeElseNone
             | Lint::ImplTraitInParams
@@ -1671,6 +1710,7 @@ impl Lint {
             | Lint::LittleEndianBytes
             | Lint::MapErrIgnore
             | Lint::MapWithUnusedArgumentOverRanges
+            | Lint::MemForget
             | Lint::MinIdentChars
             | Lint::MissingAssertMessage
             | Lint::MissingInlineInPublicItems
@@ -1695,6 +1735,7 @@ impl Lint {
             | Lint::RedundantTestPrefix
             | Lint::RefPatterns
             | Lint::RenamedFunctionParams
+            | Lint::RestPatInFullyBoundStructs
             | Lint::SelfNamedModuleFiles
             | Lint::SemicolonInsideBlock
             | Lint::SemicolonOutsideBlock
@@ -1703,6 +1744,8 @@ impl Lint {
             | Lint::ShadowSame
             | Lint::ShadowUnrelated
             | Lint::SingleCharLifetimeNames
+            | Lint::StrToString
+            | Lint::StringAdd
             | Lint::StringLitCharsAny
             | Lint::StringSlice
             | Lint::SuspiciousXorUsedAsPow
@@ -1735,7 +1778,8 @@ impl Lint {
             | Lint::TraitDuplicationInBounds
             | Lint::TypeRepetitionInBounds
             | Lint::UnusedRounding
-            | Lint::UselessLetIfSeq => &["clippy::nursery"],
+            | Lint::UselessLetIfSeq
+            | Lint::WhileFloat => &["clippy::nursery"],
             Lint::CheckedConversions
             | Lint::CollapsibleElseIf
             | Lint::DecimalBitwiseOperands
@@ -1767,6 +1811,7 @@ impl Lint {
             | Lint::SelfOnlyUsedInRecursion
             | Lint::ShouldPanicWithoutExpect
             | Lint::SimilarNames
+            | Lint::StringAddAssign
             | Lint::StructExcessiveBools
             | Lint::StructFieldNames
             | Lint::TooManyLines
@@ -2316,6 +2361,15 @@ impl Lint {
             Lint::FormatPushString | Lint::PathBufPushOverwrite | Lint::PathbufInitThenPush | Lint::UselessLetIfSeq => {
                 crate::syntax::pushes::gap(self)
             }
+            Lint::CloneOnRefPtr
+            | Lint::DerefBySlicing
+            | Lint::GetUnwrap
+            | Lint::MemForget
+            | Lint::RestPatInFullyBoundStructs
+            | Lint::StrToString
+            | Lint::StringAdd
+            | Lint::StringAddAssign
+            | Lint::WhileFloat => crate::syntax::typed::gap(self),
             Lint::DefaultUnionRepresentation | Lint::TrailingEmptyArray => crate::syntax::layouts::gap(self),
             Lint::ImplicitReturn => crate::syntax::tails::GAP,
             Lint::DebugAssertWithMutCall => crate::syntax::assertions::GAP,

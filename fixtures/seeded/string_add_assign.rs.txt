@@ -1,0 +1,45 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::string_add_assign)]
+
+struct S {
+    text: String,
+    count: u8,
+}
+
+impl S {
+    fn found(&mut self) {
+        let mut one = S { text: String::new(), count: 1 };
+        one.text = one.text + "a"; //~ clippy::string_add_assign
+        one.count = one.count + 1;
+    }
+}
+
+fn found(mut a: String, b: &str, mut c: [String; 1]) {
+    a = a + "b"; //~ clippy::string_add_assign
+    a = (a + b); //~ clippy::string_add_assign
+    a = (a) + b; //~ clippy::string_add_assign
+    (a) = a + b; //~ clippy::string_add_assign
+    a = a + b; //~ clippy::string_add_assign
+    if true {
+        a = a + &b.to_string(); //~ clippy::string_add_assign
+    }
+    let mut d = format!("a");
+    d = d + b; //~ clippy::string_add_assign
+    let mut e = String::new();
+    for _ in 0..3 {
+        e = e + "."; //~ clippy::string_add_assign
+    }
+    #[allow(clippy::string_add_assign)]
+    {
+        e = e + ".";
+    }
+}
+
+fn not_found(mut a: String, b: String, mut c: u8, mut d: std::borrow::Cow<'static, str>) {
+    a = b + "a";
+    a = a + "a" + "b";
+    a += "a";
+    c = c + 1;
+    d = d + "a";
+}

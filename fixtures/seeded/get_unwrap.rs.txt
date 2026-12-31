@@ -1,0 +1,99 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::get_unwrap)]
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::rc::Rc;
+
+struct S {
+    vec: Vec<u8>,
+    array: [u8; 3],
+    map: HashMap<u8, u8>,
+    lent: &'static [u8],
+}
+
+impl S {
+    fn get(&self, at: usize) -> Option<&u8> {
+        self.array.get(at)
+    }
+
+    fn all(&self) -> &Vec<u8> {
+        &self.vec
+    }
+
+    fn made(&self) -> Vec<u8> {
+        self.vec.to_vec()
+    }
+
+    fn found(&mut self) {
+        self.vec.get(0).unwrap(); //~ clippy::get_unwrap
+        self.vec.get_mut(0).unwrap(); //~ clippy::get_unwrap
+        self.map.get(&1).unwrap(); //~ clippy::get_unwrap
+        self.map.get_mut(&1).unwrap();
+        self.lent.get(0).unwrap(); //~ clippy::get_unwrap
+        self.made().get(0).unwrap(); //~ clippy::get_unwrap
+        self.all().get(0).unwrap();
+        self.array.get(0).unwrap();
+        self.get(0).unwrap();
+    }
+}
+
+fn found(
+    a: &[u8],
+    b: &mut [u8],
+    c: Vec<u8>,
+    mut d: VecDeque<u8>,
+    e: HashMap<u8, char>,
+    f: BTreeMap<u8, char>,
+    g: Box<[u8]>,
+    h: &Vec<u8>,
+    i: &[u8; 3],
+    j: Box<Vec<u8>>,
+) {
+    a.get(0).unwrap(); //~ clippy::get_unwrap
+    b.get_mut(0).unwrap(); //~ clippy::get_unwrap
+    *b.get_mut(0).unwrap() = 1; //~ clippy::get_unwrap
+    let _ = 1 + *a.get(0).unwrap(); //~ clippy::get_unwrap
+    let _ = 1 + *(a.get(0).unwrap()); //~ clippy::get_unwrap
+    let _ = 1 + a.get(0).unwrap(); //~ clippy::get_unwrap
+    c.get(1 + 1).unwrap(); //~ clippy::get_unwrap
+    c.get(0..1).unwrap().to_vec(); //~ clippy::get_unwrap
+    (c).get(0).unwrap().count_ones(); //~ clippy::get_unwrap
+    d.get(0).unwrap(); //~ clippy::get_unwrap
+    d.get_mut(0).unwrap(); //~ clippy::get_unwrap
+    e.get(&1).unwrap(); //~ clippy::get_unwrap
+    f.get(&1).unwrap(); //~ clippy::get_unwrap
+    g.get(0).unwrap(); //~ clippy::get_unwrap
+    h.get(0).unwrap(); //~ clippy::get_unwrap
+    i.get(0).unwrap(); //~ clippy::get_unwrap
+    j.get(0).unwrap(); //~ clippy::get_unwrap
+    println!("{}", c.get(0).unwrap()); //~ clippy::get_unwrap
+    let k = vec![1];
+    k.get(0).unwrap(); //~ clippy::get_unwrap
+    let l = &[1, 2];
+    l.get(0).unwrap(); //~ clippy::get_unwrap
+    c // //~ clippy::get_unwrap
+        .get(0)
+        .unwrap();
+    #[allow(clippy::get_unwrap)]
+    c.get(0).unwrap();
+}
+
+fn parts<const N: usize>(a: &[u8; N], b: &[u8]) {
+    a.get(0).unwrap();
+    let (c, d) = b.split_at(1);
+}
+
+fn not_found(a: &str, b: [u8; 3], c: Rc<[u8]>, d: &HashMap<u8, u8>, mut e: HashMap<u8, u8>, f: &VecDeque<u8>, g: S, h: Vec<u8>) {
+    a.get(0..1).unwrap();
+    b.get(0).unwrap();
+    c.get(0).unwrap();
+    d.get(&0).unwrap();
+    e.get_mut(&0).unwrap();
+    f.get(0).unwrap();
+    g.get(0).unwrap();
+    h.get(0).expect("a");
+    h.get(0).copied().unwrap();
+    h.first().unwrap();
+    unsafe { h.get_unchecked(0) };
+}

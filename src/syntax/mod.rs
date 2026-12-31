@@ -63,6 +63,7 @@ pub(crate) mod tails;
 mod test_module;
 mod trait_impls;
 pub(crate) mod trait_names;
+pub(crate) mod typed;
 mod underscores;
 pub(crate) mod unexpected_cfgs;
 mod unicode;
@@ -416,6 +417,7 @@ static FAMILIES: &[Family] = {
         declared("layouts", layouts::wants, |node, at, sink| layouts::check(node, at.config, at.outside, sink)).of(layouts::LINTS),
         declared("std_values", std_values::wants, |node, at, sink| std_values::check(node, at.config, at.outside, sink))
             .of(std_values::LINTS),
+        declared("typed", typed::wants, |node, at, sink| typed::check(node, at.config, at.own, at.outside, sink)).of(typed::LINTS),
         declared("implicit_return", tails::wants, |node, at, sink| tails::check(node, at.config, at.own, at.outside, sink))
             .of(tails::LINTS),
         declared("shadowing", shadowing::wants, |node, at, sink| shadowing::check(node, at.config, at.own, at.outside, sink))

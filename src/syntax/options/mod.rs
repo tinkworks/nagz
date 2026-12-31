@@ -47,7 +47,7 @@ pub(crate) fn keeps_its_type(node: &SyntaxNode, arg: &ast::Expr) -> bool {
     matches!(arg, ast::Expr::Literal(_))
         || matches!(
             ty::Cx::new(node, None).expr(arg),
-            Ty::Prim | Ty::Option(_) | Ty::Result(_) | Ty::Sure(_) | Ty::String | Ty::Vec(_) | Ty::Keyed(_) | Ty::Adt(_)
+            Ty::Prim | Ty::Option(_) | Ty::Result(_) | Ty::Sure(_) | Ty::String | Ty::Vec(_) | Ty::Keyed(..) | Ty::Adt(_)
         )
 }
 
