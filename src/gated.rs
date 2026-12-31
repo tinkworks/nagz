@@ -76,6 +76,8 @@ pub(crate) enum Gate {
     Unnamed(String),
     /// A type, by its name: no code of the crate implements the trait for it ([`crate::syntax::impls`]).
     Lacks(Implemented),
+    /// A type of the module, by its name: some code of the crate implements the trait for it.
+    Has(Implemented),
     /// A function, by its name, that is a finding of its file's: it is none when a macro that the file calls may name it as a value.
     ByMacro(String),
     /// A loop that calls these macros, a finding of its file's: it is none when one of them may jump ([`crate::syntax::flow`]).
@@ -114,6 +116,8 @@ pub(crate) enum Via {
     Unnamed(String),
     /// A type that another file may implement the trait for: a finding when no file of the crate does.
     Lacks(Implemented),
+    /// A type that another module may implement the trait for: a finding when one does.
+    Has(Implemented),
     /// One that only its file can name, or a macro that it calls.
     ByMacro(String),
     /// A loop, by the macros that it calls.
@@ -274,7 +278,7 @@ pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Li
         let waits = match &c.via {
             Via::Item => exportable,
             Via::Method(_) => exportable_method(&c.node),
-            Via::Unnamed(_) | Via::Lacks(_) | Via::ByMacro(_) | Via::Jumps(_) | Via::Expands { .. } => true,
+            Via::Unnamed(_) | Via::Lacks(_) | Via::Has(_) | Via::ByMacro(_) | Via::Jumps(_) | Via::Expands { .. } => true,
             Via::Never | Via::Entry(_) => false,
         };
         if crate::syntax::impls::has(c.lint) && !crate::syntax::impls::is_built(&c.node, config) {
@@ -415,6 +419,8 @@ pub(crate) fn check<'w>(
     let more_values = || more_values.get_or_init(|| named(true));
     let implemented = std::cell::OnceCell::new();
     let implemented = || implemented.get_or_init(|| Implementations::of(krate, tree, texts, config.edition)).as_ref();
+    let displays = std::cell::OnceCell::new();
+    let displays = || displays.get_or_init(|| Displays::of_crate(krate, names, config));
     for (m, module) in krate.modules.iter().enumerate() {
         for (i, item) in module.items.iter().enumerate() {
             let Item::Gated(p) = item else { continue };
@@ -424,14 +430,7 @@ pub(crate) fn check<'w>(
             }
             let counts = |test: bool| is_for_build(krate, p, (m, i), config, test);
             let mut levels = levels_in(krate, config, p.lint, module, &p.attrs, &counts);
-            if levels.is_empty() {
-                continue;
-            }
-            // Docs that aren't shown need no section, and none is one too many.
-            if matches!(p.lint, Lint::MissingErrorsDoc | Lint::UnnecessarySafetyDoc)
-                && !config.check_private_items
-                && (module.attrs.hidden || p.attrs.hidden)
-            {
+            if levels.is_empty() || is_on_docs_not_shown(p, module, config) {
                 continue;
             }
             if let Some(taken) = taken_back(p, module.file, texts, &macros, &more_values) {
@@ -456,12 +455,14 @@ pub(crate) fn check<'w>(
                     continue;
                 }
             }
-            if let Gate::Lacks(what) = &p.gate {
+            if let Gate::Lacks(what) | Gate::Has(what) = &p.gate {
                 let built = [false, true].map(|test| is_built_in(&module.attrs, &p.attrs, config, test));
-                let Some(lacks) = built.contains(&true).then(|| implemented()?.are_lacking(what, config)).flatten() else { continue };
-                let is_one = |test| counts(test) && built[usize::from(test)] && lacks[usize::from(test)];
+                let has = matches!(p.gate, Gate::Has(_));
+                let asked = || if has { displays().of(names, m, &what.ty) } else { implemented()?.are_lacking(what, config) };
+                let Some(so) = built.contains(&true).then(asked).flatten() else { continue };
+                let is_one = |test| counts(test) && built[usize::from(test)] && so[usize::from(test)];
                 levels = levels_in(krate, config, p.lint, module, &p.attrs, &is_one);
-                if levels.is_empty() || macros().may_use(&what.of, texts) {
+                if levels.is_empty() || (!has && macros().may_use(&what.of, texts)) {
                     continue;
                 }
             }
@@ -507,6 +508,13 @@ pub(crate) fn check<'w>(
     }
 }
 
+/// Is `p` about a section of docs that aren't shown? Those need none, and none is one too many.
+fn is_on_docs_not_shown(p: &Pending, module: &Module<'_>, config: &Config) -> bool {
+    matches!(p.lint, Lint::MissingErrorsDoc | Lint::UnnecessarySafetyDoc)
+        && !config.check_private_items
+        && (module.attrs.hidden || p.attrs.hidden)
+}
+
 /// Whether a macro takes the finding `p`, which the file `path` has by itself, back; `None` for one that no macro does. `values` are
 /// the names that some file may use as a value, those beside the crate's too.
 fn taken_back<'m>(
@@ -533,13 +541,46 @@ fn is_built_in(module: &Attrs, own: &Attrs, config: &Config, test: bool) -> bool
     module.cfg.iter().chain(&own.cfg).all(|when| config.built_here(when, test) == Some(true))
 }
 
+/// The types of the crate that an `impl` in a module is surely of std's `Display` for ([`Gate::Has`]), each by the module and the item that it is,
+/// and whether the build here without `cfg(test)`, and the one with it, are known to have one.
+struct Displays(BTreeMap<(usize, usize), [bool; 2]>);
+
+impl Displays {
+    fn of_crate<'n, 'c: 'n, 'a: 'c>(krate: &Crate<'_>, names: impl Fn() -> &'n Names<'c, 'a>, config: &Config) -> Displays {
+        let mut out: BTreeMap<_, [bool; 2]> = BTreeMap::new();
+        for (m, module) in krate.modules.iter().enumerate() {
+            for item in module.items {
+                let Item::Implements { cfg, displayed, .. } = item else { continue };
+                if displayed.is_empty() {
+                    continue;
+                }
+                let is_there = |test| module.attrs.cfg.iter().chain(cfg).all(|when| config.built_here(when, test) == Some(true));
+                let there = [false, true].map(is_there);
+                if let Some(ty) = there.contains(&true).then(|| names().only(m, displayed, false, false)).flatten() {
+                    let known = out.entry(ty).or_default();
+                    *known = [known[0] || there[0], known[1] || there[1]];
+                }
+            }
+        }
+        Displays(out)
+    }
+
+    /// Whether each build is known to have one for the type `ty` of the module `m`. Most crates have none apart from its type, and then no name
+    /// is asked.
+    fn of<'n, 'c: 'n, 'a: 'c>(&self, names: impl Fn() -> &'n Names<'c, 'a>, m: usize, ty: &String) -> Option<[bool; 2]> {
+        let ty = (!self.0.is_empty()).then(|| names().only(m, std::slice::from_ref(ty), false, false)).flatten()?;
+        self.0.get(&ty).copied()
+    }
+}
+
 /// The `impl`s of the traits that [`Gate::Lacks`] asks about, as far as a crate's files say.
 struct Implementations<'k, 't, 'a> {
     /// Those in modules, and what the `macro_rules!` there write, each with the predicates that it is under.
     written: BTreeSet<(&'a Implemented, Vec<&'k str>)>,
     renamed: Renamed,
-    /// The words of the macros that are called in the place of an item, each of which may be a type that one implements it for.
-    words: BTreeSet<&'a str>,
+    /// The words of each macro call in the place of an item, in order, each of which may be a type that the macro implements it for, and the
+    /// predicates that the call is under.
+    words: Vec<(&'a [String], Vec<&'k str>)>,
     /// The texts of the files that a macro may load.
     beside: Vec<String>,
     /// The crate's files, each with the predicates of the modules that have it, and what each that was asked has in bodies too: `None` for
@@ -562,10 +603,10 @@ impl<'k, 't, 'a> Implementations<'k, 't, 'a> {
         }
         let hidden = tree.hidden(krate, true, false)?;
         let beside: Option<Vec<_>> = hidden.files().filter(|f| !own.contains_key(f)).map(|f| texts.read(f).map(Cow::into_owned)).collect();
-        let (mut written, mut words, mut renamed) = (BTreeSet::new(), BTreeSet::new(), Renamed::new());
+        let (mut written, mut words, mut renamed) = (BTreeSet::new(), Vec::new(), Renamed::new());
         for (module, item) in krate.modules.iter().flat_map(|m| m.items.iter().map(move |item| (m, item))) {
             match item {
-                Item::Implements { what, cfg } => {
+                Item::Implements { what, cfg, .. } => {
                     written.insert((what, texts_of(&module.attrs.cfg).chain(texts_of(cfg)).collect()));
                 }
                 Item::Type { name, alias: path, .. } | Item::Use(Use { path, name: Some(name), .. }) => {
@@ -573,7 +614,9 @@ impl<'k, 't, 'a> Implementations<'k, 't, 'a> {
                         renamed.entry(of.clone()).or_default().push(name.clone());
                     }
                 }
-                Item::Macro { words: more, .. } => words.extend(more.iter().map(String::as_str)),
+                Item::Macro { words: more, cfg, .. } if !more.is_empty() => {
+                    words.push((more.as_slice(), texts_of(&module.attrs.cfg).chain(texts_of(cfg)).collect()));
+                }
                 _ => {}
             }
         }
@@ -593,12 +636,15 @@ impl<'k, 't, 'a> Implementations<'k, 't, 'a> {
         let names = names_of(&what.ty, &[&self.renamed]);
         let has_one = |text: &str| names.iter().any(|name| text.contains(name));
         let always = || vec![Vec::new()];
-        if names.iter().any(|name| self.words.contains(name.as_str())) || self.beside.iter().any(|t| has_one(t)) {
+        if self.beside.iter().any(|t| has_one(t)) {
             return always();
         }
         let is_it = |w: &Implemented| w.of == what.of && names.contains(&w.ty);
         let in_modules = self.written.iter().filter(|(w, _)| is_it(w));
-        let mut out: Vec<Vec<String>> = in_modules.map(|(_, cfgs)| cfgs.iter().map(ToString::to_string).collect()).collect();
+        let by_macros =
+            self.words.iter().filter(|(words, _)| names.iter().any(|name| words.binary_search(name).is_ok())).map(|(_, cfgs)| cfgs);
+        let all = in_modules.map(|(_, cfgs)| cfgs).chain(by_macros);
+        let mut out: Vec<Vec<String>> = all.map(|cfgs| cfgs.iter().map(ToString::to_string).collect()).collect();
         for (file, modules) in &self.own {
             if out.iter().any(Vec::is_empty) {
                 return always();

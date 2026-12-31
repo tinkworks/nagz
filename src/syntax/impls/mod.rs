@@ -21,7 +21,7 @@ pub(crate) use written::{Renamed, Written, names_of};
 
 use super::scope;
 use super::{OneBuild, Place, Sink, bare};
-use crate::gated::{Candidate, Implemented};
+use crate::gated::{self, Candidate, Implemented};
 use crate::source::own_attrs;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasGenericArgs};
@@ -59,7 +59,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     }
 }
 
-/// The findings of `item` that wait for the crate: those that an `impl` in another file takes away.
+/// The findings of `item` that wait for the crate: those that an `impl` in another file takes away, or makes.
 pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
     let Some(imp) = ast::Impl::cast(item.clone()) else { return };
     if imp.trait_().is_some() {
@@ -81,7 +81,7 @@ pub(super) fn to_string(item: &SyntaxNode, config: &Config, one_build: &OneBuild
 
 /// Is `lint` one that [`candidates`] gives?
 pub(crate) fn has(lint: Lint) -> bool {
-    matches!(lint, Lint::FromOverInto | Lint::InherentToString)
+    matches!(lint, Lint::FromOverInto | Lint::InherentToString | Lint::InherentToStringShadowDisplay)
 }
 
 /// The `impl` of `Display`, or the `impl<T> From<T>`, that `imp` is, for the findings that wait to hear that there is none.
@@ -93,6 +93,18 @@ pub(crate) fn implemented(imp: &ast::Impl) -> Option<Implemented> {
     }
     let ty = crate::outline::type_path(imp.self_ty()).pop()?;
     Some(Implemented { of: of.to_string(), ty })
+}
+
+/// The path of the type that `imp`, in a module, is surely an `impl` of std's `Display` for, from that module. Empty where that isn't sure, and
+/// for one beside its type, which the file sees by itself.
+pub(crate) fn displayed(imp: &ast::Impl) -> Vec<String> {
+    let path = crate::outline::type_path(imp.self_ty().map(types::unparen));
+    // This is first: most are beside it, and what a name means is read of the whole scope.
+    let is_beside = matches!(path.as_slice(), [name] if types::has_adt_beside(imp.syntax(), name));
+    if is_beside || !gated::in_modules(imp.syntax()) || !implements(imp, super::Std::Display) || may_be_rewritten(imp.syntax()) {
+        return Vec::new();
+    }
+    path
 }
 
 /// The types that a `macro_rules!` may implement `Display` or `From` for by itself: the names after a `for`.
@@ -275,8 +287,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::InherentToString | Lint::InherentToStringShadowDisplay => {
             "a type that another file has, or an alias of `String`; a `String` where a glob of another file of the crate may give the name \
              (`use super::*`); a type with a derive that isn't std's or serde's, or an attribute that may \
-             be a macro, which may give it a `Display`; a type whose `Display` is in another module or in a body, or that has generic parameters and a \
-             `Display`; a type or a `Display` under a `cfg` that isn't known to be on or off here; a type with the last name of one that has a `Display` elsewhere in the crate, or that a call of a macro names; a crate with a \
+             be a macro, which may give it a `Display`; a type whose `Display` is in a body of another module, is for an alias of it, or is written by a macro; one that has generic \
+             parameters and a `Display`; a type or a `Display` under a `cfg` that isn't known to be on or off here; a type with the last name of one that has a `Display` elsewhere in the crate, or that a call of a macro names; a crate with a \
              file that isn't found, or whose macros may load one from anywhere"
         }
         Lint::ManualAsyncFn => {

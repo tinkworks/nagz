@@ -1,7 +1,7 @@
 //! Which `impl`s of `Display` and `From` some code may have, wherever they are in it: rustc takes one in a function's body or
 //! in a `const _: () = { .. }` for a type outside it too.
 
-use super::{conversions, trait_name, written_by};
+use super::{conversions, may_be_rewritten, trait_name, written_by};
 use crate::outline::type_path;
 use crate::syntax::bare;
 use ra_ap_syntax::ast::{self, HasName};
@@ -54,10 +54,11 @@ pub(crate) struct Written {
     /// `impl<T> From<T>`.
     impls: BTreeSet<(String, String, Vec<String>)>,
     renamed: Renamed,
-    /// The words in the calls of macros, each of which may be a type that the macro implements a trait for.
-    words: BTreeSet<String>,
-    /// It has an `include!`, whose file isn't read.
-    includes: bool,
+    /// The words in each call of a macro, each of which may be a type that the macro implements a trait for, and the predicates that the call is
+    /// under in the file.
+    words: Vec<(BTreeSet<String>, Vec<String>)>,
+    /// The predicates that each `include!` is under, whose file isn't read.
+    includes: BTreeSet<Vec<String>>,
 }
 
 impl Written {
@@ -101,7 +102,11 @@ impl Written {
     fn extend_by_call(&mut self, call: Option<ast::MacroCall>) {
         let Some(call) = call else { return };
         let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref());
-        self.includes |= name.is_some_and(|n| bare(n.text()) == "include");
+        // A macro among the attributes may keep the call, whatever the `cfg` beside it says.
+        let cfgs = || if may_be_rewritten(call.syntax()) { Vec::new() } else { super::cfgs_around(call.syntax()) };
+        if name.is_some_and(|n| bare(n.text()) == "include") {
+            self.includes.insert(cfgs());
+        }
         let tokens = || call.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token);
         let next = |t: &SyntaxToken| std::iter::successors(t.next_token(), SyntaxToken::next_token).find(|t| !t.kind().is_trivia());
         // The call itself is among them.
@@ -113,7 +118,8 @@ impl Written {
                     && before_a_call().is_some_and(|t| matches!(t.kind(), SyntaxKind::L_PAREN | SyntaxKind::L_CURLY | SyntaxKind::L_BRACK)))
         };
         if tokens().any(writes_code) {
-            self.words.extend(tokens().filter(|t| t.kind() == SyntaxKind::IDENT).map(|t| bare(t.text()).to_string()));
+            let words = tokens().filter(|t| t.kind() == SyntaxKind::IDENT).map(|t| bare(t.text()).to_string());
+            self.words.push((words.collect(), cfgs()));
         }
     }
 
@@ -128,7 +134,7 @@ impl Written {
     pub(crate) fn under(&self, of: &str, ty: &str, around: &Renamed) -> Vec<&[String]> {
         let [traits, types] = [of, ty].map(|name| names_of(name, &[&self.renamed, around]));
         let impls = self.impls.iter().filter(|(of, ty, _)| traits.contains(of) && types.contains(ty));
-        let by_a_macro = self.includes || types.iter().any(|ty| self.words.contains(ty));
-        impls.map(|(.., cfgs)| cfgs.as_slice()).chain(by_a_macro.then_some(&[][..])).collect()
+        let by_macros = self.words.iter().filter(|(words, _)| !words.is_disjoint(&types)).map(|(_, cfgs)| cfgs).chain(&self.includes);
+        impls.map(|(.., cfgs)| cfgs).chain(by_macros).map(Vec::as_slice).collect()
     }
 }
