@@ -1336,7 +1336,7 @@ one on, under another name or by a `*` too (`src/shared_macros/paths.rs`), so it
 
 **The modules that a macro writes.** `cfg_rt! { mod a; }`, `modules!(a, b);` and a `cfg_if!` of the crate's own load files. nagz puts what such a call writes
 in its place (`write_modules` in `src/tree.rs`), so `a.rs` has the levels and the `cfg`s of the modules above the call and those that the macro writes around
-the `mod`, and may call the crate's macros. It does so again until nothing changes, as the next macro may be in a file that the last one loads, and keeps the answer in the cache by the
+the `mod`, and may call the crate's macros. It does so again until nothing changes, at most 16 times, as the next macro may be in a file that the last one loads: what is further down is linted by itself. It keeps the answer in the cache by the
 text of the definitions. An attribute on the call itself hands down no level, as rustc has it, but a `cfg` counts. A call may be 64 deep: a `cfg_if!` with more branches than
 some 60 has the rest of its files linted by themselves. With `--base`, a file whose place in the tree differs between the two sides is linted on both.
 `fixtures/seeded/written_modules.rs.txt` has the cases.

@@ -95,7 +95,31 @@ pub(crate) fn attr_walk(attr: &ast::Attr, mut each: impl FnMut(&str, TextRange))
     }
     let body = text.trim_start_matches('#').trim_start_matches('!');
     let body = body.strip_prefix('[').and_then(|b| b.strip_suffix(']')).unwrap_or(body);
-    if body.starts_with("cfg") && body.contains(",)") { without_last_commas(body) } else { body.to_string() }
+    let body = if body.contains("=(") { Cow::Owned(without_parentheses(body)) } else { Cow::Borrowed(body) };
+    if body.starts_with("cfg") && body.contains(",)") { without_last_commas(&body) } else { body.into_owned() }
+}
+
+/// `text` with the string of each `name=("value")` out of its parentheses: they are put around the `$p` of an `expr` where a macro writes
+/// `#[path = $p]`, and nobody writes them.
+fn without_parentheses(text: &str) -> String {
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some(next) = rest.chars().next() {
+        let after = if out.ends_with('=') { rest.trim_start_matches('(') } else { rest };
+        let depth = rest.len() - after.len();
+        let string = if after.starts_with(['"', 'r']) { crate::cfg::literal(after) } else { None };
+        let used = match string {
+            Some((_, used)) if after[used..].starts_with(&")".repeat(depth)) => {
+                out.push_str(&after[..used]);
+                depth + used + depth
+            }
+            _ => {
+                out.push(next);
+                next.len_utf8()
+            }
+        };
+        rest = &rest[used..];
+    }
+    out
 }
 
 /// The predicate or `cfg_attr` `text` without a comma before a closing parenthesis: rustc takes one, and it says nothing.
@@ -623,7 +647,8 @@ pub fn summarize(text: &str) -> Summary {
 
 /// `summary`, that of the file `source`, with what its macros write in the place of the calls that `written` has.
 pub(crate) fn with_written(summary: &Summary, source: &SourceFile, written: &Written) -> Summary {
-    let any = summary.loaders.any && names_a_module(&source.syntax().text().to_string());
+    let text = source.syntax().text().to_string();
+    let any = summary.loaders.any && (names_a_module(&text) || renames_include(&text));
     let mut out = Summary { has_rules: summary.has_rules, macros: summary.macros.clone(), ..Summary::default() };
     out.loaders.any = any;
     read_items(source, written, &mut out);
@@ -1842,6 +1867,30 @@ mod tests {
         }
         let inline = format!("{ITEMS}{ALLOW}pub mod i {{ items! {{ pub mod a; }} }}\n");
         assert_eq!(ones(&[("src/lib.rs", &inline), ("src/i/a.rs", ONE)]), [""; 0]);
+    }
+
+    /// rustc takes a string that is given as an `expr` in an attribute, in what another macro hands on too.
+    #[test]
+    fn a_path_that_a_macro_is_given_as_an_expression_is_followed() {
+        assert_eq!(without_parentheses(r#"cfg_attr(a=(("b)")),path=("c"),d="=(e)")"#), r#"cfg_attr(a="b)",path="c",d="=(e)")"#);
+        for path in ["#[path = $p]", "#[cfg_attr(all(), path = $p)]"] {
+            let rules = format!("macro_rules! load {{ ($n:ident, $p:expr) => {{ {path} pub mod $n; }}; }}\n");
+            for call in ["load!(a, \"imp/x.rs\");", "macro_rules! deep { ($p:expr) => { load!(a, $p); }; }\ndeep!(\"imp/x.rs\");"] {
+                let lib = format!("{rules}{ALLOW}pub mod quiet {{}}\n{call}\n");
+                let files = [("Cargo.toml", "[package]\nname = \"p\"\nedition = \"2024\"\n"), ("src/lib.rs", &lib), ("src/imp/x.rs", ONE)];
+                let files = Memory::new(files.map(|(path, text)| (PathBuf::from(path), text.as_bytes().to_vec())));
+                let report = crate::lint_files(&files, &crate::Config::with_every_preview(), &mut crate::Cache::default(), 1);
+                assert_eq!((report.unchecked(), report.alone), (Vec::new(), Vec::new()), "{lib}");
+            }
+        }
+    }
+
+    /// An `include!` by another name may load any file, also beside a macro that writes a `mod`.
+    #[test]
+    fn a_renamed_include_still_counts_where_a_macro_writes_a_module() {
+        let lib =
+            format!("{ITEMS}use std::include as inc;\nitems! {{ mod b; }}\n#[cfg(any())]\nmod a;\nmod i {{ super::inc!(\"a.rs\"); }}\n");
+        assert_eq!(ones(&[("src/lib.rs", &lib), ("src/a.rs", ONE), ("src/b.rs", "")]), ["src/a.rs:1"]);
     }
 
     /// The macro is of another file, by its name, a path or a `use`, and the module's name is what the call gives.
