@@ -120,6 +120,70 @@ impl Point {
     fn late() {} //~ clippy::arbitrary_source_item_ordering
 }
 
+macro_rules! function { //~ clippy::arbitrary_source_item_ordering
+    ($n:ident) => {
+        fn $n() {}
+    };
+}
+macro_rules! given {
+    ($($i:item)*) => {
+        $($i)*
+    };
+}
+macro_rules! both {
+    () => {
+        given! { struct Written; }
+        function!(written);
+    };
+}
+
+mod builds { //~ clippy::arbitrary_source_item_ordering
+    #[cfg(not(test))]
+    fn without() {}
+    struct A; //~ clippy::arbitrary_source_item_ordering
+    #[cfg(any(test, windows))]
+    fn with() {}
+    #[cfg(any(test, unix))]
+    struct B; //~ clippy::arbitrary_source_item_ordering
+    #[test]
+    fn a_test() {}
+    struct C; //~ clippy::arbitrary_source_item_ordering
+    #[cfg(windows)]
+    fn off() {}
+    struct D;
+    #[cfg(test)]
+    fn passed_over() {}
+    struct E;
+}
+
+mod calls {
+    function!(a);
+    struct A; //~ clippy::arbitrary_source_item_ordering
+    both!();
+    struct B; //~ clippy::arbitrary_source_item_ordering
+    const C: u8 = 1; //~ clippy::arbitrary_source_item_ordering
+    given! { fn b() {} }
+    struct D; //~ clippy::arbitrary_source_item_ordering
+    #[cfg(windows)]
+    function!(c);
+    struct E;
+}
+
+struct Fields {
+    #[cfg(test)]
+    c: u8,
+    b: u8, //~ clippy::arbitrary_source_item_ordering
+    #[cfg(not(test))]
+    a: u8, //~ clippy::arbitrary_source_item_ordering
+}
+
+struct Calling;
+
+impl Calling {
+    function!(b);
+    fn a() {} //~ clippy::arbitrary_source_item_ordering
+}
+
 fn main() {
     struct Local {
         b: u8,

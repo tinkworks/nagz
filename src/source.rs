@@ -175,7 +175,7 @@ pub(crate) fn lint_syntax(
     let mut out: Vec<Finding> = Vec::new();
     for at in 0..crates.len() {
         out.extend(lint_for(text, file, crates, at, (&lines, &attrs, &own)));
-        if crates[at].config.on.meets(&IN_EXPANSIONS) {
+        if asks_for_expansions(crates[at].config) {
             let mut known: BTreeSet<_> = out.iter().map(|f| (f.lint, f.level, f.line, f.column)).collect();
             lint_expansions(file, crates, at, (&attrs, &own), &written, &mut |lint, level, (_, start), message| {
                 let (line, column) = lines.position(text, start);
@@ -224,7 +224,7 @@ pub(crate) fn lint_shared(
     let attrs = AttrsAbove::default();
     let own = OwnMacros::new(text, file.syntax(), macros, crates.first().map_or(2024, |c| c.config.edition));
     let mut out = Vec::new();
-    if !crates.iter().any(|c| c.config.on.meets(&IN_EXPANSIONS)) {
+    if !crates.iter().any(|c| asks_for_expansions(c.config)) {
         return out;
     }
     let mut written = metered("expansions", || crate::expansion::of_given(text, file.syntax(), &own, given));
@@ -1002,6 +1002,11 @@ static IN_EXPANSIONS: LazyLock<LintSet> = LazyLock::new(|| {
     LintSet::of(&lints)
 });
 
+/// Is a lint on that has findings in what a macro writes, or by that?
+fn asks_for_expansions(config: &Config) -> bool {
+    config.on.meets(&IN_EXPANSIONS) || config.on.has(Lint::ArbitrarySourceItemOrdering)
+}
+
 /// What takes a finding with the text that has it and its place there.
 type Placed<'a> = dyn FnMut(Lint, Level, (crate::expansion::Source, TextSize), &str) + 'a;
 
@@ -1088,6 +1093,16 @@ fn lint_expansions(
             });
         });
     }
+    // What is after a call is compared with what that writes.
+    metered("ordering", || {
+        crate::syntax::ordering::after_calls(written, &crates[at].config_here(), own, &mut |lint, node, start, message, build| {
+            crate::work::found(lint);
+            let scope = crate::syntax::in_build(build);
+            for level in levels(lint, node, &attrs.of(node), &scope, (crates, at), &macros) {
+                found(lint, level, (0, start), &message);
+            }
+        });
+    });
 }
 
 /// Is the macro call `call` what a `CStr::from_ptr` is given? Clippy has its finding on a literal in there at that alone.
