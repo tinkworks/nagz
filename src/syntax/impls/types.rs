@@ -20,6 +20,20 @@ pub(super) fn is_adt(node: &SyntaxNode) -> bool {
     matches!(node.kind(), SyntaxKind::STRUCT | SyntaxKind::ENUM | SyntaxKind::UNION)
 }
 
+/// Is there a `struct`, an `enum` or a `union` with the name `name` beside `node`? No node is made for the question.
+pub(super) fn has_adt_beside(node: &SyntaxNode, name: &str) -> bool {
+    let Some(scope) = node.parent() else { return false };
+    let scope = scope.green();
+    let mut items = scope.children().filter_map(NodeOrToken::into_node);
+    items.any(|item| {
+        matches!(SyntaxKind::from(item.kind().0), SyntaxKind::STRUCT | SyntaxKind::ENUM | SyntaxKind::UNION)
+            && item.children().filter_map(NodeOrToken::into_node).any(|n| {
+                SyntaxKind::from(n.kind().0) == SyntaxKind::NAME
+                    && n.children().filter_map(NodeOrToken::into_token).any(|t| crate::syntax::bare(t.text()) == name)
+            })
+    })
+}
+
 /// `ty` without the parentheses around it.
 pub(super) fn unparen(mut ty: ast::Type) -> ast::Type {
     while let ast::Type::ParenType(p) = &ty {
