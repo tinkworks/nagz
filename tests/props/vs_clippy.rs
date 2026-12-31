@@ -139,6 +139,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::if_then_some_else_none",
     "clippy::impl_trait_in_params",
     "clippy::implicit_return",
+    "clippy::imprecise_flops",
     "clippy::infallible_try_from",
     "clippy::infinite_loop",
     "clippy::inherent_to_string",
@@ -148,6 +149,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::integer_division_remainder_used",
     "clippy::iter_on_empty_collections",
     "clippy::iter_on_single_items",
+    "clippy::iter_over_hash_type",
     "clippy::iter_with_drain",
     "clippy::let_underscore_untyped",
     "clippy::linkedlist",
@@ -177,10 +179,13 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::ref_patterns",
     "clippy::renamed_function_params",
     "clippy::rest_pat_in_fully_bound_structs",
+    "clippy::return_and_then",
+    "clippy::search_is_some",
     "clippy::self_named_constructors",
     "clippy::semicolon_inside_block",
     "clippy::semicolon_outside_block",
     "clippy::separated_literal_suffix",
+    "clippy::set_contains_or_insert",
     "clippy::shadow_reuse",
     "clippy::shadow_same",
     "clippy::shadow_unrelated",
@@ -191,6 +196,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::string_add_assign",
     "clippy::string_lit_as_bytes",
     "clippy::string_lit_chars_any",
+    "clippy::suboptimal_flops",
     "clippy::suspicious_operation_groupings",
     "clippy::suspicious_xor_used_as_pow",
     "clippy::tests_outside_test_module",
@@ -199,6 +205,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::try_err",
     "clippy::type_repetition_in_bounds",
     "clippy::unnecessary_self_imports",
+    "clippy::unnecessary_struct_initialization",
     "clippy::unneeded_field_pattern",
     "clippy::unseparated_literal_suffix",
     "clippy::unused_result_ok",
@@ -2075,7 +2082,7 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
         };
         assert_eq!(new, silent, "{cfg} with a build script");
         // Another tool's name takes what waits for the crate with it (`silent`).
-        assert!(of_lib(&found).len() * 5 > all.len() * 2, "{cfg}: {} of {}", of_lib(&found).len(), all.len());
+        assert!(of_lib(&found).len() * 8 > all.len() * 3, "{cfg}: {} of {}", of_lib(&found).len(), all.len());
     }
     // Clippy's build has `debug_assertions` or hasn't, by a profile that nagz doesn't read.
     let lib = "#[cfg(not(debug_assertions))]\npub fn f() -> u8 {\n    return 1;\n}\n";

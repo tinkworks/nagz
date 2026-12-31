@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 334 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
+lints that need a parse and nothing else (or no more than what the syntax settles), 341 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
 only once it is proven to be as correct as clippy's, as few are yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
@@ -475,6 +475,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::impl_trait_in_params` | preview | a corpus compared without it; gap |
 | `clippy::implicit_return` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::impossible_comparisons` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::imprecise_flops` | preview | a corpus compared without it; gap |
 | `clippy::inconsistent_digit_grouping` | preview | gap |
 | `clippy::indexing_slicing` | preview | a difference in the fixtures; a difference on a corpus; gap; known: index:inferred |
 | `clippy::ineffective_bit_mask` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
@@ -501,6 +502,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::iter_nth_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::iter_on_empty_collections` | preview | a corpus compared without it; gap |
 | `clippy::iter_on_single_items` | preview | a corpus compared without it; gap |
+| `clippy::iter_over_hash_type` | preview | a corpus compared without it; gap |
 | `clippy::iter_skip_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::iter_with_drain` | preview | a corpus compared without it; gap |
 | `clippy::iterator_step_by_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
@@ -618,8 +620,10 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::repr_packed_without_abi` | preview | gap |
 | `clippy::reserve_after_initialization` | preview | gap |
 | `clippy::rest_pat_in_fully_bound_structs` | preview | a corpus compared without it; gap |
+| `clippy::return_and_then` | preview | a corpus compared without it; gap |
 | `clippy::reversed_empty_ranges` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::same_functions_in_if_condition` | preview | gap |
+| `clippy::search_is_some` | preview | a corpus compared without it; gap |
 | `clippy::self_assignment` | preview | a difference on a corpus; gap |
 | `clippy::self_named_constructors` | preview | gap |
 | `clippy::self_named_module_files` | preview | a corpus compared without it; a difference in the fixtures; gap |
@@ -628,6 +632,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::semicolon_outside_block` | preview | a corpus compared without it; gap |
 | `clippy::separated_literal_suffix` | preview | a difference on a corpus; gap |
 | `clippy::serde_api_misuse` | preview | gap; nothing generated |
+| `clippy::set_contains_or_insert` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::shadow_reuse` | preview | a corpus compared without it; gap |
 | `clippy::shadow_same` | preview | a corpus compared without it; gap |
 | `clippy::shadow_unrelated` | preview | a corpus compared without it; gap |
@@ -645,6 +650,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::string_slice` | preview | a difference on a corpus; gap |
 | `clippy::struct_excessive_bools` | preview | gap |
 | `clippy::struct_field_names` | preview | a difference on a corpus; gap; nothing generated |
+| `clippy::suboptimal_flops` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::suspicious_arithmetic_impl` | preview | gap |
 | `clippy::suspicious_assignment_formatting` | preview | gap |
 | `clippy::suspicious_doc_comments` | preview | gap |
@@ -676,6 +682,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::unnecessary_literal_bound` | preview | gap; nothing generated |
 | `clippy::unnecessary_safety_doc` | preview | a corpus compared without it; gap |
 | `clippy::unnecessary_self_imports` | preview | gap; nothing generated |
+| `clippy::unnecessary_struct_initialization` | preview | a corpus compared without it; gap |
 | `clippy::unneeded_field_pattern` | preview | gap |
 | `clippy::unneeded_struct_pattern` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::unneeded_wildcard_pattern` | preview | gap |
@@ -840,7 +847,7 @@ kind of machine):
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 334 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 341 lints,
 nearly all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -1439,7 +1446,7 @@ targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
 nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 196
-(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 285 of the 334 have a finding in 1,000 generated crates,
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 292 of the 341 have a finding in 1,000 generated crates,
 at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
@@ -2485,6 +2492,56 @@ The three of `float_arithmetic` are a `0.0 / 0.0` that a macro of the file write
 
 **Time**, against main at 1a929a3 with the lints off (2026-12-31, 4 vCPU Intel Xeon @ 2.10GHz, 16 GB, Linux 6.18): with no cache on one thread, waaagh at a127110 takes 4,467 to 4,468 M instructions (+0.01%,
 `valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4` on this repository and on the crate `cc` 1.15.0 finds no metric slower, no real difference for 7, and can't tell for 9: the machine was too noisy. The findings are the same.
+
+### Thirteenth batch of #112: 7 lints on floats, hash tables and what is written the long way round
+
+`iter_over_hash_type` and `return_and_then` of clippy's `restriction` group, `imprecise_flops`, `search_is_some`, `set_contains_or_insert`, `suboptimal_flops` and `unnecessary_struct_initialization` of its `nursery`.
+The two on floats are in `src/syntax/flops.rs`, the others in `src/syntax/shortcuts.rs`, ported from clippy's source at 1.100.0. They are off, as clippy's are, until something turns one on, and in preview.
+
+- **The types** are read as for the eleventh batch, with `Cx::exact` of `src/syntax/options/ty.rs`. It knows now what an iterator is, whether it is a hash table's own (`map.keys()`, and not `map.keys().rev()`), a `BTreeSet`, a `Range`, and whether a struct of the
+  file is a `Copy`. What an `iter`, an `into_iter`, a `chars` or a `lines` gives is taken for an iterator, also of a type that isn't known: a guess, by the name.
+- `suboptimal_flops` has a sum with a product (`a * b + c`) only where all three are known for floats. For `if a > 0 { a } else { -a }`, `a.ln() / b.ln()` and `a * PI / 180.0` it asks for no type, as clippy doesn't. In a `const fn` it goes by the `msrv`, and in
+  a package that names `no_std` only the angles have a finding.
+- `return_and_then` leaves an `and_then` alone that clippy's `bind_instead_of_map` or `unnecessary_lazy_evaluations` is for, one in the body of an `async fn`, and one on an `Option` of a reference (or of what isn't known) where the value may borrow from something that
+  the statement drops.
+- `set_contains_or_insert` stops at the first thing that may change the set, at a macro that names it, and at a new binding of a name that is asked for.
+- `unnecessary_struct_initialization` finds `S { ..a }`, `S { a: b.a, b: b.b }` and `r.start..r.end`, which is a struct to clippy. Where a pointer is made of the struct, it has a finding only if the value itself would do there.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-31, Linux, 4 vCPU, toolchain 1.100.1; with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::imprecise_flops` | 31 | 0 | 0 |
+| `clippy::iter_over_hash_type` | 37 | 0 | 0 |
+| `clippy::return_and_then` | 33 | 0 | 0 |
+| `clippy::search_is_some` | 43 | 0 | 0 |
+| `clippy::set_contains_or_insert` | 18 | 0 | 1 |
+| `clippy::suboptimal_flops` | 86 | 0 | 1 |
+| `clippy::unnecessary_struct_initialization` | 26 | 0 | 0 |
+
+The two that are missed are an `insert` in an `assert!`, and `a.powf(20_000_000.0)` of an `f64`, which has none for an `f32`.
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints <the 7> --work DIR --target DIR --out result.json`, then `table`, on the 317 crates of a local cargo registry
+(2026-12-31, Linux, 4 vCPU, clippy 1.100.1); 168 of them build offline.
+
+| lint | both | nagz only: `cfg` off | nagz only: test code | nagz only: file not read | nagz only: unexplained | clippy only |
+|---|--:|--:|--:|--:|--:|--:|
+| `iter_over_hash_type` | 7 | 1 | 0 | 4 | 0 | 3 |
+| `return_and_then` | 15 | 3 | 0 | 0 | 1 | 14 |
+| `set_contains_or_insert` | 0 | 2 | 0 | 0 | 0 | 0 |
+| `suboptimal_flops` | 13 | 1 | 0 | 0 | 0 | 0 |
+| `unnecessary_struct_initialization` | 4 | 0 | 0 | 0 | 0 | 12 |
+
+- The one that `table` doesn't explain is in rustix 1.1.6, in a module that a feature turns on: with `--no-default-features --features std,time,event` clippy has it.
+- Two false ones that earlier runs of this found are gone, and are in the fixtures: an `Option<&OsStr>` that a function gives for an `"a"`, which clippy takes for something that the statement drops, and `AstPtr { raw: self.raw }`, which
+  makes an `AstPtr<U>` of an `AstPtr<N>`.
+- **The 12 of `unnecessary_struct_initialization` that are missed** are all `r.start..`, `..r.end` and `..=r.end` in winnow's two versions. **`return_and_then` misses 14 of 29**: they have a value of another file's
+  function or trait, or a closure's parameter. The 3 of `iter_over_hash_type` are in the arguments of a macro of the crate's own, and what a `mem::take` gives.
+- On waaagh at a127110 (`--all-targets`) nagz has 7 of the 12 of `return_and_then` and 5 of the 15 of `suboptimal_flops`, and none that clippy hasn't: the others have a field or a function of another file.
+- `imprecise_flops` and `search_is_some` have no finding there, and `set_contains_or_insert` has none that clippy could check: for those the fixtures and the property tests say more.
+
+**Time**, against main at 936421c with the lints off (2026-12-31, 4 vCPU Intel Xeon @ 2.10GHz, 16 GB, Linux 6.18): with no cache on one thread, waaagh at a127110 takes 3,286 M instructions with both (-0.01%,
+`valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4` on this repository and on the crate `cc` 1.15.0 finds no metric slower, no real difference for 10, and can't tell for 6. The findings are the same.
 
 ### First batch of #113: 8 of rustc's own lints
 
