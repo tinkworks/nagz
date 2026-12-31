@@ -30,9 +30,9 @@
     "clippy_only": 0
   },
   "clippy::arbitrary_source_item_ordering": {
-    "both": 850,
+    "both": 851,
     "nagz_only": 0,
-    "clippy_only": 10
+    "clippy_only": 9
   },
   "clippy::as_conversions": {
     "both": 393,
