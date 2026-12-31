@@ -411,6 +411,13 @@ mod tests {
         assert_eq!(of("macro_rules! m { () => {\n fn a() {}\n}; }\npub trait T { m!(); }\ntrait P { m!(); }\n"), at(&[2]));
         // `Lint::gap`: one of a nested call with an argument in it.
         assert_eq!(of("macro_rules! n { ($n:ident) => {\n pub fn $n() {}\n}; }\nmacro_rules! m { () => { n!(x); }; }\nm!();\n"), at(&[]));
+        // What it writes is there after what a glob gives before that, though that goes through an import (rustc 1.100.1, 2026-12-31).
+        let globs = "mod a {\n pub fn a() {}\n}\nuse self::a as al;\npub use al::*;\nuse self::b::*;\n";
+        assert_eq!(of(&format!("{one}mod b {{ m!(); }}\n{globs}")), at(&[6]));
+        assert_eq!(of(&format!("{one}mod b {{ pub fn a() {{}} }}\n{globs}")), at(&[]));
+        assert_eq!(of(&format!("macro_rules! m {{ () => {{\n mod b {{ pub fn a() {{}} }}\n}}; }}\nm!();\n{globs}")), at(&[6]));
+        let glob = "macro_rules! m { () => {\n use self::b::*;\n}; }\nmod b { pub fn a() {} }\nm!();\n";
+        assert_eq!(of(&format!("{glob}{}", globs.replace("use self::b::*;\n", ""))), at(&[7]));
         // A type that a macro writes is one that an `impl` can be for.
         assert_eq!(of("macro_rules! m { ($n:ident) => { pub struct $n; }; }\nm!(A);\nimpl A {\n pub fn a() {}\n}\n"), at(&[4]));
         assert_eq!(lines("macro_rules! m { ($n:ident) => {\n pub enum $n { X }\n}; }\nm!(A);\n", Lint::ExhaustiveEnums), at(&[2]));

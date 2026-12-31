@@ -9,7 +9,7 @@
 use super::{Names, main_rule};
 use crate::Memory;
 use crate::krate::Crate;
-use crate::outline::{Attrs, outline};
+use crate::outline::{Attrs, Item, outline};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -112,7 +112,7 @@ struct Case {
     rng: Rng,
 }
 
-/// An item that the lint is about: the function of an entry, in a module.
+/// An item that the lint is about: a function, by its module and its place among the functions there.
 struct Function {
     at: (usize, usize),
     line: usize,
@@ -311,13 +311,15 @@ impl Case {
         let module = &self.modules[m];
         let mark = above.len();
         above.extend(module.cfg.clone());
-        for (i, entry) in module.entries.iter().enumerate() {
+        let mut own_functions = 0;
+        for entry in &module.entries {
             let cfg = |cfg: &Option<Pred>| cfg.as_ref().map_or(String::new(), |c| format!("#[cfg({})] ", c.text()));
             let public = |public: bool| if public { "pub " } else { "" };
             match entry {
                 Entry::Fn { name, cfg: own } => {
                     let line = out.lines().count() + 1;
-                    functions.push(Function { at: (m, i), line, cfgs: above.iter().cloned().chain(own.clone()).collect() });
+                    functions.push(Function { at: (m, own_functions), line, cfgs: above.iter().cloned().chain(own.clone()).collect() });
+                    own_functions += 1;
                     let _ = writeln!(out, "{}pub unsafe fn {name}() {{}}", cfg(own));
                 }
                 Entry::Use { text, public: p, cfg: own } => {
@@ -367,14 +369,17 @@ fn hidden(text: &str, build: u8) -> Option<(BTreeSet<usize>, bool)> {
     Some((lines, stderr.contains("ambiguous glob re-exports")))
 }
 
-/// The crate of `text`, as this code reads it, as it reads it when a name hides whatever its `cfg`, and as main read it: whether each item of each module is exported.
+/// The crate of `text`, as this code reads it, as it reads it when a name hides whatever its `cfg`, and as main read it: whether each function (or type) of
+/// each module is exported. By the functions alone, as the outline has items of its own beside those that are written.
 fn exported(text: &str) -> [Vec<Vec<bool>>; 3] {
     let root = PathBuf::new();
     let outlines = HashMap::from([(root.clone(), outline(text, 2024))]);
     let krate = Crate::walk(&root, &Attrs::default(), &outlines, &Memory::default());
     let (this, plain, main) = (Names::new(&krate), Names::reading(&krate, false), main_rule::Names::new(&krate));
     let by = |at: &dyn Fn(usize, usize) -> bool| -> Vec<Vec<bool>> {
-        krate.modules.iter().enumerate().map(|(m, module)| (0..module.items.len()).map(|i| at(m, i)).collect()).collect()
+        let is_one = |item: &Item| matches!(item, Item::Fn { .. } | Item::Type { .. });
+        let functions = |m: usize| krate.modules[m].items.iter().enumerate().filter(move |(_, item)| is_one(item));
+        (0..krate.modules.len()).map(|m| functions(m).map(|(i, _)| at(m, i)).collect()).collect()
     };
     [by(&|m, i| this.exported(m, i)), by(&|m, i| plain.exported(m, i)), by(&|m, i| main.exported(m, i))]
 }
@@ -466,7 +471,8 @@ fn an_item_that_main_exports_and_this_does_not_is_hidden_in_every_build_that_has
 }
 
 /// #42: only the order of globs decides here, so the answer is rustc's both ways: up to five globs of three modules that have a
-/// function of one name, each for others or not and under a `cfg` or none, in each of the eight builds.
+/// type of one name, each for others or not, under a `cfg` or none, and by the module's name or an alias of it, in each of the
+/// eight builds. Of two globs of aliases nagz doesn't know which is first, nor when a type with a derive is there: with those it may export too much, and never too little.
 #[test]
 fn what_globs_hide_of_each_others_names_is_what_rustc_hides() {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
@@ -476,15 +482,30 @@ fn what_globs_hide_of_each_others_names_is_what_rustc_hides() {
         for n in 0..80 {
             // By module, the `cfg` of its function and the globs that name it.
             let own = [(); 3].map(|()| rng.maybe_pred(4));
-            let globs: Vec<_> = (0..2 + rng.below(4)).map(|_| (rng.below(3), rng.one_in(2), rng.maybe_pred(2))).collect();
+            // A type with a derive is there after what the globs give before macros are expanded.
+            let derived = [(); 3].map(|()| rng.one_in(8));
+            let globs: Vec<_> = (0..2 + rng.below(4)).map(|_| (rng.below(3), rng.one_in(2), rng.maybe_pred(2), rng.one_in(4))).collect();
+            // Whether the order is known in each build.
+            let known = globs.iter().filter(|(.., aliased)| *aliased).count() < 2 && !derived.contains(&true);
             let when = |cfg: &Option<Pred>| cfg.as_ref().map_or(String::new(), |cfg| format!("#[cfg({})] ", cfg.text()));
             let _ = writeln!(text, "pub mod m{n} {{");
-            for (of, public, cfg) in &globs {
-                let _ = writeln!(text, "{}{}use self::{}::*;", when(cfg), if *public { "pub " } else { "" }, ["a", "b", "c"][*of]);
+            let (mut lines, mut aliases) = (Vec::new(), Vec::new());
+            for (i, (of, public, cfg, aliased)) in globs.iter().enumerate() {
+                let (module, shown) = (["a", "b", "c"][*of], if *public { "pub " } else { "" });
+                let path = if *aliased { format!("al{i}") } else { module.to_string() };
+                lines.push(format!("{}{shown}use self::{path}::*;", when(cfg)));
+                if *aliased {
+                    aliases.push(format!("{}use self::{module} as al{i};", when(cfg)));
+                }
             }
-            for (name, cfg) in ["a", "b", "c"].iter().zip(own) {
-                let _ = writeln!(text, "mod {name} {{\n{}pub fn f() {{}}\n}}", when(&cfg));
-                functions.push((text.lines().count() - 1, cfg));
+            for alias in aliases {
+                lines.insert(rng.below(lines.len() + 1), alias);
+            }
+            text += &(lines.join("\n") + "\n");
+            for ((name, cfg), derived) in ["a", "b", "c"].iter().zip(own).zip(derived) {
+                let _ =
+                    writeln!(text, "mod {name} {{\n{}{}pub struct F {{}}\n}}", when(&cfg), if derived { "#[derive(Clone)] " } else { "" });
+                functions.push((text.lines().count() - 1, cfg, known));
             }
             text += "}\n";
         }
@@ -493,10 +514,10 @@ fn what_globs_hide_of_each_others_names_is_what_rustc_hides() {
         let answers: Vec<bool> = this[1..].chunks(4).flat_map(|of| of[1..].iter().map(|items| items[0])).collect();
         assert_eq!(answers.len(), functions.len());
         let builds: Vec<_> = (0..BUILDS).map(|build| (build, hidden(&text, build).expect("it compiles").0)).collect();
-        for ((line, cfg), ours) in functions.iter().zip(answers) {
+        for ((line, cfg, known), ours) in functions.iter().zip(answers) {
             let has_it = |build: u8| cfg.as_ref().is_none_or(|cfg| cfg.holds(build));
             let theirs = builds.iter().any(|(build, hidden)| has_it(*build) && !hidden.contains(line));
-            assert_eq!(ours, theirs, "exported here and in rustc, line {line} of:\n{text}");
+            assert!(ours == theirs || !known && ours, "exported here and in rustc, line {line} of:\n{text}");
             shown += usize::from(theirs);
             lost += usize::from(!theirs);
         }
