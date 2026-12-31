@@ -1480,6 +1480,29 @@ fn a_level_of_a_build_that_lacks_the_code_here_gives_no_finding() {
     same_as_clippy(&[("Cargo.toml", PACKAGE), ("src/lib.rs", &lib("any(test, debug_assertions)"))], &[], want, false);
 }
 
+/// Review of #343: a file that no build here has, by the `cfg` of its `mod`, is checked with `--check-cfg-off`, and then what this run says of a
+/// `cfg_attr` in it counts for nothing, as in a module with its body.
+#[test]
+fn a_cfg_attr_in_a_file_that_is_off_here_is_not_judged_by_this_run() {
+    let (on, off) = if cfg!(windows) { ("windows", "unix") } else { ("unix", "windows") };
+    let package = format!("{PACKAGE}[lints.clippy]\ninline_always = \"warn\"\nduplicated_attributes = \"warn\"\n");
+    let inline = format!("#[cfg_attr({off}, inline)]\n#[inline(always)]\npub fn f() -> u8 {{\n    1 + 2\n}}\n");
+    let args = &["--check-cfg-off"][..];
+    let of = |lib: &str, file: &str| run(&[("Cargo.toml", &package), ("src/lib.rs", lib), ("src/a.rs", file)], args).0;
+    assert_eq!(of(&format!("#[cfg({off})]\npub mod a;\n"), &inline), [""; 0]);
+    assert_eq!(of(&format!("#[cfg({off})]\npub mod a {{\n{inline}}}\n"), ""), [""; 0]);
+    let want = ["warning inline_always src/a.rs:2"];
+    assert_eq!(of(&format!("#[cfg({on})]\npub mod a;\n"), &inline), want);
+    // A build here has it by one of its two `mod`s.
+    let twice = format!("#[cfg({off})]\npub mod a;\n#[cfg({on})]\n#[path = \"a.rs\"]\npub mod b;\n");
+    assert_eq!(of(&twice, &inline), want);
+    // A `mod` and its file.
+    let lib = |cfg: &str| format!("#[cfg({cfg})]\n#[allow(dead_code)]\npub mod a;\n");
+    let file = format!("#![cfg_attr({on}, allow(dead_code))]\n");
+    assert_eq!(of(&lib(off), &file), [""; 0]);
+    assert_eq!(of(&lib(on), &file), ["warning duplicated_attributes src/a.rs:1"]);
+}
+
 /// Found by the property test (seed 3): a derive that a `cfg_attr` doesn't give here writes nothing after the test module.
 #[test]
 fn a_derive_that_is_off_here_does_not_hide_an_item_after_the_tests() {

@@ -2150,14 +2150,14 @@ impl Lint {
             | Lint::ToplevelRefArg
             | Lint::UpperCaseAcronyms => crate::gaps::of(self),
             Lint::AllowAttributes | Lint::AllowAttributesWithoutReason | Lint::IgnoreWithoutReason | Lint::ShouldPanicWithoutExpect => {
-                "an attribute that a macro writes or that is in another macro's arguments, or in a `cfg_attr` that a feature or a target decides; a `#[clippy::msrv]` on a `mod` or the crate root is not applied in the files below it (`allow_attributes_without_reason`); an attribute of an item under a `cfg` that nagz can't tell to be off here, which is reported; an attribute on one of two `mod`s with one name, at a level that the `#![..]`s of its file set"
+                "an attribute that a macro writes or that is in another macro's arguments, or in a `cfg_attr` of which nagz can't tell whether the run here has it; a `#[clippy::msrv]` on a `mod` or the crate root is not applied in the files below it (`allow_attributes_without_reason`); an attribute of an item under a `cfg` that nagz can't tell to be off here, which is reported; an attribute on one of two `mod`s with one name, at a level that the `#![..]`s of its file set"
             }
             Lint::DecimalBitwiseOperands => "an operator in the arguments of a macro that isn't std's",
             Lint::DocCommentDoubleSpaceLinebreaks => {
                 "docs written as `/** */` or `#[doc = ..]`, or in a macro's arguments; a module's `//!` in its own file, which joins the docs of its `mod`; docs under an attribute that may be a macro; docs with a `cfg_attr` that a feature decides and gives `doc = ..` or `doc(hidden)`, such as `#[cfg_attr(feature = \"a\", doc = \"x\")]`"
             }
             Lint::InlineAlways => {
-                "a function that a macro writes or that is in another macro's arguments, or an `inline` in a `cfg_attr` that a feature or a target decides; a function whose body starts with a call of a macro that isn't std's, which may expand to nothing that clippy takes for work"
+                "a function that a macro writes or that is in another macro's arguments, or one with an `inline` in a `cfg_attr` of which nagz can't tell whether the run here has it; a function whose body starts with a call of a macro that isn't std's, which may expand to nothing that clippy takes for work"
             }
             Lint::NonAsciiLiteral => {
                 "a string in a macro's arguments other than std's, or in a `macro_rules!` that is called; one in the arguments of a macro that a `use` renames, or that is called by another name of `std` (`use std as s; s::dbg!(\"..\")`); a format string that a macro other than std's takes; the text after an argument in a format string, in a loop of a function that an attribute macro rewrites (`#[tokio::test]`)"
@@ -2172,8 +2172,8 @@ impl Lint {
                 "a string in a macro's arguments other than std's, or in a `macro_rules!` that is called; one in the arguments of a macro that a `use` renames, or that is called by another name of `std` (`use std as s; s::dbg!(\"..\")`); the text after an argument in a format string, in a loop of a function that an attribute macro rewrites (`#[tokio::test]`)"
             }
             Lint::BlanketClippyRestrictionLints => {
-                "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a `cfg_attr` that depends on a feature \
-                 or a target; an attribute on one of two `mod`s with one name, at a level that the `#![..]`s of its file set"
+                "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a `cfg_attr` \
+                 of which nagz can't tell whether the run here has it; an attribute on one of two `mod`s with one name, at a level that the `#![..]`s of its file set"
             }
             Lint::DeprecatedCfgAttr => {
                 "an `msrv` before 1.30 that isn't the manifest's or clippy.toml's or an attribute's; an attribute in a module file that a `cfg` leaves \
@@ -2185,16 +2185,16 @@ impl Lint {
             }
             Lint::DeprecatedSemver | Lint::UselessAttribute => {
                 "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a \
-                 `cfg_attr` that depends on a feature or a target"
+                 `cfg_attr` of which nagz can't tell whether the run here has it"
             }
             Lint::DocSuspiciousFootnotes | Lint::NeedlessDoctestMain | Lint::TestAttrInDoctest => {
-                "docs that a `macro_rules!` body writes, and docs from `include_str!` or from a `cfg_attr` that depends on a feature or \
-                 a target, which are left alone; `#[doc = concat!(..)]`, which is not read; docs on a generic parameter; a module's docs that are in two files; a link to a web page is taken to be a URL \
+                "docs that a `macro_rules!` body writes, and docs from `include_str!` or from a `cfg_attr` of which nagz can't tell whether the run here has it, \
+                 which are left alone; `#[doc = concat!(..)]`, which is not read; docs on a generic parameter; a module's docs that are in two files; a link to a web page is taken to be a URL \
                  whatever it says"
             }
             Lint::DuplicatedAttributes => {
-                "an item under a `cfg` that nagz can't tell to be off here, which is reported; an attribute with a name this doesn't know, which may be a macro or the helper of a derive, and a `cfg_attr` that depends \
-                 on a feature or a target, are left out of the comparison; of an `#![..]` of a module's file against an attribute on its \
+                "an item under a `cfg` that nagz can't tell to be off here, which is reported; an attribute with a name this doesn't know, which may be a macro or the helper of a derive, and a `cfg_attr` \
+                 of which nagz can't tell whether the run here has it, are left out of the comparison; of an `#![..]` of a module's file against an attribute on its \
                  `mod` declaration, in another file, only the levels are compared, and nothing where the `mod` is in a macro or in a function's body"
             }
             Lint::FourForwardSlashes => {
@@ -2202,7 +2202,7 @@ impl Lint {
             }
             Lint::InlineFnWithoutBody | Lint::ReprPackedWithoutAbi => {
                 "an item that a `macro_rules!` of another file writes, which clippy reports where it is written when the macro is called; a \
-                 `cfg_attr` that depends on a feature or a target"
+                 `cfg_attr` of which nagz can't tell whether the run here has it"
             }
             Lint::InvisibleCharacters => {
                 "a literal in a `macro_rules!` body, which clippy reports where it is written when the macro is called, and in the \
@@ -2216,7 +2216,9 @@ impl Lint {
             Lint::MixedAttributesStyle => {
                 "an item with an attribute that may be a macro, which is left alone; an item under a `cfg` that nagz can't tell to be off here, which is reported"
             }
-            Lint::SuspiciousDocComments => "a doc comment that a `macro_rules!` body writes",
+            Lint::SuspiciousDocComments => {
+                "a doc comment that a `macro_rules!` body writes, and docs from `include_str!` or from a `cfg_attr` of which nagz can't tell whether the run here has it, which are left alone"
+            }
             Lint::BlockScrutinee => "a scrutinee that a macro writes; an edition that a target sets for itself, which is the package's",
             Lint::BlocksInConditions => {
                 "a condition that is one expression in braces is left alone when a call's result in it is a receiver, a macro is called in it \

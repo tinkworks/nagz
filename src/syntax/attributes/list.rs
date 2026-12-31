@@ -6,7 +6,7 @@
 //! nothing for a feature or a target. An attribute under a predicate that isn't settled is no entry but one of
 //! [`List::undecided`]: a lint that such an attribute would silence asks there, so that what is found from this list is a
 //! subset of what clippy finds. Where a `cfg_attr` asks for `test`, each build has a list of its own
-//! ([`in_build`]).
+//! ([`in_build`]), and where a feature or a target decides, one by what the run here is known to have ([`here`]).
 
 use super::meta::{Args, Attr, Inner, Meta};
 use crate::Config;
@@ -93,7 +93,7 @@ pub(in crate::syntax) fn in_build(node: &SyntaxNode, test: bool, on: &Features) 
 
 /// [`in_build`], where what a `cfg_attr` for a feature or a target gives is there when the run here is known to have it.
 pub(in crate::syntax) fn here(node: &SyntaxNode, test: bool, config: &Config) -> List {
-    let known = |when: &str| config.surely_here(when, test);
+    let known = |when: &str| config.gives_here(when, test);
     list_with(node, Build { test: Some(test), on: &config.features, known: Some(&known) })
 }
 

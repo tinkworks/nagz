@@ -366,8 +366,8 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::unnecessary_clippy_cfg` | **proven** | |
 | `clippy::absolute_paths` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::absurd_extreme_comparisons` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
-| `clippy::allow_attributes` | preview | a difference in the fixtures; a difference on a corpus; gap; known: cfg-attr-other |
-| `clippy::allow_attributes_without_reason` | preview | a difference in the fixtures; a difference on a corpus; gap; known: cfg-attr-other |
+| `clippy::allow_attributes` | preview | a difference on a corpus; gap |
+| `clippy::allow_attributes_without_reason` | preview | a difference on a corpus; gap |
 | `clippy::almost_complete_range` | preview | gap |
 | `clippy::approx_constant` | preview | gap |
 | `clippy::as_conversions` | preview | a corpus compared without it; a difference in the fixtures; gap |
@@ -378,7 +378,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::await_holding_refcell_ref` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::bad_bit_mask` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::big_endian_bytes` | preview | a corpus compared without it; gap |
-| `clippy::blanket_clippy_restriction_lints` | preview | gap; known: cfg-attr-other |
+| `clippy::blanket_clippy_restriction_lints` | preview | gap |
 | `clippy::block_scrutinee` | preview | gap |
 | `clippy::blocks_in_conditions` | preview | gap |
 | `clippy::borrowed_box` | preview | gap; known: glob-in-module |
@@ -431,7 +431,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::double_parens` | preview | gap |
 | `clippy::duplicate_mod` | preview | gap |
 | `clippy::duplicate_underscore_argument` | preview | gap |
-| `clippy::duplicated_attributes` | preview | gap; known: cfg-attr-other |
+| `clippy::duplicated_attributes` | preview | gap |
 | `clippy::elidable_lifetime_names` | preview | a difference on a corpus; gap; known: glob-in-module |
 | `ellipsis_inclusive_range_patterns` | preview | a corpus compared without it; gap; nothing generated |
 | `clippy::else_if_without_else` | preview | a difference on a corpus; gap |
@@ -540,7 +540,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::missing_inline_in_public_items` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::missing_safety_doc` | preview | gap; known: safety:macro-writes-fn |
 | `clippy::mistyped_literal_suffixes` | preview | gap |
-| `clippy::mixed_attributes_style` | preview | gap; known: cfg-attr-other |
+| `clippy::mixed_attributes_style` | preview | gap |
 | `clippy::mixed_case_hex_literals` | preview | gap |
 | `clippy::mod_module_files` | preview | a corpus compared without it; gap |
 | `clippy::module_inception` | preview | gap |
@@ -703,7 +703,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::unwrap_used` | preview | a difference on a corpus; gap; known: unwrap:user-type |
 | `clippy::upper_case_acronyms` | preview | gap |
 | `clippy::use_debug` | preview | a corpus compared without it; a difference in the fixtures; gap |
-| `clippy::useless_attribute` | preview | gap; known: cfg-attr-other |
+| `clippy::useless_attribute` | preview | gap |
 | `clippy::useless_concat` | preview | gap |
 | `clippy::useless_let_if_seq` | preview | a corpus compared without it; gap |
 | `clippy::verbose_bit_mask` | preview | gap; nothing generated |
@@ -870,7 +870,10 @@ And what to know of nagz itself before it gates anything:
   in it, and clippy reports every lint there. A crate's own `try!` is taken for std's.
 - A level in a `cfg_attr` that a feature or a target decides (`cfg_attr(unix, allow(..))`) counts as in a `cargo clippy --workspace
   --all-targets` on the machine that nagz runs on, or in the run that cargo's flags name.
-  Where nagz can't tell, it sets no level: "Lint levels" below says when. The lints about attributes don't look at one in such a `cfg_attr`.
+  Where nagz can't tell, it sets no level: "Lint levels" below says when. The lints about attributes go by the same: `#[cfg_attr(unix, allow(..))]`
+  is an `allow` to them on Linux and on a Mac, and one that nagz can't tell of is left alone. So do six of the lints on docs: `doc_link_code`,
+  `doc_paragraphs_missing_punctuation`, `doc_suspicious_footnotes`, `needless_doctest_main`, `suspicious_doc_comments` and `test_attr_in_doctest`. The
+  others still leave alone all docs that such a `cfg_attr` may add to.
 - `duplicate_mod` leaves two loads of a file alone when a `cfg` that nagz can't tell of here may leave out one and keep the other
   (`mod a;` and `#[cfg(target_feature = "avx")] mod b;`). Where it can tell, as for `cfg(unix)`, it goes by that.
 - `missing_safety_doc` reports an item unless nagz proves that it is hidden in every build that has it (the rule is at the

@@ -226,6 +226,8 @@ fn duplicated(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, add: &mut A
         let Some(parent) = module.parent.map(|parent| &krate.modules[parent]) else { continue };
         let item = parent.children.iter().find(|(_, children)| children.contains(&load.module)).map(|(item, _)| &parent.items[*item]);
         let Some(Item::Mod(m)) = item.filter(|item| matches!(item, Item::Mod(m) if !m.attrs.levels.is_empty())) else { continue };
+        let cfgs: Vec<String> = module.attrs.cfg.iter().map(|cfg| format!("cfg({cfg})")).collect();
+        let config = &*config.under(std::iter::once(cfgs.iter()));
         let own = &load.attrs.levels[load.attrs.levels.len() - load.own_levels..];
         let repeated = [false, true].map(|test| {
             let (on_mod, in_file) = (levels_set(&m.attrs.levels, test, config), levels_set(own, test, config));
@@ -239,7 +241,7 @@ fn duplicated(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, add: &mut A
         // Each place, with the builds in which it is a repeat.
         let mut places: BTreeMap<TextSize, Vec<bool>> = BTreeMap::new();
         for (test, mut left) in [false, true].into_iter().zip(repeated) {
-            for (level, at) in levels_of_file(file.syntax(), test, &config.features) {
+            for (level, at) in levels_of_file(file.syntax(), test, config) {
                 if left.remove(&level) {
                     places.entry(at).or_default().push(test);
                 }
@@ -259,7 +261,7 @@ fn levels_set(levels: &[String], test: bool, config: &Config) -> BTreeSet<String
     let mut out = BTreeSet::new();
     for text in levels {
         let given = match cfg_attr(text) {
-            Some((when, given)) if cfg::holds_in(when, test, &config.features) == Some(true) => given,
+            Some((when, given)) if config.gives_here(when, test) == Some(true) => given,
             Some(_) => continue,
             None => vec![text.as_str()],
         };

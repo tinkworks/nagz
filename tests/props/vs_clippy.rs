@@ -66,19 +66,6 @@ const KNOWN: &[Known] = &[
         note: "Lint::gap: a receiver whose type has to be inferred",
     },
     Known {
-        tag: "cfg-attr-other",
-        lints: &[
-            "clippy::allow_attributes",
-            "clippy::allow_attributes_without_reason",
-            "clippy::blanket_clippy_restriction_lints",
-            "clippy::duplicated_attributes",
-            "clippy::mixed_attributes_style",
-            "clippy::useless_attribute",
-        ],
-        way: Way::NagzSilent,
-        note: "Lint::gap: an attribute in a `cfg_attr` that a feature or a target decides, which is not looked at itself",
-    },
-    Known {
         tag: "glob-in-module",
         lints: &[
             "clippy::borrowed_box",
@@ -365,7 +352,6 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
                 ("src/lib.rs", "pub fn f() -> u8 {\n    let v = vec![1, 2];\n    v[0]\n}\n".into()),
             ],
         ),
-        ("cfg-attr-other", lib("#![cfg_attr(unix, warn(clippy::restriction))]\n")),
         (
             "glob-in-module",
             vec![
@@ -1526,16 +1512,17 @@ fn a_module_that_a_cfg_attr_makes_one_of_tests_is_no_inline_module() {
 /// #42: an attribute that silences a lint does so from a `cfg_attr` too, and one that may be there leaves nothing sure to report.
 #[test]
 fn an_attribute_that_a_cfg_attr_may_give_silences_what_it_would() {
-    // The predicate, and whether clippy and nagz report what is under it. nagz says less where a feature or a target decides.
+    // The predicate, and whether clippy and nagz report what is under it. nagz says less where it can't tell whether that is on here.
     let cases = [
         ("all()", false, false),
         ("any()", true, true),
         ("test", true, true),
         ("not(test)", true, true),
         ("any(unix, windows)", false, false),
-        ("all(unix, windows)", true, false),
+        ("all(unix, windows)", true, true),
         ("feature = \"on\"", false, false),
-        ("feature = \"off\"", true, false),
+        ("feature = \"off\"", true, true),
+        ("not(debug_assertions)", true, false),
         ("all(test, any(unix, windows))", true, true),
         ("any(test, unix, windows)", false, false),
     ];
@@ -1813,6 +1800,97 @@ fn what_one_build_alone_has_is_found_in_the_targets_and_at_the_levels_of_that_bu
     }
 }
 
+/// #42: an attribute that a `cfg_attr` gives for a feature or a target is there where the run here is known to have it, in the build that has it.
+#[test]
+fn an_attribute_that_is_known_to_be_given_here_is_looked_at_as_any_other() {
+    let lints = [
+        "allow_attributes",
+        "allow_attributes_without_reason",
+        "blanket_clippy_restriction_lints",
+        "deprecated_semver",
+        "doc_link_code",
+        "doc_paragraphs_missing_punctuation",
+        "doc_suspicious_footnotes",
+        "duplicated_attributes",
+        "ignore_without_reason",
+        "inline_always",
+        "inline_fn_without_body",
+        "mixed_attributes_style",
+        "needless_doctest_main",
+        "repr_packed_without_abi",
+        "should_panic_without_expect",
+        "suspicious_doc_comments",
+        "test_attr_in_doctest",
+        "useless_attribute",
+    ];
+    let cfgs = [
+        "unix",
+        "windows",
+        "feature = \"on\"",
+        "not(feature = \"off\")",
+        "feature = \"off\"",
+        "all(test, unix)",
+        "all(not(test), unix)",
+        "any(test, windows)",
+    ];
+    let (mut code, mut files) = (String::new(), Vec::new());
+    for (i, cfg) in cfgs.iter().enumerate() {
+        let not = format!("not({cfg})");
+        code += &format!(
+            "#[cfg_attr({cfg}, allow(dead_code))]\npub fn a{i}() {{}}\n\
+             #[cfg({cfg})]\n#[cfg_attr({cfg}, expect(clippy::all))]\n#[cfg_attr({not}, allow(dead_code))]\npub fn b{i}() {{}}\n\
+             #[cfg_attr({cfg}, cfg_attr(all(), allow(dead_code, reason = \"a\")))]\npub fn c{i}() {{}}\n\
+             #[allow(dead_code)]\n#[cfg_attr({cfg}, allow(dead_code))]\n#[cfg_attr({not}, allow(dead_code))]\npub fn d{i}() {{}}\n\
+             #[cfg_attr({cfg}, warn(clippy::restriction))]\npub struct E{i};\n\
+             #[cfg_attr({cfg}, inline(always))]\npub fn f{i}() -> u8 {{\n    1 + 2\n}}\n\
+             #[cfg_attr({cfg}, inline)]\n#[cfg_attr({not}, inline(always))]\npub fn g{i}() -> u8 {{\n    1 + 2\n}}\n\
+             #[allow(dead_code)]\npub mod h{i} {{\n    #![cfg_attr({cfg}, allow(unused))]\n}}\n\
+             #[cfg_attr({cfg}, allow(clippy::todo))]\npub use std::fmt as k{i};\n\
+             #[cfg_attr({cfg}, allow(unused))]\n#[allow(clippy::todo)]\npub use std::fmt as l{i};\n\
+             #[repr(packed)]\n#[cfg_attr({cfg}, repr(C))]\npub struct M{i}(pub u8);\n\
+             #[cfg_attr({cfg}, repr(packed))]\npub struct N{i}(pub u8);\n\
+             #[cfg_attr({cfg}, deprecated(since = \"1\"))]\npub fn o{i}() {{}}\n\
+             pub trait P{i} {{\n    #[cfg_attr({cfg}, inline)]\n    fn p(&self);\n}}\n\
+             #[cfg_attr({cfg}, doc = \"```\\nfn main() {{\\n    a();\\n}}\\n```\")]\npub fn q{i}() {{}}\n\
+             #[cfg_attr({cfg}, doc = \"A note[^1].\")]\npub fn t{i}() {{}}\n\
+             #[cfg_attr({cfg}, doc = \"```\\n#[test]\\nfn a() {{}}\\n```\")]\npub fn u{i}() {{}}\n\
+             #[cfg_attr({cfg}, doc = \"a\")]\npub fn v{i}() {{}}\n\
+             /// a\n#[cfg_attr({cfg}, doc = \"b.\")]\npub fn w{i}() {{}}\n\
+             #[cfg_attr({cfg}, doc = \"[`Vec`]`<u8>` is a list.\")]\npub fn aa{i}() {{}}\n\
+             /// A list, [`Vec`]\n#[cfg_attr({cfg}, doc = \"`<u8>`\")]\npub fn ab{i}() {{}}\n\
+             #[cfg_attr({cfg}, doc = \"a.\")]\n///! b.\npub fn ac{i}() {{}}\n\
+             #[test]\n#[cfg_attr({cfg}, ignore)]\n#[cfg_attr({cfg}, should_panic)]\nfn r{i}() {{\n    panic!();\n}}\n"
+        );
+        code += &format!("#[cfg({not})]\npub mod s{i} {{\n    #[cfg_attr({cfg}, allow(dead_code))]\n    pub fn s() {{}}\n}}\n");
+    }
+    let of = |level: &str| format!("{level}({})", lints.map(|l| format!("clippy::{l}")).join(", "));
+    let warned = format!("#![{}]\n", of("warn"));
+    let main = "fn main() {}\n";
+    let mut root = format!("{warned}pub mod by_unix;\npub mod by_feature;\n");
+    for (i, cfg) in cfgs.iter().enumerate() {
+        root += &format!("#[allow(dead_code)]\npub mod x{i};\n#[cfg_attr({cfg}, allow(dead_code))]\npub mod y{i};\n");
+        files.push((format!("src/x{i}.rs"), format!("#![cfg_attr({cfg}, allow(dead_code))]\n")));
+        files.push((format!("src/y{i}.rs"), "#![allow(dead_code)]\n".into()));
+    }
+    let features = "[features]\ndefault = [\"on\"]\non = []\noff = []\n";
+    files.extend([
+        ("Cargo.toml".into(), format!("{MANIFEST_2021}{features}[workspace]\n")),
+        ("src/lib.rs".into(), format!("{root}{code}")),
+        ("src/by_unix.rs".into(), format!("#![cfg_attr(unix, {})]\n{code}", of("allow"))),
+        ("src/by_feature.rs".into(), format!("#![cfg_attr(feature = \"off\", {})]\n{code}", of("allow"))),
+        ("tests/it.rs".into(), format!("{warned}{code}")),
+        ("examples/ex.rs".into(), format!("{warned}{code}{main}")),
+    ]);
+    let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    for lint in lints {
+        let of = |all: &BTreeSet<Found>| all.iter().filter(|f| f.2 == format!("clippy::{lint}")).cloned().collect::<BTreeSet<_>>();
+        let (theirs, ours) = (of(&theirs), of(&ours));
+        let (missed, extra): (Vec<_>, Vec<_>) = (theirs.difference(&ours).collect(), ours.difference(&theirs).collect());
+        assert!(missed.is_empty() && extra.is_empty(), "{lint}: clippy only {missed:?}, nagz only {extra:?}");
+        assert!(theirs.len() > 1, "{lint}: {theirs:?}");
+    }
+}
+
 /// #124: seed 81118 of the weekly run. The item that is off in clippy's build isn't on the line of the finding.
 #[test]
 fn an_item_that_is_off_after_a_test_module_is_a_known_difference() {
@@ -1875,7 +1953,6 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("unwrap:user-type", &[], &[("src/lib.rs", 8, "clippy::unwrap_used")]),
     ("map-unwrap-or:unsettled", &[("src/lib.rs", 2, "clippy::map_unwrap_or")], &[]),
     ("index:inferred", &[("src/lib.rs", 3, "clippy::indexing_slicing")], &[]),
-    ("cfg-attr-other", &[("src/lib.rs", 1, "clippy::blanket_clippy_restriction_lints")], &[]),
     ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
     ("import", &[("src/lib.rs", 2, "clippy::wildcard_imports")], &[]),
     ("import:glob", &[("src/lib.rs", 2, "unused_imports")], &[]),

@@ -185,7 +185,7 @@ fn bounds(node: &SyntaxNode, function: &ast::Fn, config: &Config, sink: &mut Sin
     };
     if !counted(generics.generic_params()).any(|p| has_bounds(&p))
         || node.parent().is_some_and(|p| p.kind() == SyntaxKind::EXTERN_ITEM_LIST)
-        || node.ancestors().any(|a| may_have(&a, "automatically_derived", &config.features))
+        || node.ancestors().any(|a| may_have(&a, "automatically_derived", config))
     {
         return;
     }
@@ -319,7 +319,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::ImplTraitInParams | Lint::InlineTraitBounds => {
             "a function under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, a parameter under one of \
-             those or under one that `test` decides, and bounds in what a `cfg_attr` for a feature or a target may give `automatically_derived`, which \
+             those or under one that `test` decides, and bounds in what a `cfg_attr` may give `automatically_derived` where nagz can't tell whether the run here has it, which \
              are left alone; a function in a file whose `mod` has a `cfg` that nagz can't tell to be \
              off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an attribute \
              macro rewrites, which is reported as it is written"
@@ -420,7 +420,17 @@ mod tests {
         assert_eq!(places(Lint::InlineTraitBounds, text), [(1, 5), (3, 23)]);
         assert_eq!(places(Lint::InlineTraitBounds, "#[automatically_derived]\nimpl S { fn f<T: A>() {} }"), []);
         // From a `cfg_attr` too, unless it is off in one of the two builds.
-        for (when, found) in [("all()", 0), ("unix", 0), ("any()", 1), ("test", 1), ("all(test, unix)", 1)] {
+        let here = "not(target_os = \"none\")";
+        let cases = [
+            ("all()", 0),
+            (here, 0),
+            ("target_os = \"none\"", 1),
+            ("debug_assertions", 0),
+            ("any()", 1),
+            ("test", 1),
+            ("all(test, unix)", 1),
+        ];
+        for (when, found) in cases {
             let text = format!("#[cfg_attr({when}, automatically_derived)]\nimpl S {{ fn f<T: A>() {{}} }}");
             assert_eq!(places(Lint::InlineTraitBounds, &text).len(), found, "{when}");
         }

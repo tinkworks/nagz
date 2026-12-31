@@ -25,12 +25,13 @@ use ra_ap_syntax::SyntaxElement;
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasName};
 use ra_ap_syntax::{AstNode, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::cell::{Cell, LazyCell, RefCell};
+#[cfg(feature = "types")]
+use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::{LazyLock, OnceLock};
-#[cfg(feature = "types")]
-use std::{borrow::Cow, collections::HashSet};
 
 /// One thing a lint found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +118,11 @@ pub(crate) struct Crates<'a> {
 impl<'a> Crates<'a> {
     pub(crate) fn new(config: &'a Config, views: Vec<View>, seen: bool) -> Crates<'a> {
         Crates { config, views, seen, lacking: OnceLock::new() }
+    }
+
+    /// The configuration for the lints on the file by itself.
+    fn config_here(&self) -> Cow<'a, Config> {
+        self.config.under(self.views.iter().map(|view| view.above.attrs.iter()))
     }
 
     /// Whether what is above the file counts: it is known how a crate has it, as `view` says, and that nothing else loads it.
@@ -882,7 +888,7 @@ fn lint_for(
     at: usize,
     (lines, attrs, own): (&LineIndex, &AttrsAbove, &OwnMacros<'_>),
 ) -> Vec<Finding> {
-    let config = crates[at].config;
+    let config = &*crates[at].config_here();
     let mut out = Vec::new();
     let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
     let (mut shadow, docs) = (crate::syntax::shadows::Shadow::default(), crate::suggest::Docs::default());
@@ -954,7 +960,7 @@ fn lint_expansions(
     if written.is_empty() {
         return;
     }
-    let config = &crates[at].config.only(&IN_EXPANSIONS);
+    let config = &crates[at].config_here().only(&IN_EXPANSIONS);
     let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
     // What a macro writes doesn't show that a type of the file has a method of this name.
     let has_expect = LazyCell::new(|| {
@@ -1731,17 +1737,28 @@ pub(crate) fn cfg_attr(text: &str) -> Option<(&str, Vec<&str>)> {
     (!parts.is_empty()).then(|| (parts.remove(0), parts))
 }
 
-/// Whether `node` may have the attribute `word` in both builds, with `cfg(test)` and without it, in a package with the features `on`:
-/// as it is written, or from a `cfg_attr` whose predicate isn't known to be off.
-pub(crate) fn may_have(node: &SyntaxNode, word: &str, on: &crate::builds::Features) -> bool {
-    [false, true].into_iter().all(|test| own_attrs(node).any(|attr| may_give(&attr, word, test, on)))
+/// Whether the build here, with `cfg(test)` or without it, as `test` says, surely lacks `node`, by the `cfg`s on it, on what is around it
+/// and on the `mod`s above its file.
+pub(crate) fn is_off(node: &SyntaxNode, test: bool, config: &Config) -> bool {
+    let off = |text: String| predicate(&text).is_some_and(|when| config.surely_here(when, test) == Some(false));
+    config.off_above[usize::from(test)] || work::counted(node.ancestors()).any(|n| own_attrs(&n).any(off))
 }
 
-fn may_give(text: &str, word: &str, test: bool, on: &crate::builds::Features) -> bool {
+/// Whether `node` may have the attribute `word` in both builds here, with `cfg(test)` and without it: as it is written, or from a `cfg_attr`
+/// whose predicate isn't known to be off. In code that no build here has, what only this run says of a predicate isn't known.
+pub(crate) fn may_have(node: &SyntaxNode, word: &str, config: &Config) -> bool {
+    [false, true].into_iter().all(|test| {
+        let is_out = |when: &str| {
+            let settled = cfg::holds_in(when, test, &config.features);
+            settled.map_or_else(|| config.surely_here(when, test) == Some(false) && !is_off(node, test, config), |holds| !holds)
+        };
+        own_attrs(node).any(|attr| may_give(&attr, word, &is_out))
+    })
+}
+
+fn may_give(text: &str, word: &str, is_out: &dyn Fn(&str) -> bool) -> bool {
     match cfg_attr(text) {
-        Some((when, attrs)) => {
-            attrs.into_iter().any(|a| may_give(a, word, test, on)) && crate::cfg::holds_in(when, test, on) != Some(false)
-        }
+        Some((when, attrs)) => attrs.into_iter().any(|a| may_give(a, word, is_out)) && !is_out(when),
         None => text == word,
     }
 }

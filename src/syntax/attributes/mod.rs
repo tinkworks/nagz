@@ -51,13 +51,21 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, report: &mut dyn FnMut(&
             if list.entries.is_empty() && !is_item {
                 return;
             }
-            if !list.by_build {
+            // What a `cfg_attr` for a feature or a target gives counts where the run here has it.
+            if !list.by_build && list.undecided.is_empty() {
                 for found in of_list(&list, node, config) {
                     report(node, found, None);
                 }
                 return;
             }
-            let [plain, test] = [false, true].map(|test| of_list(&list::in_build(node, test, &config.features), node, config));
+            let [plain, test] = [false, true].map(|test| {
+                let found = of_list(&list::here(node, test, config), node, config);
+                // Of code that no build here has, which a run may ask for, what such a `cfg_attr` gives can't be told.
+                if found.is_empty() || !crate::source::is_off(node, test, config) {
+                    return found;
+                }
+                of_list(&list::in_build(node, test, &config.features), node, config)
+            });
             for found in &plain {
                 report(node, found.clone(), (!test.contains(found)).then_some("cfg(not(test))"));
             }
@@ -221,22 +229,46 @@ mod tests {
     #[test]
     fn an_attribute_that_may_be_there_leaves_nothing_sure() {
         let useless = |attrs: &str| places(Lint::UselessAttribute, &format!("{attrs}\nuse std::io;\n"));
-        assert_eq!(useless("#[cfg_attr(unix, deny(dead_code))]\n#[allow(foo)]"), []);
-        assert_eq!(useless("#[cfg_attr(unix, cfg_attr(windows, inline, expect(unused)))]\n#[allow(foo)]"), []);
+        assert_eq!(useless("#[cfg_attr(debug_assertions, deny(dead_code))]\n#[allow(foo)]"), []);
+        assert_eq!(useless("#[cfg_attr(debug_assertions, cfg_attr(overflow_checks, inline, expect(unused)))]\n#[allow(foo)]"), []);
         // Only what comes after it, and only if it may be there and ends the check.
-        assert_eq!(useless("#[allow(foo)]\n#[cfg_attr(unix, deny(dead_code))]"), [(1, 1)]);
-        assert_eq!(useless("#[cfg_attr(unix, deny(bar))]\n#[allow(foo)]"), [(2, 1)]);
-        assert_eq!(useless("#[cfg_attr(unix, cfg_attr(any(), allow(unused)))]\n#[allow(foo)]"), [(2, 1)]);
-        assert_eq!(useless("#[cfg_attr(all(test, unix), allow(unused))]\n#[allow(foo)]"), [(2, 1)]);
+        assert_eq!(useless("#[allow(foo)]\n#[cfg_attr(debug_assertions, deny(dead_code))]"), [(1, 1)]);
+        assert_eq!(useless("#[cfg_attr(debug_assertions, deny(bar))]\n#[allow(foo)]"), [(2, 1)]);
+        assert_eq!(useless("#[cfg_attr(debug_assertions, cfg_attr(any(), allow(unused)))]\n#[allow(foo)]"), [(2, 1)]);
+        assert_eq!(useless("#[cfg_attr(all(test, debug_assertions), allow(unused))]\n#[allow(foo)]"), [(2, 1)]);
         let crate_ = |attrs: &str| places(Lint::UselessAttribute, &format!("{attrs}\nextern crate alloc;\n")).len();
-        assert_eq!(crate_("#[allow(unused_imports)]\n#[cfg_attr(unix, macro_use)]"), 0);
-        assert_eq!(crate_("#[cfg_attr(unix, allow(unused_extern_crates))]\n#[allow(foo)]"), 0);
+        assert_eq!(crate_("#[allow(unused_imports)]\n#[cfg_attr(debug_assertions, macro_use)]"), 0);
+        assert_eq!(crate_("#[cfg_attr(debug_assertions, allow(unused_extern_crates))]\n#[allow(foo)]"), 0);
         let packed = |attrs: &str| places(Lint::ReprPackedWithoutAbi, &format!("{attrs}\nstruct S(u8);\n")).len();
-        assert_eq!(packed("#[repr(packed)]\n#[cfg_attr(unix, repr(C))]"), 0);
-        assert_eq!(packed("#[cfg_attr(unix, repr(Rust))]\n#[repr(packed)]"), 0);
-        assert_eq!(packed("#[repr(packed)]\n#[cfg_attr(unix, derive(Debug))]"), 1);
-        assert_eq!(packed("#[repr(packed)]\n#[cfg_attr(all(test, unix), repr(C))]"), 1);
-        assert_eq!(packed("#[cfg_attr(unix, repr(packed))]"), 0);
+        assert_eq!(packed("#[repr(packed)]\n#[cfg_attr(debug_assertions, repr(C))]"), 0);
+        assert_eq!(packed("#[cfg_attr(debug_assertions, repr(Rust))]\n#[repr(packed)]"), 0);
+        assert_eq!(packed("#[repr(packed)]\n#[cfg_attr(debug_assertions, derive(Debug))]"), 1);
+        assert_eq!(packed("#[repr(packed)]\n#[cfg_attr(all(test, debug_assertions), repr(C))]"), 1);
+        assert_eq!(packed("#[cfg_attr(debug_assertions, repr(packed))]"), 0);
+    }
+
+    /// #42: `tests/props/vs_clippy.rs` compares the same with clippy, but for code that no build here has.
+    #[test]
+    fn an_attribute_that_the_run_here_is_known_to_have_counts() {
+        let here = "not(target_os = \"none\")";
+        let useless = |attrs: &str| places(Lint::UselessAttribute, &format!("{attrs}\nuse std::io;\n"));
+        assert_eq!(useless(&format!("#[cfg_attr({here}, allow(foo))]")), [(1, 1)]);
+        assert_eq!(useless(&format!("#[cfg_attr({here}, deny(dead_code))]\n#[allow(foo)]")), []);
+        assert_eq!(useless(&format!("#[cfg_attr(not({here}), deny(dead_code))]\n#[allow(foo)]")), [(2, 1)]);
+        let duplicated = |text: &str| places(Lint::DuplicatedAttributes, text).len();
+        assert_eq!(duplicated(&format!("#[allow(dead_code)]\n#[cfg_attr({here}, allow(dead_code))]\nfn f() {{}}\n")), 1);
+        assert_eq!(duplicated(&format!("#[allow(dead_code)]\n#[cfg_attr(not({here}), allow(dead_code))]\nfn f() {{}}\n")), 0);
+        // What no build here has is looked at when a run asks for it, and then what this run would say of a `cfg_attr` counts for nothing.
+        let off = |given: &str| {
+            format!("#[cfg(not({here}))]\nmod m {{\n#[cfg_attr({given}, allow(dead_code))]\n#[allow(foo)]\nuse std::io;\n}}\n")
+        };
+        assert_eq!(places(Lint::UselessAttribute, &off(&format!("not({here})"))), []);
+        let twice = format!("#[cfg(not({here}))]\nmod m {{\n#[allow(dead_code)]\n#[cfg_attr({here}, allow(dead_code))]\nfn f() {{}}\n}}\n");
+        assert_eq!(duplicated(&twice), 0);
+        // One in both builds, which differ in another.
+        let both =
+            format!("#[cfg_attr({here}, allow(dead_code))]\n#[cfg_attr(test, allow(dead_code))]\n#[allow(dead_code)]\nfn f() {{}}\n");
+        assert_eq!(places(Lint::DuplicatedAttributes, &both), [(2, 24), (3, 9)]);
     }
 
     #[test]
