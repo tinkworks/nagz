@@ -1316,9 +1316,9 @@ fn the_first_glob_gives_a_name_however_often_a_module_is_named() {
     let missed: Vec<_> = theirs.difference(&ours).collect();
     let extra: Vec<_> = ours.difference(&theirs).collect();
     assert!(missed.is_empty(), "clippy alone: {missed:#?}");
-    // What two globs hide between them, each in one build, isn't proven hidden, and is reported.
-    assert!(extra.iter().all(|(_, has_a_cfg)| *has_a_cfg), "nagz alone: {extra:#?}");
-    assert!(theirs.len() > 1000 && extra.len() < 100, "{} of clippy, {} of nagz alone", theirs.len(), extra.len());
+    // Also what two globs hide between them, each in one build.
+    assert!(extra.is_empty(), "nagz alone: {extra:#?}");
+    assert!(theirs.len() > 1000, "{} of clippy", theirs.len());
 }
 
 /// #42: seed 1002, which had a finding of nagz alone.
