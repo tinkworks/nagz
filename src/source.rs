@@ -1868,7 +1868,8 @@ pub(crate) fn may_have(node: &SyntaxNode, word: &str, config: &Config) -> bool {
     })
 }
 
-fn may_give(text: &str, word: &str, is_out: &dyn Fn(&str) -> bool) -> bool {
+/// Whether the attribute `text` is `word`, or a `cfg_attr` that may give it: `is_out` says which predicates are known to be off.
+pub(crate) fn may_give(text: &str, word: &str, is_out: &dyn Fn(&str) -> bool) -> bool {
     match cfg_attr(text) {
         Some((when, attrs)) => attrs.into_iter().any(|a| may_give(a, word, is_out)) && !is_out(when),
         None => text == word,

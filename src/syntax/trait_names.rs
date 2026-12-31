@@ -351,12 +351,11 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::ErrorImplError => {
             "a type whose `impl` of std's `Error` is in another module, or is written by a macro that isn't named `Error` or `Snafu` in a `derive`, and one that a `cfg_attr` \
              derives; an alias of a type of another module or crate, but for the errors of std's; a type that derives an `Error` that isn't std's trait, which is reported; a \
-             `pub(crate)` type in a file that no `mod` is seen to load; code under a `cfg` in its file that isn't known to be on here, or that a \
-             `cfg_attr` gives, which is left alone; code that a macro writes"
+             `pub(crate)` type in a file that no `mod` is seen to load; code under a `cfg` in its file that isn't known to be on here, which is left alone; code that a macro writes"
         }
         _ => {
             "a trait of another file or of a crate that isn't std, whose parameters aren't known here; one of std's that is unstable or of `std::os::wasi`, and one of `std::io` or \
-             `std::os` by a name that a glob gives; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code that a macro writes"
+             `std::os` by a name that a glob gives; code under a `cfg` in its file that isn't known to be on here, which is left alone; code that a macro writes"
         }
     }
 }

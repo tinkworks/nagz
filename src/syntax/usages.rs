@@ -5,13 +5,14 @@
 //! written decides each. They look at what every file has and are off unless something turns them on, so they first ask
 //! whether anything does ([`Demand`]), as those of [`super::restrictions`] do.
 
-use super::impls::built_in;
+use super::attributes::meta::{Attr, Meta};
+use super::impls::{built_in, has_a_macro};
 use super::items::{is_no_item, visibility};
 use super::literals::{decimal, float, is_expression};
-use super::restrictions::{has_attributes, is_built, is_kept, is_statement_left_out};
+use super::restrictions::{gives_a_cfg, has_attributes, is_built, is_kept, is_statement_left_out};
 use super::scan::{Demand, wanted};
 use super::{OneBuild, Place, Sink};
-use crate::source::{head_start, may_have, own_attr_nodes, predicate};
+use crate::source::{cfg_attr, head_start, may_have, own_attr_nodes, predicate};
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasGenericParams, HasTypeBounds};
@@ -54,7 +55,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         }
     };
     match node.kind() {
-        K::ATTR if wanted(Lint::CfgNotTest) => cfg_not_test(node, sink),
+        K::ATTR if wanted(Lint::CfgNotTest) => cfg_not_test(node, config, one_build, sink),
         K::CAST_EXPR if ON_CASTS.is_there() => cast(node, sink),
         K::EXPR_STMT if ON_BLOCKS.is_there() => block(node, config, outside, one_build, sink),
         K::FN => function(node, config, sink),
@@ -94,17 +95,53 @@ pub(super) fn is_on() -> bool {
     ANY.is_there()
 }
 
-/// `#[cfg(not(test))]`, also in an `all`, an `any` or two more `not`s.
-fn cfg_not_test(node: &SyntaxNode, sink: &mut Sink<'_>) {
+/// `#[cfg(not(test))]`, also in an `all`, an `any` or two more `not`s, and one that a `cfg_attr` gives in a build that has it.
+fn cfg_not_test(node: &SyntaxNode, config: &Config, one_build: &OneBuild, sink: &mut Sink<'_>) {
     let Some(item) = node.parent() else { return };
     // The attributes of a macro call go with it when it expands, before clippy looks.
     if matches!(item.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR) {
         return;
     }
-    let Some(text) = ast::Attr::cast(node.clone()).map(|a| crate::modtree::attr_text(&a)) else { return };
-    if predicate(&text).is_some_and(crate::cfg::excludes_tests) {
-        sink(Lint::CfgNotTest, node, node.text_range().start(), "code is excluded from test builds".into());
+    // Nor has an item them that such a macro wrote anew. One on a field is a derive's.
+    let is_rewritten = || ast::Item::can_cast(item.kind()) && has_a_macro(&item);
+    let Some(attr) = ast::Attr::cast(node.clone()) else { return };
+    let text = crate::modtree::attr_text(&attr);
+    const MESSAGE: &str = "code is excluded from test builds";
+    if predicate(&text).is_some_and(crate::cfg::excludes_tests) && !is_rewritten() {
+        sink(Lint::CfgNotTest, node, node.text_range().start(), MESSAGE.into());
     }
+    if !gives_a_cfg(&text) || is_rewritten() {
+        return;
+    }
+    let mut given = Vec::new();
+    if let Some(meta) = Attr::of(&attr).meta {
+        excluding(&text, &meta, &mut Vec::new(), &mut given);
+    }
+    if given.is_empty() {
+        return;
+    }
+    let has = built_in(&item, config);
+    for (conditions, start) in given {
+        let is_there =
+            |test: bool| has[usize::from(test)] == Some(true) && conditions.iter().all(|c| config.built_here(c, test) == Some(true));
+        let said = || (Lint::CfgNotTest, node.clone(), start, MESSAGE.into());
+        one_build.report([false, true].map(|test| is_there(test).then(said)), sink);
+    }
+}
+
+/// The `cfg`s without the tests that the `cfg_attr` `text`, which `meta` is too, gives: the conditions that each is under, and where it is.
+fn excluding<'t>(text: &'t str, meta: &Meta, under: &mut Vec<&'t str>, out: &mut Vec<(Vec<&'t str>, TextSize)>) {
+    if predicate(text).is_some_and(crate::cfg::excludes_tests) {
+        out.push((under.clone(), meta.range.start()));
+    }
+    let (Some((when, given)), Some([_, metas @ ..])) = (cfg_attr(text), meta.list()) else { return };
+    under.push(when);
+    for (text, meta) in given.into_iter().zip(metas) {
+        if let Some(meta) = meta.meta() {
+            excluding(text, meta, under, out);
+        }
+    }
+    under.pop();
 }
 
 /// The expression `node` with the parentheses around it, which rustc no longer has when clippy's late passes run: they are a part of it then.
@@ -335,24 +372,24 @@ fn block(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, one_bu
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::CfgNotTest => {
-            "a `cfg` that a `cfg_attr` gives and one with another predicate that isn't known to be on here, which are left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; \
+            "one with another predicate, or that a `cfg_attr` gives under one, that isn't known to be on here, or on an item with an attribute that may be a macro, which are left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; \
              one that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         Lint::ImplTraitInParams | Lint::InlineTraitBounds => {
-            "a function under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, a parameter under one of \
+            "a function under a `cfg` in its file that isn't known to be on here, a parameter under one of \
              those or under one that `test` decides, and bounds in what a `cfg_attr` may give `automatically_derived` where nagz can't tell whether the run here has it, which \
              are left alone; a function in a file whose `mod` has a `cfg` that nagz can't tell to be \
              off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an attribute \
              macro rewrites, which is reported as it is written"
         }
         Lint::SemicolonInsideBlock | Lint::SemicolonOutsideBlock => {
-            "a block under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, or whose last statement or value is \
+            "a block under a `cfg` in its file that isn't known to be on here, or whose last statement or value is \
              under one of those or under one that `test` decides, which is left alone, as is one with nothing after it but what may be off; one in a file whose `mod` has a `cfg` that nagz can't tell to be \
              off here, which is reported; one that ends in the call of a macro that writes no expression, which is reported; one that a macro writes or \
              that is in the arguments of a macro that isn't std's; with the unstable `stmt_expr_attributes`, a block that has an attribute"
         }
         _ => {
-            "code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code \
+            "code under a `cfg` in its file that isn't known to be on here, which is left alone; code \
              in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; code that a macro writes, which clippy reports \
              where it is written when the macro is the crate's own, and that in the arguments of a macro that isn't std's; code that an attribute macro rewrites, \
              which is reported as it is written"
@@ -414,6 +451,51 @@ mod tests {
         assert_eq!(places(Lint::CfgNotTest, "//! Docs.\n #![cfg(not(test))]\nfn f() {}\n"), [(2, 2)]);
         assert_eq!(places(Lint::CfgNotTest, "#![cfg(all(not(test), any()))]\nfn f() {}\n"), []);
         assert_eq!(places(Lint::CfgNotTest, "#[cfg(test)]\nmod m { #[cfg(not(test))] fn f() {} }"), []);
+    }
+
+    #[test]
+    fn a_not_around_test_that_a_cfg_attr_gives_is_found_in_a_build_that_has_it() {
+        for (text, at) in [
+            ("#[cfg_attr(unix, cfg(not(test)))] fn f() {}", vec![(1, 18)]),
+            ("#[cfg_attr(all(), inline, cfg_attr(not(windows), cfg(unix), cfg(not(test))))] fn f() {}", vec![(1, 61)]),
+            ("#[cfg_attr(not(test), cfg(any(not(test))))] fn f() {}", vec![(1, 23)]),
+            ("#![cfg_attr(unix, cfg(not(test)))] fn f() {}", vec![(1, 19)]),
+            // It is given where the item is gone, or not at all.
+            ("#[cfg_attr(test, cfg(not(test)))] fn f() {}", vec![]),
+            ("#[cfg_attr(windows, cfg(not(test)))] fn f() {}", vec![]),
+            ("#[cfg(test)] mod m { #[cfg_attr(unix, cfg(not(test)))] fn f() {} }", vec![]),
+            ("#[cfg_attr(unix, cfg(windows))] mod m { #[cfg(not(test))] fn f() {} }", vec![]),
+            // That isn't known.
+            ("#[cfg_attr(target_feature = \"avx\", cfg(not(test)))] fn f() {}", vec![]),
+            // A macro among the attributes of an item takes them with it, and one around it or among a field's doesn't.
+            ("#[a::b] #[cfg_attr(unix, cfg(not(test)))] fn f() {}", vec![]),
+            ("#[cfg(not(test))] #[a::b] fn f() {}", vec![]),
+            ("#[test] #[cfg(any(unix, not(test)))] fn f() {}", vec![(1, 9)]),
+            ("#[a::b] mod m { #[cfg(not(test))] fn f() {} }", vec![(1, 17)]),
+            ("struct S { #[arg(long)] #[cfg(not(test))] a: u8 }", vec![(1, 25)]),
+            // It names another attribute's `cfg`.
+            ("#[cfg_attr(unix, doc(cfg(not(test))))] fn f() {}", vec![]),
+        ] {
+            assert_eq!(places(Lint::CfgNotTest, text), at, "{text}");
+        }
+    }
+
+    #[test]
+    fn code_under_a_cfg_that_a_cfg_attr_gives_is_looked_at_where_that_is_known_to_be_on() {
+        for (attribute, count) in [
+            ("cfg_attr(unix, cfg(not(windows)))", 1),
+            ("cfg_attr(windows, cfg(any()))", 1),
+            ("cfg_attr(target_feature = \"avx\", cfg(all()))", 1),
+            ("cfg_attr(test, cfg(any()))", 1),
+            ("cfg_attr(unix, cfg(windows))", 0),
+            ("cfg_attr(all(), cfg_attr(unix, inline, cfg(any())))", 0),
+            ("cfg_attr(target_feature = \"avx\", cfg(any()))", 0),
+        ] {
+            for text in [format!("#[{attribute}] fn f() {{ a as u8; }}"), format!("mod m {{ fn f() {{ #[{attribute}] {{ a as u8; }} }} }}")]
+            {
+                assert_eq!(places(Lint::AsConversions, &text).len(), count, "{text}");
+            }
+        }
     }
 
     #[test]

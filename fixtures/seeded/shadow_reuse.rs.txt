@@ -84,3 +84,11 @@ fn others(held: u8) {
 }
 
 static MADE: u8 = { let held = 1; let held = held + 1; held }; //~ clippy::shadow_reuse
+
+#[cfg_attr(unix, cfg(not(windows)))]
+fn given(held: u8) {
+    #[cfg_attr(windows, cfg(any()))]
+    let held = held + 1; //~ clippy::shadow_reuse
+    #[cfg_attr(unix, cfg(windows))]
+    let held = held + 1;
+}

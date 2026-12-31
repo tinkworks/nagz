@@ -105,3 +105,18 @@ impl Display for IsdG {
         Ok(())
     }
 }
+
+pub struct IsdH;
+type IsdOther = IsdH;
+
+impl IsdOther {
+    fn to_string(&self) -> String { //~ clippy::inherent_to_string_shadow_display
+        String::new()
+    }
+}
+
+impl Display for IsdH {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}
