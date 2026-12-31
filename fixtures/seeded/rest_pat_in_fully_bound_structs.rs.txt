@@ -1,0 +1,78 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::rest_pat_in_fully_bound_structs)]
+
+struct A {
+    a: u8,
+    b: u8,
+}
+
+struct T(u8, u8);
+
+struct Unit;
+
+struct Generic<X> {
+    a: X,
+}
+
+#[non_exhaustive]
+struct Open {
+    a: u8,
+}
+
+struct Some_ {
+    a: u8,
+    #[cfg(any())]
+    b: u8,
+}
+
+type Alias = A;
+
+enum E {
+    A { a: u8 },
+}
+
+mod m {
+    pub struct Inner {
+        pub a: u8,
+    }
+}
+
+impl A {
+    fn found(&self) {
+        let Self { a, b, .. } = self;
+        let Self { a, .. } = self;
+    }
+}
+
+fn found(x: A, y: T, z: Unit, g: Generic<u8>) {
+    match x {
+        A { a: 1, b: 2, .. } => {} //~ clippy::rest_pat_in_fully_bound_structs
+        A { a, b, .. } if a == b => {} //~ clippy::rest_pat_in_fully_bound_structs
+        | A { a: _, b: _, .. } => {} //~ clippy::rest_pat_in_fully_bound_structs
+    }
+    let A { a, b, .. } = x; //~ clippy::rest_pat_in_fully_bound_structs
+    let Alias { a, b, .. } = x; //~ clippy::rest_pat_in_fully_bound_structs
+    let T { 0: a, 1: b, .. } = y; //~ clippy::rest_pat_in_fully_bound_structs
+    let Unit { .. } = z; //~ clippy::rest_pat_in_fully_bound_structs
+    if let Generic { a: 1, .. } = g {} //~ clippy::rest_pat_in_fully_bound_structs
+    if let Some(A { a: 1, b, .. }) = Some(A { a: 1, b: 1 }) {} //~ clippy::rest_pat_in_fully_bound_structs
+    matches!(x, A { a: 1, b: 1, .. }); //~ clippy::rest_pat_in_fully_bound_structs
+    #[allow(clippy::rest_pat_in_fully_bound_structs)]
+    let A { a, b, .. } = x;
+}
+
+fn found_in_a_parameter(A { a, b, .. }: A) { //~ clippy::rest_pat_in_fully_bound_structs
+    let f = |A { a, b, .. }: A| a; //~ clippy::rest_pat_in_fully_bound_structs
+}
+
+fn not_found(x: A, y: T, o: Open, e: E, s: Some_) {
+    let A { a, .. } = x;
+    let A { .. } = x;
+    let A { a, b } = x;
+    let T { 0: a, .. } = y;
+    let T(a, b, ..) = y;
+    let Open { a, .. } = o;
+    let E::A { a, .. } = e;
+    let c = A { a: 1, ..A { a: 1, b: 1 } };
+}

@@ -217,7 +217,7 @@ fn on_a_number(call: &ast::MethodCallExpr, name: &str, outside: Option<&Place<'_
     let Some(receiver) = call.receiver() else { return false };
     let cx = Cx::new(call.syntax(), outside);
     let mut ty = cx.expr(&receiver).peeled();
-    while let Ty::Owner(inner) = ty {
+    while let Ty::Owner(inner, _) = ty {
         ty = inner.peeled();
     }
     match ty {

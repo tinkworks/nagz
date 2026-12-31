@@ -167,6 +167,12 @@ impl Facts {
         self.defs.contains_key(name) || self.foreign.contains(name)
     }
 
+    /// As [`Facts::declares`], for the name of a type, which a function, a constant or a `static` of the file doesn't hide.
+    pub(in crate::syntax) fn declares_type(&self, name: &str) -> bool {
+        let is_value = |item: &SyntaxNode| matches!(item.kind(), SyntaxKind::FN | SyntaxKind::CONST | SyntaxKind::STATIC);
+        self.foreign.contains(name) || self.defs.get(name).is_some_and(|items| !items.iter().all(is_value))
+    }
+
     /// The one definition of `name` that is a `struct`, an `enum` or a `union`, when there is exactly one item of the name.
     pub(in crate::syntax) fn adt(&self, name: &str) -> Option<&SyntaxNode> {
         match self.defs.get(name)?.as_slice() {

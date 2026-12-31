@@ -437,7 +437,7 @@ const IS_FORMATTED: &str = "`format!(..)` appended to existing `String`";
 /// What a value of the type `ty` is or points to.
 fn pointed_to(ty: Ty) -> Ty {
     let mut at = ty;
-    while let Ty::Ref(inner, _) | Ty::Owner(inner) = at {
+    while let Ty::Ref(inner, _) | Ty::Owner(inner, _) = at {
         at = *inner;
     }
     at
@@ -449,7 +449,7 @@ fn is_string(node: &SyntaxNode, e: &ast::Expr, method: &str, outside: Option<&Pl
     match cx.expr(e) {
         Ty::Unknown => name_of(e.clone()).is_none_or(|n| n != "self") && !cx.facts.defs.contains_key(method),
         // `+=` doesn't look through a pointer.
-        Ty::Owner(_) if method == "add_assign" => false,
+        Ty::Owner(..) if method == "add_assign" => false,
         ty => pointed_to(ty) == Ty::String,
     }
 }
