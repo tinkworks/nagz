@@ -210,6 +210,77 @@ fn a_to_string_is_compared_with_the_display_that_each_build_has() {
 }
 
 #[test]
+fn a_display_in_another_module_or_a_body_is_shadowed() {
+    let of = |lib: &str, other: &str| {
+        let lib = format!("mod m;\n{TO_STRING}{lib}");
+        in_crate(&[("src/lib.rs", &lib), ("src/m.rs", other)], Lint::InherentToStringShadowDisplay)
+    };
+    let method = format!("src/lib.rs:{}", 1 + TO_STRING.lines().position(|l| l.contains("fn to_string")).expect("the method") + 1);
+    let display = |of: &str, ty: &str| DISPLAY.replace("std::fmt::Display", of).replace("crate::S", ty);
+    // By its path, by an import, renamed, and by a glob.
+    for other in [
+        DISPLAY.to_string(),
+        format!("use super::S;\n{}", display("std::fmt::Display", "S")),
+        format!("use crate::S as T;\nuse std::fmt::Display as D;\n{}", display("D", "T")),
+        format!("mod n {{\nuse std::fmt;\n{}}}\n", display("fmt::Display", "super::super::S")),
+        format!("use super::*;\n{}", display("std::fmt::Display", "S")),
+    ] {
+        assert_eq!(of("", &other), [method.as_str()], "{other}");
+    }
+    // Another trait of the name, another type, and what isn't sure.
+    for other in [
+        display("crate::Display", "crate::S"),
+        format!("struct S;\n{}", display("std::fmt::Display", "S")),
+        format!("mod n {{ pub struct S; }}\n{}", display("std::fmt::Display", "n::S")),
+        format!("#[a::macro_of_another_crate]\n{DISPLAY}"),
+        format!("#[cfg(target_feature = \"avx\")]\n{DISPLAY}"),
+        format!("#[cfg(target_os = \"none\")]\n{DISPLAY}"),
+        "impl !std::fmt::Display for crate::S {}\n".to_string(),
+    ] {
+        assert_eq!(of("trait Display {}\n", &other), Vec::<String>::new(), "{other}");
+    }
+    // In a body, where another type may have the name.
+    let own = display("std::fmt::Display", "S");
+    assert_eq!(of(&format!("const _: () = {{\n{own}}};\n"), ""), [method.as_str()]);
+    assert_eq!(of(&format!("fn f() {{ if true {{\n{own}}} }}\n"), ""), [method.as_str()]);
+    assert_eq!(of(&format!("fn f() {{ struct S;\n{own}}}\n"), ""), Vec::<String>::new());
+    assert_eq!(of(&format!("fn f() {{\n#[cfg(target_os = \"none\")]\n{own}}}\n"), ""), Vec::<String>::new());
+    // One in each build is one finding.
+    let (here, there) = (format!("#[cfg(test)]\n{own}"), format!("#[cfg(not(test))]\n{DISPLAY}"));
+    assert_eq!(of(&here, &there), [method.as_str()]);
+    // Whether the parameters are those that `Display` is for isn't known.
+    let generic = "mod m;\npub struct G<T>(T);\nimpl G<u8> {\n    pub fn to_string(&self) -> String { String::new() }\n}\n";
+    let other = DISPLAY.replace("crate::S", "crate::G<u16>");
+    assert_eq!(in_crate(&[("src/lib.rs", generic), ("src/m.rs", &other)], Lint::InherentToStringShadowDisplay).len(), 0);
+}
+
+#[test]
+fn a_macro_s_call_takes_the_finding_away_in_the_builds_that_have_it() {
+    let rules = "macro_rules! d { ($t:ty) => { impl std::fmt::Display for $t {} }; }\n";
+    let of = |call: &str| {
+        let lib = format!("{rules}mod m;\n{TO_STRING}");
+        in_crate(&[("src/lib.rs", &lib), ("src/m.rs", &format!("use crate::S;\n{call}\n"))], Lint::InherentToString).len()
+    };
+    for (cfg, want) in [
+        ("all()", 0),
+        ("target_os = \"none\"", 1),
+        ("feature = \"off\"", 1),
+        ("test", 1),
+        ("not(test)", 1),
+        ("target_feature = \"avx\"", 0),
+    ] {
+        assert_eq!(of(&format!("#[cfg({cfg})]\nd!(S);")), want, "{cfg}: an item");
+        assert_eq!(of(&format!("#[cfg({cfg})]\nmod n {{ use crate::S;\nd!(S); }}")), want, "{cfg}: in a module");
+        assert_eq!(of(&format!("fn f() {{\n#[cfg({cfg})]\nd!(S);\n}}")), want, "{cfg}: in a body");
+        assert_eq!(of(&format!("#[cfg({cfg})]\nfn f() {{ let _ = d!(S); }}")), want, "{cfg}: around the body");
+        assert_eq!(of(&format!("fn f() {{\nlet _ = S;\n#[cfg({cfg})]\ninclude!(\"a.in\");\n}}")), want, "{cfg}: an `include!`");
+    }
+    assert_eq!(of("#[cfg(test)]\nd!(S);\n#[cfg(not(test))]\nd!(S);"), 0);
+    // A macro may keep it.
+    assert_eq!(of("#[a::b]\n#[cfg(target_os = \"none\")]\nd!(S);"), 0);
+}
+
+#[test]
 fn names_that_the_file_does_not_settle_are_silent() {
     // A glob may give another `Hash` to the derive, or another `u8`.
     let hash = |uses: &str| {

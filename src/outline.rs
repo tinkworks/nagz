@@ -177,6 +177,9 @@ pub(crate) enum Item {
         what: Implemented,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cfg: Vec<String>,
+        /// The path of the type, from its module, where it is surely an `impl` of std's `Display` ([`Gate::Has`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        displayed: Vec<String>,
     },
     /// A `use` or an item with a name that nothing in the file asks for ([`crate::unused_imports`]).
     Unused(Unused),
@@ -969,6 +972,7 @@ impl Reader<'_> {
                 Via::Entry(path) => Gate::Entry(path.clone()),
                 Via::Unnamed(name) => Gate::Unnamed(name.clone()),
                 Via::Lacks(what) => Gate::Lacks(what.clone()),
+                Via::Has(what) => Gate::Has(what.clone()),
                 Via::ByMacro(name) => Gate::ByMacro(name.clone()),
                 Via::Jumps(calls) => Gate::Jumps(calls.clone()),
                 Via::Expands { name, public } => Gate::Expands { name: name.clone(), public: *public },
@@ -1065,8 +1069,11 @@ impl Reader<'_> {
             ast::Item::Impl(i) => {
                 let mut blocks = Vec::new();
                 let methods = self.methods(i.assoc_item_list(), &mut blocks);
-                let implemented = crate::work::metered("exports", || crate::syntax::impls::implemented(i));
-                out.extend(implemented.map(|what| Item::Implements { what, cfg: attrs.cfg.clone() }));
+                out.extend(crate::work::metered("exports", || {
+                    let what = crate::syntax::impls::implemented(i)?;
+                    let displayed = if what.of == "Display" { crate::syntax::impls::displayed(i) } else { Vec::new() };
+                    Some(Item::Implements { what, cfg: attrs.cfg.clone(), displayed })
+                }));
                 // The trait documents an impl's methods.
                 if i.trait_().is_none() && !methods.is_empty() {
                     out.push(Item::Impl { of: type_path(i.self_ty()), attrs: attrs.clone(), methods });
@@ -1106,7 +1113,8 @@ impl Reader<'_> {
             ast::Item::MacroCall(call) => out.push(crate::work::metered("exports", || self.macro_call(call, attrs))),
             ast::Item::MacroRules(rules) => crate::work::metered("exports", || {
                 out.extend(macro_def(rules));
-                out.extend(crate::syntax::impls::written_by(rules).into_iter().map(|what| Item::Implements { what, cfg: Vec::new() }));
+                let written = crate::syntax::impls::written_by(rules).into_iter();
+                out.extend(written.map(|what| Item::Implements { what, cfg: Vec::new(), displayed: Vec::new() }));
             }),
             _ => {}
         }

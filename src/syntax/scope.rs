@@ -75,6 +75,8 @@ struct Memo {
     impls: HashMap<SyntaxNode, HashMap<(String, String), Vec<ast::Impl>>>,
     /// What a body says of its `impl`s, for those that were asked.
     written: HashMap<SyntaxNode, Rc<Written>>,
+    /// The `impl`s of a `Display` in the file's bodies.
+    displays_in_bodies: Option<Rc<Vec<ast::Impl>>>,
 }
 
 thread_local! {
@@ -254,6 +256,24 @@ pub(super) fn written(list: &SyntaxNode) -> Rc<Written> {
     written
 }
 
+/// The `impl`s in the bodies of the file of `at` that are of a trait whose last name is `Display`: read once, for the few files that ask.
+pub(super) fn displays_in_bodies(at: &SyntaxNode) -> Rc<Vec<ast::Impl>> {
+    with_memo(at, |memo| {
+        let root = &memo.root;
+        let read = || {
+            let is_display = |imp: &ast::Impl| match imp.trait_() {
+                Some(ast::Type::PathType(of)) => {
+                    of.path().and_then(|p| segments(&p)).is_some_and(|s| s.last().is_some_and(|n| n == "Display"))
+                }
+                _ => false,
+            };
+            let all = crate::work::counted(super::walk::nodes(root, |kind| kind == SyntaxKind::IMPL)).filter_map(ast::Impl::cast);
+            Rc::new(all.filter(|imp| is_display(imp) && !crate::gated::in_modules(imp.syntax())).collect())
+        };
+        Rc::clone(memo.displays_in_bodies.get_or_insert_with(read))
+    })
+}
+
 /// What the names `segments` name, from the scopes around `at`.
 pub(super) fn in_scope(segments: &[String], at: &SyntaxNode) -> Name {
     with_memo(at, |memo| lookup_path(memo, segments, at, true, DEEPEST))
@@ -273,6 +293,7 @@ fn with_memo<R>(at: &SyntaxNode, f: impl FnOnce(&mut Memo) -> R) -> R {
                 renames: None,
                 impls: HashMap::new(),
                 written: HashMap::new(),
+                displays_in_bodies: None,
             });
         }
         f(memo.as_mut().unwrap_or_else(|| unreachable!("it was just made")))
