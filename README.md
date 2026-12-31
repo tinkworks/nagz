@@ -631,7 +631,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::single_element_loop` | preview | gap |
 | `clippy::some_filter` | preview | gap; nothing generated |
 | `clippy::str_to_string` | preview | a corpus compared without it; gap; known: cfg-target |
-| `clippy::string_add` | preview | a corpus compared without it; a difference in the fixtures; gap; known: cfg-target |
+| `clippy::string_add` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::string_add_assign` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::string_lit_as_bytes` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::string_lit_chars_any` | preview | a corpus compared without it; gap; known: cfg-target |
@@ -2377,7 +2377,7 @@ and `string_add_assign` of `pedantic`, which is of #61 and decides what `string_
   That of another item, as in a field of a generic struct or in what a generic function gives, is not known, and has no finding.
 - `str_to_string` also finds the closure's parameter in `a.lines().map(|l| l.to_string())`, and `ToString::to_string` there.
 - `while_float` takes what is compared with a float for one, where its type isn't known.
-- `a = a + "b"` is one of `string_add_assign` where the file or its configuration turns that on, and else of `string_add`. clippy asks for the level at the sum itself, so an `allow` around one of them makes a difference.
+- `a = a + "b"` is one of `string_add_assign` where that is on at the sum, and else of `string_add`, as in clippy. In a macro's arguments it is the first wherever the file or its configuration turns that on.
 
 Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-31, Linux, 4 vCPU, toolchain 1.100.1; with every lint on in each):
 
@@ -2389,11 +2389,9 @@ Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-31, Linux
 | `clippy::mem_forget` | 26 | 0 | 0 |
 | `clippy::rest_pat_in_fully_bound_structs` | 12 | 0 | 0 |
 | `clippy::str_to_string` | 41 | 0 | 0 |
-| `clippy::string_add` | 19 | 0 | 1 |
+| `clippy::string_add` | 20 | 0 | 0 |
 | `clippy::string_add_assign` | 9 | 0 | 0 |
 | `clippy::while_float` | 18 | 0 | 0 |
-
-The one of `string_add` is an `a = a + "b"` under an `allow` of `string_add_assign`.
 
 **crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints <the 9> --work DIR --target DIR --out result.json`, then `table`, on the 531 crates of a local cargo registry
 (2026-12-31, Linux, 4 vCPU, clippy 1.100.1); 267 of them build offline.
@@ -2585,7 +2583,8 @@ unused when nothing in reach of it has its name.
   and so does a glob in a macro's arguments. An item of the module hides what a glob gives only in its own namespace: `fn fmt` leaves `fmt::Formatter` to the glob.
 - **By a path**: `crate::path::Path` names the `use std::path::Path;` of a module `path`, and in edition 2015 every `use` and each `::name` starts at the crate's root, so both name an import there.
 - **In the crate**: the outline of a file keeps the names that nothing in it asks for. Of those the crate's pass asks the modules below, all of the crate for a `pub(crate) use`, the macros whose bodies have the name and that the module may
-  call, and the files that a macro may load.
+  call, and the files that a macro may load: none for a call of the file's own `macro_rules!` that writes no `mod`, no other call and no attribute. A name that stands alone in another file is the import only where
+  a glob there leads to the import's module, by itself or through another module's: one of std's or of an enum gives nothing of the crate's. One that isn't seen, in a body, in a macro's arguments or from another crate, may.
 - **Never what may be a trait**, as its methods are used without its name. An import counts when it is seen to be something else: a module, a function, a constant or a variant by how it is written, a type of std's
   (`src/std-types.txt`, by `scripts/std-types.sh`) or an item of the crate. So `use serde::Deserialize;` and `use std::io::Read;` are left to `cargo check`, and so is an `as _`.
 - **A `pub use`** counts where nothing exports it, as in rustc: it is in a body, or in a module that no `pub mod` and no `pub use` leads other crates to (`Names::open_modules`).

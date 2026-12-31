@@ -1305,9 +1305,9 @@
     "clippy_only": 0
   },
   "clippy::string_add": {
-    "both": 19,
+    "both": 20,
     "nagz_only": 0,
-    "clippy_only": 1
+    "clippy_only": 0
   },
   "clippy::string_add_assign": {
     "both": 9,
