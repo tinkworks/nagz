@@ -231,6 +231,8 @@ struct Rival {
     at: usize,
     /// That glob goes through an import, so that it gives the item after every glob that doesn't.
     late: bool,
+    /// The item is there only when a macro is expanded ([`Names::is_expanded`]): after what the other globs give, or before.
+    expanded: bool,
     /// That glob gives it to other crates.
     public: bool,
     place: Place,
@@ -242,7 +244,8 @@ struct Rival {
 impl Rival {
     /// Whether rustc has what this one's glob gives before what the glob of `other` does: false where that isn't known.
     fn before(&self, other: &Rival) -> bool {
-        !self.late && (other.late || self.at < other.at)
+        // The globs of one item give it in their order, whenever it is there.
+        (!self.expanded || self.place == other.place) && !self.late && (other.late || self.at < other.at)
     }
 }
 
@@ -337,6 +340,10 @@ pub(crate) struct Names<'c, 'a> {
     by_cfg: bool,
     /// The items that give each name of a module, by module.
     index: Vec<HashMap<&'a str, Vec<usize>>>,
+    /// The items that are there only when a macro is expanded ([`Item::Expanded`]).
+    expanded: Vec<Place>,
+    /// The modules that such an item is.
+    expanded_modules: Vec<usize>,
     /// The modules with an item of each name.
     defined: HashMap<&'a str, Vec<usize>>,
     globs: Vec<Globs<'a>>,
@@ -382,7 +389,8 @@ fn named(item: &Item) -> Option<(&str, Vis)> {
         | Item::MacroDef { .. }
         | Item::Gated(_)
         | Item::Implements { .. }
-        | Item::Unused(_) => None,
+        | Item::Unused(_)
+        | Item::Expanded(_) => None,
     }
 }
 
@@ -403,7 +411,7 @@ fn cfg_of(item: &Item) -> &[String] {
         Item::Mod(Mod { attrs, .. }) | Item::Trait { attrs, .. } | Item::Impl { attrs, .. } | Item::Block { attrs, .. } => &attrs.cfg,
         Item::Use(Use { cfg, .. }) | Item::Fn { cfg, .. } | Item::Type { cfg, .. } | Item::Value { cfg, .. } => cfg,
         // None has a name.
-        Item::Macro { .. } | Item::MacroDef { .. } | Item::Gated(_) | Item::Implements { .. } | Item::Unused(_) => &[],
+        Item::Macro { .. } | Item::MacroDef { .. } | Item::Gated(_) | Item::Implements { .. } | Item::Unused(_) | Item::Expanded(_) => &[],
     }
 }
 
@@ -421,10 +429,14 @@ impl<'c, 'a> Names<'c, 'a> {
     /// [`Names::reading`] of a build that lacks the items `gone`, and may lack those in `unsure`: with `strict` they hide and give
     /// nothing, else they give and hide nothing.
     fn without(krate: &'c Crate<'a>, by_cfg: bool, gone: HashSet<Place>, unsure: HashSet<Place>, strict: bool) -> Names<'c, 'a> {
+        let items = krate.modules.iter().flat_map(|m| m.items);
+        let expanded = items.map(|item| if let Item::Expanded(back) = item { *back } else { 0 });
         let mut names = Names {
             by_cfg,
             krate,
             index: Vec::new(),
+            expanded: Vec::with_capacity(expanded.sum()),
+            expanded_modules: Vec::new(),
             defined: HashMap::new(),
             globs: krate.modules.iter().map(|_| Globs::default()).collect(),
             imports: RefCell::default(),
@@ -444,6 +456,11 @@ impl<'c, 'a> Names<'c, 'a> {
         for (m, module) in krate.modules.iter().enumerate() {
             let mut index: HashMap<&'a str, Vec<usize>> = HashMap::new();
             for (i, item) in module.items.iter().enumerate() {
+                if let Item::Expanded(back) = item {
+                    // In order, as the modules and items are: what is asked for is searched.
+                    names.expanded.extend((i - back..i).map(|i| (m, i)));
+                    names.expanded_modules.extend((i - back..i).filter_map(|i| module.children.get(&i)).flatten());
+                }
                 if let Some((name, _)) = named(item).filter(|_| !names.gone.contains(&(m, i))) {
                     index.entry(name).or_default().push(i);
                 }
@@ -453,6 +470,7 @@ impl<'c, 'a> Names<'c, 'a> {
             }
             names.index.push(index);
         }
+        names.expanded_modules.sort_unstable();
         names.find_globs();
         names.exported = names.exports();
         names
@@ -627,7 +645,7 @@ impl<'c, 'a> Names<'c, 'a> {
                     && u.name.is_none()
                     && self.gives(m, i)
                 {
-                    globs.push((m, i, u, false, self.path(m, &u.path)));
+                    globs.push((m, i, u, false, self.path((m, i), &u.path)));
                     self.globs[m].foreign += 1;
                     self.globs[m].foreign_shared += usize::from(u.vis > Vis::Private);
                 }
@@ -704,9 +722,9 @@ impl<'c, 'a> Names<'c, 'a> {
         self.imports.get_mut().clear();
     }
 
-    /// What `path`, a glob's in `m`, goes through on the way to its module.
-    fn path(&self, m: usize, path: &[String]) -> Path {
-        if self.krate.edition_2015 || self.krate.modules[m].block {
+    /// What `path`, of the glob `i` in `m`, goes through on the way to its module.
+    fn path(&self, (m, i): Place, path: &[String]) -> Path {
+        if self.krate.edition_2015 || self.krate.modules[m].block || self.expanded.binary_search(&(m, i)).is_ok() {
             return Path::Unknown;
         }
         let (mut at, used) = self.start(m, path).unwrap_or((m, 0));
@@ -726,6 +744,14 @@ impl<'c, 'a> Names<'c, 'a> {
             at = next;
         }
         Path::Plain
+    }
+
+    /// Whether `place` may not be there yet when rustc first resolves the globs of `m`: a macro has to be expanded for the item, or for a
+    /// module around it that isn't around `m` too.
+    fn is_expanded(&self, place: Place, m: usize) -> bool {
+        let around = std::iter::successors(Some(place.0), |&at| self.krate.modules[at].parent);
+        self.expanded.binary_search(&place).is_ok()
+            || around.take_while(|&at| !self.krate.holds(at, m)).any(|at| self.expanded_modules.binary_search(&at).is_ok())
     }
 
     /// A step of the way through the module `m`, unless it has no `cfg`.
@@ -946,7 +972,17 @@ impl<'c, 'a> Names<'c, 'a> {
                         let (cfgs, exact) = self.conditions(way);
                         let public = matches!(&self.krate.modules[m].items[at], Item::Use(u) if u.vis == Vis::Public);
                         let late = order.late.contains(&at);
-                        given.firsts.push(Rival { target, at, late, public, place: way.place, cfgs: cfgs.into_iter().collect(), exact });
+                        let expanded = self.is_expanded(way.place, m);
+                        given.firsts.push(Rival {
+                            target,
+                            at,
+                            late,
+                            expanded,
+                            public,
+                            place: way.place,
+                            cfgs: cfgs.into_iter().collect(),
+                            exact,
+                        });
                     };
                     if let Some(&at) = alone {
                         rival(at, &way);
@@ -1912,6 +1948,22 @@ mod tests {
         // Its own plain glob comes first, and the one through the import gives the name to others.
         assert_eq!(lines(&format!("{a}{b}use a as c;\npub use c::*;\nuse a::*;\nuse b::*;\n")), [2]);
         assert_eq!(lines(&format!("{a}{b}use a as c;\npub use c::*;\nuse b::*;\nuse a::*;\n")), [0; 0]);
+        // What a macro has to be expanded for is there after what any glob gives before that, and may be the later one.
+        let derived = "mod b {\n#[derive(Clone)]\npub struct S;\n}\n";
+        let own = "mod a {\npub struct S;\nimpl S {\npub unsafe fn f() {}\n}\n}\n";
+        for b in [derived, &derived.replace("derive(Clone)", "cfg_attr(unix, derive(Clone))"), &derived.replace("derive(Clone)", "dep::a")]
+        {
+            assert_eq!(lines(&format!("{own}{b}use a as c;\npub use c::*;\nuse b::*;\n")), [4], "{b}");
+            assert_eq!(lines(&format!("{own}{b}use b::*;\npub use a::*;\n")), [4], "{b}");
+        }
+        for kept in ["repr(C)", "must_use", "doc = \"a\"", "cfg_attr(unix, allow(unused))"] {
+            let b = derived.replace("derive(Clone)", kept);
+            assert_eq!(lines(&format!("{own}{b}use a as c;\npub use c::*;\nuse b::*;\n")), [0; 0], "{kept}");
+            assert_eq!(lines(&format!("{own}{b}use b::*;\npub use a::*;\n")), [0; 0], "{kept}");
+        }
+        // The same for all in a module that an attribute may rewrite, but not where both are in it.
+        assert_eq!(lines(&format!("{a}#[dep::a]\n{b}use b::*;\npub use a::*;\n")), [2]);
+        assert_eq!(lines(&format!("#[dep::a]\npub mod m {{\n{a}{b}use b::*;\npub use a::*;\n}}\n")), [0; 0]);
         // A glob that names its module again says nothing of the order, in any build that has the first one.
         assert_eq!(lines(&format!("{a}{b}use b::*;\npub use a::*;\nuse b::*;\n")), [0; 0]);
         assert_eq!(lines(&format!("{a}{b}use b::*;\npub use a::*;\npub use b::*;\n")), [5]);

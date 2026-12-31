@@ -92,6 +92,9 @@ const KEPT: &[&str] = &[
     "windows_subsystem",
 ];
 
+/// The tools that have attributes of their own.
+const TOOLS: &[&str] = &["clippy", "diagnostic", "miri", "rust_analyzer", "rustfmt"];
+
 /// What the attribute `text`, as [`attr_text`] gives it, is.
 pub(super) fn kind(text: &str) -> Kind {
     if let Some((when, attrs)) = cfg_attr(text) {
@@ -105,11 +108,17 @@ pub(super) fn kind(text: &str) -> Kind {
     let end = text.find(['(', '=', '[', '{', ')']).unwrap_or(text.len());
     let name = &text[..end];
     match name.split_once("::") {
-        Some(("clippy" | "diagnostic" | "miri" | "rust_analyzer" | "rustfmt", _)) => Kind::Kept,
+        Some((tool, _)) if TOOLS.contains(&tool) => Kind::Kept,
         None if KEPT.contains(&name) => Kind::Kept,
         None if matches!(name, "bench" | "derive" | "global_allocator" | "test") => Kind::Gone,
         _ => Kind::Unknown,
     }
+}
+
+/// Whether the attribute `meta` may be a macro, one of std's too (`derive`): what it is on is then there only when that is expanded. By its
+/// first name alone: no crate of macros is taken to have the name of an attribute of rustc's.
+pub(crate) fn may_expand(meta: &ast::Meta) -> bool {
+    meta.syntax().first_token().is_none_or(|first| !KEPT.contains(&first.text()) && !TOOLS.contains(&first.text()))
 }
 
 /// An attribute or a doc comment, and the empty lines between it and the next.

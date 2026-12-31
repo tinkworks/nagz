@@ -183,6 +183,9 @@ pub(crate) enum Item {
     },
     /// A `use` or an item with a name that nothing in the file asks for ([`crate::unused_imports`]).
     Unused(Unused),
+    /// So many items before it are there only when a macro is expanded: one writes them, or an attribute that may be one, as `derive`
+    /// is, is on them. Rustc has resolved imports by then ([`crate::names`]).
+    Expanded(usize),
 }
 
 /// A module.
@@ -822,7 +825,11 @@ impl Reader<'_> {
     /// `item`, under the attributes `above` of the macro's call that writes it.
     fn item_under(&self, item: &ast::Item, above: &Attrs, out: &mut Vec<Item>) {
         let node = item.syntax();
-        let Some(attrs) = attrs_of(metas(node)).map(|own| above.then(&own)) else { return };
+        let metas = metas(node);
+        let has_a_name = !matches!(item, ast::Item::Impl(_) | ast::Item::MacroCall(_) | ast::Item::MacroRules(_));
+        let may_expand = |meta: &Meta| matches!(meta, Meta::Attr(_, meta) if crate::syntax::empty_lines::may_expand(meta));
+        let expanded = has_a_name && (self.made.is_some() || metas.iter().any(may_expand));
+        let Some(attrs) = attrs_of(metas).map(|own| above.then(&own)) else { return };
         // The file of a module that a macro writes isn't among those that are outlined again.
         if self.made.is_some() && matches!(item, ast::Item::Module(m) if m.item_list().is_none()) {
             return;
@@ -840,6 +847,9 @@ impl Reader<'_> {
         // Those of a module are its items', which took them.
         if node.kind() != SyntaxKind::MODULE && !self.imports.borrow().is_empty() {
             self.imports_in(node, &attrs, out);
+        }
+        if expanded {
+            out.push(Item::Expanded(out.len() - before));
         }
     }
 

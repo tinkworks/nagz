@@ -25,7 +25,7 @@ pub(crate) mod declarations;
 pub(crate) mod doc_breaks;
 pub(crate) mod doc_markdown;
 mod docs;
-mod empty_lines;
+pub(crate) mod empty_lines;
 mod expressions;
 pub(crate) mod flops;
 pub(crate) mod flow;
