@@ -408,6 +408,8 @@ pub(crate) enum Within {
     GivenWhole,
     /// The same, in a function, a closure or an `async` block that is given whole too: what comes after the call isn't in the expansion.
     InFunction,
+    /// All of it, where the function around it is written by the call too: what comes after the call isn't in the expansion.
+    OfFunction,
     /// All of it, where the block around it is of the same as it: clippy stops at an item that is of another.
     InBlock,
     /// As `Given`, where what is right around it is of the call too, or of the code around the call: clippy says nothing of a `print!` that is
@@ -1995,6 +1997,20 @@ impl Lint {
         }
     }
 
+    /// The names of std's that this lint takes for std's, of which an expansion doesn't show what the file around the call gives them: with one that
+    /// the file has an item or an import of another crate's for, nothing is said in what a macro writes.
+    pub(crate) fn names_of_std(self) -> &'static [&'static str] {
+        match self {
+            Lint::IfThenSomeElseNone => &["None", "Option", "Some"],
+            Lint::CollectionIsNeverRead => &["Option", "String", "Vec"],
+            Lint::EquatableIfLet | Lint::OptionOption | Lint::ReturnAndThen | Lint::SingleOptionMap => &["Option"],
+            Lint::LegacyNumericConstants => &["core", "std"],
+            Lint::ManualCStrLiterals => &["CStr"],
+            Lint::ReadZeroByteVec => &["Vec"],
+            _ => &[],
+        }
+    }
+
     /// Which part of what a `macro_rules!` of the crate writes ([`crate::expansion`]) nagz reports this lint in: clippy's own
     /// rule for code from a macro, for the lints whose findings there were compared with clippy's. One that asks what a name means,
     /// what is beside a call, or what is written between the tokens (a comment, a space) isn't one of them: an expansion doesn't
@@ -2002,9 +2018,20 @@ impl Lint {
     #[expect(clippy::too_many_lines, reason = "one line for each lint")]
     pub(crate) fn within(self) -> Within {
         match self {
-            Lint::AllowAttributes | Lint::AllowAttributesWithoutReason => Within::OneOf,
+            Lint::AllowAttributes
+            | Lint::AllowAttributesWithoutReason
+            | Lint::CheckedConversions
+            | Lint::ExplicitWrite
+            | Lint::ImpreciseFlops
+            | Lint::LegacyNumericConstants
+            | Lint::LetUnderscoreUntyped
+            | Lint::NeedlessLifetimes
+            | Lint::NonZeroSuggestions
+            | Lint::SuboptimalFlops
+            | Lint::SuspiciousXorUsedAsPow => Within::OneOf,
             Lint::AlmostCompleteRange
             | Lint::ApproxConstant
+            | Lint::AsPtrCastMut
             | Lint::AsUnderscore
             | Lint::BigEndianBytes
             | Lint::BuiltinTypeShadow
@@ -2053,6 +2080,7 @@ impl Lint {
             | Lint::NeedlessRawStrings
             | Lint::NewRetNoSelf
             | Lint::NonCamelCaseTypes
+            | Lint::NonSnakeCase
             | Lint::NonUpperCaseGlobals
             | Lint::OctalEscapes
             | Lint::OptionEnvUnwrap
@@ -2075,6 +2103,7 @@ impl Lint {
             | Lint::SeparatedLiteralSuffix
             | Lint::ShouldPanicWithoutExpect
             | Lint::SingleCharLifetimeNames
+            | Lint::SingleOptionMap
             | Lint::StringAddAssign
             | Lint::StringSlice
             | Lint::SuspiciousArithmeticImpl
@@ -2097,7 +2126,8 @@ impl Lint {
             | Lint::UnusedRounding
             | Lint::UselessLetIfSeq
             | Lint::VerboseBitMask
-            | Lint::ZeroPrefixedLiteral => Within::Written,
+            | Lint::ZeroPrefixedLiteral
+            | Lint::ZeroPtr => Within::Written,
             Lint::AsConversions
             | Lint::BlocksInConditions
             | Lint::BorrowedBox
@@ -2114,6 +2144,7 @@ impl Lint {
             | Lint::ElidableLifetimeNames
             | Lint::EmptyLoop
             | Lint::EnumGlobUse
+            | Lint::EquatableIfLet
             | Lint::ExpectUsed
             | Lint::FallibleImplFrom
             | Lint::FiletypeIsFile
@@ -2121,6 +2152,7 @@ impl Lint {
             | Lint::FormatPushString
             | Lint::GetUnwrap
             | Lint::IfNotElse
+            | Lint::IfThenSomeElseNone
             | Lint::InconsistentDigitGrouping
             | Lint::InfallibleDestructuringMatch
             | Lint::InitNumberedFields
@@ -2128,6 +2160,7 @@ impl Lint {
             | Lint::InvisibleCharacters
             | Lint::IterOnEmptyCollections
             | Lint::IterOnSingleItems
+            | Lint::IterOverHashType
             | Lint::IterWithDrain
             | Lint::JustUnderscoresAndDigits
             | Lint::LargeDigitGroups
@@ -2136,6 +2169,7 @@ impl Lint {
             | Lint::ManualAsyncFn
             | Lint::ManySingleCharNames
             | Lint::MapErrIgnore
+            | Lint::MapWithUnusedArgumentOverRanges
             | Lint::MatchSingleBinding
             | Lint::ModuloArithmetic
             | Lint::MutexAtomic
@@ -2148,18 +2182,25 @@ impl Lint {
             | Lint::NeedlessParensOnRangeLiterals
             | Lint::NoMangleWithRustAbi
             | Lint::NonAsciiLiteral
+            | Lint::OptionOption
             | Lint::PanicInResultFn
             | Lint::PathBufPushOverwrite
+            | Lint::ReadZeroByteVec
             | Lint::RedundantFieldNames
             | Lint::RedundantTestPrefix
             | Lint::RefPatterns
             | Lint::RenamedFunctionParams
             | Lint::RestPatInFullyBoundStructs
+            | Lint::ReturnAndThen
             | Lint::SameFunctionsInIfCondition
+            | Lint::SearchIsSome
             | Lint::SemicolonOutsideBlock
+            | Lint::SetContainsOrInsert
             | Lint::SimilarNames
             | Lint::SomeFilter
             | Lint::StrToString
+            | Lint::StringLitAsBytes
+            | Lint::StringLitCharsAny
             | Lint::SuspiciousOperationGroupings
             | Lint::TraitDuplicationInBounds
             | Lint::TypeComplexity
@@ -2173,16 +2214,21 @@ impl Lint {
             | Lint::WhileFloat
             | Lint::WhileTrue
             | Lint::WildcardImports => Within::Given,
-            Lint::Panic
+            Lint::DebugAssertWithMutCall
+            | Lint::ManualCStrLiterals
+            | Lint::MissingAssertMessage
+            | Lint::Panic
             | Lint::PrintStderr
             | Lint::PrintStdout
             | Lint::PrintWithNewline
             | Lint::PrintlnEmptyString
+            | Lint::SemicolonInsideBlock
             | Lint::Todo
             | Lint::Unimplemented
             | Lint::Unreachable
             | Lint::WriteWithNewline
             | Lint::WritelnEmptyString => Within::Kept,
+            Lint::CollectionIsNeverRead => Within::OfFunction,
             Lint::ItemsAfterStatements => Within::InBlock,
             Lint::NeedlessReturn => Within::InFunction,
             Lint::AsPointerUnderscore | Lint::TooManyArguments => Within::GivenWhole,

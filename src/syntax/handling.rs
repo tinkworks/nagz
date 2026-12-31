@@ -1017,30 +1017,28 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::AsPtrCastMut => {
             "a text, a slice, an array or a `Vec` is known by a written type or by what of std's makes it: one from another file or a pattern is missed, and so is the `as_ptr` of another type, \
-             such as a `CStr`, a cast to `_` or to an alias, one that a macro writes or that is in the arguments of one that isn't std's, and code under a `cfg` that nagz can't tell to be on here; \
+             such as a `CStr`, a cast to `_` or to an alias, one that a macro that nagz can't expand writes or gets, and code under a `cfg` that nagz can't tell to be on here; \
              the message has the type as it is written"
         }
         Lint::CollectionIsNeverRead => {
             "a collection is known by a written type or by what of std's makes it: one from a function of another file or that gets its type later is missed, and so is one that is named in a \
-             macro's arguments (`write!(a, \"b\")`) or in code under a `cfg` that is off, one with a method that nagz doesn't know for std's, one that a macro writes or that is in the arguments of \
-             one that isn't std's, and code under a `cfg` that nagz can't tell to be on here"
+             macro's arguments (`write!(a, \"b\")`) or in code under a `cfg` that is off, one with a method that nagz doesn't know for std's, one that a macro that nagz can't expand writes or gets, and code under a `cfg` that nagz can't tell to be on here"
         }
         Lint::EquatableIfLet => {
             "whether the message says `==` or `matches!` goes by the type where it is known, and is `==` where it isn't; a name with a capital letter is taken for a constant where a `use` with a `*` may give it, and one of another file's \
-             with a small one for a binding; a pattern that has a macro in it is missed, and so is one that a macro writes or that is in the arguments of one that isn't std's, and code under a \
+             with a small one for a binding; a pattern that has a macro in it is missed, and so is one that a macro that nagz can't expand writes or gets, and code under a \
              `cfg` that nagz can't tell to be on here"
         }
         Lint::NonZeroSuggestions => {
             "only `from`, `from_be` and `from_le` of an integer's type by its name are looked at, not another function that gives an integer; a `NonZero` is known by a written type or by its `new`: \
-             one from a function of another file or a pattern is missed, and so is a call that a macro writes or that is in the arguments of one that isn't std's, and code under a `cfg` that nagz \
+             one from a function of another file or a pattern is missed, and so is a call that a macro that nagz can't expand writes or gets, and code under a `cfg` that nagz \
              can't tell to be on here"
         }
         Lint::ReadZeroByteVec => {
-            "a `read` in a macro's arguments is missed, and so is every one of a `Vec` that such arguments may resize, one whose `let` is after a macro's call that writes no statement, one that a \
-             macro writes or that is in the arguments of one that isn't std's, and code under a `cfg` that nagz can't tell to be on here"
+            "a `read` in a macro's arguments is missed, and so is every one of a `Vec` that such arguments may resize, one whose `let` is after a macro's call that writes no statement, one that a macro that nagz can't expand writes or gets, and code under a `cfg` that nagz can't tell to be on here"
         }
         Lint::SingleOptionMap => {
-            "an `Option` by another name or in a pattern is missed, and so is a closure that is a call of a macro that isn't std's, a function that a macro writes or that is in the arguments of one, \
+            "an `Option` by another name or in a pattern is missed, and so is a closure that is a call of a macro that isn't std's, a function that a macro that nagz can't expand writes or gets, \
              and code under a `cfg` that nagz can't tell to be on here"
         }
         _ => "",

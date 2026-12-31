@@ -207,8 +207,21 @@ struct Order {
     /// The places of the globs of modules alone that name the module. The module's names are there from the first one that a
     /// build has: another that names it again changes nothing but who can use them.
     plain: Vec<usize>,
-    /// Another glob names it.
+    /// The places of those that go through an import ([`Path::Late`]): the module's names are there after those of every plain
+    /// glob, wherever it is written. Which of two such globs is first isn't known.
+    late: Vec<usize>,
+    /// Another glob names it, of which it isn't known when.
     others: bool,
+}
+
+/// What a glob's path goes through, which says when rustc has what it gives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Path {
+    /// Modules alone.
+    Plain,
+    /// An import or another glob, in every build.
+    Late,
+    Unknown,
 }
 
 /// An item of a module that a glob names, and what every build that has it has.
@@ -216,12 +229,24 @@ struct Rival {
     target: usize,
     /// The place of a glob of the module that names `target`.
     at: usize,
+    /// That glob goes through an import, so that it gives the item after every glob that doesn't.
+    late: bool,
+    /// The item is there only when a macro is expanded ([`Names::is_expanded`]): after what the other globs give, or before.
+    expanded: bool,
     /// That glob gives it to other crates.
     public: bool,
     place: Place,
     cfgs: Vec<String>,
     /// Those are all of them: each build that has them has the item. Without that it is no proof against another.
     exact: bool,
+}
+
+impl Rival {
+    /// Whether rustc has what this one's glob gives before what the glob of `other` does: false where that isn't known.
+    fn before(&self, other: &Rival) -> bool {
+        // The globs of one item give it in their order, whenever it is there.
+        (!self.expanded || self.place == other.place) && !self.late && (other.late || self.at < other.at)
+    }
 }
 
 /// What a proof of `cfg`s found, by the predicates it was asked of and those it was asked to find in them.
@@ -598,14 +623,14 @@ impl<'c, 'a> Names<'c, 'a> {
 
     /// Find the modules that the globs name: in rounds, until one finds nothing new.
     fn find_globs(&mut self) {
-        let mut globs: Vec<(usize, usize, &'a Use, bool, bool)> = Vec::new();
+        let mut globs: Vec<(usize, usize, &'a Use, bool, Path)> = Vec::new();
         for (m, module) in self.krate.modules.iter().enumerate() {
             for (i, item) in module.items.iter().enumerate() {
                 if let Item::Use(u) = item
                     && u.name.is_none()
                     && self.gives(m, i)
                 {
-                    globs.push((m, i, u, false, self.plain(m, &u.path)));
+                    globs.push((m, i, u, false, self.path((m, i), &u.path)));
                     self.globs[m].foreign += 1;
                     self.globs[m].foreign_shared += usize::from(u.vis > Vis::Private);
                 }
@@ -619,20 +644,23 @@ impl<'c, 'a> Names<'c, 'a> {
         loop {
             let mut more = false;
             self.imports.get_mut().clear();
-            for (m, i, u, found, plain) in &mut globs {
+            for (m, i, u, found, kind) in &mut globs {
                 for (target, path) in self.modules_at(*m, &u.path) {
                     let through = capped(self.step(*m, Cow::Borrowed(&u.cfg)).into_iter().chain(path).collect());
                     let globs = &mut self.globs[*m];
                     let order = globs.order.entry(target).or_default();
-                    if *plain {
-                        // Each round finds it again.
-                        if !order.plain.contains(i) {
-                            order.plain.push(*i);
-                            globs.again |= order.plain.len() > 1;
-                        }
-                    } else {
-                        order.others = true;
+                    let known = match kind {
+                        Path::Plain => Some(&mut order.plain),
+                        Path::Late => Some(&mut order.late),
+                        Path::Unknown => None,
+                    };
+                    // Each round finds it again.
+                    match known {
+                        Some(known) if !known.contains(i) => known.push(*i),
+                        Some(_) => {}
+                        None => order.others = true,
                     }
+                    globs.again |= order.plain.len() + order.late.len() > 1;
                     if !*found {
                         *found = true;
                         globs.foreign -= 1;
@@ -679,22 +707,36 @@ impl<'c, 'a> Names<'c, 'a> {
         self.imports.get_mut().clear();
     }
 
-    /// Whether `path`, a glob's in `m`, names modules from the start, with no import to look at on the way.
-    fn plain(&self, m: usize, path: &[String]) -> bool {
-        if self.krate.edition_2015 || self.krate.modules[m].block {
-            return false;
+    /// What `path`, of the glob `i` in `m`, goes through on the way to its module.
+    fn path(&self, (m, i): Place, path: &[String]) -> Path {
+        if self.krate.edition_2015 || self.krate.modules[m].block || self.krate.modules[m].items[i].is_late() {
+            return Path::Unknown;
         }
         let (mut at, used) = self.start(m, path).unwrap_or((m, 0));
+        // Whether each name so far is one module's in every build: else another build may have a path of modules alone.
+        let mut one = true;
         for name in &path[used..] {
-            let Some(items) = self.index[at].get(name.as_str()) else { return false };
-            let modules = items.iter().all(|&i| matches!(self.krate.modules[at].items[i], Item::Mod(_)));
-            let Some(&next) = self.krate.modules[at].children.get(&items[0]).and_then(|children| children.first()).filter(|_| modules)
-            else {
-                return false;
-            };
+            let items = self.index[at].get(name.as_str()).map_or(&[][..], Vec::as_slice);
+            let is = |of: fn(&Item) -> bool| items.iter().all(|&i| of(&self.krate.modules[at].items[i]));
+            // A name that the module doesn't have is one of a glob's.
+            if one && is(|item| matches!(item, Item::Use(_))) {
+                // By the time that a macro has written `m` the import may be resolved, and then the glob waits for nothing.
+                return if self.krate.modules[m].late.is_some() { Path::Unknown } else { Path::Late };
+            }
+            let modules = !items.is_empty() && is(|item| matches!(item, Item::Mod(_)));
+            let next = items.first().filter(|_| modules).and_then(|i| self.krate.modules[at].children.get(i)?.first());
+            let Some(&next) = next else { return Path::Unknown };
+            one &= items.len() == 1 && self.krate.modules[at].children[&items[0]].len() == 1;
             at = next;
         }
-        true
+        Path::Plain
+    }
+
+    /// Whether `place` may not be there yet when rustc first resolves the globs of `m`: a macro has to be expanded for the item, or for a
+    /// module around it that isn't around `m` too.
+    fn is_expanded(&self, (at, i): Place, m: usize) -> bool {
+        let module = &self.krate.modules[at];
+        module.items[i].is_late() || module.late.is_some_and(|late| !self.krate.holds(late, m))
     }
 
     /// A step of the way through the module `m`, unless it has no `cfg`.
@@ -898,8 +940,9 @@ impl<'c, 'a> Names<'c, 'a> {
             // A private name in the module isn't one that its glob gives.
             let found = self.lookup(target, name, space, m);
             let order = &globs.order[&target];
-            let alone = order.plain.first().filter(|_| order.plain.len() == 1 && !order.others);
-            let each = if alone.is_some() { Vec::new() } else { self.each_way(m, target, &order.plain) };
+            let globs_of: Vec<usize> = order.plain.iter().chain(&order.late).copied().collect();
+            let alone = globs_of.first().filter(|_| globs_of.len() == 1 && !order.others);
+            let each = if alone.is_some() { Vec::new() } else { self.each_way(m, target, &globs_of) };
             // What it took to look is spent too, and a look that takes more than is left isn't finished.
             if !self.spending(|fuel| cfg::spend(fuel, self.work.get() - before + 1)) {
                 given = Given::default();
@@ -913,7 +956,18 @@ impl<'c, 'a> Names<'c, 'a> {
                     let mut rival = |at: usize, way: &Way<'a>| {
                         let (cfgs, exact) = self.conditions(way);
                         let public = matches!(&self.krate.modules[m].items[at], Item::Use(u) if u.vis == Vis::Public);
-                        given.firsts.push(Rival { target, at, public, place: way.place, cfgs: cfgs.into_iter().collect(), exact });
+                        let late = order.late.contains(&at);
+                        let expanded = self.is_expanded(way.place, m);
+                        given.firsts.push(Rival {
+                            target,
+                            at,
+                            late,
+                            expanded,
+                            public,
+                            place: way.place,
+                            cfgs: cfgs.into_iter().collect(),
+                            exact,
+                        });
                     };
                     if let Some(&at) = alone {
                         rival(at, &way);
@@ -932,11 +986,11 @@ impl<'c, 'a> Names<'c, 'a> {
         given
     }
 
-    /// What each of `plain`, globs of `m`, finds the module `target` through: each has `cfg`s of its own, which [`Globs::through`] can't
+    /// What each of `at`, globs of `m`, finds the module `target` through: each has `cfg`s of its own, which [`Globs::through`] can't
     /// say for more than one.
-    fn each_way(&self, m: usize, target: usize, plain: &[usize]) -> Vec<(usize, Through<'a>)> {
+    fn each_way(&self, m: usize, target: usize, at: &[usize]) -> Vec<(usize, Through<'a>)> {
         let mut out = Vec::new();
-        for &i in plain {
+        for &i in at {
             let Item::Use(u) = &self.krate.modules[m].items[i] else { continue };
             for (_, path) in self.modules_at(m, &u.path).into_iter().filter(|(at, _)| *at == target) {
                 out.push((i, capped(self.step(m, Cow::Borrowed(&u.cfg)).into_iter().chain(path).collect())));
@@ -947,7 +1001,8 @@ impl<'c, 'a> Names<'c, 'a> {
 
     /// Whether `place` is not what the globs of `m` give for `name`: in no build, or in each build that has it as the
     /// loser of a name that rustc calls ambiguous. Rustc refuses a use of such a name, and takes the binding that was
-    /// there first for exported. Two items of the globs' own modules are in the order of the globs ([`Order`]); what is
+    /// there first for exported. Two items of the globs' own modules are in the order of the globs ([`Order`]), and after
+    /// both is one of a glob that goes through an import; what is
     /// given through imports and more globs is there when rustc's order of resolution says, which isn't known, so
     /// neither loses to the other.
     fn contested(&self, m: usize, name: &'a str, space: Space, place: Place) -> bool {
@@ -960,7 +1015,7 @@ impl<'c, 'a> Names<'c, 'a> {
             }
             let (premise, _) = self.conditions(way);
             let premise: Vec<String> = premise.into_iter().collect();
-            // Only a module that the globs of modules alone name has its items defined in the order of the globs.
+            // Of a glob that isn't known to go through modules alone, or through an import, it isn't known when its items are there.
             let ordered = self.globs[m].order.get(target).filter(|order| !order.others);
             self.never(&premise) || (way.place.0 == *target && ordered.is_some_and(|order| self.loses(&given, order, *target, place)))
         })
@@ -971,7 +1026,7 @@ impl<'c, 'a> Names<'c, 'a> {
     /// what comes before it is the other module's, or `place` itself by an earlier glob, of which the same is asked. So each
     /// may lose to another module, or to several that are there in different builds.
     fn loses(&self, given: &Given<'_>, order: &Order, target: usize, place: Place) -> bool {
-        let globs: BTreeSet<usize> = order.plain.iter().copied().collect();
+        let globs: BTreeSet<usize> = order.plain.iter().chain(&order.late).copied().collect();
         let mut ours: Vec<&Rival> = Vec::new();
         for at in globs {
             let known = ours.len();
@@ -983,19 +1038,19 @@ impl<'c, 'a> Names<'c, 'a> {
             }
         }
         ours.iter().filter(|shown| shown.public).all(|shown| {
-            ours.iter().take_while(|one| one.at <= shown.at).all(|one| {
+            ours.iter().filter(|one| one.at == shown.at || !shown.before(one)).all(|one| {
                 let premise: Vec<String> = one.cfgs.iter().chain(&shown.cfgs).cloned().collect::<BTreeSet<_>>().into_iter().collect();
                 self.preceded(given, &premise, one)
             })
         })
     }
 
-    /// Whether each build that has all of `premise` has the name of `one` from a glob before that of `one`.
+    /// Whether each build that has all of `premise` has the name of `one` from a glob that is known to be before that of `one`.
     fn preceded(&self, given: &Given<'_>, premise: &[String], one: &Rival) -> bool {
         // One module gives one thing in a build, so what else it gives is no rival of its own.
         let counts = |other: &&Rival| other.exact && (other.target != one.target || other.place == one.place);
         let mut before = Vec::new();
-        for other in given.firsts.iter().take_while(|other| other.at < one.at).filter(counts) {
+        for other in given.firsts.iter().filter(|other| other.before(one)).filter(counts) {
             if !self.spending(|fuel| cfg::spend(fuel, 1)) {
                 return false;
             }
@@ -1854,15 +1909,50 @@ mod tests {
         assert_eq!(lines(&format!("{imp}#[cfg(unix)]\nuse imp as one;\n#[cfg(unix)]\nuse one as run;\npub use run::*;\n")), [2]);
     }
 
-    /// Clippy 0.1.100 reports the first of the two (2026-12-20), and has the other one hidden: but for what is given
-    /// through an import, whose turn it is isn't known.
+    /// Clippy 0.1.100 reports the first of the two (2026-12-20), and has the other one hidden. A glob that goes through an
+    /// import comes after all that don't (2026-12-31), and of two of those it isn't known which is first.
     #[test]
     fn the_item_of_the_second_glob_alone_is_hidden_and_only_when_the_order_is_known() {
         let (a, b) = ("mod a {\npub unsafe fn f() {}\n}\n", "mod b {\npub unsafe fn f() {}\n}\n");
         assert_eq!(lines(&format!("{a}{b}pub use a::*;\npub use b::*;\n")), [2]);
         assert_eq!(lines(&format!("{a}{b}pub use b::*;\npub use a::*;\n")), [5]);
-        // A glob that goes through an import waits for it: neither is known to be first.
-        assert_eq!(lines(&format!("{a}{b}use a as c;\npub use c::*;\npub use b::*;\n")), [2, 5]);
+        // A glob that goes through an import waits for it, whatever the order they are written in.
+        assert_eq!(lines(&format!("{a}{b}use a as c;\npub use c::*;\npub use b::*;\n")), [5]);
+        assert_eq!(lines(&format!("{a}{b}use a as c;\npub use c::*;\nuse b::*;\n")), [0; 0]);
+        assert_eq!(lines(&format!("{a}{b}mod s {{ pub(super) use super::a as c; }}\npub use s::c::*;\nuse b::*;\n")), [0; 0]);
+        assert_eq!(lines(&format!("{a}{b}mod s {{ pub(super) use super::a as c; }}\nuse s::*;\npub use c::*;\nuse b::*;\n")), [0; 0]);
+        // Of two such globs neither is known to be first.
+        assert_eq!(lines(&format!("{a}{b}use a as c;\nuse b as d;\npub use c::*;\npub use d::*;\n")), [2, 5]);
+        // The alias is a module in another build, and there its glob is the first.
+        assert_eq!(
+            lines(&format!("{a}{b}#[cfg(unix)]\nuse a as c;\n#[cfg(not(unix))]\n#[path = \"c.rs\"]\nmod c;\npub use c::*;\nuse b::*;\n")),
+            [2]
+        );
+        // In a build without the plain glob the other gives the name.
+        assert_eq!(lines(&format!("{a}{b}use a as c;\npub use c::*;\n#[cfg(unix)]\nuse b::*;\n")), [2]);
+        // Its own plain glob comes first, and the one through the import gives the name to others.
+        assert_eq!(lines(&format!("{a}{b}use a as c;\npub use c::*;\nuse a::*;\nuse b::*;\n")), [2]);
+        assert_eq!(lines(&format!("{a}{b}use a as c;\npub use c::*;\nuse b::*;\nuse a::*;\n")), [0; 0]);
+        // What a macro has to be expanded for is there after what any glob gives before that, and may be the later one.
+        let derived = "mod b {\n#[derive(Clone)]\npub struct S;\n}\n";
+        let own = "mod a {\npub struct S;\nimpl S {\npub unsafe fn f() {}\n}\n}\n";
+        for b in [derived, &derived.replace("derive(Clone)", "cfg_attr(unix, derive(Clone))"), &derived.replace("derive(Clone)", "dep::a")]
+        {
+            assert_eq!(lines(&format!("{own}{b}use a as c;\npub use c::*;\nuse b::*;\n")), [4], "{b}");
+            assert_eq!(lines(&format!("{own}{b}use b::*;\npub use a::*;\n")), [4], "{b}");
+        }
+        for kept in ["repr(C)", "must_use", "doc = \"a\"", "cfg_attr(unix, allow(unused))"] {
+            let b = derived.replace("derive(Clone)", kept);
+            assert_eq!(lines(&format!("{own}{b}use a as c;\npub use c::*;\nuse b::*;\n")), [0; 0], "{kept}");
+            assert_eq!(lines(&format!("{own}{b}use b::*;\npub use a::*;\n")), [0; 0], "{kept}");
+        }
+        // The same for all in a module that an attribute may rewrite, but not where both are in it.
+        assert_eq!(lines(&format!("{a}#[dep::a]\n{b}use b::*;\npub use a::*;\n")), [2]);
+        assert_eq!(lines(&format!("#[dep::a]\npub mod m {{\n{a}{b}use b::*;\npub use a::*;\n}}\n")), [0; 0]);
+        // An import outside of it is resolved by then, and a glob through that is no later than another (rustc 1.100.1, 2026-12-31).
+        let globs = "pub mod m {\npub use super::c::*;\nuse super::b::*;\n}\n";
+        assert_eq!(lines(&format!("{a}{b}use a as c;\n{globs}")), [0; 0]);
+        assert_eq!(lines(&format!("{a}{b}use a as c;\n#[dep::a]\n{globs}")), [2]);
         // A glob that names its module again says nothing of the order, in any build that has the first one.
         assert_eq!(lines(&format!("{a}{b}use b::*;\npub use a::*;\nuse b::*;\n")), [0; 0]);
         assert_eq!(lines(&format!("{a}{b}use b::*;\npub use a::*;\npub use b::*;\n")), [5]);

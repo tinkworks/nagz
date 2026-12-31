@@ -92,6 +92,14 @@ const KEPT: &[&str] = &[
     "windows_subsystem",
 ];
 
+/// Whether an attribute is the compiler's or a tool's, and no macro: by its name, or by the first one of its path.
+pub(crate) fn leaves_the_code(name: &str, is_a_path: bool) -> bool {
+    if is_a_path { TOOLS.contains(&name) } else { KEPT.contains(&name) }
+}
+
+/// The tools whose attributes the compiler leaves alone.
+const TOOLS: &[&str] = &["clippy", "diagnostic", "miri", "rust_analyzer", "rustfmt"];
+
 /// What the attribute `text`, as [`attr_text`] gives it, is.
 pub(super) fn kind(text: &str) -> Kind {
     if let Some((when, attrs)) = cfg_attr(text) {
@@ -105,7 +113,7 @@ pub(super) fn kind(text: &str) -> Kind {
     let end = text.find(['(', '=', '[', '{', ')']).unwrap_or(text.len());
     let name = &text[..end];
     match name.split_once("::") {
-        Some(("clippy" | "diagnostic" | "miri" | "rust_analyzer" | "rustfmt", _)) => Kind::Kept,
+        Some((tool, _)) if TOOLS.contains(&tool) => Kind::Kept,
         None if KEPT.contains(&name) => Kind::Kept,
         None if matches!(name, "bench" | "derive" | "global_allocator" | "test") => Kind::Gone,
         _ => Kind::Unknown,

@@ -201,6 +201,8 @@ pub(crate) struct Expanded {
     pub(crate) call: SyntaxNode,
     /// The call that this is of: that one, or one in what another call writes.
     pub(crate) of: SyntaxNode,
+    /// The calls that this is in, each in what the one before it writes: `call` first and `of` last.
+    pub(crate) calls: Rc<Vec<SyntaxNode>>,
     /// The attributes around this one in what other calls write, outermost first.
     pub(crate) attrs: Rc<Vec<String>>,
     /// Whether the call is where a constant is computed.
@@ -349,6 +351,7 @@ impl Expanded {
                 let is_function = |n: &SyntaxNode| n.kind() == K::FN || crate::returns::is_a_body(n);
                 self.is_given(node) && node.ancestors().skip(1).find(is_function).is_some_and(|n| self.writes(&n) && self.is_given(&n))
             }
+            Within::OfFunction => node.ancestors().skip(1).find(|n| n.kind() == K::FN).is_some_and(|n| self.writes(&n)),
             Within::InBlock => self.is_of_its_block(node),
             Within::Kept => {
                 let is_itself = |n: &SyntaxNode| matches!(n.kind(), K::MACRO_CALL | K::MACRO_EXPR | K::PAREN_EXPR | K::EXPR_STMT);
@@ -646,6 +649,8 @@ struct Call<'c> {
     unseen: &'c [usize],
     /// The call in the file.
     root: &'c SyntaxNode,
+    /// The calls that it is in, outermost first.
+    outside: Rc<Vec<SyntaxNode>>,
     attrs: Rc<Vec<String>>,
     constant: bool,
     depth: usize,
@@ -830,6 +835,7 @@ impl<'a> Expander<'a> {
             text,
             call: call.root.clone(),
             of: call.node.clone(),
+            calls: Rc::new(call.outside.iter().chain([call.node]).cloned().collect()),
             attrs: Rc::clone(&call.attrs),
             constant: call.constant,
             pieces,
@@ -851,6 +857,7 @@ impl<'a> Expander<'a> {
                     pieces: Some(&made.pieces),
                     unseen: &made.unseen,
                     root: call.root,
+                    outside: Rc::clone(&made.calls),
                     attrs: Rc::new(attrs),
                     constant: call.constant || crate::tokens::in_const_context(&node),
                     depth: call.depth + 1,
@@ -1062,6 +1069,7 @@ fn written(
                 pieces: None,
                 unseen: &[],
                 root: &node,
+                outside: Rc::default(),
                 attrs: Rc::default(),
                 constant,
                 depth: 0,

@@ -103,7 +103,7 @@ pub(crate) use arguments::printed;
 pub(crate) use attributes::levels_of_file;
 pub(crate) use doc_markdown::is_rewritten;
 pub(crate) use docs::{Footnote, Footnotes, exported as exported_docs, footnotes, gap as docs_gap};
-pub(crate) use empty_lines::{Gap, gaps, stays};
+pub(crate) use empty_lines::{Gap, gaps, leaves_the_code, stays};
 pub(crate) use flow::{last_reserve, peel_blocks, peel_blocks_with_stmt, repeated_operand};
 #[cfg(feature = "types")]
 pub(crate) use idioms::{
@@ -698,6 +698,17 @@ fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, out
     }
 }
 
+/// What says of a name whether the file `root` gives it a meaning of its own, or imports it from another crate than std.
+pub(crate) fn declared_in(root: &SyntaxNode) -> impl Fn(&str) -> bool + use<> {
+    let facts = options::facts::facts(root, None);
+    move |name| facts.declares(name)
+}
+
+/// Is `node` where a constant is computed, a `const fn` too?
+pub(crate) fn is_in_const(node: &SyntaxNode) -> bool {
+    idioms::in_const(node, None)
+}
+
 /// Is `lint` one of the doc lints, which read the docs of a node and its attributes together?
 pub(crate) fn is_doc_lint(lint: Lint) -> bool {
     matches!(
@@ -717,7 +728,7 @@ pub(crate) fn is_doc_lint(lint: Lint) -> bool {
 /// Does a token of `node` satisfy `wanted`, given its kind as a number (`SyntaxKind::X as u16`) and its text? It looks in the
 /// green tree, which allocates nothing: a lint that has something to say only where a word or a sign is written asks here
 /// first, and the walk that would make a tree of nodes is for the few places that have it.
-pub(super) fn any_token(node: &SyntaxNode, mut wanted: impl FnMut(u16, &str) -> bool) -> bool {
+pub(crate) fn any_token(node: &SyntaxNode, mut wanted: impl FnMut(u16, &str) -> bool) -> bool {
     let green = node.green();
     let mut stack = vec![green.children()];
     while let Some(children) = stack.last_mut() {

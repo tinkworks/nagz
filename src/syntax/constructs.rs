@@ -473,7 +473,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              code that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         Lint::MissingAssertMessage => {
-            "an assertion that a macro writes or that is in the arguments of a macro that isn't std's; a macro of another crate that takes std's name by \
+            "an assertion that a macro that nagz can't expand writes or gets; a macro of another crate that takes std's name by \
              a `#[macro_use]` or a glob, which is reported; std's under another name; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone"
         }
         Lint::RedundantTestPrefix | Lint::TestsOutsideTestModule => {
@@ -484,7 +484,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::StringLitCharsAny => {
             "a comparison with a constant that is imported and has a name in small letters, which is reported, and with a variable that has one in \
              capitals, which isn't; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left \
-             alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
+             alone; code that a macro that nagz can't expand writes or gets"
         }
         _ => {
             "code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code that a macro \

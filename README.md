@@ -541,7 +541,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::min_ident_chars` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::min_max` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::misrefactored_assign_op` | preview | gap |
-| `clippy::missing_assert_message` | preview | a corpus compared without it; a difference in the fixtures; gap |
+| `clippy::missing_assert_message` | preview | a corpus compared without it; gap |
 | `clippy::missing_enforced_import_renames` | preview | gap; nothing generated |
 | `clippy::missing_errors_doc` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::missing_inline_in_public_items` | preview | a corpus compared without it; a difference in the fixtures; gap |
@@ -906,7 +906,9 @@ And what to know of nagz itself before it gates anything:
 - `missing_safety_doc` reports an item unless nagz proves that it is hidden in every build that has it (the rule is at the
   top of `src/names.rs`). Where rustc calls a name ambiguous, clippy takes the item of one glob; nagz hides an item only
   when both come from globs of modules and the first is seen to give the name in each build that has the other (one glob of its
-  module that comes first is enough, however many more name it, and so are several that share the builds between them), and it reports the rest too, which can be a finding too many. Nor does it take for a proof an import under way, a name from a
+  module that comes first is enough, however many more name it, and so are several that share the builds between them; a glob whose path goes
+  through an import, as `use a as b; use b::*;`, comes after every one that doesn't, wherever it is written;
+  and what a macro writes, or has an attribute that may be one, as `derive` is, isn't seen to come first), and it reports the rest too, which can be a finding too many. Nor does it take for a proof an import under way, a name from a
   `cfg` it doesn't know, two `cfg`s that aren't known to be on together, another crate's name, or a name that a `cfg`
   leaves out of some builds, and a crate that asks for more proofs than a bound of work per crate allows (`FUEL_BASE`) is
   read without them.
@@ -1355,12 +1357,14 @@ clippy looks at the code after expansion. Of a macro of the same crate it report
 for all calls; others only in what the call gives, and nothing in what a definition writes. nagz does the same for the calls of a
 file's own `macro_rules!` (`src/expansion.rs`) and of those of the crate's other files (below), for the lints that `Lint::within` in `src/lints.rs` names:
 
-- **`Written`** and `OneOf` (97 lints, `allow_attributes`, `integer_division`, `question_mark_used` and `unsafe_code` among them): in the definition and in what the call gives.
+- **`Written`** and `OneOf` (110 lints, `allow_attributes`, `integer_division`, `question_mark_used` and `unsafe_code` among them): in the definition and in what the call gives. With `OneOf`, such as `needless_lifetimes` and
+  `suboptimal_flops`, nothing that the two write together: clippy has nothing for `<$t>::min_value()`, or nagz can't tell.
+- **`OfFunction`** (`collection_is_never_read`): the same, where the call writes the function around it too: what comes after the call may read what it makes.
 - **`InBlock`** (`items_after_statements`): the same, where the item and the block around it are both the definition's or both the call's. clippy stops at the first item of a block that isn't.
-- **`Given`** (75 lints, `collapsible_if`, `unreadable_literal` and `unwrap_used` among them): only in what the call gives and the macro keeps in one piece. Of the type of a field, where the call gives the whole field.
+- **`Given`** (86 lints, `collapsible_if`, `unreadable_literal` and `unwrap_used` among them): only in what the call gives and the macro keeps in one piece. Of the type of a field, where the call gives the whole field.
 - **`InFunction`** (`needless_return`) and `GivenWhole` (`too_many_arguments`, and `as_pointer_underscore` with its cast): the same, where the call gives the function (or the closure or `async` block) too. What comes after a call isn't in what it writes,
   so a `return` at the end of that may be needed.
-- **`Kept`** (10 lints on the calls of std's macros, `print_stdout` and `panic` among them): the same, where the definition doesn't put it right in an
+- **`Kept`** (14 lints, most on the calls of std's macros, `missing_assert_message`, `print_stdout` and `panic` among them): the same, where the definition doesn't put it right in an
   expression or a block of its own, such as `drop($e)`.
 - The others say nothing there: they ask what a name means, which type something has, or what is written between the tokens (a
   comment, a space), and an expansion doesn't have those; or they have findings there that clippy doesn't. The `shadow_*` lints need rustc's hygiene, by which a name of the call's isn't
@@ -1377,7 +1381,14 @@ code in a macro's definition, in the arguments of one that takes `$($t:tt)*` and
 line and column; the script says so of a lint before it is named in `Lint::within`.
 That has each side write whole items. 97 of the lints were compared on code that the two write together as well (2026-12-31): the fixtures with parts of their items, picked at random,
 given by a call as `$e:expr`, `$t:ty`, `$x:tt` and the like, 3,127 crates that compile. nagz has 109,591 of clippy's findings there, where it had 81,489, and as many that clippy doesn't have as before (178). `modulo_one` was among the 97, and is out since: the tests of `--types` have cases that those crates don't.
-`fixtures/seeded/expansions.rs.txt` and `more_expansions.rs.txt` have the cases where a definition and a call write something together, `shared_macros.rs.txt` those of several files, `macros_by_path.rs.txt` those by a path.
+`scripts/in_macros.py --parts SEED` makes such crates since, by a seed: one macro that is given parts of a fixture, the same in a library, and one call for each part, which leaves the rest of the file, its
+names and its locals outside. 29 more lints were added by it (2026-12-31, 4 vCPU on Linux, clippy 1.100.1). With seed 31, which no rule was chosen on,
+nagz has 25,047 of clippy's findings in 724 crates where it had 24,093, and the same 76 that clippy doesn't have.
+What is outside of a call isn't in what it writes, so three things are asked where the call is, and where each call around it is: whether that is in a constant, for the lints that say nothing there; whether the file has a name that a lint takes for
+std's, such as an `Option` of its own (`Lint::names_of_std`); and whether it has the function or the constant that `let_underscore_untyped` and `non_snake_case` find named there. The four doc lints that
+agree on the fixtures aren't among them: on real crates clippy reads docs of several lines that a macro is given in another way. The script takes each `clippy::msrv` out
+of the fixtures, as nagz expands nothing in a file that has one.
+`fixtures/seeded/expansions.rs.txt`, `expansions_of_values.rs.txt` and `more_expansions.rs.txt` have the cases where a definition and a call write something together, `shared_macros.rs.txt` those of several files, `macros_by_path.rs.txt` those by a path.
 
 A call is expanded when it is by the macro's name alone, after the definition and in its scope, and nothing else in the file has the name, or when a path names the macro (below).
 The levels are those at the call and in what the macro writes. What nagz isn't sure of it leaves alone, without a word: a rule with
@@ -1437,7 +1448,8 @@ forced on), this added 463 findings in 29 crates and took none away. Clippy 1.10
 1,975 findings away in 5 crates (299 on 2026-12-31, with their dependencies fetched), in files that a `cfg_if!` or a macro of the crate leaves out here, none of them clippy's; and added 464 in 41, of which clippy has 162. The other 302 are
 167 in tests that clippy's run couldn't build and 135 in a branch or a file under a `cfg` that its build left out. The 97 lints of 2026-12-31 added 1,903 findings in 73 of the 200 most downloaded crates
 (22 more have a lint at deny that nagz doesn't check, and weren't compared) and took none away.
-Clippy has 1,677 of them, and the other 226 are in code that its build left out. Most crates take the same time as before; `winapi`, nearly all of whose code is in macros of one file, takes five times as long (2.0 s, then 10 s, with one thread).
+Clippy has 1,677 of them, and the other 226 are in code that its build left out. The 29 that came after those added 1,003 in 30 of the 200 and took none away: clippy has 851 of them. Of the other 152,
+105 are in `serde`'s copy of files that clippy confirms in `serde_core`, and 47 in tests, benches and code under a `cfg` that its build left out. Most crates take the same time as before; `winapi`, nearly all of whose code is in macros of one file, takes five times as long (2.0 s, then 10 s, with one thread).
 
 ### Which engine answers a lint
 

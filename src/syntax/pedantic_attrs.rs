@@ -6,6 +6,7 @@
 //! ([`Config::gives_here`]), and not at all where nagz can't tell.
 
 use super::Sink;
+use super::scan::file_number;
 use crate::config::{Version, parse_version};
 use crate::modtree::squeeze as meta_text;
 use crate::source::own_attrs;
@@ -46,8 +47,9 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
 
 thread_local! {
     /// The last item asked of by [`around`], and the answer: the attributes of one item are looked at one after another,
-    /// and each would read all of them again.
-    static LAST: std::cell::RefCell<Option<(SyntaxNode, Around)>> = const { std::cell::RefCell::new(None) };
+    /// and each would read all of them again. With the walk it was asked in ([`file_number`]): another package that has the file is
+    /// linted on the same tree, and its features and what is above the file there may say something else.
+    static LAST: std::cell::RefCell<Option<(u64, SyntaxNode, Around)>> = const { std::cell::RefCell::new(None) };
 }
 
 /// What the `cfg`s on an item and on what is around it say.
@@ -69,12 +71,13 @@ fn removed(node: &SyntaxNode, config: &Config) -> bool {
 fn around(node: &SyntaxNode, config: &Config) -> Around {
     let item = if node.kind() == SyntaxKind::ATTR { node.parent() } else { Some(node.clone()) };
     let Some(item) = item else { return Around::default() };
+    let walk = file_number();
     LAST.with_borrow_mut(|last| match last {
-        Some((known, answer)) if *known == item => *answer,
+        Some((of, known, answer)) if *of == walk && *known == item => *answer,
         _ => {
             let removed = super::attributes::list::is_removed(&item, &config.features);
             let answer = Around { removed, off: [false, true].map(|test| crate::source::is_off(&item, test, config)) };
-            *last = Some((item, answer));
+            *last = Some((walk, item, answer));
             answer
         }
     })
