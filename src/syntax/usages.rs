@@ -97,6 +97,7 @@ pub(super) fn is_on() -> bool {
 
 /// `#[cfg(not(test))]`, also in an `all`, an `any` or two more `not`s, and one that a `cfg_attr` gives in a build that has it.
 fn cfg_not_test(node: &SyntaxNode, config: &Config, one_build: &OneBuild, sink: &mut Sink<'_>) {
+    const MESSAGE: &str = "code is excluded from test builds";
     let Some(item) = node.parent() else { return };
     // The attributes of a macro call go with it when it expands, before clippy looks.
     if matches!(item.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR) {
@@ -106,7 +107,6 @@ fn cfg_not_test(node: &SyntaxNode, config: &Config, one_build: &OneBuild, sink: 
     let is_rewritten = || ast::Item::can_cast(item.kind()) && has_a_macro(&item);
     let Some(attr) = ast::Attr::cast(node.clone()) else { return };
     let text = crate::modtree::attr_text(&attr);
-    const MESSAGE: &str = "code is excluded from test builds";
     if predicate(&text).is_some_and(crate::cfg::excludes_tests) && !is_rewritten() {
         sink(Lint::CfgNotTest, node, node.text_range().start(), MESSAGE.into());
     }
