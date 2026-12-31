@@ -1345,15 +1345,19 @@ clippy looks at the code after expansion. Of a macro of the same crate it report
 for all calls; others only in what the call gives, and nothing in what a definition writes. nagz does the same for the calls of a
 file's own `macro_rules!` (`src/expansion.rs`) and of those of the crate's other files (below), for the lints that `Lint::within` in `src/lints.rs` names:
 
-- **`Written`** and `OneOf` (49 lints, `allow_attributes`, `zero_prefixed_literal` and `unsafe_code` among them): in the definition and in what the call gives.
+- **`Written`** and `OneOf` (97 lints, `allow_attributes`, `integer_division`, `question_mark_used` and `unsafe_code` among them): in the definition and in what the call gives.
 - **`InBlock`** (`items_after_statements`): the same, where the item and the block around it are both the definition's or both the call's. clippy stops at the first item of a block that isn't.
-- **`Given`** (28 lints, `unreadable_literal` and `unwrap_used` among them): only in what the call gives and the macro keeps in one piece. Of the type of a field, where the call gives the whole field.
-- **`InFunction`** (`needless_return`) and `GivenWhole` (`too_many_arguments`): the same, where the call gives the function (or the closure or `async` block) too. What comes after a call isn't in what it writes,
+- **`Given`** (75 lints, `collapsible_if`, `unreadable_literal` and `unwrap_used` among them): only in what the call gives and the macro keeps in one piece. Of the type of a field, where the call gives the whole field.
+- **`InFunction`** (`needless_return`) and `GivenWhole` (`too_many_arguments`, and `as_pointer_underscore` with its cast): the same, where the call gives the function (or the closure or `async` block) too. What comes after a call isn't in what it writes,
   so a `return` at the end of that may be needed.
 - **`Kept`** (10 lints on the calls of std's macros, `print_stdout` and `panic` among them): the same, where the definition doesn't put it right in an
   expression or a block of its own, such as `drop($e)`.
 - The others say nothing there: they ask what a name means, which type something has, or what is written between the tokens (a
-  comment, a space), and an expansion doesn't have those; or they haven't been compared with clippy there.
+  comment, a space), and an expansion doesn't have those; or they have findings there that clippy doesn't. The `shadow_*` lints need rustc's hygiene, by which a name of the call's isn't
+  the definition's, and clippy puts a finding in docs that came through a macro in another place. `modulo_one` is wrong where a `$x` is one side of the `%` with an operator before it (`-$x % 1`),
+  so what macros write of it is `--types`' alone.
+
+Some of `Given` are reported by clippy in a definition too, `as_conversions` and `float_arithmetic` among them. nagz misses those: with `Written` they would have findings that clippy doesn't.
 
 `missing_inline_in_public_items`, `exhaustive_enums` and `exhaustive_structs` ask what the crate exports, so they aren't in `Lint::within`: the outline that is made for
 them (`src/outline.rs`, `Reader::written`) has what a call of one of the file's own macros writes in the place of the call, in an `impl` or a trait too, and they report it as `Written` does.
@@ -1361,12 +1365,14 @@ them (`src/outline.rs`, `Reader::written`) has what a call of one of the file's 
 The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-31, 4 vCPU on Linux, clippy 1.100.1): 254 of the fixtures, each with all its
 code in a macro's definition, in the arguments of one that takes `$($t:tt)*` and in those of one that takes `$($i:item)*`, with the macro in the file of its call, in another one and in a library. nagz gives no finding there that clippy doesn't, by
 line and column; the script says so of a lint before it is named in `Lint::within`.
-`fixtures/seeded/expansions.rs.txt` has the cases where a definition and a call write something together, `shared_macros.rs.txt` those of several files, `macros_by_path.rs.txt` those by a path.
+That has each side write whole items. 97 of the lints were compared on code that the two write together as well (2026-12-31): the fixtures with parts of their items, picked at random,
+given by a call as `$e:expr`, `$t:ty`, `$x:tt` and the like, 3,127 crates that compile. nagz has 109,591 of clippy's findings there, where it had 81,489, and as many that clippy doesn't have as before (178). `modulo_one` was among the 97, and is out since: the tests of `--types` have cases that those crates don't.
+`fixtures/seeded/expansions.rs.txt` and `more_expansions.rs.txt` have the cases where a definition and a call write something together, `shared_macros.rs.txt` those of several files, `macros_by_path.rs.txt` those by a path.
 
 A call is expanded when it is by the macro's name alone, after the definition and in its scope, and nothing else in the file has the name, or when a path names the macro (below).
 The levels are those at the call and in what the macro writes. What nagz isn't sure of it leaves alone, without a word: a rule with
 `${..}`, a definition under a `cfg`, a call in the place of a type or a pattern, a fragment that it can't tell the end of. A file's calls may write four times
-its length and 16 KiB, at most 256 KiB, and what comes after that isn't looked at. Of calls that differ only in the types of numbers (`imp!(u8); imp!(u16);`), one is, unless a rule in the file asks for such a type by its name.
+its length and 16 KiB, at most 256 KiB, and what comes after that isn't looked at. Of calls that differ only in the types of integers (`imp!(u8); imp!(u16);`), one is, unless a rule in the file asks for such a type by its name.
 
 A call after a `#[macro_use] mod` that may give the name to another definition is left alone too, and so is a finding on an item or a field that a `$vis` or a
 `$name` begins, which rustc has in the definition at that. After a `mod b;` whose own file has `#![macro_use]` at its top and a macro of the same name, the call is of that one.
@@ -1395,6 +1401,8 @@ an item or a function that the macro has a part in. nagz expands a call of a mac
 file, and so finds the `unwrap` in a `json!`, the `return` in a `cfg_if!` and the `1u32` in a `bitflags!`. The library is another package of the tree, or one of `Cargo.lock` whose source cargo has in its
 own directory: nothing is fetched, and where a source isn't there, its macros' calls are left alone. A file in a `mod` that a library's `cfg_if!` writes has its place in the module tree. A library is read only when a file
 that has to be linted names one of its macros, and a call that gives nothing which a lint is about (`json!({ "a": 1, "b": name })`) isn't expanded (`src/expansion/telling.rs`).
+Where a lint is on that may be about a plain name or value, such as `min_ident_chars` or `indexing_slicing`, each call is (`OF_ANY_CALL` in `src/source.rs`): such a run takes longer. With none on, a name
+that a library's macro makes a type's or a constant's isn't seen by `non_camel_case_types` or `non_upper_case_globals`.
 The calls of libraries' macros may write eight times the file's length and 64 KiB, at most 256 KiB. The cache keeps a file's answer by `Cargo.lock`, by which of its packages are there, and by what the package's libraries in the tree export
 by the names that the file calls: whose each macro is, its text, and whether nagz can tell which one it is. With `--base`, a change to a macro that a package of the tree exports is asked of its callers in the packages that depend on it, but another version of a library in `Cargo.lock` isn't.
 
@@ -1402,6 +1410,7 @@ Left alone, without a word:
 
 - of a library's macros: those that `#[macro_use] extern crate` brings in, that a library hands on from another by a `pub use`, that it defines twice or by another macro, and those that a file calls before edition 2018, in
   a module of a glob import that nagz doesn't know, or in a file that two packages have;
+- a token that a `$t:tt` puts somewhere for the second time, in the same macro or in one that it is handed on to: rustc has it at that `$t`, and not in the call;
 - a call by a name that the calling file's own `use` gives the macro (`use crate::m as n;`), or by what a module above it has from a `use` without a visibility,
   which comes before what a `*` there has by the name;
 - by a path, a macro whose name starts with a capital;
@@ -1416,7 +1425,9 @@ that it reads, as a change to a macro is a finding of files that didn't change. 
 forced on), this added 463 findings in 29 crates and took none away. Clippy 1.100.1 has 444 of them by line and column; the other 19 are in code under a `cfg` that its build leaves out and nagz can't tell (`nix`,
 `portable-atomic`). The calls by a path added 43 more in 8 crates (299 of the 300 on the same day, as `unicode-width` takes too long), each of them clippy's, and took none away. Libraries' macros took
 1,975 findings away in 5 crates (299 on 2026-12-31, with their dependencies fetched), in files that a `cfg_if!` or a macro of the crate leaves out here, none of them clippy's; and added 464 in 41, of which clippy has 162. The other 302 are
-167 in tests that clippy's run couldn't build and 135 in a branch or a file under a `cfg` that its build left out. Most crates take the same time as before; `winapi`, nearly all of whose code is in macros of one file, takes five times as long (2.0 s, then 10 s, with one thread).
+167 in tests that clippy's run couldn't build and 135 in a branch or a file under a `cfg` that its build left out. The 97 lints of 2026-12-31 added 1,903 findings in 73 of the 200 most downloaded crates
+(22 more have a lint at deny that nagz doesn't check, and weren't compared) and took none away.
+Clippy has 1,677 of them, and the other 226 are in code that its build left out. Most crates take the same time as before; `winapi`, nearly all of whose code is in macros of one file, takes five times as long (2.0 s, then 10 s, with one thread).
 
 ### Which engine answers a lint
 

@@ -12,8 +12,9 @@ const PLAIN: [&str; 11] = ["Self", "as", "await", "crate", "dyn", "false", "in",
 const PLAIN_MACROS: [&str; 10] =
     ["concat", "env", "file", "format", "format_args", "include_bytes", "include_str", "line", "stringify", "vec"];
 
-/// Methods that a lint is about wherever they are called.
-const METHODS: [&str; 4] = ["expect", "expect_err", "unwrap", "unwrap_err"];
+/// Methods that a lint is about wherever they are called, a trait that one is about wherever it is implemented, a type of std's that one is about
+/// where its `default` is called, and a keyword that is one only before a name.
+const WORDS: [&str; 8] = ["Empty", "Wake", "expect", "expect_err", "push_str", "union", "unwrap", "unwrap_err"];
 
 fn in_word(c: char) -> bool {
     c == '_' || c.is_alphanumeric()
@@ -43,8 +44,13 @@ fn is_plain_number(word: &str, rest: &str) -> bool {
 
 /// Whether a lint that looks into expansions may have a finding in `text`, the tokens that a file or a macro of its crate gives a library's.
 /// `whose` says of the name of a macro that is known whether only libraries have it: one of the crate's own may be given by its name, for the
-/// library's to call. `names` are those that `clippy.toml` disallows. It may say yes for nothing, and says yes to what it doesn't know.
+/// library's to call. `names` are those that `clippy.toml` disallows. It may say yes for nothing, and says yes to what it doesn't know. It isn't
+/// asked where a lint is on that is about plain names and values. A name that a definition makes a type's or a constant's is missed.
 pub(super) fn may_tell(text: &str, names: &[&str], whose: &dyn Fn(&str) -> Option<bool>) -> bool {
+    // One of them may be one that can't be seen.
+    if !text.is_ascii() {
+        return true;
+    }
     let mut rest = text;
     // The word before, when only spaces and one `:` are after it, and whether there is a `=` since the last `,`.
     let (mut before, mut joins, mut assigns) = ("", false, false);
@@ -74,7 +80,9 @@ pub(super) fn may_tell(text: &str, names: &[&str], whose: &dyn Fn(&str) -> Optio
             let tells = word.chars().all(|c| c == '_' || c.is_ascii_digit())
                 || TELLING.contains(&word)
                 || names.contains(&word)
-                || METHODS.contains(&word)
+                || WORDS.contains(&word)
+                // `ptr::null()`, and not the `null` of `json!`.
+                || matches!(word, "null" | "null_mut") && next.starts_with(['(', ':'])
                 || SyntaxKind::from_keyword(word, KEYWORDS).is_some() && !PLAIN.contains(&word)
                 || whose(word) == Some(false)
                 || is_call && !PLAIN_MACROS.contains(&word) && whose(word).is_none()
@@ -204,6 +212,13 @@ mod tests {
             "loop {}",
             "b'a'",
             "mine",
+            "\"a\u{200b}b\"",
+            "std::iter::Empty::<u8>::default()",
+            "std::task::Wake",
+            "union A { b: u8 }",
+            "p == std::ptr::null()",
+            "p == std::ptr::null_mut::<u8>()",
+            "s.push_str(&format!(\"{x}\"))",
         ] {
             assert!(tells(text), "{text}");
         }

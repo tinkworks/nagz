@@ -110,10 +110,11 @@ fn is_number_type(token: &str) -> bool {
 /// Words that a lint may have something to say of where a call gives them, beside the keywords: names that aren't to be used.
 pub(super) const TELLING: [&str; 3] = ["baz", "foo", "quux"];
 
-/// `text`, which a macro is given, with one sign for every type of numbers; `None` when a lint may find something in it. A macro that
-/// is given two texts that are the same then writes the same but for those types, unless a rule asks for one of them
+/// `text`, which a macro is given, with one sign for every type of integers; `None` when a lint may find something in it. A macro that
+/// is given two texts that are the same then writes the same but for those, unless a rule asks for one of them
 /// ([`Definition::tells_number_types`]), and no lint that looks there
-/// ([`crate::Lint::within`]) tells one of them from another: what one of the two writes is enough.
+/// ([`crate::Lint::within`]) tells one of them from another: what one of the two writes is enough. Types of floats stay as they are, as
+/// `lossy_float_literal` is about how much one holds.
 pub(crate) fn but_for_number_types(text: &str) -> Option<String> {
     let mut out = String::new();
     let mut rest = text;
@@ -133,7 +134,7 @@ pub(crate) fn but_for_number_types(text: &str) -> Option<String> {
             word.len() > 1 && first.is_alphabetic() && !TELLING.contains(&word) && SyntaxKind::from_keyword(word, KEYWORDS).is_none();
         if is_number_type(word) {
             any = true;
-            out.push('#');
+            out.push_str(if first == 'f' { word } else { "#" });
         } else if is_plain || matches!(word, "0" | "1") {
             out.push_str(word);
         } else {
@@ -591,6 +592,10 @@ pub(crate) struct Expansion {
     pub(crate) segments: Vec<Segment>,
     /// Where a `$vis` is put that the call gave nothing for.
     pub(crate) unseen: Vec<usize>,
+    /// Where a `$t:tt` of one token is put, but for one that is all of a `$($t)*`: rustc has only the first such use of a token where the call has it.
+    pub(crate) single: Vec<usize>,
+    /// Whether what is written is all of a `$( .. )*`.
+    is_bare: bool,
     /// See [`Matcher::wide`]. A number or a name has no parentheses around it then: the length of an array may be one.
     wide: bool,
     /// Whether one round is written for all that differ only in types of numbers.
@@ -636,7 +641,9 @@ impl Expansion {
                 Part::Group(t, inner) => {
                     let (first, last) = (t.at.start..t.at.start + 1, t.at.end - 1..t.at.end);
                     self.push(&rule[first.clone()], first, From::Rule, false)?;
+                    let around = std::mem::take(&mut self.is_bare);
                     self.write(inner, bound, rule, call)?;
+                    self.is_bare = around;
                     self.push(&rule[last.clone()], last, From::Rule, false)?;
                 }
                 Part::Variable(name, _) => {
@@ -658,6 +665,9 @@ impl Expansion {
                         | Fragment::Meta
                         | Fragment::Vis => From::Other,
                     };
+                    if *fragment == Fragment::Tt && !self.is_bare && !text.starts_with(['(', '[', '{']) {
+                        self.single.push(self.text.len());
+                    }
                     self.push(
                         text,
                         of.clone(),
@@ -703,7 +713,9 @@ impl Expansion {
                             Bound::Many(all) => (n.clone(), all[round].clone()),
                             one @ Bound::One(..) => (n.clone(), one.clone()),
                         });
+                        let around = std::mem::replace(&mut self.is_bare, separator.is_none() && inner.len() == 1);
                         self.write(inner, &here.collect(), rule, call)?;
+                        self.is_bare = around;
                     }
                 }
             }
