@@ -485,6 +485,8 @@ enum Use {
 struct Names {
     /// By the hash of the name, then by the place.
     uses: Vec<(u64, TextSize, Use)>,
+    /// The bindings of the `let`s: by the hash of the name, then by where the block starts, then by where the `let` ends.
+    lets: Vec<(u64, TextSize, TextSize)>,
     /// Where the blocks start that have the call of a macro as a statement, and where the first one of each is.
     macros: Vec<(TextSize, TextSize)>,
     /// Where a call of a `read` or a `read_exact` starts, and ends.
@@ -511,6 +513,12 @@ fn names_of(node: &SyntaxNode, in_arguments: bool) -> Rc<Names> {
         let mut names = Names::default();
         names.read(root.green(), root.text_range().start(), None, None);
         names.uses.sort_unstable();
+        let lets = names.uses.iter().filter_map(|(hash, _, used)| match used {
+            Use::Let(list, end) => Some((*hash, *list, *end)),
+            _ => None,
+        });
+        names.lets = lets.collect();
+        names.lets.sort_unstable();
         names.macros.sort_unstable();
         let names = Rc::new(names);
         *kept = Some((root, Rc::clone(&names)));
@@ -592,6 +600,13 @@ impl Names {
             }
             at += child.text_len();
         }
+    }
+
+    /// Is `name` bound by a `let` of the block that starts at `list`, one that ends before `at`?
+    fn is_bound_in(&self, name: &str, list: TextSize, at: TextSize) -> bool {
+        let hash = hash_of(name);
+        let first = self.lets.partition_point(|(h, l, _)| (*h, *l) < (hash, list));
+        self.lets.get(first).is_some_and(|(h, l, end)| *h == hash && *l == list && *end <= at)
     }
 
     /// The uses of `name` from `start` on, in their order.
@@ -716,9 +731,13 @@ impl Local<'_> {
         if out.iter().any(has_a_read) { out } else { Vec::new() }
     }
 
-    /// What the token at `at` is in.
+    /// What the token at `at` is in. Each step down is a binary search, where rowan's `token_at_offset` looks at every child.
     fn token(&self, at: TextSize) -> Option<SyntaxNode> {
-        self.list.token_at_offset(at).right_biased()?.parent()
+        let mut node = self.list.clone();
+        while let NodeOrToken::Node(inner) = node.child_or_token_at_range(TextRange::at(at, 1.into()))? {
+            node = inner;
+        }
+        Some(node)
     }
 
     /// Is `e` the variable?
@@ -745,10 +764,7 @@ impl Local<'_> {
                 return true;
             }
             let is_hidden = match scope.kind() {
-                K::STMT_LIST => {
-                    let mut lets = counted(scope.children()).take_while(|s| *s != child).filter_map(ast::LetStmt::cast);
-                    lets.any(|l| l.pat().is_some_and(|p| binds(p.syntax())))
-                }
+                K::STMT_LIST => self.names.is_bound_in(self.name, scope.text_range().start(), child.text_range().start()),
                 K::CLOSURE_EXPR => child.kind() != K::PARAM_LIST && scope.children().any(|c| c.kind() == K::PARAM_LIST && binds(&c)),
                 K::MATCH_ARM => scope.children().any(|c| c != child && ast::Pat::can_cast(c.kind()) && binds(&c)),
                 K::FOR_EXPR => {
@@ -1240,11 +1256,14 @@ mod tests {
     #[test]
     fn the_steps_grow_with_the_size() {
         type Input = fn(usize) -> String;
-        let inputs: [(&str, Input); 5] = [
+        let inputs: [(&str, Input); 6] = [
             ("variables of one name", |n| "let mut v = Vec::new(); v.push(1); r.read(&mut v)?; ".repeat(n)),
             ("variables of many names", |n| (0..n).map(|i| format!("let mut v{i} = Vec::new(); v{i}.push(1); ")).collect()),
             ("reads into many", |n| (0..n).map(|i| format!("let mut v{i} = Vec::new(); r.read(&mut v{i})?; ")).collect()),
             ("one that is written often", |n| format!("let mut v = Vec::new(); {}", "v.push(1); ".repeat(n))),
+            ("one that is written often where another was", |n| {
+                format!("let mut v = Vec::new(); for v in 0..3 {{}} {{ {} }}", "v.push(1); ".repeat(n))
+            }),
             ("one that is read into often", |n| format!("let mut v = Vec::new(); {}", "r.read(&mut v); ".repeat(n))),
         ];
         let mut config = crate::Config::default();
