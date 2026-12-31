@@ -104,3 +104,8 @@ mod tests {
     #[cfg(not(test))]
     fn never() {}
 }
+
+#[path = "cfg_not_test/whole.rs"]
+mod whole;
+#[path = "cfg_not_test/allowed.rs"]
+mod allowed_in_its_file;

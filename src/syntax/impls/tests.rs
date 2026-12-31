@@ -161,9 +161,36 @@ fn a_type_and_an_impl_are_compared_in_each_build_that_has_both() {
         let both = format!("#[cfg({cfg})]\nmod m {{\n    #[derive(Hash)]\n    pub struct A;\n    impl PartialEq for A {{}}\n}}\n");
         assert_eq!(places(Lint::DerivedHashWithManualEq, &both).len(), want, "{cfg}");
     }
-    // The name is an import in the other build.
+    // The name is an import in the other build, or an alias.
     let import = "#[cfg(test)]\nuse a::A;\n#[cfg(not(test))]\n#[derive(Hash)]\npub struct A;\n#[cfg(not(test))]\nimpl PartialEq for A {}\n";
-    assert_eq!(places(Lint::DerivedHashWithManualEq, import), []);
+    assert_eq!(places(Lint::DerivedHashWithManualEq, import), [(4, 10)]);
+    for other in ["type A = u8;", "use a::B as A;", "extern crate a as A;"] {
+        assert_eq!(places(Lint::DerivedHashWithManualEq, &import.replace("use a::A;", other)), [(4, 10)], "{other}");
+    }
+    // The `impl` is for what the import names.
+    let of_the_import =
+        "#[cfg(test)]\nuse a::A;\n#[cfg(not(test))]\n#[derive(Hash)]\npub struct A;\n#[cfg(test)]\nimpl PartialEq for A {}\n";
+    assert_eq!(places(Lint::DerivedHashWithManualEq, of_the_import), []);
+}
+
+#[test]
+fn an_impl_for_an_alias_is_one_for_the_type() {
+    let of = |aliases: &str, ty: &str| {
+        places(Lint::DerivedHashWithManualEq, &format!("#[derive(Hash)]\npub struct A;\n{aliases}\nimpl PartialEq for {ty} {{}}\n")).len()
+    };
+    assert_eq!(of("type B = A;", "B"), 1);
+    assert_eq!(of("type C = B; type B = (A);", "C"), 1);
+    // In the one build that has the `impl`, the alias is of the type, or it isn't.
+    let two = |on: &str, off: &str| format!("#[cfg({on})]\ntype B = A;\n#[cfg({off})]\ntype B = u8;\n#[cfg(test)]");
+    assert_eq!(of(&two("test", "not(test)"), "B"), 1);
+    assert_eq!(of(&two("not(test)", "test"), "B"), 0);
+    assert_eq!(of(&two("target_feature = \"avx\"", "not(target_feature = \"avx\")"), "B"), 0);
+    // Another type, one that the file doesn't have, an alias with parameters, and one in a circle.
+    for aliases in ["type B = &'static A;", "type B = Vec<A>;", "type B = m::A;", "type B<T> = A;", "type B = C; type C = B;"] {
+        assert_eq!(of(aliases, "B"), 0, "{aliases}");
+    }
+    let generic = "#[derive(Hash)]\npub struct G<T>(T);\ntype B = G<u8>;\nimpl PartialEq for B {}\n";
+    assert_eq!(places(Lint::DerivedHashWithManualEq, generic), []);
 }
 
 #[test]
@@ -227,6 +254,20 @@ fn a_display_in_another_module_or_a_body_is_shadowed() {
     ] {
         assert_eq!(of("", &other), [method.as_str()], "{other}");
     }
+    // By an alias, beside the type, in the other module and in a body.
+    for (lib, other) in [
+        (format!("type B = S;\ntype C = B;\n{}", display("std::fmt::Display", "C")), String::new()),
+        ("type B = S;\n".to_string(), display("std::fmt::Display", "super::B")),
+        (String::new(), format!("type B = super::S;\n{}", display("std::fmt::Display", "B"))),
+        (format!("type B = S;\nconst _: () = {{\n{}}};\n", display("std::fmt::Display", "B")), String::new()),
+    ] {
+        assert_eq!(of(&lib, &other), [method.as_str()], "{lib}{other}");
+    }
+    for alias in
+        ["type B = u8;", "type B = B;", "#[cfg(target_os = \"none\")]\ntype B = S;\n#[cfg(not(target_os = \"none\"))]\ntype B = u8;"]
+    {
+        assert_eq!(of(&format!("{alias}\n"), &display("std::fmt::Display", "super::B")), Vec::<String>::new(), "{alias}");
+    }
     // Another trait of the name, another type, and what isn't sure.
     for other in [
         display("crate::Display", "crate::S"),
@@ -273,6 +314,28 @@ fn a_display_in_another_module_or_a_body_is_shadowed() {
     let generic = "mod m;\npub struct G<T>(T);\nimpl G<u8> {\n    pub fn to_string(&self) -> String { String::new() }\n}\n";
     let other = DISPLAY.replace("crate::S", "crate::G<u16>");
     assert_eq!(in_crate(&[("src/lib.rs", generic), ("src/m.rs", &other)], Lint::InherentToStringShadowDisplay).len(), 0);
+}
+
+#[test]
+fn a_to_string_of_a_type_whose_name_is_an_import_in_the_other_build_is_found() {
+    for other in ["use m::T as S;", "use std::string::String as S;", "type S = m::T;"] {
+        let lib = |display: &str| {
+            let own = TO_STRING.replace("pub struct S;", "#[cfg(test)]\npub struct S;").replace("impl S", "#[cfg(test)]\nimpl S");
+            format!("mod m;\n#[cfg(not(test))]\n{other}\n{own}{display}")
+        };
+        let of = |lint, display: &str, m: &str| {
+            in_crate(&[("src/lib.rs", &lib(display)), ("src/m.rs", &format!("#[derive(Display)]\npub struct T;\n{m}"))], lint).len()
+        };
+        let there = format!("#[cfg(test)]\n{DISPLAY}");
+        assert_eq!(of(Lint::InherentToString, "", ""), 1, "{other}");
+        assert_eq!(of(Lint::InherentToStringShadowDisplay, "", ""), 0, "{other}");
+        assert_eq!(of(Lint::InherentToString, "", &there), 0, "{other}");
+        assert_eq!(of(Lint::InherentToStringShadowDisplay, "", &there), 1, "{other}");
+        // This one is for what the other build has.
+        let elsewhere = there.replace("cfg(test)", "cfg(not(test))");
+        assert_eq!(of(Lint::InherentToString, "", &elsewhere), 1, "{other}");
+        assert_eq!(of(Lint::InherentToStringShadowDisplay, "", &elsewhere), 0, "{other}");
+    }
 }
 
 #[test]

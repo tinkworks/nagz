@@ -2007,7 +2007,7 @@ The 11 lints of the third batch of #43 (`derive_ord_xor_partial_ord`, `derived_h
 `manual_async_fn`, `must_use_unit`, `new_ret_no_self`, `self_named_constructors`) are in `src/syntax/impls/`.
 `scoreboard/census.json` has them in tier `types`, since clippy asks the compiler for a type in each; what they ask is mostly
 written in the head of an `impl` or in a signature, so they are ported as far as the file's own items and `use`s say what the
-names there mean. An alias, an import that isn't std's, `impl Trait` in a result or an attribute that may be a macro is no
+names there mean. An alias, but of the type that an `impl` of a trait is for, an import that isn't std's, `impl Trait` in a result or an attribute that may be a macro is no
 finding. `from_over_into` and `inherent_to_string` ask that the crate has no `impl<T> From<T>` or `Display` for the type: each
 file's outline has those, and the crate's pass gives the finding if no file has one for a type of that name, no macro called
 in the place of an item names it, and every file of the crate was found (`src/gated.rs`, `Gate::Lacks`). The outlines leave out what is
@@ -2015,7 +2015,7 @@ in bodies, where rustc takes an `impl` for a type outside too (`const _: () = { 
 names the type is parsed for them, and for the macros called there with the type's name, but std's (`src/syntax/impls/written.rs`). An `impl`
 under a `cfg` takes the finding away in the builds that may have it: the one with `cfg(test)` and the one without it are asked apart, and so does a macro's call.
 `inherent_to_string_shadow_display` is the other way round (`Gate::Has`): it needs a `Display` that is sure to be the type's, beside it, in a body of the
-file, or in another module, whose path to the type the crate's pass follows. Code under a `cfg` that
+file, or in another module, whose path to the type the crate's pass follows, through aliases too, in each build by itself. Code under a `cfg` that
 isn't known to be on here has no finding of theirs. Of the 115 lints that the census has on by default in the tiers `items` and
 `syntax`, two aren't ported there: `manual_map` and `unneeded_struct_pattern`, which need `--types` (#55, "Types").
 

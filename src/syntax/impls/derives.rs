@@ -3,7 +3,7 @@
 
 use super::super::std_items::Std;
 use super::super::{OneBuild, Said, Sink};
-use super::types::{derives, own_adt_in, parameters, std_type, unparen};
+use super::types::{aliased_adt_in, derives, parameters, std_type, unparen};
 use super::{built_in, implements, may_be_rewritten, trait_argument};
 use crate::modtree::squeeze;
 use crate::source::{head_start, own_attrs};
@@ -27,7 +27,7 @@ pub(super) fn check(imp: &ast::Impl, config: &Config, one_build: &OneBuild, sink
 
 /// The type `ty` that `imp` is for, in each build here that is known to have both: the one without `cfg(test)`, and the one with it.
 fn types_in_the_builds_of(imp: &ast::Impl, ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>; 2] {
-    let [without, with] = own_adt_in(ty, config);
+    let [without, with] = aliased_adt_in(ty, config);
     if without.is_none() && with.is_none() {
         return [None, None];
     }
