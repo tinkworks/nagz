@@ -192,6 +192,7 @@ pub enum Lint {
     MistypedLiteralSuffixes,
     MixedAttributesStyle,
     MixedCaseHexLiterals,
+    MixedReadWriteInExpression,
     ModModuleFiles,
     ModuleInception,
     ModuloArithmetic,
@@ -240,6 +241,7 @@ pub enum Lint {
     PathStatements,
     PathbufInitThenPush,
     PermissionsSetReadonlyFalse,
+    PointerFormat,
     PointersInNomemAsmBlock,
     PossibleMissingComma,
     PossibleMissingElse,
@@ -276,6 +278,7 @@ pub enum Lint {
     ReturnAndThen,
     ReversedEmptyRanges,
     SameFunctionsInIfCondition,
+    SameNameMethod,
     SearchIsSome,
     SelfAssignment,
     SelfNamedConstructors,
@@ -335,6 +338,7 @@ pub enum Lint {
     Unimplemented,
     UnnecessaryClippyCfg,
     UnnecessaryLiteralBound,
+    UnnecessarySafetyComment,
     UnnecessarySafetyDoc,
     UnnecessarySelfImports,
     UnnecessaryStructInitialization,
@@ -373,6 +377,7 @@ pub enum Lint {
     VerboseFileReads,
     WhileFloat,
     WhileTrue,
+    WildcardEnumMatchArm,
     WildcardImports,
     WriteLiteral,
     WriteWithNewline,
@@ -603,6 +608,7 @@ impl Lint {
         Lint::MistypedLiteralSuffixes,
         Lint::MixedAttributesStyle,
         Lint::MixedCaseHexLiterals,
+        Lint::MixedReadWriteInExpression,
         Lint::ModModuleFiles,
         Lint::ModuleInception,
         Lint::ModuloArithmetic,
@@ -651,6 +657,7 @@ impl Lint {
         Lint::PathStatements,
         Lint::PathbufInitThenPush,
         Lint::PermissionsSetReadonlyFalse,
+        Lint::PointerFormat,
         Lint::PointersInNomemAsmBlock,
         Lint::PossibleMissingComma,
         Lint::PossibleMissingElse,
@@ -687,6 +694,7 @@ impl Lint {
         Lint::ReturnAndThen,
         Lint::ReversedEmptyRanges,
         Lint::SameFunctionsInIfCondition,
+        Lint::SameNameMethod,
         Lint::SearchIsSome,
         Lint::SelfAssignment,
         Lint::SelfNamedConstructors,
@@ -746,6 +754,7 @@ impl Lint {
         Lint::Unimplemented,
         Lint::UnnecessaryClippyCfg,
         Lint::UnnecessaryLiteralBound,
+        Lint::UnnecessarySafetyComment,
         Lint::UnnecessarySafetyDoc,
         Lint::UnnecessarySelfImports,
         Lint::UnnecessaryStructInitialization,
@@ -784,6 +793,7 @@ impl Lint {
         Lint::VerboseFileReads,
         Lint::WhileFloat,
         Lint::WhileTrue,
+        Lint::WildcardEnumMatchArm,
         Lint::WildcardImports,
         Lint::WriteLiteral,
         Lint::WriteWithNewline,
@@ -984,6 +994,7 @@ impl Lint {
             Lint::MistypedLiteralSuffixes => "clippy::mistyped_literal_suffixes",
             Lint::MixedAttributesStyle => "clippy::mixed_attributes_style",
             Lint::MixedCaseHexLiterals => "clippy::mixed_case_hex_literals",
+            Lint::MixedReadWriteInExpression => "clippy::mixed_read_write_in_expression",
             Lint::ModModuleFiles => "clippy::mod_module_files",
             Lint::ModuleInception => "clippy::module_inception",
             Lint::ModuloArithmetic => "clippy::modulo_arithmetic",
@@ -1032,6 +1043,7 @@ impl Lint {
             Lint::PathStatements => "path_statements",
             Lint::PathbufInitThenPush => "clippy::pathbuf_init_then_push",
             Lint::PermissionsSetReadonlyFalse => "clippy::permissions_set_readonly_false",
+            Lint::PointerFormat => "clippy::pointer_format",
             Lint::PointersInNomemAsmBlock => "clippy::pointers_in_nomem_asm_block",
             Lint::PossibleMissingComma => "clippy::possible_missing_comma",
             Lint::PossibleMissingElse => "clippy::possible_missing_else",
@@ -1068,6 +1080,7 @@ impl Lint {
             Lint::ReturnAndThen => "clippy::return_and_then",
             Lint::ReversedEmptyRanges => "clippy::reversed_empty_ranges",
             Lint::SameFunctionsInIfCondition => "clippy::same_functions_in_if_condition",
+            Lint::SameNameMethod => "clippy::same_name_method",
             Lint::SearchIsSome => "clippy::search_is_some",
             Lint::SelfAssignment => "clippy::self_assignment",
             Lint::SelfNamedConstructors => "clippy::self_named_constructors",
@@ -1127,6 +1140,7 @@ impl Lint {
             Lint::UnexpectedCfgs => "unexpected_cfgs",
             Lint::UnnecessaryClippyCfg => "clippy::unnecessary_clippy_cfg",
             Lint::UnnecessaryLiteralBound => "clippy::unnecessary_literal_bound",
+            Lint::UnnecessarySafetyComment => "clippy::unnecessary_safety_comment",
             Lint::UnnecessarySafetyDoc => "clippy::unnecessary_safety_doc",
             Lint::UnnecessarySelfImports => "clippy::unnecessary_self_imports",
             Lint::UnnecessaryStructInitialization => "clippy::unnecessary_struct_initialization",
@@ -1166,6 +1180,7 @@ impl Lint {
             Lint::VerboseFileReads => "clippy::verbose_file_reads",
             Lint::WhileFloat => "clippy::while_float",
             Lint::WhileTrue => "while_true",
+            Lint::WildcardEnumMatchArm => "clippy::wildcard_enum_match_arm",
             Lint::WildcardImports => "clippy::wildcard_imports",
             Lint::WriteLiteral => "clippy::write_literal",
             Lint::WriteWithNewline => "clippy::write_with_newline",
@@ -1309,6 +1324,7 @@ impl Lint {
             | Lint::MissingAssertMessage
             | Lint::MissingErrorsDoc
             | Lint::MissingInlineInPublicItems
+            | Lint::MixedReadWriteInExpression
             | Lint::ModModuleFiles
             | Lint::ModuloArithmetic
             | Lint::MutexAtomic
@@ -1325,6 +1341,7 @@ impl Lint {
             | Lint::PartialPubFields
             | Lint::PathBufPushOverwrite
             | Lint::PathbufInitThenPush
+            | Lint::PointerFormat
             | Lint::PrecedenceBits
             | Lint::PrintStderr
             | Lint::PrintStdout
@@ -1344,6 +1361,7 @@ impl Lint {
             | Lint::RestPatInFullyBoundStructs
             | Lint::ReturnAndThen
             | Lint::SameFunctionsInIfCondition
+            | Lint::SameNameMethod
             | Lint::SearchIsSome
             | Lint::SelfNamedModuleFiles
             | Lint::SelfOnlyUsedInRecursion
@@ -1381,6 +1399,7 @@ impl Lint {
             | Lint::UnicodeNotNfc
             | Lint::Unimplemented
             | Lint::UnnecessaryLiteralBound
+            | Lint::UnnecessarySafetyComment
             | Lint::UnnecessarySafetyDoc
             | Lint::UnnecessarySelfImports
             | Lint::UnnecessaryStructInitialization
@@ -1403,6 +1422,7 @@ impl Lint {
             | Lint::VerboseBitMask
             | Lint::VerboseFileReads
             | Lint::WhileFloat
+            | Lint::WildcardEnumMatchArm
             | Lint::WildcardImports => Level::Allow,
             Lint::AbsurdExtremeComparisons
             | Lint::ApproxConstant
@@ -1827,6 +1847,7 @@ impl Lint {
             | Lint::MinIdentChars
             | Lint::MissingAssertMessage
             | Lint::MissingInlineInPublicItems
+            | Lint::MixedReadWriteInExpression
             | Lint::ModModuleFiles
             | Lint::ModuloArithmetic
             | Lint::MutexAtomic
@@ -1838,6 +1859,7 @@ impl Lint {
             | Lint::PanicInResultFn
             | Lint::PartialPubFields
             | Lint::PathbufInitThenPush
+            | Lint::PointerFormat
             | Lint::PrecedenceBits
             | Lint::PrintStderr
             | Lint::PrintStdout
@@ -1853,6 +1875,7 @@ impl Lint {
             | Lint::RenamedFunctionParams
             | Lint::RestPatInFullyBoundStructs
             | Lint::ReturnAndThen
+            | Lint::SameNameMethod
             | Lint::SelfNamedModuleFiles
             | Lint::SemicolonInsideBlock
             | Lint::SemicolonOutsideBlock
@@ -1871,6 +1894,7 @@ impl Lint {
             | Lint::TryErr
             | Lint::UndocumentedUnsafeBlocks
             | Lint::Unimplemented
+            | Lint::UnnecessarySafetyComment
             | Lint::UnnecessarySafetyDoc
             | Lint::UnnecessarySelfImports
             | Lint::UnneededFieldPattern
@@ -1880,7 +1904,8 @@ impl Lint {
             | Lint::UnwrapInResult
             | Lint::UnwrapUsed
             | Lint::UseDebug
-            | Lint::VerboseFileReads => &["clippy::restriction"],
+            | Lint::VerboseFileReads
+            | Lint::WildcardEnumMatchArm => &["clippy::restriction"],
             Lint::AsPtrCastMut
             | Lint::ClearWithDrain
             | Lint::CollectionIsNeverRead
@@ -2665,6 +2690,11 @@ impl Lint {
             | Lint::ReadZeroByteVec
             | Lint::SingleOptionMap => crate::syntax::handling::gap(self),
             Lint::NeedlessTypeCast | Lint::RedundantTypeAnnotations | Lint::UnusedPeekable => crate::syntax::locals::gap(self),
+            Lint::MixedReadWriteInExpression => crate::syntax::mixed_reads::GAP,
+            Lint::PointerFormat => crate::syntax::pointers::GAP,
+            Lint::SameNameMethod => crate::syntax::same_names::GAP,
+            Lint::UnnecessarySafetyComment => crate::syntax::safe_comments::GAP,
+            Lint::WildcardEnumMatchArm => crate::syntax::wild_enums::GAP,
             Lint::ArbitrarySourceItemOrdering => crate::syntax::ordering::GAP,
             Lint::LiteralStringWithFormattingArgs => crate::syntax::placeholders::GAP,
             Lint::DefaultUnionRepresentation | Lint::TrailingEmptyArray => crate::syntax::layouts::gap(self),

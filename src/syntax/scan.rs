@@ -110,6 +110,7 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::MinIdentChars,
     Lint::MissingAssertMessage,
     Lint::MissingErrorsDoc,
+    Lint::MixedReadWriteInExpression,
     Lint::ModuloArithmetic,
     Lint::MutexAtomic,
     Lint::MutexInteger,
@@ -120,6 +121,7 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::PartialPubFields,
     Lint::PathBufPushOverwrite,
     Lint::PathbufInitThenPush,
+    Lint::PointerFormat,
     Lint::PrecedenceBits,
     Lint::PubUse,
     Lint::PubWithShorthand,
@@ -132,6 +134,7 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::RenamedFunctionParams,
     Lint::RestPatInFullyBoundStructs,
     Lint::ReturnAndThen,
+    Lint::SameNameMethod,
     Lint::SearchIsSome,
     Lint::SemicolonInsideBlock,
     Lint::SemicolonOutsideBlock,
@@ -158,6 +161,7 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::TryErr,
     Lint::TypeRepetitionInBounds,
     Lint::Unimplemented,
+    Lint::UnnecessarySafetyComment,
     Lint::UnnecessarySafetyDoc,
     Lint::UnnecessarySelfImports,
     Lint::UnnecessaryStructInitialization,
@@ -172,6 +176,7 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::UselessLetIfSeq,
     Lint::VerboseFileReads,
     Lint::WhileFloat,
+    Lint::WildcardEnumMatchArm,
 ];
 
 /// All of [`ON_DEMAND`].
@@ -248,6 +253,12 @@ fn named_on_demand(word: &str) -> u128 {
 /// The names of the file that is being linted.
 pub(crate) fn names() -> Names {
     CURRENT.with(Cell::get)
+}
+
+/// Is the file that is being linted the root of a crate, and no module of one?
+pub(crate) fn is_the_root() -> bool {
+    let names = names();
+    names.is_module && !names.has_a_mod
 }
 
 fn read(root: &SyntaxNode) -> Names {

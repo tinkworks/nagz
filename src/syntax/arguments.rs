@@ -685,11 +685,14 @@ pub(super) fn check(
     }
     let Some(takes) = takes(bare(name.text())) else { return };
     let printing = super::idioms::print::format_index(bare(name.text())).is_some();
-    let walk = may_find(tree, takes, config)
+    let (points, points_within) =
+        if super::pointers::is_on() { super::pointers::may_find(bare(name.text()), tree) } else { (false, false) };
+    let walk = points_within
+        || may_find(tree, takes, config)
         || has_a_placeholder(tree, takes)
         || super::flow::may_find(name.text(), tree, config)
         || super::uses::may_find(tree, config, own, outside.is_none());
-    if depth >= DEEPEST || !(walk || printing) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
+    if depth >= DEEPEST || !(walk || printing || points) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
         return;
     }
     let Some((root, shift)) = parse(tree, takes, own.year) else { return };
@@ -697,8 +700,9 @@ pub(super) fn check(
     let place = Place { call, outside, format, depth };
     let opens = tree.text_range().start();
     let in_file = |at: TextSize| Some(opens + at.checked_sub(shift)?);
-    let printed_by = if printing { root.descendants().filter(|n| is_wrapper(n, Some(&place))).find_map(ast::CallExpr::cast) } else { None };
-    if let Some(wrapper) = &printed_by {
+    let printed_by =
+        if printing || points { root.descendants().filter(|n| is_wrapper(n, Some(&place))).find_map(ast::CallExpr::cast) } else { None };
+    if printing && let Some(wrapper) = &printed_by {
         let name = bare(name.text());
         metered("print", || {
             super::idioms::print::check(call, name, wrapper, &place, &in_file, &mut |lint, start, message| {
@@ -708,13 +712,10 @@ pub(super) fn check(
             });
         });
     }
-    if printing
-        && let Some(format) = format
-        && let Some(wrapper) = printed_by
-    {
-        metered("use_debug", || {
-            for start in super::calls::debugs(call, &wrapper, &place, format, config).into_iter().filter_map(in_file) {
-                sink(Lint::UseDebug, start, super::calls::DEBUG.into(), Vec::new());
+    if let (Some(format), Some(wrapper)) = (format, &printed_by) {
+        formatted(wrapper, &place, format, config, own, [points, printing], &mut |lint, start, message| {
+            if let Some(start) = in_file(start) {
+                sink(lint, start, message.into(), Vec::new());
             }
         });
     }
@@ -756,6 +757,33 @@ pub(super) fn check(
                 }
             });
         }
+    }
+}
+
+/// Run the lints on the placeholders in the format string of the call `place`, the argument at `format` of `wrapper`'s: `pointer_format` where it `may_point`, and
+/// `use_debug` where it `prints`.
+fn formatted(
+    wrapper: &ast::CallExpr,
+    place: &Place<'_>,
+    format: usize,
+    config: &Config,
+    own: &OwnMacros<'_>,
+    [may_point, prints]: [bool; 2],
+    out: &mut dyn FnMut(Lint, TextSize, &'static str),
+) {
+    if may_point {
+        metered("pointer_format", || {
+            for start in super::pointers::found(place.call, wrapper, place, format, config, own) {
+                out(Lint::PointerFormat, start, super::pointers::MESSAGE);
+            }
+        });
+    }
+    if prints {
+        metered("use_debug", || {
+            for start in super::calls::debugs(place.call, wrapper, place, format, config) {
+                out(Lint::UseDebug, start, super::calls::DEBUG);
+            }
+        });
     }
 }
 
@@ -1046,7 +1074,7 @@ fn any_placeholder(part: &<GreenNode as Deref>::Target, start: TextSize, format:
 }
 
 /// Which of the families that [`of_a_family`] asks are on, in its order.
-fn families_on(config: &Config) -> [bool; 18] {
+fn families_on(config: &Config) -> [bool; 19] {
     let any_on = |lints: &[Lint]| lints.iter().any(|lint| config.on.has(*lint));
     [
         super::restrictions::is_on(),
@@ -1063,6 +1091,7 @@ fn families_on(config: &Config) -> [bool; 18] {
         super::shortcuts::is_on(),
         super::handling::is_on(),
         super::locals::is_on(),
+        super::wild_enums::is_on(),
         any_on(super::cases::LINTS),
         any_on(super::leftovers::LINTS),
         any_on(super::unused::LINTS),
@@ -1071,7 +1100,7 @@ fn families_on(config: &Config) -> [bool; 18] {
 }
 
 /// May `token` matter to a family that is `on`? `last` is the token before it, and `solid` the one before that is no space.
-fn of_a_family(on: [bool; 18], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
+fn of_a_family(on: [bool; 19], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
     let (kind, text) = (token.kind(), token.text());
     let [
         restricted,
@@ -1088,6 +1117,7 @@ fn of_a_family(on: [bool; 18], token: &SyntaxToken, last: SyntaxKind, solid: Syn
         shortcuts,
         handling,
         locals,
+        enums,
         cases,
         leftovers,
         unused,
@@ -1107,6 +1137,7 @@ fn of_a_family(on: [bool; 18], token: &SyntaxToken, last: SyntaxKind, solid: Syn
         || (shortcuts && super::shortcuts::may_matter(kind, text, solid))
         || (handling && super::handling::may_matter(kind, text))
         || (locals && super::locals::may_matter(kind))
+        || (enums && super::wild_enums::may_matter(kind))
         || (cases && super::cases::may_matter(kind, text, solid))
         || (leftovers && super::leftovers::may_matter(kind, text, last, solid))
         || (unused && super::unused::may_matter(token, solid))
