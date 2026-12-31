@@ -1,0 +1,106 @@
+// What a file's own macros write, for the lints that `Lint::within` got after `more_expansions.rs.txt`.
+#![allow(dead_code, unused, clippy::all, clippy::nursery, clippy::pedantic, clippy::restriction, unsafe_code)]
+#![warn(clippy::as_ptr_cast_mut, clippy::checked_conversions, clippy::collection_is_never_read, clippy::debug_assert_with_mut_call, clippy::equatable_if_let, clippy::explicit_write, clippy::if_then_some_else_none, clippy::imprecise_flops, clippy::iter_over_hash_type, clippy::legacy_numeric_constants, clippy::let_underscore_untyped, clippy::manual_c_str_literals, clippy::map_with_unused_argument_over_ranges, clippy::missing_assert_message, clippy::needless_lifetimes, clippy::non_zero_suggestions, clippy::option_option, clippy::read_zero_byte_vec, clippy::return_and_then, clippy::search_is_some, clippy::semicolon_inside_block, clippy::set_contains_or_insert, clippy::single_option_map, clippy::string_lit_as_bytes, clippy::string_lit_chars_any, clippy::suboptimal_flops, clippy::suspicious_xor_used_as_pow, clippy::zero_ptr, non_snake_case)]
+
+use std::fs::File;
+use std::io::Read;
+
+macro_rules! plain { ($($t:tt)*) => { $($t)* } }
+macro_rules! value { ($e:expr) => { $e } }
+
+// In the definition, once for its calls.
+macro_rules! defined {
+    ($name:ident) => {
+        fn $name(a: f64, b: f64, n: u32, v: Vec<u8>) {
+            let null = 0 as *const u8; //~ clippy::zero_ptr
+            let fits = n <= i32::MAX as u32; //~ clippy::checked_conversions
+            let sum = a * b + 1.0; //~ clippy::suboptimal_flops
+            let long = (a * a + b * b).sqrt(); //~ clippy::imprecise_flops
+            let most = std::u32::MAX; //~ clippy::legacy_numeric_constants
+            let _ = n + 1; //~ clippy::let_underscore_untyped
+            let bits = 2 ^ 16; //~ clippy::suspicious_xor_used_as_pow
+            let camelCase = v.as_ptr() as *mut u8; //~ clippy::as_ptr_cast_mut
+            //~^ non_snake_case
+            let mut kept = Vec::new(); //~ clippy::collection_is_never_read
+            kept.push(1u8);
+            // Clippy has these only in what a call gives.
+            assert!(n > 1);
+            let some = if n > 1 { Some(1) } else { None };
+            let bytes = "abc".as_bytes();
+        }
+    };
+}
+defined!(first);
+defined!(second);
+
+macro_rules! borrows {
+    () => { fn borrows<'a>(a: &'a u8) -> &'a u8 { a } }; //~ clippy::needless_lifetimes
+}
+borrows!();
+
+fn unit() {}
+fn next(a: u8) -> Option<u8> { Some(a) }
+
+// What the call gives.
+fn given(x: Option<u8>, n: u32, a: f64, mut v: Vec<u8>, c: bool, b: char) {
+    value!(0 as *const u8); //~ clippy::zero_ptr
+    value!(n <= i32::MAX as u32); //~ clippy::checked_conversions
+    value!(2 ^ 16); //~ clippy::suspicious_xor_used_as_pow
+    value!(std::u32::MAX); //~ clippy::legacy_numeric_constants
+    value!(if c { Some(1) } else { None }); //~ clippy::if_then_some_else_none
+    value!(if let Some(1) = x { 1 } else { 2 }); //~ clippy::equatable_if_let
+    value!(v.iter().find(|x| **x == 1).is_some()); //~ clippy::search_is_some
+    value!("abc".chars().any(|x| x == b)); //~ clippy::string_lit_chars_any
+    value!("abc".as_bytes()); //~ clippy::string_lit_as_bytes
+    value!((0..3).map(|_| 1).count()); //~ clippy::map_with_unused_argument_over_ranges
+    value!(b"foo\0".as_ptr().cast::<i8>()); //~ clippy::manual_c_str_literals
+    plain! { assert!(c); } //~ clippy::missing_assert_message
+    plain! { { unit() }; } //~ clippy::semicolon_inside_block
+    plain! { let _ = n + 1; } //~ clippy::let_underscore_untyped
+    // What comes after the call may read it.
+    plain! { let mut later = Vec::new(); later.push(1); }
+    let read = later.len();
+}
+
+plain! {
+    fn whole(mut v: Vec<u8>, m: std::collections::HashMap<u8, u8>, mut s: std::collections::HashSet<u8>) {
+        debug_assert!(v.pop().is_none(), "a"); //~ clippy::debug_assert_with_mut_call
+        for x in &m {} //~ clippy::iter_over_hash_type
+        if !s.contains(&1) { //~ clippy::set_contains_or_insert
+            s.insert(1);
+        }
+        use std::io::Write;
+        write!(std::io::stdout(), "x").unwrap(); //~ clippy::explicit_write
+        let mut never = Vec::new(); //~ clippy::collection_is_never_read
+        never.push(1);
+    }
+    fn read(mut a: File) {
+        let mut b = Vec::with_capacity(20);
+        a.read_exact(&mut b).unwrap(); //~ clippy::read_zero_byte_vec
+    }
+    fn wide(n: std::num::NonZeroU32) -> u64 { u64::from(n.get()) } //~ clippy::non_zero_suggestions
+    fn nested(x: Option<Option<u8>>) {} //~ clippy::option_option
+    fn mapped(x: Option<u8>) -> Option<u8> { x.map(|a| a + 1) } //~ clippy::single_option_map
+    fn chained(x: Option<u8>) -> Option<u8> { x.and_then(|a| next(a)) } //~ clippy::return_and_then
+}
+
+// A definition and a call that write it together.
+macro_rules! mixed {
+    ($t:ty, $n:literal) => {{
+        let least = <$t>::min_value();
+        let bits = 2 ^ $n;
+    }};
+}
+fn both() {
+    mixed!(u8, 8);
+}
+
+// In a constant clippy says nothing of these.
+const FITS: bool = value!(5 <= i32::MAX as u32);
+const fn fits(n: u32) -> bool { value!(n <= i32::MAX as u32) }
+const NULL: *const u8 = value!(0 as *const u8); //~ clippy::zero_ptr
+
+#[test]
+fn a_test() {
+    plain! { assert!(1 == 1 + 0); }
+}
