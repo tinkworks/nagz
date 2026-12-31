@@ -197,7 +197,7 @@ pub(crate) fn is_built(node: &SyntaxNode, config: &Config) -> bool {
 }
 
 /// Is `node` in the build here without `cfg(test)`, and in the one with it, as far as its file says? `None` where that isn't known.
-fn built_in(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
+pub(super) fn built_in(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
     let cfgs: Vec<String> = node.ancestors().flat_map(|n| cfgs(&n)).collect();
     [false, true].map(|test| {
         let is = |c: &String, on: bool| config.built_here(c, test) == Some(on);
@@ -242,7 +242,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::ImplHashBorrowWithStrAndBytes => {
             "the `impl`s of `Borrow<str>`, `Borrow<[u8]>` and `Hash` have to be in one module of a file with the type, which has no \
-             generic parameters; an `impl` that a macro writes"
+             generic parameters; one of them or the type under a `cfg` that isn't known to be on or off here; an `impl` that a macro writes"
         }
         Lint::FromOverInto => {
             "an `impl` for a type that isn't a primitive, a reference, a tuple, an array, `String`, `Vec` or a type of the file; one with a \

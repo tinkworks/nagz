@@ -5,16 +5,17 @@
 //! written decides each. They look at what every file has and are off unless something turns them on, so they first ask
 //! whether anything does ([`Demand`]), as those of [`super::restrictions`] do.
 
+use super::impls::built_in;
 use super::items::{is_no_item, visibility};
 use super::literals::{decimal, float, is_expression};
-use super::restrictions::{is_built, is_kept};
+use super::restrictions::{has_attributes, is_built, is_kept, is_statement_left_out};
 use super::scan::{Demand, wanted};
-use super::{Place, Sink};
+use super::{OneBuild, Place, Sink};
 use crate::source::{head_start, may_have, own_attr_nodes, predicate};
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasGenericParams, HasTypeBounds};
-use ra_ap_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::{Direction, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 
 /// The lints of this module.
 pub(super) const LINTS: &[Lint] = &[
@@ -42,7 +43,7 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
 }
 
 /// Run the lints of this module on `node`.
-pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, one_build: &OneBuild, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
     if !ANY.is_there() {
         return;
@@ -55,7 +56,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     match node.kind() {
         K::ATTR if wanted(Lint::CfgNotTest) => cfg_not_test(node, sink),
         K::CAST_EXPR if ON_CASTS.is_there() => cast(node, sink),
-        K::EXPR_STMT if ON_BLOCKS.is_there() => block(node, config, sink),
+        K::EXPR_STMT if ON_BLOCKS.is_there() => block(node, config, outside, one_build, sink),
         K::FN => function(node, config, sink),
         K::IDENT_PAT if wanted(Lint::RefPatterns) => {
             if ast::IdentPat::cast(node.clone()).is_some_and(|p| p.ref_token().is_some() && p.mut_token().is_none()) {
@@ -261,9 +262,25 @@ fn semicolon_after(node: &SyntaxNode) -> Option<SyntaxToken> {
     super::after(node).filter(|t| t.kind() == SyntaxKind::SEMICOLON)
 }
 
+/// Is something after the statement `node`, which is the expression `block`, in the build here without `cfg(test)`, and in the one with it?
+/// Where nothing is, `block` gives the block around it its value. No too where that isn't known, or `block` may not be there.
+fn is_followed(node: &SyntaxNode, block: &SyntaxNode, config: &Config) -> [bool; 2] {
+    let after = || node.siblings(Direction::Next).skip(1);
+    if after().any(|n| !has_attributes(&n)) {
+        return [true; 2];
+    }
+    let own = built_in(block, config);
+    // The attributes of a statement that is an expression are the expression's.
+    let after: Vec<_> = after().map(|n| (built_in(&n.first_child().unwrap_or_else(|| n.clone()), config), n)).collect();
+    [false, true].map(|test| {
+        let is_on = |built: &[Option<bool>; 2]| built[usize::from(test)] == Some(true);
+        is_on(&own) && after.iter().any(|(built, n)| is_on(built) && !is_statement_left_out(n, config, test))
+    })
+}
+
 /// A block that is a statement: `{ a; }`, whose `;` may go outside, and `{ a };`, whose `;` may go inside. A finding is of the block, which
 /// has the attributes that are written before the statement.
-fn block(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
+fn block(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, one_build: &OneBuild, sink: &mut Sink<'_>) {
     let Some(statement) = ast::ExprStmt::cast(node.clone()) else { return };
     let Some(ast::Expr::BlockExpr(block)) = statement.expr() else { return };
     if !matches!(block.modifier(), None | Some(ast::BlockModifier::Unsafe(_) | ast::BlockModifier::Label(_))) {
@@ -304,8 +321,13 @@ fn block(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
         {
             return;
         }
+        let builds = is_followed(node, block.syntax(), config);
+        if outside.is_some() && builds != [true; 2] {
+            return;
+        }
         let message = "consider moving the `;` outside the block for consistent formatting";
-        sink(Lint::SemicolonOutsideBlock, block.syntax(), head_start(block.syntax()), message.into());
+        let said = || (Lint::SemicolonOutsideBlock, block.syntax().clone(), head_start(block.syntax()), message.into());
+        one_build.report(builds.map(|is_followed| is_followed.then(said)), sink);
     }
 }
 
@@ -326,7 +348,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::SemicolonInsideBlock | Lint::SemicolonOutsideBlock => {
             "a block under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, or whose last statement or value is \
-             under one of those or under one that `test` decides, which is left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be \
+             under one of those or under one that `test` decides, which is left alone, as is one with nothing after it but what may be off; one in a file whose `mod` has a `cfg` that nagz can't tell to be \
              off here, which is reported; one that ends in the call of a macro that writes no expression, which is reported; one that a macro writes or \
              that is in the arguments of a macro that isn't std's; with the unstable `stmt_expr_attributes`, a block that has an attribute"
         }
@@ -468,6 +490,8 @@ mod tests {
             "#[allow(b)] { a };",
             "#[cfg(any())] { a; }",
             "{ a; #[cfg(target_feature = \"neon\")] b; }",
+            "{ a; } #[cfg(target_feature = \"neon\")] b; }\nfn h() {",
+            "{ a; } #[cfg(any())] b; }\nfn h() {",
         ] {
             assert_eq!((inside(block), outside(block)), (vec![], vec![]), "{block}");
         }

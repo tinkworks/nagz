@@ -1109,7 +1109,7 @@ fn code_that_is_off_is_checked_where_it_is_asked_for() {
     let base = format!("{DENY_UNWRAP}[lints.rust]\nunexpected_cfgs = \"allow\"\n[features]\non = []\ndefault = [\"on\"]\noff = []\n");
     let all = |cfg: &str| format!("#[cfg({cfg})]\n{UNWRAP}");
     // Known to be off, by a target, a feature, a name that nothing sets, or no name.
-    for cfg in [off, "feature = \"off\"", "not(feature = \"on\")", "miri", "any()", "has_x", "all(debug_assertions, any())"] {
+    for cfg in [off, "feature = \"off\"", "not(feature = \"on\")", "miri", "any()", "has_x", "not(debug_assertions)"] {
         let lib = all(cfg);
         same_as_clippy(&[("Cargo.toml", &base), ("src/lib.rs", &lib)], &[], &[], false);
         same_as_clippy(&[("Cargo.toml", &base), ("src/lib.rs", &lib)], &["--check-cfg-off"], &[unwrap], true);
@@ -1129,8 +1129,8 @@ fn code_that_is_off_is_checked_where_it_is_asked_for() {
     assert_eq!(run(&example, &["--check-cfg-off"]).0.len(), 2);
     let test = [("Cargo.toml", base.as_str()), ("src/lib.rs", ""), ("tests/t.rs", &all("not(test)"))];
     same_as_clippy(&test, &[], &[], false);
-    // Nagz can't tell: the profile, the panic strategy, and a name that a build script may set.
-    for cfg in ["not(debug_assertions)", "panic = \"abort\"", "feature = \"on\"", "any(debug_assertions, any())"] {
+    // Nagz can't tell of the panic strategy, a target's feature and a name that a build script may set.
+    for cfg in ["panic = \"abort\"", "target_feature = \"avx\"", "feature = \"on\"", "any(debug_assertions, any())"] {
         same_as_clippy(&[("Cargo.toml", &base), ("src/lib.rs", &all(cfg))], &[], &[unwrap], true);
     }
     same_as_clippy(&[("Cargo.toml", &base), ("build.rs", script), ("src/lib.rs", &all("has_x"))], &[], &[unwrap], true);
@@ -1205,6 +1205,78 @@ fn a_flag_turns_on_the_name_that_it_sets() {
     assert_eq!(lines(&[], &[("RUSTFLAGS", "--cfg feature=\"slow\"")]), [8]);
     assert_eq!(lines(&[], &[("RUSTC_WRAPPER", "sccache")]), [0; 0]);
     assert_eq!(lines(&[], &[("RUSTC_WRAPPER", "./wrap.sh")]), [2, 4, 6, 8]);
+}
+
+/// The `dev` profile of the workspace decides `debug_assertions`, and what else may say otherwise leaves both. As real clippy 1.100.1 has it
+/// (2026-12-31): where both lines are named, it has one of them.
+#[test]
+fn the_profile_of_the_workspace_decides_debug_assertions() {
+    let lib = unwraps_under(&["debug_assertions", "not(debug_assertions)"]);
+    let (on, off, unknown) = (&[2][..], &[4][..], &[2, 4][..]);
+    let dev = |more: &str| format!("[profile.dev{more}]\ndebug-assertions = false\n");
+    let lines = |profile: &str, more: &[(&str, &str)], vars: &[(&str, &str)]| {
+        let manifest = format!("{DENY_UNWRAP}[workspace]\n{profile}");
+        lines_with(&[&[("Cargo.toml", manifest.as_str()), ("src/lib.rs", &lib)], more].concat(), "", "src/lib.rs", vars)
+    };
+    for (profile, want) in [
+        (String::new(), on),
+        (dev(""), off),
+        ("[profile.dev]\nopt-level = 3\n".into(), on),
+        // Not the profile of `cargo clippy`, for its tests neither.
+        ("[profile.test]\ndebug-assertions = false\n[profile.release]\ndebug-assertions = false\n".into(), on),
+        // Of no member.
+        (dev(".package.\"*\""), on),
+        (dev(".package.other"), on),
+        (dev(".package.a"), unknown),
+        (dev(".build-override"), unknown),
+        ("[profile.dev]\ndebug-assertions = true\n[profile.dev.package.a]\ndebug-assertions = true\n".into(), on),
+    ] {
+        assert_eq!(lines(&profile, &[], &[]), want, "{profile}");
+        // rustc refuses a build script that sets it.
+        assert_eq!(lines(&profile, &[("build.rs", "fn main() {}\n")], &[]), want, "{profile} with a build script");
+    }
+    for (config, want) in [
+        (dev(""), unknown),
+        ("[profile.dev]\ndebug-assertions = true\n".into(), on),
+        ("[build]\nrustflags = [\"-O\"]\n".into(), unknown),
+        ("[build]\nrustflags = [\"-Cdebug-assertions=off\"]\n".into(), unknown),
+        ("[build]\nrustflags = [\"--cfg\", \"has_x\"]\n".into(), on),
+        ("[build]\nrustc-wrapper = \"./wrap.sh\"\n".into(), unknown),
+        ("include = [\"b.toml\"]\n".into(), unknown),
+    ] {
+        assert_eq!(lines("", &[(".cargo/config.toml", &config)], &[]), want, "{config}");
+    }
+    assert_eq!(lines("", &[], &[("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false")]), unknown);
+    assert_eq!(lines("", &[], &[("RUSTFLAGS", "-Copt-level=1")]), unknown);
+}
+
+/// The profile of a member counts for nothing, and in a member's directory the workspace above has the one that does.
+#[test]
+fn the_profile_of_another_manifest_than_the_root_s_is_not_known() {
+    let lib = unwraps_under(&["debug_assertions", "not(debug_assertions)"]);
+    let off = "[profile.dev]\ndebug-assertions = false\n";
+    let a = format!("{DENY_UNWRAP}{off}");
+    let files = |root: &'static str| [("Cargo.toml", root), ("a/Cargo.toml", a.as_str()), ("a/src/lib.rs", lib.as_str())];
+    let member = files("[workspace]\nmembers = [\"a\"]\n");
+    assert_eq!(lines_with(&member, "", "a/src/lib.rs", &[]), [2]);
+    assert_eq!(lines_with(&member, "a", "src/lib.rs", &[]), [2, 4]);
+    // One that the workspace leaves out has its own.
+    let excluded = files("[package]\nname = \"r\"\n[lib]\npath = \"r.rs\"\n[workspace]\nexclude = [\"a\"]\n");
+    let excluded = [&excluded[..], &[("r.rs", "")]].concat();
+    assert_eq!(lines_with(&excluded, "a", "src/lib.rs", &[]), [4]);
+}
+
+/// A change of the profile changes which code is there, in files that it doesn't touch.
+#[test]
+fn a_change_of_the_profile_reaches_the_code_that_it_turns_on() {
+    let d = Dir::new();
+    d.write("Cargo.toml", DENY_UNWRAP);
+    d.write("src/lib.rs", &unwraps_under(&["debug_assertions", "not(debug_assertions)"]));
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["add", "-A"]);
+    d.git(&["commit", "-q", "-m", "base"]);
+    d.write("Cargo.toml", &format!("{DENY_UNWRAP}[profile.dev]\ndebug-assertions = false\n"));
+    assert_eq!(read(&d.nagz(&["--base", "main"])).0, ["error unwrap_used src/lib.rs:4"]);
 }
 
 /// A file that something else than its `mod` loads is in the builds of that too, and so are those that it loads. As real clippy
