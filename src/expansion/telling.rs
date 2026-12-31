@@ -12,9 +12,9 @@ const PLAIN: [&str; 11] = ["Self", "as", "await", "crate", "dyn", "false", "in",
 const PLAIN_MACROS: [&str; 10] =
     ["concat", "env", "file", "format", "format_args", "include_bytes", "include_str", "line", "stringify", "vec"];
 
-/// Methods that a lint is about wherever they are called, a trait that one is about wherever it is implemented, and a keyword that is one only
-/// before a name.
-const WORDS: [&str; 6] = ["Wake", "expect", "expect_err", "union", "unwrap", "unwrap_err"];
+/// Methods that a lint is about wherever they are called, a trait that one is about wherever it is implemented, a type of std's that one is about
+/// where its `default` is called, and a keyword that is one only before a name.
+const WORDS: [&str; 7] = ["Empty", "Wake", "expect", "expect_err", "union", "unwrap", "unwrap_err"];
 
 fn in_word(c: char) -> bool {
     c == '_' || c.is_alphanumeric()
@@ -112,8 +112,6 @@ pub(super) fn may_tell(text: &str, names: &[&str], whose: &dyn Fn(&str) -> Optio
             '-' if rest.starts_with(|c: char| c.is_ascii_digit()) && before.is_empty() && !after_value => {}
             // A reference, and not what takes two numbers' bits or two conditions.
             '&' if !rest.starts_with(|c: char| c.is_whitespace() || c.is_ascii_digit() || matches!(c, '&' | '=')) => before = "",
-            // `% 1` is always 0.
-            '%' if rest.trim_start().trim_start_matches('-').starts_with('1') => return true,
             '*' | '%' if !rest.starts_with('=') => before = "",
             '!' | '<' | '>' if !rest.starts_with(first) => before = "",
             '(' | ')' | '[' | ']' | '{' | '}' | '?' | '.' | '$' => (before, joins) = ("", false),
@@ -213,8 +211,7 @@ mod tests {
             "b'a'",
             "mine",
             "\"a\u{200b}b\"",
-            "x % 1",
-            "x %-1",
+            "std::iter::Empty::<u8>::default()",
             "std::task::Wake",
             "union A { b: u8 }",
         ] {

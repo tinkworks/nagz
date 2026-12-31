@@ -1966,7 +1966,6 @@ impl Lint {
             | Lint::MisrefactoredAssignOp
             | Lint::MistypedLiteralSuffixes
             | Lint::MixedCaseHexLiterals
-            | Lint::ModuloOne
             | Lint::MultiAssignments
             | Lint::MultipleBoundLocations
             | Lint::MutFromRef

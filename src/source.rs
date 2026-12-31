@@ -236,8 +236,7 @@ pub(crate) fn lint_shared(
             let above: Vec<String> = above(c);
             OF_ANY_CALL.iter().any(|lint| c.config.may_report(*lint, above.iter()))
         };
-        let names_one = || OF_ANY_CALL.iter().any(|lint| text.contains(lint.name().trim_start_matches("clippy::")));
-        let wants_values = text.contains("restriction") || names_one() || crates.iter().any(may);
+        let wants_values = text.contains("restriction") || names_any(text, OF_ANY_CALL) || crates.iter().any(may);
         let names: Vec<&str> = crates.iter().flat_map(|c| &c.config.items.disallowed_names).map(String::as_str).collect();
         let wanted = crate::expansion::Wanted { values: wants_values, names: &names };
         let of_libraries = || crate::expansion::of_libraries(text, file.syntax(), &own, (&all, handed), wanted);
@@ -944,7 +943,6 @@ const OF_ANY_CALL: &[Lint] = &[
     Lint::BigEndianBytes,
     Lint::CloneOnRefPtr,
     Lint::CreateDir,
-    Lint::DefaultInsteadOfIterEmpty,
     Lint::DerefBySlicing,
     Lint::FiletypeIsFile,
     Lint::FloatArithmetic,
@@ -968,6 +966,18 @@ const OF_ANY_CALL: &[Lint] = &[
     Lint::UnusedResultOk,
     Lint::VerboseFileReads,
 ];
+
+/// Whether `text` names one of `lints` as an attribute does, by its path: `fs::create_dir_all` doesn't name `clippy::create_dir`.
+fn names_any(text: &str, lints: &[Lint]) -> bool {
+    let in_word = |c: char| c == '_' || c.is_alphanumeric();
+    let after_clippy = text.match_indices("clippy").filter(|(at, _)| !text[..*at].ends_with(in_word));
+    let mut paths = after_clippy.filter_map(|(at, word)| text[at + word.len()..].trim_start().strip_prefix("::"));
+    paths.any(|path| {
+        let path = path.trim_start();
+        let name = &path[..path.find(|c| !in_word(c)).unwrap_or(path.len())];
+        lints.iter().any(|lint| lint.name().strip_prefix("clippy::") == Some(name))
+    })
+}
 
 /// What takes a finding with what is around it in a macro's arguments.
 type Report<'a> = dyn FnMut(Lint, &SyntaxNode, TextSize, String, &tokens::Scope) + 'a;
@@ -1926,5 +1936,35 @@ mod cfg_return_tests {
         // The expect is fulfilled by the finding, which it then allows: no output, as in clippy.
         let expect = "fn f() -> u8 {\n    #[expect(clippy::needless_return)]\n    return 1;\n}\n";
         assert_eq!(lint_source(expect, &c), []);
+    }
+}
+
+#[cfg(test)]
+mod names_any_tests {
+    use super::*;
+
+    /// One that is on by default would have every call of a library's macro expanded, in every run.
+    #[test]
+    fn those_of_any_call_are_off_by_default() {
+        let on: Vec<_> = OF_ANY_CALL.iter().filter(|l| l.default_level() != Level::Allow).map(|l| l.name()).collect();
+        assert!(on.is_empty(), "{on:?}");
+    }
+
+    #[test]
+    fn a_function_with_a_lints_name_in_its_own_names_no_lint() {
+        for text in [
+            "fs::create_dir_all(p)",
+            "fs::create_dir(p)",
+            "clippy::create_dirs",
+            "my_clippy::create_dir",
+            "clippy::all",
+            "clippy",
+            "clippy::",
+        ] {
+            assert!(!names_any(text, OF_ANY_CALL), "{text}");
+        }
+        for text in ["#![warn(clippy::create_dir)]", "#[deny(clippy::all, clippy :: try_err)]", "clippy::\n    try_err"] {
+            assert!(names_any(text, OF_ANY_CALL), "{text}");
+        }
     }
 }

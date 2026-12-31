@@ -1339,7 +1339,7 @@ clippy looks at the code after expansion. Of a macro of the same crate it report
 for all calls; others only in what the call gives, and nothing in what a definition writes. nagz does the same for the calls of a
 file's own `macro_rules!` (`src/expansion.rs`) and of those of the crate's other files (below), for the lints that `Lint::within` in `src/lints.rs` names:
 
-- **`Written`** and `OneOf` (98 lints, `allow_attributes`, `integer_division`, `question_mark_used` and `unsafe_code` among them): in the definition and in what the call gives.
+- **`Written`** and `OneOf` (97 lints, `allow_attributes`, `integer_division`, `question_mark_used` and `unsafe_code` among them): in the definition and in what the call gives.
 - **`InBlock`** (`items_after_statements`): the same, where the item and the block around it are both the definition's or both the call's. clippy stops at the first item of a block that isn't.
 - **`Given`** (75 lints, `collapsible_if`, `unreadable_literal` and `unwrap_used` among them): only in what the call gives and the macro keeps in one piece. Of the type of a field, where the call gives the whole field.
 - **`InFunction`** (`needless_return`) and `GivenWhole` (`too_many_arguments`, and `as_pointer_underscore` with its cast): the same, where the call gives the function (or the closure or `async` block) too. What comes after a call isn't in what it writes,
@@ -1348,7 +1348,8 @@ file's own `macro_rules!` (`src/expansion.rs`) and of those of the crate's other
   expression or a block of its own, such as `drop($e)`.
 - The others say nothing there: they ask what a name means, which type something has, or what is written between the tokens (a
   comment, a space), and an expansion doesn't have those; or they have findings there that clippy doesn't. The `shadow_*` lints need rustc's hygiene, by which a name of the call's isn't
-  the definition's, and clippy puts a finding in docs that came through a macro in another place.
+  the definition's, and clippy puts a finding in docs that came through a macro in another place. `modulo_one` is wrong where a `$x` is one side of the `%` with an operator before it (`-$x % 1`),
+  so what macros write of it is `--types`' alone.
 
 Some of `Given` are reported by clippy in a definition too, `as_conversions` and `float_arithmetic` among them. nagz misses those: with `Written` they would have findings that clippy doesn't.
 
@@ -1359,7 +1360,7 @@ The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-31, 4 
 code in a macro's definition, in the arguments of one that takes `$($t:tt)*` and in those of one that takes `$($i:item)*`, with the macro in the file of its call, in another one and in a library. nagz gives no finding there that clippy doesn't, by
 line and column; the script says so of a lint before it is named in `Lint::within`.
 That has each side write whole items. 97 of the lints were compared on code that the two write together as well (2026-12-31): the fixtures with parts of their items, picked at random,
-given by a call as `$e:expr`, `$t:ty`, `$x:tt` and the like, 3,127 crates that compile. nagz has 109,591 of clippy's findings there, where it had 81,489, and as many that clippy doesn't have as before (178).
+given by a call as `$e:expr`, `$t:ty`, `$x:tt` and the like, 3,127 crates that compile. nagz has 109,591 of clippy's findings there, where it had 81,489, and as many that clippy doesn't have as before (178). `modulo_one` was among the 97, and is out since: the tests of `--types` have cases that those crates don't.
 `fixtures/seeded/expansions.rs.txt` and `more_expansions.rs.txt` have the cases where a definition and a call write something together, `shared_macros.rs.txt` those of several files, `macros_by_path.rs.txt` those by a path.
 
 A call is expanded when it is by the macro's name alone, after the definition and in its scope, and nothing else in the file has the name, or when a path names the macro (below).
