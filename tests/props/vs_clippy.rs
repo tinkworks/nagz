@@ -114,12 +114,6 @@ const KNOWN: &[Known] = &[
         way: Way::NagzSilent,
         note: "Lint::gap: a glob that nothing uses, as what it gives isn't looked at, wherever its module is",
     },
-    Known {
-        tag: "twice-cfg",
-        lints: &["clippy::duplicate_mod"],
-        way: Way::NagzSilent,
-        note: "Lint::gap: two loads of a file, one of them under a `cfg` that a target or a feature decides: nagz doesn't use that it is on here",
-    },
 ];
 
 /// The lints that say nothing of code under a `cfg` that nagz can't tell to be on, such as one that a build script may set.
@@ -386,14 +380,6 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
                 ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
                 ("src/lib.rs", "mod a;\nuse self::a::*;\n".into()),
                 ("src/a.rs", "pub fn g() -> u8 {\n    1\n}\n".into()),
-            ],
-        ),
-        (
-            "twice-cfg",
-            vec![
-                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
-                ("src/lib.rs", "#[cfg(unix)]\nmod x;\n#[path = \"x.rs\"]\nmod a;\n#[path = \"x.rs\"]\nmod b;\n".into()),
-                ("src/x.rs", "pub fn f() {}\n".into()),
             ],
         ),
     ]
@@ -1715,6 +1701,52 @@ fn a_file_that_only_a_test_build_would_load_is_left_alone_in_a_target_that_has_n
     }
 }
 
+/// #42: whether a `cfg` that this target or a feature decides is on is known here, in what loads a file twice, what a body ends in, and what
+/// ends a loop.
+#[test]
+fn a_cfg_that_is_known_here_says_what_is_loaded_twice_ends_a_body_or_ends_a_loop() {
+    let warned = "implicit_return = \"warn\"\ninfinite_loop = \"warn\"\n";
+    let manifest = format!("{MANIFEST_2021}[features]\noff = []\n[lints.clippy]\n{warned}[workspace]\n");
+    let cfgs = ["unix", "windows", "feature = \"off\"", "not(feature = \"off\")", "test", "not(test)", "any(test, windows)", "all()"];
+    let (mut root, mut files) = (String::new(), vec![("Cargo.toml".to_string(), manifest)]);
+    let mut n = 0;
+    let mut pair = |a: &str, b: &str, files: &mut Vec<(String, String)>| {
+        n += 1;
+        files.push((format!("src/x{n}.rs"), "pub fn f() {}\n".into()));
+        root += &format!("#[cfg({a})]\npub mod x{n};\n#[cfg({b})]\n#[path = \"x{n}.rs\"]\npub mod y{n};\n");
+    };
+    for a in cfgs {
+        for b in cfgs {
+            pair(a, b, &mut files);
+        }
+    }
+    for (i, cfg) in cfgs.iter().enumerate() {
+        let not = format!("not({cfg})");
+        root += &format!(
+            "pub fn a{i}(x: u8) -> u8 {{\n    #[cfg({cfg})]\n    {{\n        x\n    }}\n    #[cfg({not})]\n    {{\n        3\n    }}\n}}\n\
+             pub fn b{i}(x: u8) -> u8 {{\n    #[cfg({cfg})]\n    return x;\n    #[cfg({not})]\n    x\n}}\n\
+             pub fn c{i}(x: u8) -> u8 {{\n    loop {{\n        #[cfg({cfg})]\n        break x;\n        #[cfg({not})]\n        break 3;\n    }}\n}}\n\
+             pub fn d{i}(x: bool) -> u8 {{\n    #[cfg({cfg})]\n    if x {{\n        1\n    }} else {{\n        2\n    }}\n    #[cfg({not})]\n    match x {{\n        true => 3,\n        false => 4,\n    }}\n}}\n\
+             pub fn e{i}(x: u8) -> u8 {{\n    #[cfg({cfg})]\n    {{\n        x\n    }}\n    #[cfg({not})]\n    return 3;\n}}\n\
+             pub fn h{i}(x: u8) -> u8 {{\n    #[cfg({not})]\n    return 3;\n    #[cfg({cfg})]\n    {{\n        x\n    }}\n    #[cfg({not})]\n    let _z = 1;\n}}\n"
+        );
+        // What only one of the two builds has is a gap: a loop is infinite in one of them.
+        if !cfg.contains("test") {
+            root += &format!(
+                "pub fn l{i}(x: u8) {{\n    loop {{\n        g(x);\n        #[cfg({cfg})]\n        if x == 1 {{\n            break;\n        }}\n    }}\n}}\n"
+            );
+        }
+    }
+    root += "pub fn g(_: u8) {}\n";
+    files.push(("src/lib.rs".to_string(), root));
+    let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    let of = |all: &BTreeSet<Found>, lint: &str| all.iter().filter(|f| f.2 == format!("clippy::{lint}")).cloned().collect::<Vec<_>>();
+    for lint in ["duplicate_mod", "implicit_return", "infinite_loop"] {
+        assert_eq!(of(&ours, lint), of(&theirs, lint), "{lint}");
+        assert!(of(&theirs, lint).len() > 1, "{lint}: {theirs:?}");
+    }
+}
+
 /// #124: seed 81118 of the weekly run. The item that is off in clippy's build isn't on the line of the finding.
 #[test]
 fn an_item_that_is_off_after_a_test_module_is_a_known_difference() {
@@ -1781,7 +1813,6 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
     ("import", &[("src/lib.rs", 2, "clippy::wildcard_imports")], &[]),
     ("import:glob", &[("src/lib.rs", 2, "unused_imports")], &[]),
-    ("twice-cfg", &[("src/lib.rs", 1, "clippy::duplicate_mod")], &[]),
 ];
 
 fn found(of: Expected) -> BTreeSet<Found> {

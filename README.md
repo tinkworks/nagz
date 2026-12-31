@@ -429,7 +429,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::doc_suspicious_footnotes` | preview | gap; nothing generated |
 | `clippy::double_comparisons` | preview | gap |
 | `clippy::double_parens` | preview | gap |
-| `clippy::duplicate_mod` | preview | gap; known: twice-cfg |
+| `clippy::duplicate_mod` | preview | gap |
 | `clippy::duplicate_underscore_argument` | preview | gap |
 | `clippy::duplicated_attributes` | preview | gap; known: cfg-attr-other |
 | `clippy::elidable_lifetime_names` | preview | a difference on a corpus; gap; known: glob-in-module |
@@ -864,8 +864,8 @@ And what to know of nagz itself before it gates anything:
 - A level in a `cfg_attr` that a feature or a target decides (`cfg_attr(unix, allow(..))`) counts as in a `cargo clippy --workspace
   --all-targets` on the machine that nagz runs on, or in the run that cargo's flags name.
   Where nagz can't tell, it sets no level: "Lint levels" below says when. The lints about attributes don't look at one in such a `cfg_attr`.
-- `duplicate_mod` leaves two loads of a file alone when a feature or a target may leave out one and keep the other
-  (`mod a;` and `#[cfg(windows)] mod b;`): whether clippy reports them, and where, depends on where it runs.
+- `duplicate_mod` leaves two loads of a file alone when a `cfg` that nagz can't tell of here may leave out one and keep the other
+  (`mod a;` and `#[cfg(target_feature = "avx")] mod b;`). Where it can tell, as for `cfg(unix)`, it goes by that.
 - `missing_safety_doc` reports an item unless nagz proves that it is hidden in every build that has it (the rule is at the
   top of `src/names.rs`). Where rustc calls a name ambiguous, clippy takes the item of one glob; nagz hides an item only
   when both come from globs of modules and the first is seen to give the name in each build that has the other, and it
