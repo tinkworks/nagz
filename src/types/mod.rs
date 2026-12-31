@@ -676,7 +676,7 @@ impl Tier {
                 let mut typed = lint_typed(text, &tree, &file.crates, lints, &sites);
                 if written.contains_key(file.path) {
                     // The syntax tier read all others.
-                    let more = lint_syntax(text, &tree, &file.crates, &StdNames::default());
+                    let more = lint_syntax(text, &tree, &file.crates, &StdNames::default(), &[]);
                     typed.findings.extend(more.into_iter().filter(|f| ADDED.contains(&f.lint) && lints.contains(&f.lint)));
                     // An edit there is gone with the next build.
                     typed.findings.iter_mut().for_each(|f| f.suggestion = None);

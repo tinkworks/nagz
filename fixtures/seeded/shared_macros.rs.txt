@@ -44,6 +44,21 @@ pub mod sm_inline {
     }
 }
 
+// The file of `sm_inner` says itself that it hands its macros on, so the second call is of the one there (#291).
+macro_rules! sm_replaced {
+    ($name:ident) => {
+        pub const $name: u32 = 0777; //~ clippy::zero_prefixed_literal
+    };
+}
+sm_replaced!(NOT_YET);
+macro_rules! sm_replaced {
+    ($name:ident) => {
+        pub const $name: u32 = 0777;
+    };
+}
+mod sm_inner;
+sm_replaced!(REPLACED);
+
 // Not in a macro, for a suggestion.
 pub fn sm_plain() -> u8 {
     return 1; //~ clippy::needless_return

@@ -1024,6 +1024,27 @@ fn a_macro_of_another_file_that_changes_adds_the_findings_of_its_calls() {
     }
 }
 
+/// #291: the file of a `mod` decides whether a call after it is still of the definition before it, in a file that doesn't change.
+#[test]
+fn a_module_that_no_longer_hands_on_a_macro_adds_the_findings_of_the_calls_after_it() {
+    let of = |hands: &str| -> BTreeMap<PathBuf, String> {
+        let lib = "macro_rules! m { () => { pub const A: u8 = 01; }; }\nmod b;\nm!();\n";
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"p\"\nedition = \"2024\"\n".to_string()),
+            ("src/lib.rs", lib.to_string()),
+            ("src/b.rs", format!("{hands}macro_rules! m {{ () => {{ pub const A: u8 = 2; }}; }}\n")),
+        ];
+        files.into_iter().map(|(path, text)| (PathBuf::from(path), text)).collect()
+    };
+    let hands = "#![macro_use]\n";
+    for (was, now, added) in [(hands, "", &["src/lib.rs:clippy::zero_prefixed_literal"][..]), ("", hands, &[])] {
+        let [scoped, full] = both_ways(&of(was), &of(now));
+        assert_eq!(scoped, full, "{was:?} {now:?}");
+        let literals: Vec<&String> = full.iter().filter(|found| found.ends_with("zero_prefixed_literal")).collect();
+        assert_eq!(literals, added, "{was:?} {now:?}");
+    }
+}
+
 /// A macro that writes a `mod` decides what the module's file inherits, which neither that file nor the one with the call shows.
 #[test]
 fn a_macro_that_hands_down_something_else_adds_the_findings_of_the_modules_it_writes() {

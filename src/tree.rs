@@ -3,8 +3,8 @@
 use crate::builds::{Features, enabled, names_a_target};
 use crate::check_cfg::CheckCfg;
 use crate::conf::Place;
-use crate::expansion::Given;
 use crate::expansion::paths::ByPath;
+use crate::expansion::{Given, HandedOn};
 use crate::files::{Dir, Files};
 use crate::generated::{Guessed, guess};
 use crate::idle::{Text, idle};
@@ -503,6 +503,8 @@ pub(crate) struct Elsewhere {
     by_macro: HashSet<crate_lints::Place>,
     /// [`std_names`], of the files that have any.
     names: HashMap<PathBuf, StdNames>,
+    /// [`Shared::handed`].
+    handed_on: HashMap<PathBuf, Vec<HandedOn>>,
     unnamed: HashMap<PathBuf, Unnamed>,
     /// The files that may have other findings when something names an idle file, by its macros or those that its `#[macro_use]` hands
     /// on: they call one by a name of std's, or give another name to one of std's.
@@ -535,13 +537,14 @@ impl Elsewhere {
     fn new(
         files: &[(PathBuf, usize)],
         read: &[Option<Read>],
-        names: &[StdNames],
+        (names, handed): (&[StdNames], &HashMap<&Path, Vec<HandedOn>>),
         configs: &[Config],
         guessed: &Guessed,
         (idle, set_aside): (&HashSet<PathBuf>, &HashSet<PathBuf>),
     ) -> Elsewhere {
         let configs: Vec<Arc<Config>> = configs.iter().cloned().map(Arc::new).collect();
-        let mut out = Elsewhere::default();
+        let handed_on = handed.iter().map(|(path, names)| (path.to_path_buf(), names.clone())).collect();
+        let mut out = Elsewhere { handed_on, ..Elsewhere::default() };
         let summaries = |of_idle: bool| {
             let read = files.iter().zip(read).filter(move |((path, _), _)| idle.contains(path) == of_idle);
             read.filter_map(|(_, r)| Some(&r.as_ref()?.summary))
@@ -607,11 +610,13 @@ impl Elsewhere {
             let [was, now] = [self, other].map(|side| side.names.get(*path).unwrap_or(&none));
             was.open != now.open || (was.others != now.others && text(path).is_some_and(|text| may_rename_a_lint_s_macro(&text)))
         });
+        let handed_on = self.handed_on.keys().chain(other.handed_on.keys());
+        let handed_on = handed_on.filter(|path| self.handed_on.get(*path) != other.handed_on.get(*path));
         let by_macro = self.by_macro.symmetric_difference(&other.by_macro).map(|(path, ..)| path);
         // A side without any says nothing of its files, and then each of the other's may be had in another way.
         let views = |side: &'_ Elsewhere, path: &PathBuf| side.views.as_ref().and_then(|views| views.get(path)).cloned();
         let had = self.views.iter().chain(&other.views).flat_map(HashMap::keys).filter(|path| views(self, path) != views(other, path));
-        self.guessed.differ(&other.guessed).into_iter().chain(named.chain(by_macro).chain(had).cloned()).collect()
+        self.guessed.differ(&other.guessed).into_iter().chain(named.chain(handed_on).chain(by_macro).chain(had).cloned()).collect()
     }
 }
 
@@ -881,7 +886,8 @@ fn write_modules(
         let (package, _) = tree.views(path).first()?;
         let year = packages.by_dir.get(&packages.dirs[*package]).copied().flatten().map_or(2024, |at| packages.configs[at].edition);
         let given = shared.given.get(path.as_path()).map_or(&[][..], Vec::as_slice);
-        let key = Cache::written_key(&r.key, year, given);
+        let others = (given, shared.handed.get(path.as_path()).map_or(&[][..], Vec::as_slice));
+        let key = Cache::written_key(&r.key, year, others);
         let is_new = |summary: &Summary| summaries.get(path).unwrap_or(&none) != summary;
         if let Some(had) = made.get(&key).or_else(|| cache.summary(&key)) {
             return is_new(had).then(|| (path.clone(), had.clone(), None));
@@ -889,7 +895,7 @@ fn write_modules(
         let source = nesting::watch(|| nesting::tree_in(text, year)).0?;
         let macros = StdNames::default();
         let own = OwnMacros::new(text, source.syntax(), &macros, year);
-        let written = crate::expansion::of_items(text, source.syntax(), &own, given);
+        let written = crate::expansion::of_items(text, source.syntax(), &own, others);
         let now = if written.is_empty() { r.summary.clone() } else { with_written(&r.summary, &source, &written) };
         Some((path.clone(), now, Some(key)))
     });
@@ -1471,7 +1477,7 @@ pub(crate) fn lint_scoped(
     let mut shared = metered("expansions", || Shared::of(&files, &read, &tree.roots, &summaries, source, None));
     let mut elsewhere = Elsewhere::default();
     if scope.is_some_and(|s| !s.all) {
-        elsewhere = Elsewhere::new(&files, &read, &names, configs, &guessed, (&idle, &set_aside));
+        elsewhere = Elsewhere::new(&files, &read, (&names, &shared.handed), configs, &guessed, (&idle, &set_aside));
         elsewhere.off = files.iter().filter(|(p, _)| linted(p)).any(|(p, _)| is_off_above(&crates_of(tree.views(p), &packages, &in_tree)));
         elsewhere.views = by_macros.then(|| views_of(&files, &tree));
     }
@@ -1483,9 +1489,9 @@ pub(crate) fn lint_scoped(
             let (crates, in_crates) = having(path, *at, (&packages, &in_tree), (&tree, &guessed));
             let lint = linted(path);
             // A change to one file can be a finding in another, by a macro: each that has a part in one is linted for that.
-            let given = if counts_anywhere(path) { shared.given_to(path, &crates) } else { Vec::new() };
+            let (given, handed) = shared.given_to(path, &crates, counts_anywhere(path));
             let by_macro = !lint && (!given.is_empty() || shared.called.contains(path.as_path()));
-            Work { read: read.as_ref(), crates, in_crates, macros, lint, by_macro, given }
+            Work { read: read.as_ref(), crates, in_crates, macros, lint, by_macro, given, handed }
         })
         .collect();
     let leveled = leveled(&summaries);
@@ -2018,6 +2024,8 @@ struct Work<'a> {
     by_macro: bool,
     /// The macros of other files that it calls.
     given: Vec<Given<'a>>,
+    /// See [`Shared::handed`].
+    handed: Vec<HandedOn>,
 }
 
 /// The macros that files call and that other files of their crates define ([`shared_macros`]).
@@ -2027,6 +2035,8 @@ struct Shared<'a> {
     places: HashMap<&'a Path, Vec<Option<Defined<'a>>>>,
     /// The files that have one.
     called: HashSet<&'a Path>,
+    /// The names that a file gives to its own macros and calls, where one of its `mod`s hands on another of the name.
+    handed: HashMap<&'a Path, Vec<HandedOn>>,
 }
 
 impl<'a> Shared<'a> {
@@ -2039,7 +2049,7 @@ impl<'a> Shared<'a> {
         source: &dyn Files,
         only: Option<&HashSet<&Path>>,
     ) -> Shared<'a> {
-        let mut out = Shared { given: HashMap::new(), places: HashMap::new(), called: HashSet::new() };
+        let mut out = Shared { given: HashMap::new(), places: HashMap::new(), called: HashSet::new(), handed: HashMap::new() };
         let (mut all, paths) = shared_macros::shared(files, roots, summaries, source);
         if all.is_empty() && paths.is_empty() {
             return out;
@@ -2081,6 +2091,16 @@ impl<'a> Shared<'a> {
                 }
             }
             let names: Vec<_> = names.into_iter().filter(|one| called.contains(one.name)).collect();
+            let is_own = |name: &str| {
+                let items = summaries.get(path).map_or(&[][..], |s| &s.scopes.items);
+                items.iter().any(|item| matches!(item, Scoped::Rules { name: own, .. } if own == name))
+            };
+            // What the file has at its start is before its own.
+            let handed = names.iter().filter(|one| one.scope.start > 0 && is_own(one.name));
+            let handed: Vec<_> = handed.map(|one| HandedOn { name: one.name.to_string(), scope: one.scope.clone() }).collect();
+            if !handed.is_empty() {
+                out.handed.insert(path, handed);
+            }
             if by_path.is_empty() && names.iter().all(|one| one.of.is_none()) {
                 continue;
             }
@@ -2102,10 +2122,11 @@ impl<'a> Shared<'a> {
         out
     }
 
-    /// Take the macros of `path`. None for a file that no build of `crates` has, such as one for another system: there is nothing to find in
-    /// what they write.
-    fn given_to(&mut self, path: &Path, crates: &[Crates<'_>]) -> Vec<Given<'a>> {
-        self.given.remove(path).filter(|_| !crates.iter().all(Crates::is_left_out)).unwrap_or_default()
+    /// Take the macros of `path`, and what its `mod`s hand on ([`Shared::handed`]). None of the first when it doesn't count, or for a file
+    /// that no build of `crates` has, such as one for another system: there is nothing to find in what they write.
+    fn given_to(&mut self, path: &Path, crates: &[Crates<'_>], counts: bool) -> (Vec<Given<'a>>, Vec<HandedOn>) {
+        let given = self.given.remove(path).filter(|_| counts && !crates.iter().all(Crates::is_left_out));
+        (given.unwrap_or_default(), self.handed.remove(path).unwrap_or_default())
     }
 
     /// Take what the answers `done` have by these macros, each once, with the file that has it, and the answers of the files that aren't
@@ -2188,6 +2209,9 @@ fn lint_one(work: &Work<'_>, keys: &HashMap<usize, String>, known: &Cache) -> Re
     if !work.macros.is_empty() {
         let _ = write!(key, "{:?}", work.macros);
     }
+    if !work.handed.is_empty() {
+        let _ = write!(key, "{:?}", work.handed);
+    }
     let by_shared = (!work.given.is_empty()).then(|| Cache::key_with(&key, &work.given));
     let had = known.get(&key);
     let had_shared = by_shared.as_ref().map(|key| known.shared(key));
@@ -2209,7 +2233,7 @@ fn lint_one(work: &Work<'_>, keys: &HashMap<usize, String>, known: &Cache) -> Re
         // when the two trees are the same.
         let fresh = known.outline(bytes_key).is_none() && nesting::parses_as_2024(text, year);
         let outline = fresh.then(|| metered("crate_lints", || outline_of(text, &file)));
-        let found = had.map_or_else(|| lint_syntax(text, &file, &work.crates, &work.macros), <[Finding]>::to_vec);
+        let found = had.map_or_else(|| lint_syntax(text, &file, &work.crates, &work.macros, &work.handed), <[Finding]>::to_vec);
         let shared = by_shared.map(|key| {
             let found = lint_shared(text, &file, &work.crates, &work.macros, &work.given, &found);
             BySharedAnswer { key, found, hit: false }

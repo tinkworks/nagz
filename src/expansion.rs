@@ -67,6 +67,14 @@ pub(crate) struct Given<'a> {
     pub(crate) text: Option<&'a str>,
 }
 
+/// A name that a `mod name;` of the file gives to a macro of what it loads, as an attribute there says, and where it does, in bytes: a
+/// definition before that has it no more.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct HandedOn {
+    pub(crate) name: String,
+    pub(crate) scope: Range<u32>,
+}
+
 /// A part of what a call writes.
 #[derive(Clone, Debug)]
 struct Piece {
@@ -310,7 +318,7 @@ impl Open {
 }
 
 /// `mod name;`: what that hands on is in the [`Given`]s of a file that has any.
-fn is_in_a_file(module: &SyntaxNode) -> bool {
+pub(crate) fn is_in_a_file(module: &SyntaxNode) -> bool {
     !module.children().any(|c| c.kind() == SyntaxKind::ITEM_LIST)
 }
 
@@ -352,6 +360,7 @@ struct Expander<'a> {
     /// The macros that the file may have in a way that `known` doesn't show, such as by what another macro writes.
     unseen: HashSet<String>,
     open: Vec<Open>,
+    handed: &'a [HandedOn],
     /// Whether only what a macro of another file has a part in is asked for: the calls of one, and those in what it writes.
     of_others: bool,
     /// The macros that may write a `mod` by themselves, when only the calls that stand where the items of a module do and may write one are
@@ -401,6 +410,11 @@ impl<'a> Expander<'a> {
         // But for one of a `#[macro_use] mod` after it.
         let is_after = |o: &&Open| o.scope.start > known.scope.start && o.scope.contains(&at);
         if self.open.iter().filter(is_after).any(|o| o.may_define(name)) {
+            return None;
+        }
+        // Or of a `mod` whose own file has the attribute.
+        let is_handed_on = |h: &HandedOn| h.name == *name && h.scope.start > known.scope.start.into() && h.scope.contains(&u32::from(at));
+        if self.handed.iter().any(is_handed_on) {
             return None;
         }
         Some(known)
@@ -515,14 +529,14 @@ impl<'a> Expander<'a> {
     }
 }
 
-/// What the calls in `file`, whose text is `text`, of its own macros write.
-pub(crate) fn of_file(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>) -> Vec<Expanded> {
-    if text.contains("macro_rules") { written(text, file, own, &[], false) } else { Vec::new() }
+/// What the calls in `file`, whose text is `text`, of its own macros write, where none of those `handed` on to it has the name.
+pub(crate) fn of_file(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, handed: &[HandedOn]) -> Vec<Expanded> {
+    if text.contains("macro_rules") { written(text, file, own, (&[], handed), false) } else { Vec::new() }
 }
 
 /// What the calls in `file` of the macros `given` write, and the calls in that: not what [`of_file`] has.
 pub(crate) fn of_given(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_>]) -> Vec<Expanded> {
-    if given.iter().any(|g| g.text.is_some()) { written(text, file, own, given, false) } else { Vec::new() }
+    if given.iter().any(|g| g.text.is_some()) { written(text, file, own, (given, &[]), false) } else { Vec::new() }
 }
 
 /// Whether the call `node` stands where a module has its items.
@@ -556,18 +570,29 @@ fn writing_modules(known: &[Known<'_>]) -> HashSet<String> {
 
 /// The items that the calls among the items of `file` write, of its own macros and of those `given`: for each call that may write a `mod`,
 /// and each such in what one writes, the file that has them.
-pub(crate) fn of_items(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_>]) -> HashMap<SyntaxNode, SyntaxNode> {
-    written(text, file, own, given, true).into_iter().map(|made| (made.of, made.root)).collect()
+pub(crate) fn of_items(
+    text: &str,
+    file: &SyntaxNode,
+    own: &OwnMacros<'_>,
+    others: (&[Given<'_>], &[HandedOn]),
+) -> HashMap<SyntaxNode, SyntaxNode> {
+    written(text, file, own, others, true).into_iter().map(|made| (made.of, made.root)).collect()
 }
 
-/// How many `macro_rules! name` are in `text`, those in what a macro writes or takes among them.
-fn defined(text: &str, name: &str) -> usize {
+/// The name of each `macro_rules!` in `text`, those in what a macro writes or takes among them.
+pub(crate) fn defined(text: &str) -> impl Iterator<Item = &str> {
     let after = text.split("macro_rules").skip(1).filter_map(|after| after.trim_start().strip_prefix('!'));
     let names = after.map(|after| after.trim_start().trim_start_matches("r#"));
-    names.filter(|after| after.strip_prefix(name).is_some_and(|rest| !rest.starts_with(|c: char| c == '_' || c.is_alphanumeric()))).count()
+    names.map(|after| after.split(|c: char| c != '_' && !c.is_alphanumeric()).next().unwrap_or_default())
 }
 
-fn written(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_>], of_items: bool) -> Vec<Expanded> {
+fn written(
+    text: &str,
+    file: &SyntaxNode,
+    own: &OwnMacros<'_>,
+    (given, handed): (&[Given<'_>], &[HandedOn]),
+    of_items: bool,
+) -> Vec<Expanded> {
     // What a `clippy::msrv` in the file is on isn't followed into what a macro writes. A module has it from its own file's place.
     if !of_items && text.contains("msrv") {
         return Vec::new();
@@ -597,7 +622,7 @@ fn written(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_
     if known.iter().all(|k| k.group.is_none()) && given.is_empty() {
         return Vec::new();
     }
-    let is_seen = |name: &str| times.get(name).copied().unwrap_or_default() == defined(text, name);
+    let is_seen = |name: &str| times.get(name).copied().unwrap_or_default() == defined(text).filter(|n| *n == name).count();
     let by_path: HashSet<&str> = given.iter().filter(|g| g.by.is_some()).map(|g| g.name).collect();
     let unseen = by_path.into_iter().filter(|name| !is_seen(name)).map(str::to_string).collect();
     known.extend(given.iter().enumerate().map(|(at, given)| Known::given(at, given, own.year)));
@@ -614,6 +639,7 @@ fn written(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_
             .filter(|m| given.is_empty() || !is_in_a_file(m))
             .filter_map(Open::of)
             .collect(),
+        handed,
         of_others: !given.is_empty() && !of_items,
         of_items: writes,
         // One of the calls that differ in types alone is enough for a finding, and not for the modules.
