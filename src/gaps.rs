@@ -90,7 +90,7 @@ pub(crate) fn of(lint: Lint) -> &'static str {
         Lint::ItemsAfterTestModule => {
             "an item that a macro writes after the module, which clippy takes for a reason to say nothing (a macro call there makes this say \
              nothing too, whatever it writes); a module under a `cfg` for a `feature` that is off, which makes this say nothing; a `cfg_attr` that \
-             gives a derive or a test under a predicate that isn't known here, which does too: `target_feature`, a `feature` that only \
+             gives a test under a predicate that isn't known here, which does too: `target_feature`, a `feature` that only \
              some builds of the package have, a target of `CARGO_BUILD_TARGET` that differs from this machine in it; and an item that \
              such a predicate leaves out, which is a finding all the same"
         }

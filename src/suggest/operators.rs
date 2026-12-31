@@ -17,10 +17,6 @@ pub(super) fn double_comparison(at: &At<'_>) -> Option<Suggestion> {
     let (ast::Expr::BinExpr(left), ast::Expr::BinExpr(right)) = (peel_parens(whole.lhs()?)?, peel_parens(whole.rhs()?)?) else {
         return None;
     };
-    // The span has the parentheses, and clippy writes none: `(x == y || x < y) == z` would be `x <= y == z`.
-    if binding(&outer) > Binding::Loose {
-        return None;
-    }
     let (l, r) = (left.op_token()?, right.op_token()?);
     let is_or = whole.op_token()?.text() == "||";
     let simpler = match (is_or, l.text(), r.text()) {
@@ -38,6 +34,8 @@ pub(super) fn double_comparison(at: &At<'_>) -> Option<Suggestion> {
         return None;
     }
     let new = format!("{} {simpler} {}", at.source(a.syntax().text_range()), at.source(b.syntax().text_range()));
+    // clippy writes them again where the whole had them.
+    let new = if outer == *whole.syntax() { new } else { format!("({new})") };
     sure("try", vec![edit(outer.text_range(), new)])
 }
 
@@ -302,10 +300,8 @@ pub(super) fn map_or(at: &At<'_>) -> Option<Suggestion> {
 pub(super) fn range_pattern(at: &At<'_>) -> Option<Suggestion> {
     let or = ast::OrPat::cast(at.node.clone())?;
     let number = |pat: ast::Pat| {
-        let ast::Pat::LiteralPat(literal) = peel_pat(pat)? else { return None };
-        let ast::LiteralKind::IntNumber(int) = literal.literal()?.kind() else { return None };
-        let value = i128::try_from(int.value().ok()?).ok()?;
-        Some((if literal.minus_token().is_some() { -value } else { value }, literal.syntax().text_range()))
+        let pat = peel_pat(pat)?;
+        Some((crate::syntax::flow::patterns::number(&pat)?, pat.syntax().text_range()))
     };
     let mut min: Option<(i128, TextRange)> = None;
     let mut max: Option<(i128, TextRange)> = None;

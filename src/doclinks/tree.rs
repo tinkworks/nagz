@@ -8,6 +8,8 @@ use ra_ap_hir::{self as hir, HasAttrs, HasVisibility};
 use ra_ap_hir_def::src::HasSource as _;
 use ra_ap_hir_def::{AttrDefId, ExternBlockId, Lookup, UseId};
 use ra_ap_ide_db::RootDatabase;
+use ra_ap_syntax::AstNode as _;
+use ra_ap_syntax::ast::{self, HasVisibility as _};
 use std::collections::{HashMap, HashSet};
 
 /// One place of an item in the docs.
@@ -27,17 +29,18 @@ pub(super) struct Tree {
 }
 
 impl Tree {
-    /// `exported`: whether `strip_private` leaves an item.
-    pub(super) fn of(db: &RootDatabase, krate: hir::Crate, exported: impl Fn(hir::ModuleDef) -> bool) -> Tree {
+    /// `private`: `--document-private-items`. `exported`: whether `strip_private` leaves an item.
+    pub(super) fn of(db: &RootDatabase, krate: hir::Crate, private: bool, exported: impl Fn(hir::ModuleDef) -> bool) -> Tree {
         let root = krate.root_module(db);
-        let mut visitor = Visitor { db, inlining: false, public_path: true, inside: HashSet::from([root.into()]), modules: Vec::new() };
+        let inside = HashSet::from([root.into()]);
+        let mut visitor = Visitor { db, private, inlining: false, public_path: true, inside, modules: Vec::new() };
         visitor.enter(root, None, None);
         let mut top = visitor.modules.pop().unwrap_or_else(|| Module::new(root, Place { renamed: None, imports: Vec::new() }));
         // `#[macro_export]` puts a macro in the root, wherever it is written.
         let written = krate.modules(db).into_iter().flat_map(|m| m.legacy_macros(db)).filter(|m| macro_export(db, *m));
         written.for_each(|m| top.add(db, Item::Def(m.into()), None, None));
         let mut tree = Tree { places: HashMap::new(), pages: HashSet::new() };
-        tree.strip(db, top, &Around { hidden: false, shown: true, reexport: None }, &exported);
+        tree.strip(db, top, &Around { hidden: false, shown: true, reexport: None }, private, &exported);
         tree
     }
 
@@ -50,7 +53,7 @@ impl Tree {
     }
 
     /// `strip_hidden`, and `strip_private` where `exported` says no: what is in `module`, inside `around`.
-    fn strip(&mut self, db: &RootDatabase, module: Module, around: &Around, exported: &impl Fn(hir::ModuleDef) -> bool) {
+    fn strip(&mut self, db: &RootDatabase, module: Module, around: &Around, private: bool, exported: &impl Fn(hir::ModuleDef) -> bool) {
         let Module { of, place, modules, items } = module;
         let hidden = hidden_at(db, of.into(), &place)
             || around.hidden
@@ -71,7 +74,7 @@ impl Tree {
             if hidden_at(db, m.of.into(), &m.place) {
                 names.remove(&name);
             }
-            self.strip(db, m, &inside, exported);
+            self.strip(db, m, &inside, private, exported);
         }
         for (item, place) in items {
             match item {
@@ -90,8 +93,11 @@ impl Tree {
                         self.pages.insert(def);
                     }
                 }
-                // The same with a private one.
-                _ if !visible(db, item) && (is_hidden(db, item) || !(inside.hidden || in_hidden(db, Some(of), inside.reexport))) => {
+                // The same with a private one, but `--document-private-items` leaves a `use`, not an `extern crate`.
+                _ if !visible(db, item)
+                    && (is_hidden(db, item)
+                        || !((private && matches!(item, Item::Use(..))) || inside.hidden || in_hidden(db, Some(of), inside.reexport))) =>
+                {
                     continue;
                 }
                 _ => {}
@@ -164,6 +170,8 @@ impl Module {
 
 struct Visitor<'db> {
     db: &'db RootDatabase,
+    /// `--document-private-items`, with which what isn't public is taken as well, but a `use` that the crate's root doesn't see.
+    private: bool,
     /// In the place of a `use`, where only what is public is taken.
     inlining: bool,
     /// The module and all around it are public.
@@ -236,7 +244,7 @@ impl Visitor<'_> {
     /// `visit_item_inner`, and `visit_foreign_item_inner`.
     fn item(&mut self, def: hir::ModuleDef, renamed: Option<String>, import: Option<Import>) {
         let db = self.db;
-        if self.inlining && def.visibility(db) != hir::Visibility::Public {
+        if self.inlining && !self.private && def.visibility(db) != hir::Visibility::Public {
             return;
         }
         match def {
@@ -251,7 +259,8 @@ impl Visitor<'_> {
     /// `visit_use_inner`: its globs or its other names.
     fn use_(&mut self, of: UseId, module: hir::Module, import: Option<&Import>, globs: bool) {
         let db = self.db;
-        let is_public = public(&of.lookup(db).source(db).value);
+        let node = of.lookup(db).source(db).value;
+        let is_public = public(&node) || (self.private && seen_by_the_root(&node, db, module));
         if self.inlining && !is_public {
             return;
         }
@@ -263,7 +272,7 @@ impl Visitor<'_> {
             // What rust-analyzer can't resolve is a gap; the docs are read.
             stays |= targets.is_empty();
             for target in targets.iter().copied() {
-                if !is_public || !self.public_path {
+                if !is_public || !(self.public_path || self.private) {
                     stays = true;
                 } else if leaf.named.glob == globs {
                     match self.inline(&leaf, target, import) {
@@ -296,7 +305,8 @@ impl Visitor<'_> {
         let bang = matches!(target, hir::ModuleDef::Macro(m) if !m.is_proc_macro());
         let asked = if bang { leaf.macro_asked(db, target) } else { says(db, leaf.of, leaf.module, "inline") };
         let is_module = matches!(target, hir::ModuleDef::Module(_));
-        let has_own = || directly_public(db, target) && !in_hidden(db, around(db, target), None);
+        // A glob takes what isn't public in its place with `--document-private-items` too.
+        let has_own = || ((self.private && !glob) || directly_public(db, target)) && !in_hidden(db, around(db, target), None);
         if !asked && (has_own() || (hidden && !is_module) || shown_before(db, leaf, target)) {
             return Inlined::No;
         }
@@ -320,6 +330,18 @@ impl Visitor<'_> {
         self.inlining = before;
         self.inside.remove(&target);
         inlined
+    }
+}
+
+/// Whether the root of the crate sees the `use` `node`, which is written in `module`: `is_accessible_from(CRATE_DEF_ID)`.
+fn seen_by_the_root(node: &ast::Use, db: &RootDatabase, module: hir::Module) -> bool {
+    let is_root = |m: hir::Module| m.parent(db).is_none();
+    let Some(visibility) = node.visibility() else { return is_root(module) };
+    match visibility.kind() {
+        ast::VisibilityKind::Pub | ast::VisibilityKind::PubCrate => true,
+        ast::VisibilityKind::PubSelf => is_root(module),
+        ast::VisibilityKind::PubSuper => module.parent(db).is_none_or(is_root),
+        ast::VisibilityKind::In(path) => path.syntax().text() == "crate",
     }
 }
 

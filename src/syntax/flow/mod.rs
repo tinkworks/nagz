@@ -12,7 +12,7 @@ pub(crate) mod loops;
 mod matches;
 mod nesting;
 pub(crate) mod options;
-mod patterns;
+pub(crate) mod patterns;
 mod pure_macros;
 pub(in crate::syntax) mod spanless;
 mod units;

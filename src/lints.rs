@@ -1921,7 +1921,7 @@ impl Lint {
     /// have that.
     pub(crate) fn within(self) -> Within {
         match self {
-            Lint::AllowAttributes | Lint::AllowAttributesWithoutReason => Within::OneOf,
+            Lint::AllowAttributesWithoutReason => Within::OneOf,
             Lint::AlmostCompleteRange
             | Lint::ApproxConstant
             | Lint::BuiltinTypeShadow
@@ -1969,7 +1969,9 @@ impl Lint {
             | Lint::UselessLetIfSeq
             | Lint::VerboseBitMask
             | Lint::ZeroPrefixedLiteral => Within::Written,
-            Lint::BlocksInConditions
+            // clippy says nothing of an `#[allow]` that a macro writes, and `Given` is what the call gave.
+            Lint::AllowAttributes
+            | Lint::BlocksInConditions
             | Lint::DecimalBitwiseOperands
             | Lint::DefaultUnionRepresentation
             | Lint::DisallowedNames

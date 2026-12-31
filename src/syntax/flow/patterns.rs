@@ -98,10 +98,16 @@ fn every_field_takes_a_reference(pats: &[ast::Pat]) -> bool {
 
 /// An integer in a pattern: `-3`, or `7u8`, which is what clippy's `Num::new` takes. Not a number: a character or
 /// anything with a name.
-fn number(pat: &ast::Pat) -> Option<i128> {
+pub(crate) fn number(pat: &ast::Pat) -> Option<i128> {
     let ast::Pat::LiteralPat(literal) = pat else { return None };
-    let ast::LiteralKind::IntNumber(int) = literal.literal()?.kind() else { return None };
-    let value = i128::try_from(int.value().ok()?).ok()?;
+    // Of the characters and bytes clippy takes the ASCII letters and digits alone: `'<'..='>'` says little.
+    let readable = |c: char| c.is_ascii_alphanumeric().then_some(i128::from(u32::from(c)));
+    let value = match literal.literal()?.kind() {
+        ast::LiteralKind::IntNumber(int) => i128::try_from(int.value().ok()?).ok()?,
+        ast::LiteralKind::Char(c) => readable(c.value().ok()?)?,
+        ast::LiteralKind::Byte(b) => readable(char::from(b.value().ok()?))?,
+        _ => return None,
+    };
     Some(if literal.minus_token().is_some() { -value } else { value })
 }
 
