@@ -663,6 +663,20 @@ pub(super) fn check(
             sink(Lint::MissingAssertMessage, head_start(call), super::constructs::NO_MESSAGE.into(), Vec::new());
         }
     });
+    if config.on.has(Lint::FiletypeIsFile) {
+        metered("std_values", || {
+            if super::std_values::assertion(call, name, tree, config, own, outside) {
+                sink(Lint::FiletypeIsFile, head_start(call), super::std_values::DENIES.into(), Vec::new());
+            }
+        });
+    }
+    if config.on.has(Lint::DebugAssertWithMutCall) {
+        metered("debug_assert_with_mut_call", || {
+            for (start, message) in super::assertions::check(call, name, tree, config, own, outside) {
+                sink(Lint::DebugAssertWithMutCall, start, message.into(), Vec::new());
+            }
+        });
+    }
     let Some(takes) = takes(bare(name.text())) else { return };
     let printing = super::idioms::print::format_index(bare(name.text())).is_some();
     let walk = may_find(tree, takes, config)
@@ -832,6 +846,15 @@ fn parse(tree: &SyntaxNode, takes: Takes, year: u16) -> Option<(SyntaxNode, Text
     parse.errors().is_empty().then(|| (parse.syntax_node(), shift))
 }
 
+/// The arguments `tree` of a macro that takes values as those of a call, in the edition `year`, and where a place in that is in the file.
+pub(super) fn given(tree: &SyntaxNode, year: u16) -> Option<(ast::CallExpr, impl Fn(TextSize) -> Option<TextSize> + use<>)> {
+    let (root, shift) = parse(tree, Takes::Values(None), year)?;
+    let is_it = |n: &SyntaxNode| n.kind() == SyntaxKind::CALL_EXPR && n.text_range().start() == TextSize::from(CALL_AT);
+    let call = counted(root.descendants()).find(is_it).and_then(ast::CallExpr::cast)?;
+    let opens = tree.text_range().start();
+    Some((call, move |at: TextSize| Some(opens + at.checked_sub(shift)?)))
+}
+
 /// The `match` that the macro call `call`, a `matches!`, is, in the edition `year`.
 pub(super) fn match_of(call: &SyntaxNode, year: u16) -> Option<ast::MatchExpr> {
     let (_, tree) = name_and_tree(call)?;
@@ -974,7 +997,7 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
 }
 
 /// Which of the families that [`of_a_family`] asks are on, in its order.
-fn families_on(config: &Config) -> [bool; 10] {
+fn families_on(config: &Config) -> [bool; 12] {
     let any_on = |lints: &[Lint]| lints.iter().any(|lint| config.on.has(*lint));
     [
         super::restrictions::is_on(),
@@ -983,6 +1006,8 @@ fn families_on(config: &Config) -> [bool; 10] {
         super::calls::is_on(),
         super::values::is_on(),
         super::pushes::is_on(),
+        super::std_values::is_on(),
+        super::tails::is_on(),
         any_on(super::cases::LINTS),
         any_on(super::leftovers::LINTS),
         any_on(super::unused::LINTS),
@@ -991,15 +1016,17 @@ fn families_on(config: &Config) -> [bool; 10] {
 }
 
 /// May `token` matter to a family that is `on`? `last` is the token before it, and `solid` the one before that is no space.
-fn of_a_family(on: [bool; 10], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
+fn of_a_family(on: [bool; 12], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
     let (kind, text) = (token.kind(), token.text());
-    let [restricted, forbids, constructs, calls, values, pushes, cases, leftovers, unused, unexpected] = on;
+    let [restricted, forbids, constructs, calls, values, pushes, of_std, tails, cases, leftovers, unused, unexpected] = on;
     (restricted && super::restrictions::may_matter(kind, text, last, solid))
         || (forbids && super::usages::may_matter(kind, text, solid, config))
         || (constructs && super::constructs::may_matter(kind, text, solid))
         || (calls && super::calls::may_matter(kind, text))
         || (values && super::values::may_matter(kind, text))
         || (pushes && super::pushes::may_matter(kind, text, last))
+        || (of_std && super::std_values::may_matter(kind, text))
+        || (tails && super::tails::may_matter(kind, solid))
         || (cases && super::cases::may_matter(kind, text, solid))
         || (leftovers && super::leftovers::may_matter(kind, text, last, solid))
         || (unused && super::unused::may_matter(token, solid))

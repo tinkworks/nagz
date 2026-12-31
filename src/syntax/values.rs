@@ -474,7 +474,7 @@ impl Leaving<'_, '_> {
 }
 
 /// The last name of the function or method that `call` calls.
-fn called(call: &SyntaxNode) -> Option<String> {
+pub(super) fn called(call: &SyntaxNode) -> Option<String> {
     let name = match ast::MethodCallExpr::cast(call.clone()) {
         Some(method) => method.name_ref()?,
         None => match ast::CallExpr::cast(call.clone())?.expr().and_then(peel_parens)? {
@@ -486,7 +486,7 @@ fn called(call: &SyntaxNode) -> Option<String> {
 }
 
 /// The path of the function that `call` calls, as it is written. `None` for a method, and for a function of a type in brackets.
-fn path_of(call: &SyntaxNode) -> Option<Vec<String>> {
+pub(super) fn path_of(call: &SyntaxNode) -> Option<Vec<String>> {
     let ast::Expr::PathExpr(callee) = ast::CallExpr::cast(call.clone())?.expr().and_then(peel_parens)? else { return None };
     segments(&callee.path()?)
 }
@@ -531,7 +531,7 @@ const ENDING: &[(&str, &str)] = &[
 
 /// Does a function named `name` return `!`: one of the file by what it says, and another when it has the name of one of std's that does, or a `use`
 /// gives it that name? Where the file has a function of the name too, `path`, as it is written, says which of them is meant.
-fn never_returns(name: &str, path: impl FnOnce() -> Option<Vec<String>>, at: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
+pub(super) fn never_returns(name: &str, path: impl FnOnce() -> Option<Vec<String>>, at: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
     let facts = facts(at, outside);
     // The file's `use`s are around the call of the macro that `at` is in the arguments of.
     let in_file = outside.map_or(at, Place::outermost);

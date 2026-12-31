@@ -113,7 +113,9 @@ const KNOWN: &[Known] = &[
             "clippy::borrowed_box",
             "clippy::cfg_not_test",
             "clippy::create_dir",
+            "clippy::debug_assert_with_mut_call",
             "clippy::decimal_literal_representation",
+            "clippy::default_union_representation",
             "clippy::derive_ord_xor_partial_ord",
             "clippy::derived_hash_with_manual_eq",
             "clippy::else_if_without_else",
@@ -124,11 +126,13 @@ const KNOWN: &[Known] = &[
             "clippy::error_impl_error",
             "clippy::fallible_impl_from",
             "clippy::field_scoped_visibility_modifiers",
+            "clippy::filetype_is_file",
             "clippy::format_push_string",
             "clippy::from_over_into",
             "clippy::host_endian_bytes",
             "clippy::if_then_some_else_none",
             "clippy::impl_trait_in_params",
+            "clippy::implicit_return",
             "clippy::infallible_try_from",
             "clippy::infinite_loop",
             "clippy::inherent_to_string",
@@ -145,6 +149,8 @@ const KNOWN: &[Known] = &[
             "clippy::min_ident_chars",
             "clippy::missing_assert_message",
             "clippy::must_use_unit",
+            "clippy::mutex_atomic",
+            "clippy::mutex_integer",
             "clippy::new_ret_no_self",
             "clippy::no_mangle_with_rust_abi",
             "clippy::partial_pub_fields",
@@ -172,6 +178,7 @@ const KNOWN: &[Known] = &[
             "clippy::suspicious_operation_groupings",
             "clippy::suspicious_xor_used_as_pow",
             "clippy::tests_outside_test_module",
+            "clippy::trailing_empty_array",
             "clippy::trait_duplication_in_bounds",
             "clippy::try_err",
             "clippy::type_repetition_in_bounds",
@@ -183,6 +190,7 @@ const KNOWN: &[Known] = &[
             "clippy::unwrap_in_result",
             "clippy::use_debug",
             "clippy::useless_let_if_seq",
+            "clippy::verbose_file_reads",
         ],
         way: Way::NagzSilent,
         note: "Lint::gap: code under a `cfg` that the target decides (`unix`, `windows`, `target_*`) isn't reported, as nagz can't know the target",
@@ -1512,7 +1520,9 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
     let in_code =
         |found: &BTreeSet<Found>| found.iter().filter(|(path, ..)| path != "(the crate's root)").cloned().collect::<BTreeSet<_>>();
     let files = [("Cargo.toml", manifest.clone()), ("clippy.toml", String::new()), ("src/lib.rs", every_snippet("\n").0)];
-    let all = in_code(&ours(&files.map(|(path, text)| (path.to_string(), text)).into_iter().collect(), false));
+    let mut all = in_code(&ours(&files.map(|(path, text)| (path.to_string(), text)).into_iter().collect(), false));
+    // Most snippets have a function that ends in a value, and it is one of those that `cfg-target` is about: the shares below would be its alone.
+    all.retain(|(.., lint)| lint != "clippy::implicit_return");
     for cfg in ["any()", off, &format!("{off},"), "feature = \"extra\"", "all(test, not(test),)"] {
         let (lib, _) = every_snippet(&format!("#[cfg({cfg})]\n"));
         let files = [
