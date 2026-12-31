@@ -13,7 +13,7 @@ use super::flow::peel_blocks;
 use super::idioms::{around, in_const, msrv_allows, peel_parens};
 use super::options::facts::facts;
 use super::options::ty::{Cx, Ty};
-use super::restrictions::is_in_no_build;
+use super::restrictions::{is_in_no_build, is_statement_left_out};
 use super::scan::{Demand, wanted};
 use super::scope::{import_of, in_scope, renames_one_of};
 use super::usages::late_start;
@@ -161,7 +161,7 @@ fn some_or_none(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside
     {
         return;
     }
-    let method = if is_eager(&e, own, outside) && msrv_allows(node, outside, config, 62) { "then_some" } else { "then" };
+    let method = if is_eager(&e, config, own, outside) && msrv_allows(node, outside, config, 62) { "then_some" } else { "then" };
     let message = format!("this could be simplified with `bool::{method}`");
     sink(Lint::IfThenSomeElseNone, node, late_start(node), message.into());
 }
@@ -217,16 +217,19 @@ fn is_float(e: &ast::Expr) -> bool {
 
 /// Is there nothing in `e` that is better left until its condition holds? Its message says `then_some` then, and `then` otherwise. The types that clippy
 /// asks for are taken for numbers where nothing shows that they aren't.
-fn is_eager(e: &ast::IfExpr, own: &OwnMacros<'_>, outside: Option<&Place<'_>>) -> bool {
+fn is_eager(e: &ast::IfExpr, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>) -> bool {
     use SyntaxKind as K;
     use ast::{ArithOp, BinaryOp, Expr};
     let cx = Cx::new(e.syntax(), outside);
     let mut todo = vec![e.syntax().clone()];
     while let Some(node) = todo.pop() {
         crate::work::step(1);
-        if node.kind() == K::STMT_LIST
-            && counted(node.children()).any(|n| matches!(n.kind(), K::EXPR_STMT | K::LET_STMT) || ast::Item::can_cast(n.kind()))
-        {
+        if is_in_no_build(&node, config) {
+            continue;
+        }
+        let is_statement = |n: &SyntaxNode| matches!(n.kind(), K::EXPR_STMT | K::LET_STMT) || ast::Item::can_cast(n.kind());
+        let is_off = |n: &SyntaxNode| [false, true].iter().all(|&test| is_statement_left_out(n, config, test));
+        if node.kind() == K::STMT_LIST && counted(node.children()).any(|n| is_statement(&n) && !is_off(&n)) {
             return false;
         }
         if let Some(e) = Expr::cast(node.clone()) {
@@ -850,6 +853,15 @@ mod tests {
             "a == E::A",
         ] {
             assert_eq!(says("a", value), "then", "{value}");
+        }
+        // A statement that no build here has is none.
+        for (value, want) in [
+            ("{ #[cfg(any())] a(); 1 }", "then_some"),
+            ("{ #[cfg(any())] let c = a(); #[cfg(any())] fn d() {} 1 }", "then_some"),
+            ("{ #[cfg(all())] a(); 1 }", "then"),
+            ("{ #[cfg(test)] a(); 1 }", "then"),
+        ] {
+            assert_eq!(says("a", value), want, "{value}");
         }
         assert_eq!(says("a()", "1"), "then");
         assert_eq!(says("matches!(b, 1 | 2) && !v.is_empty()", "1"), "then_some");

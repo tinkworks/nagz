@@ -1726,7 +1726,9 @@ fn a_cfg_that_is_known_here_says_what_is_loaded_twice_ends_a_body_or_ends_a_loop
             "pub fn a{i}(x: u8) -> u8 {{\n    #[cfg({cfg})]\n    {{\n        x\n    }}\n    #[cfg({not})]\n    {{\n        3\n    }}\n}}\n\
              pub fn b{i}(x: u8) -> u8 {{\n    #[cfg({cfg})]\n    return x;\n    #[cfg({not})]\n    x\n}}\n\
              pub fn c{i}(x: u8) -> u8 {{\n    loop {{\n        #[cfg({cfg})]\n        break x;\n        #[cfg({not})]\n        break 3;\n    }}\n}}\n\
-             pub fn d{i}(x: bool) -> u8 {{\n    #[cfg({cfg})]\n    if x {{\n        1\n    }} else {{\n        2\n    }}\n    #[cfg({not})]\n    match x {{\n        true => 3,\n        false => 4,\n    }}\n}}\n"
+             pub fn d{i}(x: bool) -> u8 {{\n    #[cfg({cfg})]\n    if x {{\n        1\n    }} else {{\n        2\n    }}\n    #[cfg({not})]\n    match x {{\n        true => 3,\n        false => 4,\n    }}\n}}\n\
+             pub fn e{i}(x: u8) -> u8 {{\n    #[cfg({cfg})]\n    {{\n        x\n    }}\n    #[cfg({not})]\n    return 3;\n}}\n\
+             pub fn h{i}(x: u8) -> u8 {{\n    #[cfg({not})]\n    return 3;\n    #[cfg({cfg})]\n    {{\n        x\n    }}\n    #[cfg({not})]\n    let _z = 1;\n}}\n"
         );
         // What only one of the two builds has is a gap: a loop is infinite in one of them.
         if !cfg.contains("test") {

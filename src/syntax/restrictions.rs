@@ -120,6 +120,20 @@ pub(super) fn is_in_no_build(node: &SyntaxNode, config: &Config) -> bool {
     [false, true].iter().all(|&test| is_left_out(node, config, test))
 }
 
+/// Has `node` an attribute or a doc comment before it? Those of a statement that is an expression are the expression's.
+pub(super) fn has_attributes(node: &SyntaxNode) -> bool {
+    leading(node).next().is_some() || inner_of_a_statement(node).is_some_and(|e| leading(&e).next().is_some())
+}
+
+/// As [`is_left_out`], for a statement, or the value at the end of a block.
+pub(super) fn is_statement_left_out(node: &SyntaxNode, config: &Config, test: bool) -> bool {
+    is_left_out(node, config, test) || inner_of_a_statement(node).is_some_and(|e| is_left_out(&e, config, test))
+}
+
+fn inner_of_a_statement(node: &SyntaxNode) -> Option<SyntaxNode> {
+    node.first_child().filter(|_| node.kind() == SyntaxKind::EXPR_STMT)
+}
+
 /// Is the attribute `cfg_attr(a, cfg(b))`? `cfg_attr(a, doc(cfg(b)))` isn't.
 fn gives_a_cfg(attribute: &str) -> bool {
     cfg_attr(attribute).is_some_and(|(_, given)| given.into_iter().any(|a| predicate(a).is_some() || gives_a_cfg(a)))

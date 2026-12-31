@@ -10,11 +10,11 @@ use super::constructs::is_checked;
 use super::idioms::peel_parens;
 use super::options::facts::facts;
 use super::options::ty::{Cx, Ty};
-use super::restrictions::{is_in_no_build, is_left_out};
+use super::restrictions::{has_attributes, is_in_no_build, is_statement_left_out};
 use super::scan::{Demand, wanted};
 use super::usages::{late_start, with_parentheses};
 use super::values::{called, never_returns, path_of};
-use super::{Place, Sink, bare, leading};
+use super::{Place, Sink, bare};
 use crate::expansion::Expanded;
 use crate::returns::is_a_body;
 use crate::source::{head_start, is_builtin, own_attrs};
@@ -366,16 +366,17 @@ struct Tails<'a, 'o> {
 
 impl Tails<'_, '_> {
     fn list(&mut self, list: &ast::StmtList) {
-        // Without one the block gives `()` or nothing.
-        let Some(last) = list.tail_expr() else { return };
+        let Some(last) = list.syntax().last_child() else { return };
+        // Without one the block gives `()` or nothing, in a build that has what is written last.
+        let tail = ast::Expr::cast(last.clone());
         // Another one is the last in a build that hasn't this one, which takes a `cfg` on it.
-        if leading(last.syntax()).next().is_none() {
-            self.of(&last);
+        if !has_attributes(&last) {
+            _ = tail.map(|e| self.of(&e));
             return;
         }
-        let mut found: Vec<ast::Expr> = [false, true].iter().filter_map(|&test| self.last_in(list, &last, test)).collect();
+        let mut found: Vec<ast::Expr> = [false, true].iter().filter_map(|&test| self.last_in(&last, test)).collect();
         // With `--check-cfg-off` what is off is looked at too.
-        found.extend((!self.config.only_built).then_some(last));
+        found.extend(tail.filter(|_| !self.config.only_built));
         found.sort_by_key(|e| e.syntax().text_range().start());
         found.dedup();
         for e in &found {
@@ -383,26 +384,15 @@ impl Tails<'_, '_> {
         }
     }
 
-    /// What gives the value of `list` in the build with `cfg(test)`, or without it, as `test` says, where `last` is the last thing that is written.
-    fn last_in(&self, list: &ast::StmtList, last: &ast::Expr, test: bool) -> Option<ast::Expr> {
-        let is_there = |node: &SyntaxNode| !is_left_out(node, self.config, test);
-        if is_there(last.syntax()) {
-            return Some(last.clone());
+    /// What gives the value of a block in the build with `cfg(test)`, or without it, as `test` says, where `last` is the last thing that is written there,
+    /// a statement or a value.
+    fn last_in(&self, last: &SyntaxNode, test: bool) -> Option<ast::Expr> {
+        let written = std::iter::successors(Some(last.clone()), SyntaxNode::prev_sibling).filter(|n| n.kind() != SyntaxKind::ATTR);
+        let there = counted(written).find(|n| !is_statement_left_out(n, self.config, test))?;
+        match ast::ExprStmt::cast(there.clone()) {
+            Some(s) => s.expr().filter(|_| s.semicolon_token().is_none()),
+            None => ast::Expr::cast(there),
         }
-        let statements: Vec<ast::Stmt> = list.statements().collect();
-        for statement in counted(statements.into_iter().rev()) {
-            let ast::Stmt::ExprStmt(s) = &statement else {
-                if is_there(statement.syntax()) {
-                    return None;
-                }
-                continue;
-            };
-            let e = s.expr()?;
-            if is_there(s.syntax()) && is_there(e.syntax()) {
-                return s.semicolon_token().is_none().then_some(e);
-            }
-        }
-        None
     }
 
     fn of(&mut self, e: &ast::Expr) {
@@ -475,7 +465,8 @@ impl Tails<'_, '_> {
         while let Some((node, is_deeper)) = todo.pop() {
             crate::work::step(1);
             match node.kind() {
-                _ if is_in_no_build(&node, self.config) => continue,
+                // With `--check-cfg-off` what is off is looked at too.
+                _ if self.config.only_built && is_in_no_build(&node, self.config) => continue,
                 K::CLOSURE_EXPR | K::CONST_ARG | K::MACRO_CALL => continue,
                 K::BLOCK_EXPR if ast::BlockExpr::cast(node.clone()).is_some_and(|b| !is_run_here(&b)) => continue,
                 kind if ast::Item::can_cast(kind) => continue,
@@ -648,6 +639,15 @@ mod tests {
             ("#[cfg(test)] { 1 } #[cfg(not(test))] { 2 }", 2),
             ("#[cfg(all())] return 1; #[cfg(any())] { 2 }", 0),
             ("#[cfg(all())] if a { 1 } else { 2 } #[cfg(any())] { 3 }", 2),
+            // What is off at the end is no value.
+            ("#[cfg(all())] { 1 } #[cfg(any())] return 2;", 1),
+            ("#[cfg(all())] { 1 } #[cfg(any())] let _a = 2;", 1),
+            ("#[cfg(all())] { 1 } #[cfg(any())] fn g() {}", 1),
+            ("{ 1 } #[cfg(any())] return 2; #[cfg(any())] { 3 }", 1),
+            ("#[cfg(all())] return 1; #[cfg(any())] return 2;", 0),
+            ("#[cfg(any())] { 1 } #[cfg(all())] return 2;", 0),
+            ("#[cfg(test)] { 1 } #[cfg(not(test))] return 2;", 1),
+            ("{ 1 } #[cfg(target_feature = \"avx\")] return 2;", 0),
             ("loop { #[cfg(all())] break 1; #[cfg(any())] break 2; }", 1),
             // Which of them is there isn't known.
             ("#[cfg(target_feature = \"avx\")] { 1 } #[cfg(not(target_feature = \"avx\"))] { 2 }", 0),
@@ -657,7 +657,13 @@ mod tests {
             assert_eq!(places_with(Lint::ImplicitReturn, &format!("fn f() -> u8 {{ {body} }}"), config).len(), want, "{body}");
         }
         // A run that checks what is off too has both.
-        assert_eq!(columns("fn f() -> u8 { #[cfg(all())] { 1 } #[cfg(any())] { 2 } }").len(), 2);
+        for (body, want) in [
+            ("#[cfg(all())] { 1 } #[cfg(any())] { 2 }", 2),
+            ("#[cfg(all())] { 1 } #[cfg(any())] return 2;", 1),
+            ("loop { #[cfg(all())] break 1; #[cfg(any())] break 2; }", 2),
+        ] {
+            assert_eq!(columns(&format!("fn f() -> u8 {{ {body} }}")).len(), want, "{body}");
+        }
     }
 
     #[test]
