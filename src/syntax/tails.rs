@@ -10,6 +10,7 @@ use super::constructs::is_checked;
 use super::idioms::peel_parens;
 use super::options::facts::facts;
 use super::options::ty::{Cx, Ty};
+use super::restrictions::{has_attributes, is_in_no_build, is_statement_left_out};
 use super::scan::{Demand, wanted};
 use super::usages::{late_start, with_parentheses};
 use super::values::{called, never_returns, path_of};
@@ -56,7 +57,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, out
     if !wanted(Lint::ImplicitReturn) || !(node.kind() == SyntaxKind::FN || is_a_body(node)) {
         return;
     }
-    let Some((tails, is_known)) = of_a_body(node, own, outside, false) else { return };
+    let Some((tails, is_known)) = of_a_body(node, config, own, outside, false) else { return };
     if tails.found.is_empty() || is_rewritten_by_a_macro(node) {
         return;
     }
@@ -80,13 +81,14 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, out
 /// leaves alone. `is_given` says that the body of a closure is a call that gives what it is given: clippy has that where it is written.
 fn of_a_body<'a, 'o>(
     node: &SyntaxNode,
+    config: &'a Config,
     own: &'a OwnMacros<'o>,
     outside: Option<&'a Place<'a>>,
     is_given: bool,
 ) -> Option<(Tails<'a, 'o>, bool)> {
     // Clippy leaves a body alone that a macro is given and puts into a function or a closure of its own.
     let is_from_elsewhere = |body: &SyntaxNode| own.is_written(node) != own.is_written(body);
-    let mut tails = Tails { own, outside, found: Vec::new() };
+    let mut tails = Tails { config, own, outside, found: Vec::new() };
     let is_known = if let Some(function) = ast::Fn::cast(node.clone()) {
         let body = function.body().filter(|_| function.gen_token().is_none())?;
         // What an `async` one gives is a future to clippy, also where it says nothing of what comes of that.
@@ -142,14 +144,14 @@ pub(crate) fn in_a_call(
     let Some(At { call, is_whole, body }) = place_of(made, all, 0) else { return };
     let is_given = is_given && !is_whole;
     let place = Place { call: &made.call, outside: None, format: None, depth: 0 };
-    let mut tails = Tails { own, outside: Some(&place), found: Vec::new() };
+    let mut tails = Tails { config, own, outside: Some(&place), found: Vec::new() };
     tails.of(&value);
     if tails.found.is_empty() {
         return;
     }
     // The body in the file is asked as if no macro were around it.
     let of_file = own.of_the_file();
-    let Some((others, is_known)) = of_a_body(&body, of_file, None, is_given) else { return };
+    let Some((others, is_known)) = of_a_body(&body, config, of_file, None, is_given) else { return };
     if is_rewritten_by_a_macro(&body) {
         return;
     }
@@ -356,6 +358,7 @@ struct Tail {
 
 /// The places that give the value of a body, but for a `return`.
 struct Tails<'a, 'o> {
+    config: &'a Config,
     own: &'a OwnMacros<'o>,
     outside: Option<&'a Place<'a>>,
     found: Vec<Tail>,
@@ -363,9 +366,32 @@ struct Tails<'a, 'o> {
 
 impl Tails<'_, '_> {
     fn list(&mut self, list: &ast::StmtList) {
-        // Without one the block gives `()` or nothing.
-        if let Some(tail) = list.tail_expr() {
-            self.of(&tail);
+        let Some(last) = list.syntax().last_child() else { return };
+        // Without one the block gives `()` or nothing, in a build that has what is written last.
+        let tail = ast::Expr::cast(last.clone());
+        // Another one is the last in a build that hasn't this one, which takes a `cfg` on it.
+        if !has_attributes(&last) {
+            _ = tail.map(|e| self.of(&e));
+            return;
+        }
+        let mut found: Vec<ast::Expr> = [false, true].iter().filter_map(|&test| self.last_in(&last, test)).collect();
+        // With `--check-cfg-off` what is off is looked at too.
+        found.extend(tail.filter(|_| !self.config.only_built));
+        found.sort_by_key(|e| e.syntax().text_range().start());
+        found.dedup();
+        for e in &found {
+            self.of(e);
+        }
+    }
+
+    /// What gives the value of a block in the build with `cfg(test)`, or without it, as `test` says, where `last` is the last thing that is written there,
+    /// a statement or a value.
+    fn last_in(&self, last: &SyntaxNode, test: bool) -> Option<ast::Expr> {
+        let written = std::iter::successors(Some(last.clone()), SyntaxNode::prev_sibling).filter(|n| n.kind() != SyntaxKind::ATTR);
+        let there = counted(written).find(|n| !is_statement_left_out(n, self.config, test))?;
+        match ast::ExprStmt::cast(there.clone()) {
+            Some(s) => s.expr().filter(|_| s.semicolon_token().is_none()),
+            None => ast::Expr::cast(there),
         }
     }
 
@@ -439,6 +465,8 @@ impl Tails<'_, '_> {
         while let Some((node, is_deeper)) = todo.pop() {
             crate::work::step(1);
             match node.kind() {
+                // With `--check-cfg-off` what is off is looked at too.
+                _ if self.config.only_built && is_in_no_build(&node, self.config) => continue,
                 K::CLOSURE_EXPR | K::CONST_ARG | K::MACRO_CALL => continue,
                 K::BLOCK_EXPR if ast::BlockExpr::cast(node.clone()).is_some_and(|b| !is_run_here(&b)) => continue,
                 kind if ast::Item::can_cast(kind) => continue,
@@ -553,13 +581,13 @@ fn is_run_here(block: &ast::BlockExpr) -> bool {
 pub(crate) const GAP: &str = "a closure or an `async` block whose value is a call that says nothing of its type, or a variable of a type of another file, is missed, unless a method such as `map` or `filter` is given \
      the closure: one of those that gives a `()` is reported, and so is a parameter that is a `()` and doesn't say so; a function that gives a `()` by an alias or an associated type is \
      reported, and a call of one of another file that never returns; a macro that is neither std's nor a `macro_rules!` of the crate which nagz can expand is missed where it ends a body, and so \
-     is one that a macro writes at the end of a body of its own, with a `break` in the arguments of any and a body in those of one that isn't std's, or that a macro writes; a function with an attribute that is a macro (`#[instrument]`), which clippy may report at that; the value of a body that ends in statements under `cfg`s that exclude each other is that of the last; code under a `cfg` that nagz can't tell to \
+     is one that a macro writes at the end of a body of its own, with a `break` in the arguments of any and a body in those of one that isn't std's, or that a macro writes; a function with an attribute that is a macro (`#[instrument]`), which clippy may report at that; a macro's call that ends a body with what follows it switched off is missed; code under a `cfg` that nagz can't tell to \
      be on here";
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{found, places};
-    use crate::Lint;
+    use super::super::tests::{found, places, places_with};
+    use crate::{Config, Lint};
 
     // The places and the answers in these tests are clippy 1.100.1's (2026-12-30).
 
@@ -600,6 +628,42 @@ mod tests {
             assert_eq!(columns(&format!("fn f() -> u8 {{ {body} }}")), want, "{body}");
         }
         assert_eq!(found(Lint::ImplicitReturn, "fn f() -> u8 { 1 }"), [(1, 16, "missing `return` statement".to_string())]);
+    }
+
+    #[test]
+    fn the_last_statement_that_a_build_has_ends_a_body() {
+        for (body, want) in [
+            ("#[cfg(all())] { 1 } #[cfg(any())] { 2 }", 1),
+            ("#[cfg(any())] { 1 } #[cfg(all())] { 2 }", 1),
+            // Each is in a build.
+            ("#[cfg(test)] { 1 } #[cfg(not(test))] { 2 }", 2),
+            ("#[cfg(all())] return 1; #[cfg(any())] { 2 }", 0),
+            ("#[cfg(all())] if a { 1 } else { 2 } #[cfg(any())] { 3 }", 2),
+            // What is off at the end is no value.
+            ("#[cfg(all())] { 1 } #[cfg(any())] return 2;", 1),
+            ("#[cfg(all())] { 1 } #[cfg(any())] let _a = 2;", 1),
+            ("#[cfg(all())] { 1 } #[cfg(any())] fn g() {}", 1),
+            ("{ 1 } #[cfg(any())] return 2; #[cfg(any())] { 3 }", 1),
+            ("#[cfg(all())] return 1; #[cfg(any())] return 2;", 0),
+            ("#[cfg(any())] { 1 } #[cfg(all())] return 2;", 0),
+            ("#[cfg(test)] { 1 } #[cfg(not(test))] return 2;", 1),
+            ("{ 1 } #[cfg(target_feature = \"avx\")] return 2;", 0),
+            ("loop { #[cfg(all())] break 1; #[cfg(any())] break 2; }", 1),
+            // Which of them is there isn't known.
+            ("#[cfg(target_feature = \"avx\")] { 1 } #[cfg(not(target_feature = \"avx\"))] { 2 }", 0),
+        ] {
+            let mut config = Config::default();
+            config.only_built = true;
+            assert_eq!(places_with(Lint::ImplicitReturn, &format!("fn f() -> u8 {{ {body} }}"), config).len(), want, "{body}");
+        }
+        // A run that checks what is off too has both.
+        for (body, want) in [
+            ("#[cfg(all())] { 1 } #[cfg(any())] { 2 }", 2),
+            ("#[cfg(all())] { 1 } #[cfg(any())] return 2;", 1),
+            ("loop { #[cfg(all())] break 1; #[cfg(any())] break 2; }", 2),
+        ] {
+            assert_eq!(columns(&format!("fn f() -> u8 {{ {body} }}")).len(), want, "{body}");
+        }
     }
 
     #[test]

@@ -13,6 +13,7 @@ use super::flow::peel_blocks;
 use super::idioms::{around, in_const, msrv_allows, peel_parens};
 use super::options::facts::facts;
 use super::options::ty::{Cx, Ty};
+use super::restrictions::{is_in_no_build, is_statement_left_out};
 use super::scan::{Demand, wanted};
 use super::scope::{import_of, in_scope, renames_one_of};
 use super::usages::late_start;
@@ -49,7 +50,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, out
     match node.kind() {
         K::EXPR_STMT if wanted(Lint::UnusedResultOk) => dropped_result(node, outside, sink),
         K::IF_EXPR if wanted(Lint::IfThenSomeElseNone) => some_or_none(node, config, own, outside, sink),
-        K::LOOP_EXPR if wanted(Lint::InfiniteLoop) => endless(node, own, outside, sink),
+        K::LOOP_EXPR if wanted(Lint::InfiniteLoop) => endless(node, config, own, outside, sink),
         K::METHOD_CALL_EXPR if ON_ITERATORS.is_there() => iterator_of_one(node, outside, sink),
         _ => {}
     }
@@ -156,11 +157,11 @@ fn some_or_none(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside
         || e.condition().is_none_or(has_let)
         || in_const(node, outside)
         || !msrv_allows(node, outside, config, 50)
-        || (Leaving { own, outside, of_a_loop: false }).is_in(then.syntax(), None)
+        || (Leaving { own, outside, config, of_a_loop: false }).is_in(then.syntax(), None)
     {
         return;
     }
-    let method = if is_eager(&e, own, outside) && msrv_allows(node, outside, config, 62) { "then_some" } else { "then" };
+    let method = if is_eager(&e, config, own, outside) && msrv_allows(node, outside, config, 62) { "then_some" } else { "then" };
     let message = format!("this could be simplified with `bool::{method}`");
     sink(Lint::IfThenSomeElseNone, node, late_start(node), message.into());
 }
@@ -216,16 +217,19 @@ fn is_float(e: &ast::Expr) -> bool {
 
 /// Is there nothing in `e` that is better left until its condition holds? Its message says `then_some` then, and `then` otherwise. The types that clippy
 /// asks for are taken for numbers where nothing shows that they aren't.
-fn is_eager(e: &ast::IfExpr, own: &OwnMacros<'_>, outside: Option<&Place<'_>>) -> bool {
+fn is_eager(e: &ast::IfExpr, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>) -> bool {
     use SyntaxKind as K;
     use ast::{ArithOp, BinaryOp, Expr};
     let cx = Cx::new(e.syntax(), outside);
     let mut todo = vec![e.syntax().clone()];
     while let Some(node) = todo.pop() {
         crate::work::step(1);
-        if node.kind() == K::STMT_LIST
-            && counted(node.children()).any(|n| matches!(n.kind(), K::EXPR_STMT | K::LET_STMT) || ast::Item::can_cast(n.kind()))
-        {
+        if is_in_no_build(&node, config) {
+            continue;
+        }
+        let is_statement = |n: &SyntaxNode| matches!(n.kind(), K::EXPR_STMT | K::LET_STMT) || ast::Item::can_cast(n.kind());
+        let is_off = |n: &SyntaxNode| [false, true].iter().all(|&test| is_statement_left_out(n, config, test));
+        if node.kind() == K::STMT_LIST && counted(node.children()).any(|n| is_statement(&n) && !is_off(&n)) {
             return false;
         }
         if let Some(e) = Expr::cast(node.clone()) {
@@ -352,6 +356,7 @@ const LOGGING: &[&str] = &["debug", "error", "event", "info", "log", "trace", "w
 struct Leaving<'a, 'o> {
     own: &'a OwnMacros<'o>,
     outside: Option<&'a Place<'a>>,
+    config: &'a Config,
     of_a_loop: bool,
 }
 
@@ -375,6 +380,9 @@ impl Leaving<'_, '_> {
         let mut todo = vec![Spot { node: block.clone(), depth: 0, labels: label.clone().into_iter().collect() }];
         while let Some(Spot { node, depth, labels }) = todo.pop() {
             crate::work::step(1);
+            if is_in_no_build(&node, self.config) {
+                continue;
+            }
             let deeper = match node.kind() {
                 K::RETURN_EXPR | K::TRY_EXPR | K::YIELD_EXPR => return true,
                 // The code of a future is polled from here, which is a `yield` to clippy.
@@ -585,11 +593,11 @@ pub(super) fn never_returns(name: &str, path: impl FnOnce() -> Option<Vec<String
 }
 
 /// `loop { a() }` with nothing that ends it, in a function that doesn't say so with a `!`.
-fn endless(node: &SyntaxNode, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+fn endless(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     let Some(e) = ast::LoopExpr::cast(node.clone()) else { return };
     let Some(body) = e.loop_body() else { return };
     let label = text_of(e.label().and_then(|l| l.lifetime()));
-    if (Leaving { own, outside, of_a_loop: true }).is_in(body.syntax(), label) {
+    if (Leaving { own, outside, config, of_a_loop: true }).is_in(body.syntax(), label) {
         return;
     }
     let around = around(node, outside);
@@ -718,7 +726,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              a body gives another name, or that has one by a glob of the module with that `use` where the file has a function of the name; one that calls \
              a function that has its name from a `use` of one of std's too, each under a `cfg`, which is left alone; one that calls a function with \
              such a name of another module of the file, by the name alone, which is left alone; a loop that calls a macro \
-             that is neither std's nor one that logs, which is left alone, as the macro may end the loop; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
+             that is neither std's nor one that logs, which is left alone, as the macro may end the loop; one that ends only with `cfg(test)`, or only without it, which is left alone; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         Lint::UnusedResultOk => {
             "an `ok()` of a type that isn't `Result`, which is reported where nothing in the file shows the type; a `Result`'s where the file has a function of this name and \
@@ -846,6 +854,15 @@ mod tests {
         ] {
             assert_eq!(says("a", value), "then", "{value}");
         }
+        // A statement that no build here has is none.
+        for (value, want) in [
+            ("{ #[cfg(any())] a(); 1 }", "then_some"),
+            ("{ #[cfg(any())] let c = a(); #[cfg(any())] fn d() {} 1 }", "then_some"),
+            ("{ #[cfg(all())] a(); 1 }", "then"),
+            ("{ #[cfg(test)] a(); 1 }", "then"),
+        ] {
+            assert_eq!(says("a", value), want, "{value}");
+        }
         assert_eq!(says("a()", "1"), "then");
         assert_eq!(says("matches!(b, 1 | 2) && !v.is_empty()", "1"), "then_some");
         for path in ["std::matches", "core::matches", "::std::matches", "r#matches"] {
@@ -889,6 +906,9 @@ mod tests {
             "loop { let c = || { return 1; }; async { return 1; }; fn d() { return; } }",
             "loop { println!(\"{}?\", a()); info!(\"a\"); }",
             "loop { a.await; }",
+            // What no build here has ends nothing.
+            "loop { #[cfg(target_os = \"none\")] break; }",
+            "loop { match a { #[cfg(target_os = \"none\")] 1 => return, _ => {} } #[cfg(any())] { break; } }",
         ] {
             assert_eq!(columns(body), [1], "{body}");
         }
@@ -906,6 +926,10 @@ mod tests {
             "loop { vec![todo!()]; }",
             "loop { std::process::exit(1); }",
             "loop { a.exit(); }",
+            "loop { #[cfg(not(target_os = \"none\"))] break; }",
+            // A build may have these.
+            "loop { #[cfg(test)] break; }",
+            "loop { #[cfg(target_feature = \"avx\")] break; }",
         ] {
             assert_eq!(columns(body), NONE, "{body}");
         }

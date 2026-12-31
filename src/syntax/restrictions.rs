@@ -8,7 +8,7 @@ use super::attributes::is_item_kind;
 use super::items::{is_no_item, visibility};
 use super::literals::{is_expression, suffix};
 use super::scan::{Demand, wanted};
-use super::{Place, Sink};
+use super::{Place, Sink, leading};
 use crate::source::{cfg_attr, head_start, own_attrs, predicate};
 use crate::work::counted;
 use crate::{Config, Lint};
@@ -107,6 +107,31 @@ pub(super) fn is_built(node: &SyntaxNode, config: &Config, outside: Option<&Plac
         }
         config.surely_built(predicates.iter())
     })
+}
+
+/// Does a `cfg` on `node` itself leave it out of the build here with `cfg(test)`, or without it, as `test` says? Where that isn't known, no.
+pub(super) fn is_left_out(node: &SyntaxNode, config: &Config, test: bool) -> bool {
+    // Nearly none has an attribute: the green tree says so without a node made.
+    leading(node).next().is_some() && own_attrs(node).any(|a| predicate(&a).is_some_and(|p| config.surely_here(p, test) == Some(false)))
+}
+
+/// Is `node` known to be in no build here, by a `cfg` on itself?
+pub(super) fn is_in_no_build(node: &SyntaxNode, config: &Config) -> bool {
+    [false, true].iter().all(|&test| is_left_out(node, config, test))
+}
+
+/// Has `node` an attribute or a doc comment before it? Those of a statement that is an expression are the expression's.
+pub(super) fn has_attributes(node: &SyntaxNode) -> bool {
+    leading(node).next().is_some() || inner_of_a_statement(node).is_some_and(|e| leading(&e).next().is_some())
+}
+
+/// As [`is_left_out`], for a statement, or the value at the end of a block.
+pub(super) fn is_statement_left_out(node: &SyntaxNode, config: &Config, test: bool) -> bool {
+    is_left_out(node, config, test) || inner_of_a_statement(node).is_some_and(|e| is_left_out(&e, config, test))
+}
+
+fn inner_of_a_statement(node: &SyntaxNode) -> Option<SyntaxNode> {
+    node.first_child().filter(|_| node.kind() == SyntaxKind::EXPR_STMT)
 }
 
 /// Is the attribute `cfg_attr(a, cfg(b))`? `cfg_attr(a, doc(cfg(b)))` isn't.

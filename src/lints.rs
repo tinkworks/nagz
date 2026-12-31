@@ -1970,8 +1970,8 @@ impl Lint {
                 in_arguments!()
             ),
             Lint::DuplicateMod => {
-                "a module that a macro writes or a symlink loads, or in another package; two loads of which a feature or a target may leave one out and not the other, \
-                 which are left alone (`mod a;` and `#[cfg(unix)] mod b;`); two in a module under a `cfg` that nagz can't tell to be off here, which are reported; two whose `cfg`s have more than 12 names, which aren't compared"
+                "a module that a macro writes or a symlink loads, or in another package; two loads of which a `cfg` that nagz can't tell to be on or off here may leave one out and not the other, \
+                 which are left alone (`mod a;` and `#[cfg(target_feature = \"avx\")] mod b;`); two in a module under a `cfg` that nagz can't tell to be off here, which are reported; two whose `cfg`s have more than 12 names, which aren't compared"
             }
             Lint::MissingSafetyDoc => {
                 "an item a macro writes, or an `impl` of a type a macro writes; docs under a `cfg_attr` or from another macro than \
