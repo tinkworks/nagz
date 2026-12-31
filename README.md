@@ -828,7 +828,7 @@ repository with CI's `--locked --all-targets --profile ci`, nagz gives 0 finding
 tinkworks/waaagh with 7 sets of flags, 2 `expect_used` in compiled code, which nagz has without flags too, and none in other code. No finding
 that `--check-cfg-off` has and clippy too is lost in any of them. To compare again: `cargo test --test props nagz_with_cargo_s_flags`, on random workspaces.
 
-On the 17 pinned repositories, with the flags of each of the 26 clippy runs that their CI makes (`python3 -I scripts/scoreboard.py corpus --all`, the same day and
+On the 17 repositories pinned then (one since archived), with the flags of each of the 26 clippy runs that their CI makes (`python3 -I scripts/scoreboard.py corpus --all`, the same day and
 kind of machine):
 
 - At the repositories' own levels nagz gives clippy's findings, but for 2 `map_unwrap_or` in tot whose receiver's type the text doesn't say. It misses them without flags too,
@@ -939,7 +939,7 @@ What rustc has at deny by default is `cargo check`'s too. An attribute, `[lints.
 ### Which repositories can switch
 
 A repository's pull requests move from clippy to nagz once nagz covers every clippy lint that has failed there
-(tinkworks/mek#363; #44 tracks it). Read on 2026-12-23 for the 28 Rust repositories of tinkworks: the logs of the
+(tinkworks/mek#363; #44 tracks it). Read on 2026-12-23 for the 28 Rust repositories of tinkworks (one, since archived, is left out below): the logs of the
 failed jobs in CI runs whose last attempt failed. Left out are workflows and jobs whose name says that they run no
 clippy, spectra's runs up to 2026-08-06 and two of pgmem's in May, whose logs GitHub no longer had. 24 runs failed on a clippy lint, on 8
 lints between them, and nagz ports all 8. A ported lint can still miss the site, so nagz (43eecec) ran on the head
@@ -2802,7 +2802,7 @@ the receiver is an `Option` or `Result`, finds 55 of clippy's 159 (35%) and give
 a rule by method names alone (`.map(..).unwrap_or(..)` on anything) finds 139 of them and gives 4 findings that clippy doesn't make
 on built code, besides the 4 under a `cfg`. A wrong finding is worse than a miss that the gap names.
 
-**On the tinkworks repositories** (the 17 of `scoreboard/*.pin`, at their pins, `python3 -I scripts/scoreboard.py corpus --all`, Linux
+**On the tinkworks repositories** (the 17 then in `scoreboard/*.pin`, one since archived, at their pins, `python3 -I scripts/scoreboard.py corpus --all`, Linux
 x86_64, same VM; the records in `scoreboard/*.json` are from a Mac and aren't touched): at the repositories' own lint levels the 23 lints give
 0 findings that clippy doesn't give (a first run gave 8 `unused_async` and `unused_async_trait_impl` in `mek` and `rust-build`, on functions
 that use `tokio::select!`, whose expansion awaits; nagz is now silent in a function that has a macro that may await) and miss 2 `map_unwrap_or` in `tot`.
@@ -2838,7 +2838,7 @@ Median of 7 runs of each build in turn (fastest to slowest) on 2026-12-20: Intel
 
 The first build of the branch took 5.9 s on simee with 4 threads (+95%): `cognitive_complexity` walked every function and `exit` looked every call up.
 Now a function is walked only when its tokens can score over the threshold, `exit`, `Option` and the attribute are asked of the file's tokens once,
-and a lint that needs a block's items looks at blocks that have one. The nagz-only findings on the 260 crates and the 17 repositories were the same
+and a lint that needs a block's items looks at blocks that have one. The nagz-only findings on the 260 crates and the 17 repositories pinned then were the same
 before and after those changes (54,718 lines of output compared).
 
 ### Batch 22 of #61: 8 lints
