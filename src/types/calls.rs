@@ -223,7 +223,15 @@ impl Of<'_> {
         let call = call.syntax();
         let Some((file, range)) = within.written_whole(call) else { return Vec::new() };
         let Some(text) = self.db.file_text(file).text(self.db).get(range.start().into()..range.end().into()) else { return Vec::new() };
-        let found = printed(text, name, year(self.def.krate(self.db).data(self.db).edition));
+        let year = year(self.def.krate(self.db).data(self.db).edition);
+        // Of what a proc macro put at something else, only the empty strings are looked for: clippy reads the others where they are written.
+        let found = if within.is_there(call, (file, range)) {
+            printed(text, name, year)
+        } else {
+            let mut found = printed(&call.text().to_string(), name, year);
+            found.retain(|(lint, ..)| matches!(lint, Lint::PrintlnEmptyString | Lint::WritelnEmptyString));
+            found
+        };
         if found.is_empty() || !within.is_given(call) || !self.is_given_around(within, call) {
             return Vec::new();
         }

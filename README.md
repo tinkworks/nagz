@@ -1185,8 +1185,7 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   function that a call or a path names. So a call on a field, a return value or a closure's argument counts (`self.start.elapsed()`), and so
   does one by an alias, by any crate's `pub use`, or of a method that a trait has; and a path may be one of the crate itself. A package without a list
   has none, and with no list at all nothing is loaded for it. What a macro writes is reported as below, and what a proc macro does at its call,
-  which a `macro_rules!` may have. Nothing says what a proc macro writes, so with a list each body that names one is read, and each that calls a macro
-  when a `macro_rules!` names one.
+  which a `macro_rules!` may have.
 - **`disallowed_types`:** a type, a bound, a `use` of one item and the type in `Vec::new` count by the item that they name, so by an alias
   of a `use` in any file or crate too; a `type` is an item of its own. As in clippy, nothing is said of a `use` in a `{ .. }`, of the trait of an `impl`, of an
   `Enum::Variant`, of `T::Item` (`<T as Iterator>::Item` counts) or of `Self`, and an attribute on a parameter has no say. It infers no types.
@@ -1206,6 +1205,13 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   rules for that. A definition that no build calls has no finding, for clippy either. `manual_c_str_literals` and the six on `print!` and
   `write!` have only what is all from the arguments, as in clippy: a `print!("a\n")` in a definition has none, nor has one that the
   definition puts right in an expression of its own, such as `drop($e)`.
+- **What proc macros write:** a proc macro says where each token is that it writes, and clippy goes by that. What it puts at its call with names of its own
+  (`Span::call_site()`, all of a plain `quote!`) is code of a macro, and only the lints that look at a definition report it, at the call. What it puts at a token
+  that it was given (`quote_spanned!`), or at the call with the names there, is code of the file for clippy: the `expect` that a macro writes at a test's last statement is
+  a finding there, and so is what a derive writes at a field. nagz has these for the 45 lints, at the levels of the call or the item and not of what is at the place. `bad_bit_mask`, `iter_skip_zero`
+  and others compare the text there with the code, as clippy does. Nothing in a file says what a proc macro writes, so each body that names one is read, and
+  each that calls a macro when a `macro_rules!` names one. What is put at an argument that came by a `macro_rules!`'s `$e:expr` or the like is an error:
+  rustc may have that in the definition, and rust-analyzer doesn't tell.
 - **What it does:** it runs `cargo metadata`, builds the build scripts and proc macros with `cargo check` in the workspace's
   `target`, and runs them. Without flags of cargo's, rust-analyzer then reads the workspace with its default features, for this machine's target, with
   `cfg(test)`. A crate whose text may tell the build without it apart, by a `not(test)` say, is read a second time without it, and so
@@ -1231,9 +1237,11 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   or that a `derive` of std's does (`Clone::clone` of a `#[derive(Clone)]`), and so a disallowed type that one of these writes (the `Vec` of a `vec![]`; `fmt::Formatter`,
   `fmt::Result`, `bool` or `Option`) and the `Future` that an `async fn` gives; a disallowed macro that one of std's calls (the `cfg!` of a `debug_assert!`, which
   clippy reports in std's source), and `#[test]` itself, listed as `core::prelude::v1::test`; an `explicit_write` whose result a block names
-  (`{ let r = writeln!(stderr(), "a"); r }.unwrap()`), which nagz misses without the flag too; an `expect` that a proc
-  macro writes at a place of the code it is given, as `#[tokio::test]` does at the test's last statement; and an `include!` in a function that a macro
+  (`{ let r = writeln!(stderr(), "a"); r }.unwrap()`), which nagz misses without the flag too; and an `include!` in a function that a macro
   of a crate outside of the workspace writes, when nothing else in that function is looked at.
+
+- **On another line than clippy's:** what an attribute macro puts at a statement after an `if a { .. }`, a `for` or a `match` without a `;`. rust-analyzer gives the macro one there, so
+  for `#[tokio::test]`, which splits a body at each `;`, the last statement starts later than for rustc.
 
 `tests/types.rs` compares it with clippy, on the fixtures of the twenty-two lints that need types too: in the scoreboard, whose runs are
 without `--types`, clippy alone has what they mark. The runs below are of `unwrap_used` and `expect_used` alone. On an
@@ -1273,7 +1281,7 @@ workspace's own crates, as a CI cache has it. The memory is that of all processe
 | the same | dependencies | 3.4 s | 0.7 GB | 1.0 s | 0.7 GB |
 
 Findings, by file, line, column and message: 27,536 on simee and 72 on clap_builder, the same for both tools; on waaagh both have 464 and clippy 11 more, all the
-`expect` that `#[tokio::test]` writes. Only waaagh has a `disallowed-methods` list: 29 of the 464 are of it.
+`expect` that `#[tokio::test]` writes, which nagz has since (below). Only waaagh has a `disallowed-methods` list: 29 of the 464 are of it.
 
 - **`--max-memory MIB`** ends a run when nagz itself has more than that, with exit code 4 and no findings, where a full machine would
   kill some process. It is looked at once the workspace is loaded, and then before every 8 bodies of a thread, at most every 50 ms, so a
@@ -1295,7 +1303,8 @@ Findings, by file, line, column and message: 27,536 on simee and 72 on clap_buil
 
 Each suggestion that nagz gave for one of the 95 is clippy's; those in a macro's arguments and some others have none (above).
 
-All 14 of the first table are the `expect` that `#[tokio::test]` writes. To compare again: `cargo test --features types --test props types::`, on
+All 14 of the first table are the `expect` that `#[tokio::test]` writes, which nagz has since. On tinkworks/waaagh at a127110, on 2026-12-31 on such a VM, with 42 of the
+45 lints (all but the three with a list) forced on by `--force-warn` for `cargo clippy --workspace --all-targets` and `nagz --types`, both have 544 findings: 541 are the same, and 3 of these `expect`s are on another line. To compare again: `cargo test --features types --test props types::`, on
 random workspaces.
 
 Without the flag nagz has 3,777 of the 4,010 places that clippy reports on mek, and 312 that it doesn't. `--types` beats
