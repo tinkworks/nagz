@@ -850,6 +850,32 @@ fn a_manifest_that_cargo_refuses_is_an_error_and_one_it_warns_about_a_warning() 
     assert_eq!(d.nagz(&["--base", "main"]).status.code(), Some(4));
 }
 
+/// As clippy 1.100.1 answers them (2026-12-31): a value of the wrong kind is refused in any case, a group that there isn't only where the
+/// lint is on.
+#[test]
+fn an_order_of_items_that_clippy_refuses_is_an_error() {
+    let lint = "clippy::arbitrary_source_item_ordering";
+    let (warn, allow) = (format!("#![warn({lint})]\n"), format!("#![allow({lint})]\n"));
+    let (expect, on) = (format!("#![expect({lint})]\n"), ["-W", lint]);
+    let (letter, group) = ("source-item-ordering = [\"enums\"]\n", "module-items-ordered-within-groupings = [\"nope\"]\n");
+    for (toml, lib, args, why) in [
+        (letter, "", &[][..], Some("`enums` in `source-item-ordering` is none of")),
+        (group, "", &[], None),
+        (group, "", &on, Some("`nope` in `module-items-ordered-within-groupings` is none of")),
+        (group, &warn, &[], Some("`nope`")),
+        (group, &expect, &[], Some("`nope`")),
+        (group, &allow, &on, None),
+    ] {
+        let (_, code, errors) = run(&[("Cargo.toml", PACKAGE), ("clippy.toml", toml), ("src/lib.rs", lib)], args);
+        assert_eq!(
+            (code, errors.len()),
+            (Some(if why.is_some() { 4 } else { 0 }), usize::from(why.is_some())),
+            "{toml}{lib}{args:?} {errors:?}"
+        );
+        assert!(why.is_none_or(|why| errors[0].contains("clippy.toml wasn't checked: ") && errors[0].contains(why)), "{errors:?}");
+    }
+}
+
 /// A test's data, or another tool's: cargo never reads it.
 #[test]
 fn a_broken_manifest_that_no_member_has_is_a_warning() {

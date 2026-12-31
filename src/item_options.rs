@@ -112,7 +112,8 @@ impl ItemOptions {
         if let Some(version) = doc.get("msrv").and_then(toml::Value::as_str) {
             self.no_non_exhaustive = crate::config::is_before(version, 40);
         }
-        self.order.apply(doc);
+        // What is wrong in it was refused when the file was read ([`crate::config::check_options`]).
+        let _ = self.order.apply(doc);
     }
 }
 
