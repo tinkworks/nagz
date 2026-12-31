@@ -192,8 +192,8 @@ struct Given<'a> {
     places: Vec<(usize, Way<'a>)>,
     /// Where each item is in `places`.
     by_place: HashMap<Place, Vec<usize>>,
-    /// The items that the modules have themselves, by the place of the first glob that names the module: the globs'
-    /// order is the order that rustc defines them in.
+    /// The items that the modules have themselves, once for each glob that names the module, by the glob's place: the
+    /// globs' order is the order that rustc defines them in.
     firsts: Vec<Rival>,
 }
 
@@ -202,18 +202,17 @@ struct Given<'a> {
 /// the order of the globs, and what another gives is there some time after.
 #[derive(Default)]
 struct Order {
-    /// The place of the first glob of modules alone that names the module.
-    first: Option<usize>,
+    /// The places of the globs of modules alone that name the module. The module's names are there from the first one that a
+    /// build has: another that names it again changes nothing but who can use them.
+    plain: Vec<usize>,
     /// Another glob names it.
     others: bool,
-    /// How many globs name it: with one, when it is there is when that glob is.
-    globs: BTreeSet<usize>,
 }
 
 /// An item of a module that a glob names, and what every build that has it has.
 struct Rival {
     target: usize,
-    /// The place of the first glob of the module that names `target`.
+    /// The place of a glob of the module that names `target`.
     at: usize,
     place: Place,
     cfgs: Vec<String>,
@@ -619,9 +618,11 @@ impl<'c, 'a> Names<'c, 'a> {
                     let through = capped(self.step(*m, Cow::Borrowed(&u.cfg)).into_iter().chain(path).collect());
                     let globs = &mut self.globs[*m];
                     let order = globs.order.entry(target).or_default();
-                    order.globs.insert(*i);
                     if *plain {
-                        order.first = Some(order.first.map_or(*i, |first| first.min(*i)));
+                        // Each round finds it again.
+                        if !order.plain.contains(i) {
+                            order.plain.push(*i);
+                        }
                     } else {
                         order.others = true;
                     }
@@ -888,19 +889,30 @@ impl<'c, 'a> Names<'c, 'a> {
             let before = self.work.get();
             // A private name in the module isn't one that its glob gives.
             let found = self.lookup(target, name, space, m);
+            let order = &globs.order[&target];
+            let alone = order.plain.first().filter(|_| order.plain.len() == 1 && !order.others);
+            let each = if alone.is_some() { Vec::new() } else { self.each_way(m, target, &order.plain) };
             // What it took to look is spent too, and a look that takes more than is left isn't finished.
             if !self.spending(|fuel| cfg::spend(fuel, self.work.get() - before + 1)) {
                 given = Given::default();
                 break;
             }
             let through = globs.through.get(&target).cloned().unwrap_or_default();
-            for way in found.places.iter().map(|way| after(&through, way)) {
+            for own in &found.places {
+                let way = after(&through, own);
                 // An item that the module has itself is defined before the globs that name it, and in their order.
-                if way.place.0 == target {
-                    let (cfgs, exact) = self.conditions(&way);
-                    let at = globs.order.get(&target).filter(|order| order.globs.len() == 1).and_then(|order| order.first);
-                    if let (true, Some(at)) = (exact, at) {
-                        given.firsts.push(Rival { target, at, place: way.place, cfgs: cfgs.into_iter().collect() });
+                if own.place.0 == target {
+                    let mut rival = |at: usize, way: &Way<'a>| {
+                        let (cfgs, exact) = self.conditions(way);
+                        if exact {
+                            given.firsts.push(Rival { target, at, place: way.place, cfgs: cfgs.into_iter().collect() });
+                        }
+                    };
+                    if let Some(&at) = alone {
+                        rival(at, &way);
+                    }
+                    for (at, through) in &each {
+                        rival(*at, &after(through, own));
                     }
                 }
                 given.by_place.entry(way.place).or_default().push(given.places.len());
@@ -911,6 +923,19 @@ impl<'c, 'a> Names<'c, 'a> {
         let given = Rc::new(given);
         self.given.borrow_mut().insert((m, name, space), given.clone());
         given
+    }
+
+    /// What each of `plain`, globs of `m`, finds the module `target` through: each has `cfg`s of its own, which [`Globs::through`] can't
+    /// say for more than one.
+    fn each_way(&self, m: usize, target: usize, plain: &[usize]) -> Vec<(usize, Through<'a>)> {
+        let mut out = Vec::new();
+        for &i in plain {
+            let Item::Use(u) = &self.krate.modules[m].items[i] else { continue };
+            for (_, path) in self.modules_at(m, &u.path).into_iter().filter(|(at, _)| *at == target) {
+                out.push((i, capped(self.step(m, Cow::Borrowed(&u.cfg)).into_iter().chain(path).collect())));
+            }
+        }
+        out
     }
 
     /// Whether `place` is not what the globs of `m` give for `name`: in no build, or in each build that has it as the
@@ -929,7 +954,7 @@ impl<'c, 'a> Names<'c, 'a> {
             let (premise, _) = self.conditions(way);
             let premise: Vec<String> = premise.into_iter().collect();
             // Only a module that the globs of modules alone name has its items defined in the order of the globs.
-            let at = self.globs[m].order.get(target).and_then(|order| order.first.filter(|_| !order.others));
+            let at = self.globs[m].order.get(target).and_then(|order| order.plain.iter().min().copied().filter(|_| !order.others));
             self.never(&premise)
                 || (way.place.0 == *target
                     && at.is_some_and(|at| {
@@ -1750,8 +1775,14 @@ mod tests {
         assert_eq!(lines(&format!("{a}{b}pub use b::*;\npub use a::*;\n")), [5]);
         // A glob that goes through an import waits for it: neither is known to be first.
         assert_eq!(lines(&format!("{a}{b}use a as c;\npub use c::*;\npub use b::*;\n")), [2, 5]);
-        // One that names a module twice isn't known to come first or last.
+        // A glob that names its module again says nothing of the order, in any build that has the first one.
+        assert_eq!(lines(&format!("{a}{b}use b::*;\npub use a::*;\nuse b::*;\n")), [0; 0]);
+        assert_eq!(lines(&format!("{a}{b}use b::*;\npub use a::*;\npub use b::*;\n")), [5]);
+        assert_eq!(lines(&format!("{a}{b}use b::*;\npub use a::*;\n#[cfg(unix)]\nuse b::*;\n")), [0; 0]);
+        // A build that has the later one alone has the other module's name first.
+        assert_eq!(lines(&format!("{a}{b}#[cfg(unix)]\nuse b::*;\npub use a::*;\nuse b::*;\n")), [2]);
         assert_eq!(lines(&format!("{a}{b}#[cfg(unix)]\npub use a::*;\npub use b::*;\npub use a::*;\n")), [2, 5]);
+        assert_eq!(lines(&format!("{a}{b}#[cfg(unix)]\nuse b::*;\n#[cfg(unix)]\npub use a::*;\nuse b::*;\n")), [0; 0]);
     }
 
     /// The cases of `cfg`s tried and the modules looked at, for the crate that has a glob of a module under each of 64

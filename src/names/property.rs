@@ -245,7 +245,13 @@ impl Case {
                 let entries = match rng.below(20) {
                     0..=7 if to != m => {
                         let cfg = Self::when(&mut rng, self.chain(to));
-                        vec![Entry::Use { text: format!("{path}::*"), public, cfg }]
+                        let glob = |public, cfg| Entry::Use { text: format!("{path}::*"), public, cfg };
+                        // Once more, at times: for others or not, and in the same builds or in some.
+                        let again = rng.one_in(3).then(|| {
+                            let (public, cfg) = (rng.one_in(2), if rng.one_in(2) { cfg.clone() } else { rng.maybe_pred(2) });
+                            glob(public, cfg)
+                        });
+                        std::iter::once(glob(public, cfg)).chain(again).collect()
                     }
                     8..=15 => {
                         // A function of the module, most of the time, so that the import resolves in each build that has it.
