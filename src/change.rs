@@ -407,10 +407,10 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf], thr
     }
     let dirs: HashSet<&Path> = lint.iter().filter_map(|p| p.parent()).collect();
     let mut read: BTreeSet<PathBuf> = dirs.into_iter().map(|dir| package_of(&dir.join("a"), &sides)).collect();
-    if !all {
-        read.extend(dependents([base, head], changed, &|path| package_of(path, &sides)));
-    }
-    Scope { read: read.into_iter().collect(), all, lint }
+    let of_package = |path: &Path| package_of(path, &sides);
+    let (packages, by_library) = if all { Default::default() } else { dependents([base, head], changed, &of_package) };
+    read.extend(packages);
+    Scope { read: read.into_iter().collect(), all, by_library, lint }
 }
 
 /// The item path of each `(line, column)` in `text` (1-based, column in characters): empty for a place in no item, and for

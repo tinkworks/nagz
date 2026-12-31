@@ -38,6 +38,7 @@ mod item_names;
 mod item_options;
 mod krate;
 mod levels;
+mod library_macros;
 mod lints;
 mod macros;
 mod main_recursion;

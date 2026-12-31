@@ -145,6 +145,28 @@ fn directories(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Which of the packages of `lock`, the text of a `Cargo.lock`, are in cargo's directory `home`: a sign for each, in their order. It reads no
+/// file and doesn't parse the lock, as each run asks for it.
+pub(crate) fn there(lock: &str, home: &Path) -> String {
+    let registries = directories(&home.join("registry/src"));
+    let checkouts: Vec<PathBuf> = directories(&home.join("git/checkouts")).iter().flat_map(|of| directories(of)).collect();
+    let is_commit_s =
+        |dir: &PathBuf, commit: &str| dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.len() >= 7 && commit.starts_with(n));
+    let one = |package: &str| {
+        let value = |key: &str| {
+            let line = package.lines().find_map(|line| line.strip_prefix(key)?.trim_start().strip_prefix('='))?;
+            Some(line.trim().trim_matches('"'))
+        };
+        let (name, version, source) = (value("name")?, value("version")?, value("source")?);
+        let count = match source.strip_prefix("git+") {
+            Some(at) => checkouts.iter().filter(|dir| at.rsplit_once('#').is_some_and(|(_, commit)| is_commit_s(dir, commit))).count(),
+            None => registries.iter().filter(|registry| registry.join(format!("{name}-{version}")).is_dir()).count(),
+        };
+        Some(count.to_string())
+    };
+    lock.split("[[package]]").skip(1).map(|package| one(package).unwrap_or_else(|| "-".to_string())).collect()
+}
+
 /// The source of `package`, one of `lock`, in cargo's directory `home`.
 pub(crate) fn source(lock: &Lock, package: usize, home: &Path) -> Option<Source> {
     let Locked { name, version, source, .. } = &lock.packages[package];

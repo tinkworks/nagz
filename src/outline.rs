@@ -227,6 +227,9 @@ pub(crate) struct Outline {
     /// Whether a macro defined in it writes a glob ([`crate::unused_imports::writes_a_glob`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub writes_globs: bool,
+    /// The names of the macros that it may call, but for std's ([`crate::library_macros::names_called`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<String>,
     pub items: Vec<Item>,
 }
 
@@ -343,8 +346,9 @@ pub(crate) fn outline(text: &str, year: u16) -> Outline {
 
 /// [`outline`] of a text that is parsed already.
 pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
-    let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline::default() };
-    outline_with(text, file, attrs, None)
+    let calls = crate::library_macros::names_called(text).into_iter().map(String::from).collect();
+    let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline { calls, ..Outline::default() } };
+    Outline { calls, ..outline_with(text, file, attrs, None) }
 }
 
 /// The [`Outline`] of a file's text with the candidates of [`crate::exported_items`] and of `absolute_paths` in the place of the others, which the cache doesn't keep.
@@ -392,7 +396,7 @@ fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<(&
     let long_docs = crate::work::metered("exported_docs", || exported_docs::too_long(file.syntax()));
     let (deprecates, own_macros) =
         crate::work::metered("deprecated", || (crate::deprecated::deprecates(text, file.syntax()), crate::deprecated::own_macros(text)));
-    Outline { attrs, long_docs: long_docs.map(|at| reader.at(at)), deprecates, own_macros, writes_globs, items }
+    Outline { attrs, long_docs: long_docs.map(|at| reader.at(at)), deprecates, own_macros, writes_globs, calls: Vec::new(), items }
 }
 
 /// An attribute that applies to `node`, with the predicate of the `cfg_attr` around it when a clippy run doesn't

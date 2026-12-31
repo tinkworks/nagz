@@ -1,0 +1,60 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::fn_to_numeric_cast_any)]
+
+fn free(a: u8) -> u8 {
+    a
+}
+
+extern "C" fn of_c() {}
+
+struct S;
+
+impl S {
+    fn new() -> S {
+        S
+    }
+    fn method(&self) {
+        Self::new as usize; //~ clippy::fn_to_numeric_cast_any
+        S::method as usize; //~ clippy::fn_to_numeric_cast_any
+    }
+}
+
+fn found(given: fn(u8) -> u8, old: extern "C" fn()) {
+    free as usize; //~ clippy::fn_to_numeric_cast_any
+    free as u64; //~ clippy::fn_to_numeric_cast_any
+    free as i32; //~ clippy::fn_to_numeric_cast_any
+    free as u8; //~ clippy::fn_to_numeric_cast_any
+    (free) as usize; //~ clippy::fn_to_numeric_cast_any
+    of_c as usize; //~ clippy::fn_to_numeric_cast_any
+    S::new as usize; //~ clippy::fn_to_numeric_cast_any
+    S::method as i64; //~ clippy::fn_to_numeric_cast_any
+    given as usize; //~ clippy::fn_to_numeric_cast_any
+    old as usize; //~ clippy::fn_to_numeric_cast_any
+    let kept = free;
+    kept as usize; //~ clippy::fn_to_numeric_cast_any
+    let typed: fn(u8) -> u8 = free;
+    typed as usize; //~ clippy::fn_to_numeric_cast_any
+    free as usize + 1; //~ clippy::fn_to_numeric_cast_any
+    fn inner() {}
+    inner as usize; //~ clippy::fn_to_numeric_cast_any
+    println!("{}", free as usize); //~ clippy::fn_to_numeric_cast_any
+    #[allow(clippy::fn_to_numeric_cast_any)]
+    let _ = free as usize;
+}
+
+fn not_found(free: u8, given: fn(u8) -> u8) {
+    free as usize;
+    given(1) as usize;
+    given as *const ();
+    given as *const () as usize;
+    1u8 as usize;
+}
+
+mod inside {
+    const free: u8 = 1;
+
+    fn not_found() {
+        free as usize;
+    }
+}

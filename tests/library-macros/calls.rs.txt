@@ -1,0 +1,23 @@
+#![allow(dead_code)]
+use out_side::munch;
+out_side::items! {
+    pub const A: u32 = 01; //~ zero_prefixed_literal
+    pub fn a(x: Option<u32>) -> u32 { return x.unwrap(); } //~ needless_return unwrap_used
+    pub(crate) fn b() -> u32 { 1 } //~ pub_with_shorthand implicit_return
+}
+mod dropped { out_side::drops! { pub const A: u32 = 01; } }
+mod through { out_side::through! {
+    /// A comment, which ends with its line.
+    pub const A: u32 = 02; //~ zero_prefixed_literal
+} }
+mod inner { out_side::inner! { pub const A: u32 = 03; } } //~ zero_prefixed_literal
+out_side::property! { fn c() -> u32 { let x = 04; x } } //~ zero_prefixed_literal
+out_side::pinned! { pub(crate) struct S { pub(crate) a: u32, b: u32 } }
+munch! { M1: 1, M2: 05, M3: 3, } //~ zero_prefixed_literal
+pub fn d(x: Option<u32>) { out_side::logs!("{} {}", x.unwrap(), 06); } //~ unwrap_used zero_prefixed_literal
+macro_rules! own { ($i:item) => { $i pub const OWN: u32 = 011; } } //~ zero_prefixed_literal
+mod handed { out_side::hands!(own); }
+macro_rules! calls { ($e:expr) => { out_side::value!($e + 012) } } //~ zero_prefixed_literal
+pub fn e() -> u32 { return calls!(013); } //~ zero_prefixed_literal needless_return
+pub fn f() -> u32 { out_side::value!(1) } //~ implicit_return
+pub fn g(x: Option<u32>) -> Option<u32> { out_side::some!(x.expect("a")) } //~ expect_used implicit_return

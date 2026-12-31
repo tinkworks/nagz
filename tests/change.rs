@@ -69,6 +69,10 @@ const BODIES: &[&str] = &[
     "use crate::x::*;\nlead! { pub fn l(o: Option<u8>) -> u8 { return o.unwrap(); } }\n",
     "#[macro_export]\nmacro_rules! tail { () => { pub const Y: u8 = 04; } }\n",
     "crate::tail!();\n",
+    // What the first package's library does with what the second gives it.
+    "#[macro_export]\nmacro_rules! pass { ($($t:tt)*) => { $($t)* } }\n",
+    "#[macro_export]\nmacro_rules! pass { ($($t:tt)*) => {} }\n",
+    "p::pass! { pub const X: u8 = 05; }\n",
     // What writes a `mod`, for this file or another: what the file below inherits hangs on the definition.
     "macro_rules! hand { ($($i:item)*) => { $(#[allow(clippy::unwrap_used)] $i)* }; }\nmacro_rules! name { ($n:ident) => { mod $n; }; }\n",
     "macro_rules! hand { ($($i:item)*) => { $(#[cfg(test)] $i)* }; }\nmacro_rules! name { ($n:ident) => { #[allow(clippy::todo)] mod $n; }; }\n",
@@ -755,6 +759,17 @@ fn a_macro_that_changes_adds_a_finding_in_the_files_that_call_it() {
         ])
     };
     assert_eq!(both_ways(&of(uses), &of(empty)), [["a/src/x.rs:clippy::unused_async"]; 2]);
+}
+
+/// A library's macro that keeps what it is given, and didn't, adds a finding in the file of another package that calls it.
+#[test]
+fn a_library_s_macro_that_changes_adds_a_finding_in_its_callers() {
+    let of = |rule: &str| {
+        let library = format!("#[macro_export] macro_rules! m {{ ($($t:tt)*) => {{ {rule} }} }}\n");
+        with_macros(&[("a/src/lib.rs", "mod x;\n"), ("a/src/x.rs", "ext::m! { pub const A: u8 = 01; }\n"), ("ext/src/lib.rs", &library)])
+    };
+    assert_eq!(both_ways(&of(""), &of("$($t)*")), [["a/src/x.rs:clippy::zero_prefixed_literal"]; 2]);
+    assert_eq!(both_ways(&of("$($t)*"), &of("")), [[""; 0]; 2]);
 }
 
 /// Which macros there are to call depends on the manifests too, and on which package has a library.

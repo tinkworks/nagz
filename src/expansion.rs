@@ -4,11 +4,12 @@
 //!
 //! Only a call that this can be sure of is expanded: one by a path that [`paths`] knows, or by its name alone, of a `macro_rules!` that is before it in a scope around
 //! it, where the file gives that name to nothing else ([`OwnMacros::are_all`]), and that [`rules`] can match and write out as code
-//! without an error. What the crate's other files define comes as [`Given`] ([`of_given`]); what another crate does isn't known here. What
-//! has a finding there is said by [`Lint::within`](crate::Lint::within).
+//! without an error. What the crate's other files define comes as [`Given`] ([`of_given`]), and so does what a library exports
+//! ([`of_libraries`]): of that, only what the call gives has findings. What has a finding there is said by [`Lint::within`](crate::Lint::within).
 
 pub(crate) mod paths;
 pub(crate) mod rules;
+mod telling;
 
 use crate::Lint;
 use crate::lints::Within;
@@ -19,11 +20,12 @@ use crate::syntax::walk;
 use paths::ByPath;
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
-use rules::Definition;
+use rules::{Body, Definition};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 
 /// How many calls may be in each other: a macro that calls itself for each of its tokens is as deep as they are many.
 const DEEPEST: usize = 16;
@@ -39,6 +41,10 @@ const FOR_A_FILE: usize = 1 << 14;
 /// crate for many systems has dozens of them.
 const DEEPEST_FOR_ITEMS: usize = 64;
 const FOR_EACH_BYTE_OF_ITEMS: usize = 64;
+
+/// The same for [`of_libraries`]: a macro such as `bitflags!` writes some 30 KiB for the few lines that it is given.
+const FOR_EACH_BYTE_OF_LIBRARIES: usize = 8;
+const FOR_A_FILE_OF_LIBRARIES: usize = 1 << 16;
 
 /// The most calls that are expanded for one file, those in what others write among them.
 const MOST_CALLS: usize = 1 << 12;
@@ -56,7 +62,7 @@ const ON_VISIBILITIES: [Lint; 5] = [
 pub(crate) type Source = usize;
 
 /// A `macro_rules!` of another file of the crate that this one may call by the name alone, or one of the crate that a path names.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug)]
 pub(crate) struct Given<'a> {
     pub(crate) name: &'a str,
     /// Where the name has it here, in bytes.
@@ -65,6 +71,30 @@ pub(crate) struct Given<'a> {
     pub(crate) by: Option<ByPath>,
     /// The definition, without its attributes. `None` when it isn't known which macro the name has there.
     pub(crate) text: Option<&'a str>,
+    /// The library that exports it, for one of another crate ([`crate::library_macros`]).
+    pub(crate) library: Option<InLibrary<'a>>,
+}
+
+/// Where a macro of another crate is from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InLibrary<'a> {
+    /// The name that the file has for the library.
+    pub(crate) name: &'a str,
+    pub(crate) year: u16,
+    /// Whether the calls in what it writes are of its library's macros first.
+    pub(crate) inner: bool,
+    pub(crate) read: Shelf<'a>,
+}
+
+/// The rules of a library's macro, which the first file that expands a call of it reads for all of them.
+#[derive(Clone, Copy)]
+pub(crate) struct Shelf<'a>(pub(crate) &'a OnceLock<Option<Arc<Body>>>);
+
+/// The text of a macro says what its rules are, and whether they were read is no part of a key.
+impl std::fmt::Debug for Shelf<'_> {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Ok(())
+    }
 }
 
 /// A name that a `mod name;` of the file gives to a macro of what it loads, as an attribute there says, and where it does, in bytes: a
@@ -85,6 +115,8 @@ struct Piece {
     text: Source,
     /// The expansion whose definition wrote it, or 0 for what the file has as an argument.
     by: usize,
+    /// Whether that definition is another crate's, of which clippy says nothing.
+    outside: bool,
     /// Whether it is an argument for a name, a type or the like.
     is_name: bool,
     /// Whether it is, or has, a `$b:block`.
@@ -93,9 +125,54 @@ struct Piece {
 
 impl Piece {
     /// What the definition `by` in `text` has itself.
-    fn of_rule(segment: &rules::Segment, text: Source, by: usize) -> Piece {
-        Piece { at: segment.at.clone(), file: segment.of.start, text, by, is_name: false, is_block: false }
+    fn of_rule(segment: &rules::Segment, text: Source, by: usize, outside: bool) -> Piece {
+        Piece { at: segment.at.clone(), file: segment.of.start, text, by, outside, is_name: false, is_block: false }
     }
+}
+
+/// A library's macro calls std's by a path into its own crate, as `log!` does `$crate::__private_api::format_args!(..)`. Put spaces for such a
+/// path in what it wrote, up to the name, which says enough: `exports` has the names of the library's own macros.
+fn name_std_s_alone(expansion: &mut rules::Expansion, exports: &dyn Fn(&str) -> bool) {
+    let mut paths = Vec::new();
+    for (at, _) in expansion.text.match_indices("crate :: ") {
+        let mut end = at + "crate :: ".len();
+        let name = loop {
+            let rest = &expansion.text[end..];
+            let Some((name, after)) = rest.split_once(' ') else { break None };
+            if after.starts_with("! ") {
+                break Some(name);
+            }
+            if !after.starts_with(":: ") {
+                break None;
+            }
+            end += name.len() + " :: ".len();
+        };
+        let of_rule = |s: &rules::Segment| s.at.start == at && s.from == rules::From::Rule;
+        if name.is_some_and(|name| crate::library_macros::OF_STD.contains(&name) && !exports(name))
+            && expansion.segments.iter().any(of_rule)
+        {
+            paths.push(at..end);
+        }
+    }
+    for path in paths {
+        let spaces = " ".repeat(path.len());
+        expansion.text.replace_range(path, &spaces);
+    }
+}
+
+/// What of the arguments of `call` no library wrote, each part on a line of its own: one may be a comment.
+fn given_text(call: &Call<'_>) -> Option<String> {
+    let given = call.node.children().find(|n| n.kind() == SyntaxKind::TOKEN_TREE)?.text_range();
+    let (from, to) = (usize::from(given.start()), usize::from(given.end()));
+    let Some(pieces) = call.pieces else { return Some(call.text[from..to].to_string()) };
+    let first = pieces.partition_point(|p| p.at.end <= from);
+    let parts = pieces[first..].iter().take_while(|p| p.at.start < to).filter(|p| !p.outside);
+    Some(parts.map(|p| &call.text[p.at.start.max(from)..p.at.end.min(to)]).collect::<Vec<_>>().join("\n"))
+}
+
+/// What `call` gives its macro.
+fn made_tree<'c>(call: &Call<'c>) -> Option<&'c str> {
+    Some(&call.text[call.node.children().find(|n| n.kind() == SyntaxKind::TOKEN_TREE)?.text_range()])
 }
 
 /// What one call writes.
@@ -142,6 +219,12 @@ impl Expanded {
     fn writes(&self, node: &SyntaxNode) -> bool {
         let range = node.text_range();
         self.written.start <= range.start().into() && usize::from(range.end()) <= self.written.end
+    }
+
+    /// Whether a library's macro wrote one of the ends of `node`, without its attributes.
+    fn is_a_library_s(&self, node: &SyntaxNode) -> bool {
+        let ends = [Some(head_start(node).into()), usize::from(node.text_range().end()).checked_sub(1)];
+        ends.into_iter().flatten().filter_map(|at| self.piece(at)).any(|p| p.outside)
     }
 
     fn is_given(&self, node: &SyntaxNode) -> bool {
@@ -268,7 +351,7 @@ impl Expanded {
         let start = if start < own && is_put_around && self.is_given(node) { own } else { start };
         let at = usize::from(start);
         // A parenthesis of the definition's before what the call gave isn't where that starts.
-        let first = self.piece(at).filter(|first| {
+        let first = self.piece(at).filter(|first| !first.outside).filter(|first| {
             first.by == 0 || !matches!(lint.within(), Within::Given | Within::GivenWhole | Within::InFunction | Within::Kept)
         })?;
         // What starts there: the node, or a part of it such as a field. Where a lint is about the visibility that one starts with,
@@ -284,6 +367,13 @@ impl Expanded {
         if self.unseen.contains(&at) || first.is_name && whole.as_ref().is_some_and(is_field) {
             return None;
         }
+        // clippy says nothing of an item that a library's macro has a part in, whatever is in a visibility that the call gave, nor of what
+        // the functions that it writes return.
+        let is_function = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::FN | SyntaxKind::CLOSURE_EXPR);
+        let function = || node.ancestors().find(is_function).filter(|_| lint == Lint::ImplicitReturn);
+        if whole.as_ref().is_some_and(|n| self.is_a_library_s(n)) || function().is_some_and(|n| self.is_a_library_s(&n)) {
+            return None;
+        }
         let is_known = whole
             .is_none_or(|n| ON_VISIBILITIES.contains(&lint) && is_visibility(&n) || first.by != 0 && !self.nested || self.is_of_one(&n));
         TextSize::try_from(first.file + at - first.at.start).ok().filter(|_| is_known).map(|at| (first.text, at))
@@ -296,33 +386,59 @@ struct Known<'a> {
     scope: Range<TextSize>,
     /// Only a path names it, or a `use`.
     by: Option<ByPath>,
-    /// Its rules, with the text that they are in. `None` for one that isn't expanded.
-    group: Option<(Source, &'a str, SyntaxNode)>,
+    /// See [`Given::library`].
+    library: Option<InLibrary<'a>>,
+    text: &'a str,
+    /// Its rules, once something asks for them: a file calls few of a library's macros. `None` for one that isn't expanded.
+    group: OnceCell<Option<SyntaxNode>>,
+    /// The text that the definition is in.
+    source: Source,
     definition: OnceCell<Option<Definition<'a>>>,
 }
 
 impl<'a> Known<'a> {
-    fn new(name: String, scope: Range<TextSize>, group: Option<(Source, &'a str, SyntaxNode)>) -> Known<'a> {
-        Known { name, scope, by: None, group, definition: OnceCell::new() }
+    fn new(name: String, scope: Range<TextSize>, text: &'a str, group: SyntaxNode) -> Known<'a> {
+        let (group, definition) = (OnceCell::from(Some(group)), OnceCell::new());
+        Known { name, scope, by: None, library: None, text, group, source: 0, definition }
     }
 
     /// Of another file.
     fn given(at: usize, given: &Given<'a>, year: u16) -> Known<'a> {
-        let group = |text: &'a str| {
-            let file = nesting::parse(text, nesting::edition(year))?.tree();
-            Some((at + 1, text, file.syntax().children().find_map(ast::MacroRules::cast)?.token_tree()?.syntax().clone()))
+        let known = Known {
+            name: given.name.to_string(),
+            scope: TextSize::from(given.scope.start)..TextSize::from(given.scope.end),
+            by: given.by.clone(),
+            library: given.library,
+            text: given.text.unwrap_or_default(),
+            group: if given.text.is_some() { OnceCell::new() } else { OnceCell::from(None) },
+            source: at + 1,
+            definition: OnceCell::new(),
         };
-        let scope = TextSize::from(given.scope.start)..TextSize::from(given.scope.end);
-        Known { by: given.by.clone(), ..Known::new(given.name.to_string(), scope, given.text.and_then(group)) }
+        if known.library.is_none() {
+            known.group(year);
+        }
+        known
     }
 
-    fn definition(&self) -> Option<&Definition<'a>> {
-        self.definition.get_or_init(|| self.group.as_ref().map(|(_, text, group)| Definition::new(group, text))).as_ref()
+    /// Its rules, those of another file's read in the edition `year` where it isn't a library's.
+    fn group(&self, year: u16) -> Option<&SyntaxNode> {
+        let year = self.library.map_or(year, |library| library.year);
+        let read = || {
+            let file = nesting::parse(self.text, nesting::edition(year))?.tree();
+            Some(file.syntax().children().find_map(ast::MacroRules::cast)?.token_tree()?.syntax().clone())
+        };
+        self.group.get_or_init(read).as_ref()
     }
 
-    /// The text that the definition is in.
-    fn source(&self) -> Source {
-        self.group.as_ref().map_or(0, |(source, ..)| *source)
+    fn definition(&self, year: u16) -> Option<&Definition<'a>> {
+        let read = || self.group(year).map(|group| Arc::new(Body::new(group, self.text)));
+        let body = || self.library.map_or_else(read, |library| library.read.0.get_or_init(read).clone());
+        self.definition.get_or_init(|| body().map(|body| Definition { text: self.text, body })).as_ref()
+    }
+
+    /// The text of its rules, or of the whole definition where they aren't read yet.
+    fn rules(&self) -> Option<String> {
+        self.group.get().map_or_else(|| Some(self.text.to_string()), |group| Some(group.as_ref()?.text().to_string()))
     }
 }
 
@@ -407,18 +523,44 @@ fn around(call: &SyntaxNode) -> Option<(String, &'static str)> {
 /// A macro by its text and its place there, what is around a call of it, the attributes there and what it is given but for types of numbers.
 type ButForTypes = (Source, TextSize, Option<SyntaxNode>, Vec<String>, String);
 
+/// Which calls are expanded, and what of that is given.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// Those of the file's own macros.
+    Own,
+    /// What a macro of another file has a part in: the calls of one, and those in what it writes.
+    Others,
+    /// The same of a macro of another crate.
+    Libraries,
+    /// The calls that stand where the items of a module do and may write a `mod` ([`of_items`]).
+    Items,
+}
+
+/// What a file's crates want of the calls of libraries' macros ([`of_libraries`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Wanted<'a> {
+    /// Whether the value that a call has may be a finding, whatever it is given.
+    pub(crate) values: bool,
+    /// The names that `clippy.toml` disallows.
+    pub(crate) names: &'a [&'a str],
+}
+
+/// Each call.
+const EVERY: Wanted<'_> = Wanted { values: true, names: &[] };
+
 struct Expander<'a> {
     known: Rc<Vec<Known<'a>>>,
+    /// Their names, each with whether only libraries have a macro by it.
+    names: HashMap<String, bool>,
     scopes: paths::Scopes,
     /// The macros that the file may have in a way that `known` doesn't show, such as by what another macro writes.
     unseen: HashSet<String>,
     open: Vec<Open>,
     handed: &'a [HandedOn],
-    /// Whether only what a macro of another file has a part in is asked for: the calls of one, and those in what it writes.
-    of_others: bool,
-    /// The macros that may write a `mod` by themselves, when only the calls that stand where the items of a module do and may write one are
-    /// asked for ([`of_items`]).
-    of_items: Option<HashSet<String>>,
+    asked: Asked,
+    wanted: Wanted<'a>,
+    /// The macros that may write a `mod` by themselves for [`Asked::Items`], and those that may call a library's for [`Asked::Libraries`].
+    leading: HashSet<String>,
     /// Whether one of the macros asks for a type of numbers by its name ([`Definition::tells_number_types`]).
     tells_types: OnceCell<bool>,
     year: u16,
@@ -445,20 +587,94 @@ struct Call<'c> {
     attrs: Rc<Vec<String>>,
     constant: bool,
     depth: usize,
-    /// Whether a macro of another file wrote it.
+    /// Whether a macro that [`Asked`] is about wrote it.
     of_others: bool,
+}
+
+/// The parts of what `expansion`, that of `call`, writes, and [`Expanded::unseen`] of it, where `before` is how much is put before it. The definition
+/// is in the text `source`, its expansion is the one `by`, and `outside` says whether it is a library's.
+fn pieces(
+    expansion: &rules::Expansion,
+    call: &Call<'_>,
+    (source, by, outside): (Source, usize, bool),
+    before: usize,
+) -> (Vec<Piece>, Vec<usize>) {
+    let mut pieces = Vec::new();
+    let mut unseen = expansion.unseen.clone();
+    for segment in &expansion.segments {
+        if segment.from == rules::From::Rule {
+            pieces.push(Piece::of_rule(segment, source, by, outside));
+            continue;
+        }
+        // Without the parentheses that are put around an expression, which nobody wrote.
+        let put = (segment.at.len() - segment.of.len()) / 2;
+        let start = segment.at.start + put;
+        let is_name = segment.from == rules::From::Other;
+        let is_block = segment.from == rules::From::Block;
+        let Some(outer) = call.pieces else {
+            pieces.push(Piece {
+                at: start..segment.at.end - put,
+                file: segment.of.start,
+                text: 0,
+                by: 0,
+                outside: false,
+                is_name,
+                is_block,
+            });
+            continue;
+        };
+        let inside = call.unseen.iter().filter(|at| segment.of.contains(at));
+        unseen.extend(inside.map(|at| start + at - segment.of.start));
+        let first = outer.partition_point(|p| p.at.end <= segment.of.start);
+        for piece in outer[first..].iter().take_while(|p| p.at.start < segment.of.end) {
+            let (from, to) = (piece.at.start.max(segment.of.start), piece.at.end.min(segment.of.end));
+            pieces.push(Piece {
+                at: start + from - segment.of.start..start + to - segment.of.start,
+                file: piece.file + from - piece.at.start,
+                text: piece.text,
+                by: piece.by,
+                outside: piece.outside,
+                is_name: is_name || piece.is_name,
+                is_block: is_block || piece.is_block,
+            });
+        }
+    }
+    let unseen = unseen.into_iter().map(|at| at + before).collect();
+    for piece in &mut pieces {
+        piece.at = piece.at.start + before..piece.at.end + before;
+    }
+    (pieces, unseen)
 }
 
 impl<'a> Expander<'a> {
     /// The definition that `call` is of, by where the call in the file is: a `macro_rules!` has the names of its scope.
     fn definition<'k>(&self, known: &'k [Known<'a>], made: &ast::MacroCall, call: &Call<'_>) -> Option<&'k Known<'a>> {
         let path = crate::outline::segments(&made.path()?)?;
-        let [name] = path.as_slice() else { return paths::named(known, &self.scopes, call, &path) };
+        // Most calls are of std's macros, and no library has one by such a name.
+        if self.asked == Asked::Libraries
+            && path
+                .last()
+                .is_some_and(|last| crate::library_macros::OF_STD.contains(&last.as_str()) && !known.iter().any(|k| k.name == *last))
+        {
+            return None;
+        }
+        if let Some(library) = Self::library_of(known, made, call) {
+            let is_its = |name: &str| known.iter().find(|k| k.name == name && k.library.is_some_and(|l| l.name == library.name));
+            match path.as_slice() {
+                // `$crate::m!()`.
+                [first, name] if first == "crate" => return is_its(name),
+                [first, ..] if first == "crate" => return None,
+                [name] if library.inner && is_its(name).is_some() => return is_its(name),
+                _ => {}
+            }
+        }
+        let by_path = || paths::named(known, &self.scopes, call, &path).or_else(|| paths::of_library(known, &self.scopes, call, &path));
+        let [name] = path.as_slice() else { return by_path() };
         let at = call.root.text_range().start();
         // The last one before it is the one that the name has there.
-        let Some(known) = known.iter().rfind(|k| k.by.is_none() && k.name == *name && k.scope.contains(&at)) else {
+        let Some(known) = known.iter().rfind(|k| k.by.is_none() && k.library.is_none() && k.name == *name && k.scope.contains(&at)) else {
             let may_be_another = self.unseen.contains(name) || self.open.iter().any(|o| o.scope.contains(&at) && o.may_define(name));
-            return if may_be_another { None } else { paths::named(known, &self.scopes, call, &path) };
+            return if may_be_another { None } else { by_path() };
         };
         // But for one of a `#[macro_use] mod` after it.
         let is_after = |o: &&Open| o.scope.start > known.scope.start && o.scope.contains(&at);
@@ -473,9 +689,28 @@ impl<'a> Expander<'a> {
         Some(known)
     }
 
-    /// Whether what `call`, of the macro `of`, writes is asked for: any, or one that may write a `mod`.
+    /// The library whose macro wrote the name that `made` has for its own.
+    fn library_of(known: &[Known<'a>], made: &ast::MacroCall, call: &Call<'_>) -> Option<InLibrary<'a>> {
+        let (pieces, at) = (call.pieces?, usize::from(made.path()?.syntax().text_range().start()));
+        let piece = pieces.get(pieces.partition_point(|p| p.at.end <= at)).filter(|p| p.outside && p.at.contains(&at))?;
+        known.iter().find(|k| k.source == piece.text)?.library
+    }
+
+    /// Whether what `call`, of the macro `of`, writes is asked for: any, one that may write a `mod`, or one that may call a library's.
     fn is_asked(&self, of: &Known<'_>, call: &Call<'_>) -> bool {
-        self.of_items.as_ref().is_none_or(|own| own.contains(&of.name) || may_have_a_module(&call.node.text().to_string()))
+        let text = || &call.text[call.node.text_range()];
+        match self.asked {
+            Asked::Own | Asked::Others => true,
+            Asked::Items => self.leading.contains(&of.name) || may_have_a_module(text()),
+            Asked::Libraries => {
+                let leads = |text: &str| crate::shared_macros::called(text).any(|name| self.leading.contains(name));
+                if of.library.is_none() {
+                    return call.of_others || self.leading.contains(&of.name) || made_tree(call).is_some_and(leads);
+                }
+                let whose = |name: &str| self.names.get(name).copied();
+                self.wanted.values || given_text(call).is_none_or(|text| telling::may_tell(&text, self.wanted.names, &whose))
+            }
+        }
     }
 
     /// Expand `call` and the calls in what it writes.
@@ -483,18 +718,19 @@ impl<'a> Expander<'a> {
         let made = ast::MacroCall::cast(call.node.clone())?;
         let known = Rc::clone(&self.known);
         let known_as = self.definition(&known, &made, call)?;
-        let (definition, source) = (known_as.definition()?, known_as.source());
-        let of_others = call.of_others || source != 0;
+        let source = known_as.source;
+        let of_others = call.of_others || if self.asked == Asked::Libraries { known_as.library.is_some() } else { source != 0 };
         self.count += 1;
-        if !self.is_asked(known_as, call) || self.count > MOST_CALLS || self.written > self.most {
+        let definition = if self.is_asked(known_as, call) { known_as.definition(self.year)? } else { return None };
+        if self.count > MOST_CALLS || self.written > self.most {
             return None;
         }
         let given = made.token_tree()?;
-        let written = given.syntax().text().to_string();
+        let written = &call.text[given.syntax().text_range()];
         // Of the same scope and under the same attributes, one is enough.
-        let tells_types = || known.iter().filter_map(Known::definition).any(Definition::tells_number_types);
+        let tells_types = || known.iter().filter_map(|k| k.definition(self.year)).any(Definition::tells_number_types);
         let alike = !*self.tells_types.get_or_init(tells_types);
-        if let Some(key) = rules::but_for_number_types(&written).filter(|_| alike) {
+        if let Some(key) = rules::but_for_number_types(written).filter(|_| alike) {
             let is_call = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR | SyntaxKind::EXPR_STMT);
             let around = call.root.ancestors().find(|n| !is_call(n));
             let attrs = own_attrs(call.root).chain(call.attrs.iter().cloned()).chain(own_attrs(call.node)).collect();
@@ -503,7 +739,11 @@ impl<'a> Expander<'a> {
             }
         }
         let given = rules::arguments(given.syntax(), call.text).ok()?;
-        let expansion = definition.expand(&given, call.text, self.year, true, alike).ok()?;
+        let mut expansion = definition.expand(&given, call.text, self.year, true, alike).ok()?;
+        if let Some(library) = known_as.library {
+            let exports = |name: &str| known.iter().any(|k| k.name == name && k.library.is_some_and(|l| l.name == library.name));
+            name_std_s_alone(&mut expansion, &exports);
+        }
         self.written += expansion.text.len();
         if self.written > self.most || expansion.segments.is_empty() {
             return None;
@@ -511,41 +751,7 @@ impl<'a> Expander<'a> {
         let (before, after) = around(call.node)?;
         let text = format!("{before}{}{after}", expansion.text);
         let parse = nesting::parse(&text, nesting::edition(self.year)).filter(|p| p.errors().is_empty())?;
-        let mut pieces = Vec::new();
-        let mut unseen = expansion.unseen;
-        for segment in &expansion.segments {
-            if segment.from == rules::From::Rule {
-                pieces.push(Piece::of_rule(segment, source, self.count));
-                continue;
-            }
-            // Without the parentheses that are put around an expression, which nobody wrote.
-            let put = (segment.at.len() - segment.of.len()) / 2;
-            let start = segment.at.start + put;
-            let is_name = segment.from == rules::From::Other;
-            let is_block = segment.from == rules::From::Block;
-            let Some(outer) = call.pieces else {
-                pieces.push(Piece { at: start..segment.at.end - put, file: segment.of.start, text: 0, by: 0, is_name, is_block });
-                continue;
-            };
-            let inside = call.unseen.iter().filter(|at| segment.of.contains(at));
-            unseen.extend(inside.map(|at| start + at - segment.of.start));
-            let first = outer.partition_point(|p| p.at.end <= segment.of.start);
-            for piece in outer[first..].iter().take_while(|p| p.at.start < segment.of.end) {
-                let (from, to) = (piece.at.start.max(segment.of.start), piece.at.end.min(segment.of.end));
-                pieces.push(Piece {
-                    at: start + from - segment.of.start..start + to - segment.of.start,
-                    file: piece.file + from - piece.at.start,
-                    text: piece.text,
-                    by: piece.by,
-                    is_name: is_name || piece.is_name,
-                    is_block: is_block || piece.is_block,
-                });
-            }
-        }
-        let unseen = unseen.into_iter().map(|at| at + before.len()).collect();
-        for piece in &mut pieces {
-            piece.at = piece.at.start + before.len()..piece.at.end + before.len();
-        }
+        let (pieces, unseen) = pieces(&expansion, call, (source, self.count, known_as.library.is_some()), before.len());
         let made = Expanded {
             root: parse.tree().syntax().clone(),
             text,
@@ -558,13 +764,15 @@ impl<'a> Expander<'a> {
             written: before.len()..before.len() + expansion.text.len(),
             nested: call.depth > 0,
         };
-        if call.depth < if self.of_items.is_some() { DEEPEST_FOR_ITEMS } else { DEEPEST } {
+        // The calls in it that are expanded, which have what they are given again.
+        let mut passed: Vec<Range<usize>> = Vec::new();
+        if call.depth < if self.asked == Asked::Items { DEEPEST_FOR_ITEMS } else { DEEPEST } {
             for node in walk::nodes(&made.root, |kind| kind == SyntaxKind::MACRO_CALL) {
-                if self.of_items.is_some() && !is_among_items(&node) {
+                if self.asked == Asked::Items && !is_among_items(&node) {
                     continue;
                 }
                 let attrs = made.attrs.iter().cloned().chain(attrs_within(&node)).collect();
-                self.expand(&Call {
+                let is_expanded = self.expand(&Call {
                     node: &node,
                     text: &made.text,
                     pieces: Some(&made.pieces),
@@ -575,9 +783,19 @@ impl<'a> Expander<'a> {
                     depth: call.depth + 1,
                     of_others,
                 });
+                passed.extend(is_expanded.map(|()| node.text_range().start().into()..node.text_range().end().into()));
             }
         }
-        if of_others || !self.of_others {
+        let is_asked = match self.asked {
+            Asked::Own | Asked::Items => true,
+            Asked::Others => of_others,
+            // A macro that takes one token after another hands on all that it is given, once for each.
+            Asked::Libraries => {
+                let is_passed = |p: &Piece| p.outside || passed.iter().any(|at| at.start <= p.at.start && p.at.end <= at.end);
+                of_others && (self.wanted.values || !made.pieces.iter().all(is_passed))
+            }
+        };
+        if is_asked {
             self.out.push(made);
         }
         Some(())
@@ -586,12 +804,29 @@ impl<'a> Expander<'a> {
 
 /// What the calls in `file`, whose text is `text`, of its own macros write, where none of those `handed` on to it has the name.
 pub(crate) fn of_file(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, handed: &[HandedOn]) -> Vec<Expanded> {
-    if text.contains("macro_rules") { written(text, file, own, (&[], handed), false) } else { Vec::new() }
+    if text.contains("macro_rules") { written(text, file, own, (&[], handed), (Asked::Own, EVERY)) } else { Vec::new() }
 }
 
 /// What the calls in `file` of the macros `given` write, and the calls in that: not what [`of_file`] has.
 pub(crate) fn of_given(text: &str, file: &SyntaxNode, own: &OwnMacros<'_>, given: &[Given<'_>]) -> Vec<Expanded> {
-    if given.iter().any(|g| g.text.is_some()) { written(text, file, own, (given, &[]), false) } else { Vec::new() }
+    if given.iter().any(|g| g.text.is_some()) { written(text, file, own, (given, &[]), (Asked::Others, EVERY)) } else { Vec::new() }
+}
+
+/// What the calls in `file` of the macros of libraries write, those in what other macros write among them. `others` are first the macros
+/// that the file has of its crate's other files, and then those of libraries. Where no values are `wanted`, a call that gives nothing which a lint is
+/// about isn't expanded.
+pub(crate) fn of_libraries(
+    text: &str,
+    file: &SyntaxNode,
+    own: &OwnMacros<'_>,
+    others: (&[Given<'_>], &[HandedOn]),
+    wanted: Wanted<'_>,
+) -> Vec<Expanded> {
+    if others.0.iter().any(|g| g.library.is_some() && g.text.is_some()) {
+        written(text, file, own, others, (Asked::Libraries, wanted))
+    } else {
+        Vec::new()
+    }
 }
 
 /// Whether the call `node` stands where a module has its items.
@@ -608,12 +843,14 @@ fn may_have_a_module(text: &str) -> bool {
 
 /// The names of those of `known` that may write a `mod` whatever they are given: they have the word, or call one that does.
 fn writing_modules(known: &[Known<'_>]) -> HashSet<String> {
-    let text = |k: &Known<'_>| k.group.as_ref().map(|(_, _, group)| (k.name.clone(), group.text().to_string()));
-    let mut others: Vec<(String, String)> = known.iter().filter_map(text).collect();
-    let mut out: HashSet<String> = HashSet::new();
+    leading_to(known, HashSet::new(), &may_have_a_module)
+}
+
+/// `out`, and the names of those of `known` whose rules `has` something, or that call one that is in it.
+fn leading_to(known: &[Known<'_>], mut out: HashSet<String>, has: &dyn Fn(&str) -> bool) -> HashSet<String> {
+    let mut others: Vec<(String, String)> = known.iter().filter_map(|k| Some((k.name.clone(), k.rules()?))).collect();
     loop {
-        let writes =
-            |(_, text): &(String, String)| may_have_a_module(text) || crate::shared_macros::called(text).any(|name| out.contains(name));
+        let writes = |(_, text): &(String, String)| has(text) || crate::shared_macros::called(text).any(|name| out.contains(name));
         let (more, rest): (Vec<_>, Vec<_>) = others.into_iter().partition(writes);
         if more.is_empty() {
             return out;
@@ -631,7 +868,15 @@ pub(crate) fn of_items(
     own: &OwnMacros<'_>,
     others: (&[Given<'_>], &[HandedOn]),
 ) -> HashMap<SyntaxNode, SyntaxNode> {
-    written(text, file, own, others, true).into_iter().map(|made| (made.of, made.root)).collect()
+    written(text, file, own, others, (Asked::Items, EVERY)).into_iter().map(|made| (made.of, made.root)).collect()
+}
+
+/// The names among those `given` by a path that `text` defines somewhere else than where `times` counts them.
+fn unseen_in(text: &str, given: &[Given<'_>], times: &HashMap<String, usize>) -> HashSet<String> {
+    let mut all: HashMap<&str, usize> = HashMap::new();
+    defined(text).for_each(|name| *all.entry(name).or_default() += 1);
+    let by_path = given.iter().filter(|g| g.by.is_some() || g.library.is_some()).map(|g| g.name);
+    by_path.filter(|name| times.get(*name) != all.get(name)).map(str::to_string).collect()
 }
 
 /// The name of each `macro_rules!` in `text`, those in what a macro writes or takes among them.
@@ -646,8 +891,9 @@ fn written(
     file: &SyntaxNode,
     own: &OwnMacros<'_>,
     (given, handed): (&[Given<'_>], &[HandedOn]),
-    of_items: bool,
+    (asked, wanted): (Asked, Wanted<'_>),
 ) -> Vec<Expanded> {
+    let of_items = asked == Asked::Items;
     // What a `clippy::msrv` in the file is on isn't followed into what a macro writes. A module has it from its own file's place.
     if !of_items && text.contains("msrv") {
         return Vec::new();
@@ -655,7 +901,14 @@ fn written(
     let mut known: Vec<Known<'_>> = Vec::new();
     // Those that some build doesn't have, or that aren't read.
     let mut unsure: HashSet<String> = HashSet::new();
-    for node in walk::nodes(file, |kind| kind == SyntaxKind::MACRO_RULES) {
+    // One walk over the file for all three.
+    let (mut modules, mut calls) = (Vec::new(), Vec::new());
+    for node in walk::nodes(file, |kind| matches!(kind, SyntaxKind::MACRO_RULES | SyntaxKind::MODULE | SyntaxKind::MACRO_CALL)) {
+        match node.kind() {
+            SyntaxKind::MODULE => modules.push(node.clone()),
+            SyntaxKind::MACRO_CALL => calls.push(node.clone()),
+            _ => {}
+        }
         let Some(rules) = ast::MacroRules::cast(node.clone()) else { continue };
         let Some(name) = rules.name().map(|n| n.text().trim_start_matches("r#").to_string()) else { continue };
         let (Some(around), Some(group)) = (node.parent(), rules.token_tree()) else { continue };
@@ -663,7 +916,7 @@ fn written(
             unsure.insert(name.clone());
         }
         let scope = node.text_range().end()..around.text_range().end();
-        known.push(Known::new(name, scope, Some((0, text, group.syntax().clone()))));
+        known.push(Known::new(name, scope, text, group.syntax().clone()));
     }
     let mut times: HashMap<String, usize> = HashMap::new();
     for one in &known {
@@ -671,34 +924,51 @@ fn written(
     }
     for one in &mut known {
         if unsure.contains(&one.name) || !own.are_all(&one.name, times[&one.name]) {
-            one.group = None;
+            one.group = OnceCell::from(None);
         }
     }
-    if known.iter().all(|k| k.group.is_none()) && given.is_empty() {
+    if known.iter().all(|k| matches!(k.group.get(), Some(None))) && given.is_empty() {
         return Vec::new();
     }
-    let is_seen = |name: &str| times.get(name).copied().unwrap_or_default() == defined(text).filter(|n| *n == name).count();
-    let by_path: HashSet<&str> = given.iter().filter(|g| g.by.is_some()).map(|g| g.name).collect();
-    let unseen = by_path.into_iter().filter(|name| !is_seen(name)).map(str::to_string).collect();
+    let unseen = unseen_in(text, given, &times);
     known.extend(given.iter().enumerate().map(|(at, given)| Known::given(at, given, own.year)));
     // The last one that is before a call is its macro. What another file hands on is there from the end of the `mod`.
     known.sort_by_key(|k| k.scope.start);
-    let for_each_byte = if of_items { FOR_EACH_BYTE_OF_ITEMS } else { FOR_EACH_BYTE };
-    let most = MOST_WRITTEN.min(FOR_A_FILE + for_each_byte * text.len());
-    let writes = of_items.then(|| writing_modules(&known));
+    let (for_a_file, for_each_byte) = match asked {
+        Asked::Own | Asked::Others => (FOR_A_FILE, FOR_EACH_BYTE),
+        Asked::Items => (FOR_A_FILE, FOR_EACH_BYTE_OF_ITEMS),
+        Asked::Libraries => (FOR_A_FILE_OF_LIBRARIES, FOR_EACH_BYTE_OF_LIBRARIES),
+    };
+    let most = MOST_WRITTEN.min(for_a_file + for_each_byte * text.len());
+    let leading = match asked {
+        Asked::Own | Asked::Others => HashSet::new(),
+        Asked::Items => writing_modules(&known),
+        Asked::Libraries => {
+            let of_libraries = known.iter().filter(|k| k.library.is_some()).map(|k| k.name.clone()).collect();
+            leading_to(&known, of_libraries, &|_| false)
+        }
+    };
+    let mut names: HashMap<String, bool> = HashMap::new();
+    for one in &known {
+        *names.entry(one.name.clone()).or_insert(true) &= one.library.is_some();
+    }
     let mut expander = Expander {
+        names,
         known: Rc::new(known),
         scopes: paths::Scopes::default(),
         unseen,
-        open: walk::nodes(file, |kind| kind == SyntaxKind::MODULE)
-            .filter(|m| given.is_empty() || !is_in_a_file(m))
+        open: modules
+            .into_iter()
+            .filter(|m| !is_in_a_file(m) || given.is_empty() && matches!(asked, Asked::Own | Asked::Others))
             .filter_map(Open::of)
             .collect(),
         handed,
-        of_others: !given.is_empty() && !of_items,
-        of_items: writes,
-        // One of the calls that differ in types alone is enough for a finding, and not for the modules.
-        tells_types: if of_items { OnceCell::from(true) } else { OnceCell::new() },
+        asked,
+        wanted,
+        leading,
+        // One of the calls that differ in types alone is enough for a finding, and not for the modules. To know whether a library's macros tell
+        // types apart, all of them would be read.
+        tells_types: if matches!(asked, Asked::Items | Asked::Libraries) { OnceCell::from(true) } else { OnceCell::new() },
         year: own.year,
         written: 0,
         most,
@@ -708,7 +978,7 @@ fn written(
     };
     // One that nests too deep is no reason to refuse the file.
     nesting::watch(|| {
-        for node in walk::nodes(file, |kind| kind == SyntaxKind::MACRO_CALL) {
+        for node in calls {
             if of_items && !is_among_items(&node) {
                 continue;
             }

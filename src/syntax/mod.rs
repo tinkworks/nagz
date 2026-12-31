@@ -7,6 +7,7 @@
 
 pub(crate) mod absolute_paths;
 pub(crate) mod arguments;
+pub(crate) mod arithmetic;
 pub(crate) mod asm;
 pub(crate) mod assertions;
 mod attributes;
@@ -454,6 +455,8 @@ static FAMILIES: &[Family] = {
         declared("std_values", std_values::wants, |node, at, sink| std_values::check(node, at.config, at.outside, sink))
             .of(std_values::LINTS),
         declared("typed", typed::wants, |node, at, sink| typed::check(node, at.config, at.own, at.outside, sink)).of(typed::LINTS),
+        declared("arithmetic", arithmetic::wants, |node, at, sink| arithmetic::check(node, at.config, at.own, at.outside, sink))
+            .of(arithmetic::LINTS),
         declared("implicit_return", tails::wants, |node, at, sink| tails::check(node, at.config, at.own, at.outside, sink))
             .of(tails::LINTS),
         declared("shadowing", shadowing::wants, |node, at, sink| shadowing::check(node, at.config, at.own, at.outside, sink))

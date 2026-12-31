@@ -182,7 +182,7 @@ impl<'a> At<'a> {
             Dropped::Unknown => Dropped::Unknown,
         };
         match ty {
-            Ty::Prim | Ty::Float | Ty::Never | Ty::Ref(..) => Dropped::Nothing,
+            Ty::Prim | Ty::Float | Ty::Int(_) | Ty::Fn | Ty::Never | Ty::Ref(..) => Dropped::Nothing,
             Ty::Vec(_)
             | Ty::Weak
             | Ty::Keyed(_, Keys::BTreeMap | Keys::VecDeque)

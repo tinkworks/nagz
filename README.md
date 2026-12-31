@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 326 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
+lints that need a parse and nothing else (or no more than what the syntax settles), 334 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
 only once it is proven to be as correct as clippy's, as few are yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
@@ -113,7 +113,7 @@ was renamed to, as it does for rustc, and `--force-warn`, `--preview` and nagz's
 Like cargo and rustc, nagz follows a symbolic link, a `mod`, a `#[path]` and a workspace member wherever they lead in the
 root, an inline module's `#[path]` and `cfg_attr(.., path = ..)` included. Nothing else in `target/`, `vendor/`, `node_modules/` or a hidden directory is
 looked at, and a `**` in `members` isn't followed into one. A `mod name;` in the tokens of a macro called or defined among a file's
-items (`cfg_if! { .. }`) counts. When the macro is one of the crate's own, its file has its place in the module tree ("What a file's macros write");
+items (`cfg_if! { .. }`) counts. When the macro is one of the crate's own, or of a library whose source is there, its file has its place in the module tree ("What a file's macros write");
 else it is linted by itself, with the levels on that `mod` and without what the modules above it hand down. A file in such a directory that only an `include!` or a
 name given to a macro (`modules!(vendor)`) loads is missed without a word. A package with a `.cargo-checksum.json`, which
 `cargo vendor` writes, is left out in a directory of any name, unless it is a member of the workspace, the root, or directly in a root
@@ -390,6 +390,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::chars_last_cmp` | preview | gap |
 | `clippy::chars_next_cmp` | preview | gap |
 | `clippy::checked_conversions` | preview | gap |
+| `clippy::clear_with_drain` | preview | a corpus compared without it; gap |
 | `clippy::clone_on_ref_ptr` | preview | a corpus compared without it; gap |
 | `clippy::cmp_null` | preview | gap |
 | `clippy::cognitive_complexity` | preview | a difference on a corpus; gap; nothing generated |
@@ -458,7 +459,9 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::fallible_impl_from` | preview | a corpus compared without it; gap |
 | `clippy::field_scoped_visibility_modifiers` | preview | a difference on a corpus; gap |
 | `clippy::filetype_is_file` | preview | a corpus compared without it; gap |
+| `clippy::float_arithmetic` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::fn_params_excessive_bools` | preview | gap |
+| `clippy::fn_to_numeric_cast_any` | preview | a corpus compared without it; gap |
 | `clippy::format_push_string` | preview | a corpus compared without it; gap |
 | `clippy::four_forward_slashes` | preview | gap |
 | `clippy::from_over_into` | preview | gap; known: glob-in-module |
@@ -490,6 +493,8 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::inline_modules` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::inline_trait_bounds` | preview | a corpus compared without it; gap |
 | `clippy::int_plus_one` | preview | gap |
+| `clippy::integer_division` | preview | a corpus compared without it; gap |
+| `clippy::integer_division_remainder_used` | preview | a corpus compared without it; gap |
 | `clippy::invisible_characters` | preview | gap; nothing generated |
 | `clippy::is_digit_ascii_radix` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::items_after_statements` | preview | a difference on a corpus; gap |
@@ -498,6 +503,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::iter_on_empty_collections` | preview | a corpus compared without it; gap |
 | `clippy::iter_on_single_items` | preview | a corpus compared without it; gap |
 | `clippy::iter_skip_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::iter_with_drain` | preview | a corpus compared without it; gap |
 | `clippy::iterator_step_by_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::just_underscores_and_digits` | preview | gap |
 | `clippy::large_digit_groups` | preview | gap |
@@ -507,6 +513,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::linkedlist` | preview | gap; known: glob-in-module |
 | `clippy::lint_groups_priority` | preview | gap |
 | `clippy::little_endian_bytes` | preview | a corpus compared without it; gap |
+| `clippy::lossy_float_literal` | preview | a corpus compared without it; gap |
 | `clippy::macro_metavars_in_unsafe` | preview | a corpus compared without it; gap |
 | `clippy::macro_use_imports` | preview | a difference in the fixtures; gap; nothing generated |
 | `clippy::main_recursion` | preview | gap; nothing generated |
@@ -538,6 +545,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::mixed_case_hex_literals` | preview | gap |
 | `clippy::mod_module_files` | preview | a corpus compared without it; gap |
 | `clippy::module_inception` | preview | gap |
+| `clippy::modulo_arithmetic` | preview | a corpus compared without it; gap |
 | `clippy::modulo_one` | preview | gap |
 | `clippy::multi_assignments` | preview | gap |
 | `clippy::multiple_bound_locations` | preview | gap |
@@ -749,7 +757,7 @@ nagz's table, or pass `--check-cfg-off`.
 
 - nagz can't tell either, and checks the code, for: `debug_assertions`, `panic = ".."`, `target_feature`, a name with a value that isn't a
   feature's, a feature that only some builds of the package have, and a package that is in no run over the workspace. A file that nagz only
-  guesses to be loaded by a `mod`, or that a macro of another crate may load, is judged by its own `cfg`s alone. So is any file that a macro
+  guesses to be loaded by a `mod`, or that a macro which it can't expand may load, is judged by its own `cfg`s alone. So is any file that a macro
   may load by a name that it is given (`mod $name;`), as nagz doesn't follow each use of such a macro.
 - Many lints, such as `implicit_return` and `borrowed_box`, go the other way: they report only in code that is known to be on here. So
   `#[cfg(unix)]` code has their findings on Linux and macOS, and what nagz can't tell of has none; their `Lint::gap` says so.
@@ -761,7 +769,7 @@ nagz's table, or pass `--check-cfg-off`.
   backtick below it can hide a finding above it.
 - Not seen, so that nagz may say nothing of code that clippy checks:
   - `--config` on cargo's own command line, and a toolchain whose own target isn't the one nagz was built for;
-  - for a file whose `mod` is switched off, that it is loaded by a `mod` that a macro of another crate writes, or by a macro that is
+  - for a file whose `mod` is switched off, that it is loaded by a `mod` that a macro writes which nagz can't expand, or by a macro that is
     given the word `mod` (`$k $name;`) or the name `include` (`$m!("m.rs")`);
   - for such a file, a load in a spelling that is rare: two blanks, a line break or `r#` in `use std::include as inc`, a comment before a
     macro's `$name`, a file that isn't `.rs` and includes a file of another package, or a link to a file behind a link to a directory.
@@ -833,7 +841,7 @@ kind of machine):
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 326 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 334 lints,
 nearly all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -853,8 +861,8 @@ And what to know of nagz itself before it gates anything:
 - In a macro's arguments, an attribute on a `{ .. }` can count for what follows it: when an operator comes next, and the
   arguments aren't Rust's own syntax or parse as one expression (`m!(#[allow(..)] for a in b {} -c.unwrap())`), nagz
   takes both for one expression and misses a finding that clippy may report.
-- It expands the calls of the crate's own `macro_rules!` that are by the macro's name alone, and no others ("What a file's macros write"): what a macro of
-  another crate writes, one that a path or a `use` names, or a proc macro, isn't seen without `--types`.
+- It expands the calls of the crate's own `macro_rules!` and of those that a library exports, where it can tell which macro a call is of and cargo has
+  unpacked the library ("What a file's macros write"): what another macro does with its arguments, or a proc macro, isn't seen without `--types`.
 - A macro with the name of one of std's is taken for std's when another crate gives it, by
   `#[macro_use]`. When a file of a crate defines one that others may call, nagz takes no call of that name in
   the crate for std's, unless it is written `std::`, and none in the whole package when its library exports the macro:
@@ -1323,8 +1331,8 @@ file's own `macro_rules!` (`src/expansion.rs`) and of those of the crate's other
 `missing_inline_in_public_items`, `exhaustive_enums` and `exhaustive_structs` ask what the crate exports, so they aren't in `Lint::within`: the outline that is made for
 them (`src/outline.rs`, `Reader::written`) has what a call of one of the file's own macros writes in the place of the call, in an `impl` or a trait too, and they report it as `Written` does.
 
-The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-30, 4 vCPU on Linux, clippy 1.100.1): 239 of the fixtures, each with all its
-code in a macro's definition, in the arguments of one that takes `$($t:tt)*` and in those of one that takes `$($i:item)*`, with the macro in the file of its call and in another one. nagz gives no finding there that clippy doesn't, by
+The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-31, 4 vCPU on Linux, clippy 1.100.1): 254 of the fixtures, each with all its
+code in a macro's definition, in the arguments of one that takes `$($t:tt)*` and in those of one that takes `$($i:item)*`, with the macro in the file of its call, in another one and in a library. nagz gives no finding there that clippy doesn't, by
 line and column; the script says so of a lint before it is named in `Lint::within`.
 `fixtures/seeded/expansions.rs.txt` has the cases where a definition and a call write something together, `shared_macros.rs.txt` those of several files, `macros_by_path.rs.txt` those by a path.
 
@@ -1355,8 +1363,18 @@ On the 300 most downloaded crates of crates.io (299 on 2026-12-30, 4 vCPU on Lin
 22,294, `tokio` 6,296, `mio` 774), in files that clippy's build leaves out, and added 195 in 8. Clippy 1.100.1 has none of the first by line and column and 149 of the others; the other 46 are in code
 under a `cfg` or in targets that its build left out. `libc`, nearly all of whose files are loaded so, takes 0.9 s where it took 0.3 s, and 0.1 s with a cache.
 
+**A macro of a library.** Of what a `macro_rules!` of another crate writes itself clippy says nothing, and of what the call gives it the same as for a macro of the crate, but for
+an item or a function that the macro has a part in. nagz expands a call of a macro that a library exports (`src/library_macros.rs`), by its path (`cfg_if::cfg_if! { .. }`) or after a `use` of it in the
+file, and so finds the `unwrap` in a `json!`, the `return` in a `cfg_if!` and the `1u32` in a `bitflags!`. The library is another package of the tree, or one of `Cargo.lock` whose source cargo has in its
+own directory: nothing is fetched, and where a source isn't there, its macros' calls are left alone. A file in a `mod` that a library's `cfg_if!` writes has its place in the module tree. A library is read only when a file
+that has to be linted names one of its macros, and a call that gives nothing which a lint is about (`json!({ "a": 1, "b": name })`) isn't expanded (`src/expansion/telling.rs`).
+The calls of libraries' macros may write eight times the file's length and 64 KiB, at most 256 KiB. The cache keeps a file's answer by `Cargo.lock`, by which of its packages are there, and by what the package's libraries in the tree export
+by the names that the file calls: whose each macro is, its text, and whether nagz can tell which one it is. With `--base`, a change to a macro that a package of the tree exports is asked of its callers in the packages that depend on it, but another version of a library in `Cargo.lock` isn't.
+
 Left alone, without a word:
 
+- of a library's macros: those that `#[macro_use] extern crate` brings in, that a library hands on from another by a `pub use`, that it defines twice or by another macro, and those that a file calls before edition 2018, in
+  a module of a glob import that nagz doesn't know, or in a file that two packages have;
 - a call by a name that the calling file's own `use` gives the macro (`use crate::m as n;`), or by what a module above it has from a `use` without a visibility,
   which comes before what a `*` there has by the name;
 - by a path, a macro whose name starts with a capital;
@@ -1369,7 +1387,9 @@ Left alone, without a word:
 What a file has by such macros is kept in the cache by the text of the definitions that it calls, so a change to one is asked of its callers alone. `--base` lints each caller in the packages
 that it reads, as a change to a macro is a finding of files that didn't change. On the 300 most downloaded crates of crates.io (`scripts/registry.py fetch`, 2026-12-30, 4 vCPU on Linux, each ported lint
 forced on), this added 463 findings in 29 crates and took none away. Clippy 1.100.1 has 444 of them by line and column; the other 19 are in code under a `cfg` that its build leaves out and nagz can't tell (`nix`,
-`portable-atomic`). The calls by a path added 43 more in 8 crates (299 of the 300 on the same day, as `unicode-width` takes too long), each of them clippy's, and took none away. Most crates take the same time as before; `winapi`, nearly all of whose code is in macros of one file, takes five times as long (2.0 s, then 10 s, with one thread).
+`portable-atomic`). The calls by a path added 43 more in 8 crates (299 of the 300 on the same day, as `unicode-width` takes too long), each of them clippy's, and took none away. Libraries' macros took
+1,975 findings away in 5 crates (299 on 2026-12-31, with their dependencies fetched), in files that a `cfg_if!` or a macro of the crate leaves out here, none of them clippy's; and added 464 in 41, of which clippy has 162. The other 302 are
+167 in tests that clippy's run couldn't build and 135 in a branch or a file under a `cfg` that its build left out. Most crates take the same time as before; `winapi`, nearly all of whose code is in macros of one file, takes five times as long (2.0 s, then 10 s, with one thread).
 
 ### Which engine answers a lint
 
@@ -1418,7 +1438,7 @@ targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
 nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 196
-(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 277 of the 326 have a finding in 1,000 generated crates,
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 285 of the 334 have a finding in 1,000 generated crates,
 at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
@@ -2418,6 +2438,52 @@ Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-31, Linux
 
 **Time**, against main at 80ab63d with the lints off, but for `string_add_assign` where a workspace has `pedantic` on (2026-12-31, 4 vCPU Intel Xeon, 16 GB, Linux 6.18): with no cache on one thread, waaagh at a127110 takes 4,642 to 4,661 M
 instructions (+0.40%, `valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 9 --threads 4` on this repository and on the crate `cc` 1.15.0 finds no metric slower, no real difference for 15, and can't tell for 1. The findings are the same.
+
+### Twelfth batch of #112: 8 lints on arithmetic, casts and `drain`
+
+`float_arithmetic`, `fn_to_numeric_cast_any`, `integer_division`, `integer_division_remainder_used`, `lossy_float_literal` and `modulo_arithmetic` of clippy's `restriction` group, `clear_with_drain` and `iter_with_drain` of its `nursery`.
+All are in `src/syntax/arithmetic.rs`, ported from clippy's source at 1.100.0. They are off, as clippy's are, until something turns one on, and in preview.
+
+- **The types** are read as for the eleventh batch, with `Cx::exact` of `src/syntax/options/ty.rs`. It knows now whether an integer can be negative, that a name is a function's, what a `for` over a range or a closure that a range is mapped with is given, and
+  what a `HashSet` and a `BinaryHeap` are. What a `len`, a `capacity`, an `addr`, a `size_of` or an `as_secs` gives is taken for an unsigned integer, also of a type that isn't known: a guess, by the name.
+- An operator has a finding only where the types of both sides are known. `a / 2` of an `a` that isn't may be a `Duration`'s.
+- `float_arithmetic` has the outermost operator alone, and nothing in a constant. Where what is around an operator may be of floats, neither has a finding: clippy has one of the two, and nagz can't tell which.
+- `modulo_arithmetic` folds literals, operators on them, the file's constants and `i32::MAX`, for `-5 % 2`. `allow-comparison-to-zero` in clippy.toml is read: `a % 2 == 0` has no finding unless it is `false`.
+- `lossy_float_literal` takes a literal for an `f32` by its suffix, a cast, or the type of its `let` or constant. Any other has a finding only where an `f64` loses its value too.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-31, Linux, 4 vCPU, toolchain 1.100.1; with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::clear_with_drain` | 34 | 0 | 0 |
+| `clippy::float_arithmetic` | 93 | 0 | 3 |
+| `clippy::fn_to_numeric_cast_any` | 17 | 0 | 0 |
+| `clippy::integer_division` | 97 | 0 | 0 |
+| `clippy::integer_division_remainder_used` | 218 | 0 | 0 |
+| `clippy::iter_with_drain` | 16 | 0 | 0 |
+| `clippy::lossy_float_literal` | 22 | 0 | 0 |
+| `clippy::modulo_arithmetic` | 57 | 0 | 0 |
+
+The three of `float_arithmetic` are a `0.0 / 0.0` that a macro of the file writes or is given, and one whose sides are a block and an `if`.
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints <the 8> --work DIR --target DIR --out result.json`, then `table`, on the 183 crates of a local cargo registry
+(2026-12-31, Linux, 4 vCPU, clippy 1.100.1); 101 of them build offline.
+
+| lint | both | nagz only: `cfg` off | nagz only: test code | nagz only: file not read | nagz only: unexplained | clippy only |
+|---|--:|--:|--:|--:|--:|--:|
+| `float_arithmetic` | 12 | 0 | 0 | 0 | 0 | 4 |
+| `fn_to_numeric_cast_any` | 2 | 0 | 0 | 0 | 0 | 0 |
+| `integer_division` | 63 | 11 | 10 | 27 | 0 | 52 |
+| `integer_division_remainder_used` | 118 | 15 | 14 | 52 | 0 | 119 |
+| `iter_with_drain` | 1 | 0 | 0 | 0 | 0 | 0 |
+| `modulo_arithmetic` | 1 | 0 | 2 | 0 | 0 | 4 |
+
+- **`integer_division` and `integer_division_remainder_used` miss about half of what clippy finds there**: 52 of 115 and 119 of 237. Those read, 35 of the 119, have a constant of another file or of a trait on one side (`offset / BYTE`, `% V::BYTES`),
+  a number that a method of another type gives, what the closure of a `retain` is given, or are in a macro.
+- `clear_with_drain` and `lossy_float_literal` have no finding there, and the others but the two on integers have few: for those the fixtures and the property tests say more.
+
+**Time**, against main at 1a929a3 with the lints off (2026-12-31, 4 vCPU Intel Xeon @ 2.10GHz, 16 GB, Linux 6.18): with no cache on one thread, waaagh at a127110 takes 4,467 to 4,468 M instructions (+0.01%,
+`valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4` on this repository and on the crate `cc` 1.15.0 finds no metric slower, no real difference for 7, and can't tell for 9: the machine was too noisy. The findings are the same.
 
 ### First batch of #113: 8 of rustc's own lints
 

@@ -1,0 +1,49 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![allow(clippy::excessive_precision)]
+#![warn(clippy::lossy_float_literal)]
+
+const A: f32 = 16_777_217.0; //~ clippy::lossy_float_literal
+static B: f64 = 16_777_217.0;
+
+fn found() {
+    let a: f32 = 16_777_217.0; //~ clippy::lossy_float_literal
+    let a: f32 = -16_777_217.0; //~ clippy::lossy_float_literal
+    let a: f32 = (16_777_219.0); //~ clippy::lossy_float_literal
+    let a: f32 = 16_777_217.; //~ clippy::lossy_float_literal
+    16_777_217.0_f32; //~ clippy::lossy_float_literal
+    16_777_217f32; //~ clippy::lossy_float_literal
+    16777217_f32; //~ clippy::lossy_float_literal
+    9_007_199_254_740_993.0; //~ clippy::lossy_float_literal
+    9_007_199_254_740_993.0_f64; //~ clippy::lossy_float_literal
+    9_007_199_254_740_993_f64; //~ clippy::lossy_float_literal
+    -9_007_199_254_740_993.0; //~ clippy::lossy_float_literal
+    9_007_199_254_740_993.0 as f32; //~ clippy::lossy_float_literal
+    16_777_217.0 as f32; //~ clippy::lossy_float_literal
+    let a: f64 = 9_007_199_254_740_993.0; //~ clippy::lossy_float_literal
+    007.0; //~ clippy::lossy_float_literal
+    0_1.0_f32; //~ clippy::lossy_float_literal
+    100_000_000_000_000_000_000_001.0; //~ clippy::lossy_float_literal
+    println!("{}", 16_777_217.0_f32); //~ clippy::lossy_float_literal
+    #[allow(clippy::lossy_float_literal)]
+    let a: f32 = 16_777_217.0;
+}
+
+fn not_found(a: f64) {
+    let a: f32 = 16_777_216.0;
+    let a: f64 = 16_777_217.0;
+    let a: f32 = 16_777_217e0;
+    let a: f32 = 16_777_216.;
+    let a: f32 = 0.0;
+    let a: f32 = 1.5;
+    let a: f32 = 16_777_216.1;
+    let a = 16_777_217.0;
+    16_777_217.0;
+    0.123_456_789_123_456_789;
+    9_007_199_254_740_992.0;
+    16_777_217;
+    0x1_f32;
+    1.0;
+    0.0;
+    16_777_217.0 as f64;
+}
