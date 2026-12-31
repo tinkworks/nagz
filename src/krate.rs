@@ -58,6 +58,8 @@ pub(crate) struct Crate<'a> {
     /// Files it loads that are in more files than a walk follows, which it lacks, and files whose modules are in more
     /// modules, which it lacks.
     pub(crate) cut: BTreeSet<PathBuf>,
+    /// Whether a macro that one of its files defines writes a glob.
+    pub(crate) writes_globs: bool,
     /// Those of its files that have a `#[deprecated]`.
     pub(crate) deprecating: HashSet<&'a Path>,
     /// The names of std's macros that a macro of its files has, and in a run on packages one of any crate of its package.
@@ -104,6 +106,7 @@ impl<'a> Crate<'a> {
             return out;
         };
         out.deprecating.extend(outline.deprecates.then_some(root));
+        out.writes_globs = outline.writes_globs;
         out.own_macros.extend(outline.own_macros.iter().map(String::as_str));
         let dir = Dir { dir: root.parent().unwrap_or(Path::new("")).to_path_buf(), stem: None };
         let mut walk = Walk { outlines, files, out, active: vec![root], around: 0, above: above.cfg.len() };
@@ -279,6 +282,7 @@ impl<'a> Walk<'a, '_> {
             return None;
         }
         self.out.deprecating.extend(outline.deprecates.then_some(file.as_path()));
+        self.out.writes_globs |= outline.writes_globs;
         self.out.own_macros.extend(outline.own_macros.iter().map(String::as_str));
         let above = std::mem::replace(&mut self.above, attrs.cfg.len());
         let attrs = attrs.then(&outline.attrs);
