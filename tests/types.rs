@@ -826,6 +826,39 @@ fn what_a_proc_macro_alone_writes_is_seen_without_a_list() {
     is_clippys(&dir, 1);
 }
 
+/// The same where the `macro_rules!` that calls the proc macro is of a crate outside of the workspace, whose bodies nobody reads.
+#[test]
+fn what_a_proc_macro_writes_by_a_dependency_s_macro_is_seen_without_a_list() {
+    let dir = Dir::new("placed-by-another");
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n");
+    dir.write("m/Cargo.toml", &format!("{}[lib]\nproc-macro = true\n", head("m")));
+    dir.write("m/src/lib.rs", include_str!("types/made/placed_macros.rs.txt"));
+    dir.write("dep/Cargo.toml", &format!("{}[dependencies]\nm.path = \"../m\"\n", head("dep")));
+    let through = "pub use m;\n#[macro_export]\nmacro_rules! through {\n    ($($t:tt)*) => { $crate::m::unwrap_at!($($t)*) };\n}\n";
+    dir.write("dep/src/lib.rs", through);
+    let levels = "[lints.clippy]\nunwrap_used = \"warn\"\n\n[workspace.metadata.nagz]\npreview = [\"clippy::unwrap_used\"]\n";
+    dir.write("in/Cargo.toml", &format!("{}[dependencies]\ndep.path = \"../dep\"\n\n{levels}", head("in")));
+    dir.write("in/src/lib.rs", "pub fn f(o: Option<u8>) {\n    dep::through!(o);\n}\n");
+    is_clippys(&Dir(dir.0.join("in")), 1);
+}
+
+/// A pattern at the call has its path at the macro's function for rust-analyzer: the call is around the same offsets of another file.
+#[test]
+fn a_pattern_at_a_call_isn_t_compared_with_the_macro_s_file() {
+    let levels = "[lints.clippy]\nunneeded_struct_pattern = \"warn\"\n\n[workspace.metadata.nagz]\npreview = [\"clippy::unneeded_struct_pattern\"]\n";
+    let lib = format!("pub fn f(x: u8) {{\n    m::none! {{ x {} }}\n}}\n", " ".repeat(2000));
+    let dir = with_proc_macros("placed-pattern", levels, &lib);
+    let none = "use proc_macro::{Group, Span, TokenStream, TokenTree};\n\
+                fn put(ts: TokenStream, span: Span) -> TokenStream {\n    ts.into_iter().map(|t| match t {\n        \
+                TokenTree::Group(g) => { let mut n = Group::new(g.delimiter(), put(g.stream(), span)); n.set_span(span); TokenTree::Group(n) }\n        \
+                mut t => { t.set_span(span); t }\n    }).collect()\n}\n\
+                #[proc_macro]\npub fn none(i: TokenStream) -> TokenStream {\n    \
+                let span = Span::call_site().resolved_at(i.into_iter().next().unwrap().span());\n    \
+                put(\"match Some(1) { None {} => {} _ => {} }\".parse().unwrap(), span)\n}\n";
+    dir.write("m/src/lib.rs", none);
+    is_clippys(&dir, 0);
+}
+
 /// What came by a `$e:expr` is a group for a proc macro, and rustc has that in the definition. rust-analyzer says that it is where the tokens in it
 /// are, so there is no answer for what is put there, and that is said where the lint is on.
 #[test]

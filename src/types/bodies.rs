@@ -805,7 +805,9 @@ fn bare_patterns(db: &RootDatabase, def: Owner, (body, map): (&ExpressionStore, 
     for (pat, verdict) in struct_pattern::patterns(db, def, body) {
         let Some((node, file, range)) = map.pat_syntax(pat).ok().and_then(|at| place_of(db, at)) else { continue };
         let Some(path) = node.value.children().find(|n| ast::Path::can_cast(n.kind())) else { continue };
-        let path = InFile::new(node.file_id, path).as_ref().original_file_range_opt(db).map(|(at, _)| at.range);
+        // It may be in another file: rust-analyzer has what a proc macro put at its call at the macro's function.
+        let path = InFile::new(node.file_id, path).as_ref().original_file_range_opt(db).map(|(at, _)| at);
+        let path = path.filter(|at| at.file_id.file_id(db) == file).map(|at| at.range);
         // What a macro that isn't a `macro_rules!` made may only say that it is from here.
         let Some(braces) = path.and_then(|path| range.contains_range(path).then(|| TextRange::new(path.end(), range.end()))) else {
             continue;

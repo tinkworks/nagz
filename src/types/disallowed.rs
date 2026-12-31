@@ -764,9 +764,9 @@ fn of_path(of: &Of<'_>, known: &Known, id: ExprId, path: &HirPath, out: &mut Fou
     }
 }
 
-/// Whether the `macro_rules!` `definition` of a crate that isn't linted may write one of the names.
+/// Whether a `macro_rules!` of a crate that isn't linted may write one of the names, or call a proc macro, which any lint may have something to say of.
 pub(super) fn is_named_by_others(db: &RootDatabase, crates: &[Crate], wanted: &Wanted) -> bool {
-    if wanted.has_no_list() {
+    if wanted.is_empty() {
         return false;
     }
     let is_definition = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF);
