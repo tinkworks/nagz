@@ -164,6 +164,11 @@ impl Place<'_> {
     }
 }
 
+/// The scope of a finding that one build alone has, as a [`BuildSink`] is told.
+pub(crate) fn in_build(build: Option<bool>) -> Scope {
+    under(build.map(|test| if test { "cfg(test)" } else { "cfg(not(test))" }))
+}
+
 /// The scope of a finding on an attribute that a `cfg_attr` gives in the builds with `cfg` alone, if it says one.
 fn under(cfg: Option<&str>) -> Scope {
     // A `cfg(test)` here says that it is test code, as one above an item does.
@@ -215,8 +220,7 @@ pub(crate) fn lint(
     if node.kind() != SyntaxKind::MACRO_CALL {
         check(node, config, own, None, &mut |lint, at, start, message, build| {
             let sure = lint == Lint::ItemsAfterTestModule && test_module::passes_over_a_module(at, config);
-            let of_build = under(build.map(|test| if test { "cfg(test)" } else { "cfg(not(test))" }));
-            report(lint, at, start, message.into_owned(), &Scope { sure, ..of_build });
+            report(lint, at, start, message.into_owned(), &Scope { sure, ..in_build(build) });
         });
         return;
     }
@@ -470,7 +474,7 @@ static FAMILIES: &[Family] = {
         declared("handling", handling::wants, |node, at, sink| handling::check(node, at.config, at.own, at.outside, sink))
             .of(handling::LINTS),
         declared("locals", locals::wants, |node, at, sink| locals::check(node, at.config, at.own, at.outside, sink)).of(locals::LINTS),
-        declared("ordering", ordering::wants, |node, at, sink| ordering::check(node, at.config, at.own, at.outside, sink))
+        declared("ordering", ordering::wants, |node, at, sink| ordering::check(node, at.config, at.own, at.outside, &at.one_build, sink))
             .of(ordering::LINTS),
         declared("placeholders", placeholders::wants, |node, at, sink| placeholders::check(node, at.config, at.own, at.outside, sink))
             .of(placeholders::LINTS),

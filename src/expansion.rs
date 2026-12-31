@@ -19,7 +19,7 @@ use crate::syntax::arguments::OwnMacros;
 use crate::syntax::walk;
 use paths::ByPath;
 use ra_ap_syntax::ast::{self, HasName};
-use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use rules::{Body, Definition};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -235,9 +235,25 @@ impl Expanded {
     }
 
     /// Whether the call writes all of `node`: not what is around that to parse it.
-    fn writes(&self, node: &SyntaxNode) -> bool {
+    pub(crate) fn writes(&self, node: &SyntaxNode) -> bool {
         let range = node.text_range();
         self.written.start <= range.start().into() && usize::from(range.end()) <= self.written.end
+    }
+
+    /// The list that has the items which the call writes, where it is among items: other nodes may be in it too.
+    pub(crate) fn list(&self) -> Option<SyntaxNode> {
+        let written = TextRange::new(TextSize::try_from(self.written.start).ok()?, TextSize::try_from(self.written.end).ok()?);
+        let inner = match self.root.covering_element(written) {
+            NodeOrToken::Node(node) => node,
+            NodeOrToken::Token(token) => token.parent()?,
+        };
+        let is_a_list = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::ASSOC_ITEM_LIST | SyntaxKind::SOURCE_FILE);
+        inner.ancestors().find(is_a_list)
+    }
+
+    /// Whether a library's macro wrote a part of it.
+    pub(crate) fn has_a_library_s(&self) -> bool {
+        self.pieces.iter().any(|p| p.outside)
     }
 
     /// Whether a library's macro wrote one of the ends of `node`, without its attributes.

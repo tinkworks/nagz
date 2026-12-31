@@ -2639,8 +2639,8 @@ What is missed is in the fixtures without a mark: a cast to `_`, the `as_ptr` of
 `arbitrary_source_item_ordering` and `redundant_type_annotations` of clippy's `restriction` group, `literal_string_with_formatting_args`, `needless_type_cast` and `unused_peekable` of its `nursery`.
 They are in `src/syntax/ordering.rs`, `locals.rs` and `placeholders.rs`, ported from clippy's source at 1.100.1. They are off, as clippy's are, until something turns one on, and in preview.
 
-- `arbitrary_source_item_ordering` compares each item with the one before it alone, as clippy does. Where a `cfg` that nagz can't tell of or a `#[test]` decides what that is, there is a finding only where there is one
-  with it and without it. Its five options in `clippy.toml` are read (`src/order_options.rs`); each was compared with clippy on a crate of 17 lines, with the same findings but for an `impl` of a trait where
+- `arbitrary_source_item_ordering` compares each item with the one before it alone, as clippy does, in the build without `cfg(test)` and in the one with it. Where a `cfg` that nagz can't tell of decides what that is, there is a finding
+  only where there is one with it and without it. What the crate's own macros write counts as the item before the next one, and has no finding itself. Its five options in `clippy.toml` are read (`src/order_options.rs`); each was compared with clippy on a crate of 17 lines, with the same findings but for an `impl` of a trait where
   `trait-impl-item-order` asks for the order of the trait, which is left alone.
 - `literal_string_with_formatting_args` does what clippy does by accident too: before a `:` it counts the end of a name from another place than its start, so that `"{name:?}"` at the start of a string has no
   finding and `"{z:?}"` has one, whether there is a `z` or not.
