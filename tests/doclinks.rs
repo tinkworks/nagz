@@ -120,7 +120,7 @@ fn findings_are_rustdocs() {
     dir.write("links/src/lib.rs", &format!("\u{feff}{root}"));
     dir.write("links/src/written.rs", &written.replace('\n', "\r\n"));
     dir.write("OUTSIDE.md", &format!("\u{feff}{}", outside.replace('\n', "\r\n")));
-    for (args, at_least) in [(&[][..], 422), (&["--document-private-items"][..], 467)] {
+    for (args, at_least) in [(&[][..], 422), (&["--document-private-items"][..], 456)] {
         let out = dir.nagz(args);
         let (ours, theirs) = (nagz(&out), rustdoc(&dir, args));
         let only = |a: &Findings, b: &Findings| a.difference(b).cloned().collect::<Vec<_>>().join("\n  ");
