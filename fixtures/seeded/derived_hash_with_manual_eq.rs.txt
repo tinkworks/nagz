@@ -82,3 +82,28 @@ pub mod silent {
         }
     }
 }
+
+mod aliases {
+    #[derive(Hash)] //~ clippy::derived_hash_with_manual_eq
+    pub struct A(u8);
+    type B = A;
+    impl PartialEq for B {
+        fn eq(&self, other: &Self) -> bool {
+            true
+        }
+    }
+}
+
+mod builds {
+    #[cfg(test)]
+    use std::string::String as A;
+    #[cfg(not(test))]
+    #[derive(Hash)] //~ clippy::derived_hash_with_manual_eq
+    pub struct A(u8);
+    #[cfg(not(test))]
+    impl PartialEq for A {
+        fn eq(&self, other: &Self) -> bool {
+            true
+        }
+    }
+}

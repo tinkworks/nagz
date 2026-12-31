@@ -71,3 +71,37 @@ pub fn body() {
         }
     }
 }
+
+pub struct IsdF;
+type IsdAlias = IsdF;
+
+impl IsdF {
+    fn to_string(&self) -> String { //~ clippy::inherent_to_string_shadow_display
+        String::new()
+    }
+}
+
+impl Display for IsdAlias {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub struct IsdG;
+#[cfg(not(test))]
+use std::string::String as IsdG;
+
+#[cfg(test)]
+impl IsdG {
+    fn to_string(&self) -> String { //~ clippy::inherent_to_string_shadow_display
+        String::new()
+    }
+}
+
+#[cfg(test)]
+impl Display for IsdG {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}

@@ -1,0 +1,4 @@
+#![cfg(not(test))]
+#![allow(clippy::cfg_not_test)]
+
+fn f() {}

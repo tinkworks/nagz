@@ -4,7 +4,7 @@
 use super::super::std_items::Std;
 use super::super::{OneBuild, Sink};
 use super::conversions::candidate;
-use super::types::{Holds, holds_self, may_be_given_impls, own_adt, own_adt_in, own_adts, parameters, std_type, unparen};
+use super::types::{Holds, aliased_adt_in, holds_self, may_be_given_impls, own_adt, own_adt_in, own_adts, parameters, std_type, unparen};
 use super::{bare, built_in, implements, may_be_rewritten, scope};
 use crate::gated::{Candidate, Implemented, Via, When, in_modules};
 use crate::modtree::squeeze;
@@ -92,7 +92,7 @@ fn displays(imp: &ast::Impl, adt: &SyntaxNode) -> Vec<ast::Impl> {
 
 /// Is `imp`, which isn't beside the type, an `impl` of std's `Display` for `adt` in the build that `build` says?
 fn is_display_of(imp: &ast::Impl, adt: &SyntaxNode, config: &Config, build: usize) -> bool {
-    imp.self_ty().is_some_and(|ty| own_adt_in(&unparen(ty), config)[build].as_ref() == Some(adt))
+    imp.self_ty().is_some_and(|ty| aliased_adt_in(&unparen(ty), config)[build].as_ref() == Some(adt))
         && implements(imp, Std::Display)
         && !may_be_rewritten(imp.syntax())
 }
@@ -104,7 +104,7 @@ pub(super) fn to_string(imp: &ast::Impl, out: &mut Vec<Candidate>) {
     }
     for function in methods(imp) {
         let Some(self_ty) = imp.self_ty().map(unparen) else { continue };
-        let adts = own_adts(&self_ty);
+        let adts = own_adts(imp, &self_ty);
         let Some(adt) = adts.first() else { continue };
         // One that is there whenever the method is settles it.
         if displays(imp, adt).iter().any(|d| super::cfgs(d.syntax()).is_empty()) {

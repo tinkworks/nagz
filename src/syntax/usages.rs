@@ -97,8 +97,8 @@ pub(super) fn is_on() -> bool {
 /// `#[cfg(not(test))]`, also in an `all`, an `any` or two more `not`s.
 fn cfg_not_test(node: &SyntaxNode, sink: &mut Sink<'_>) {
     let Some(item) = node.parent() else { return };
-    // The attributes of a macro call go with it when it expands, before clippy looks. A file's own may be the crate's, at which it doesn't look.
-    if matches!(item.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR | SyntaxKind::SOURCE_FILE) {
+    // The attributes of a macro call go with it when it expands, before clippy looks.
+    if matches!(item.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR) {
         return;
     }
     let Some(text) = ast::Attr::cast(node.clone()).map(|a| crate::modtree::attr_text(&a)) else { return };
@@ -335,8 +335,7 @@ fn block(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, one_bu
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::CfgNotTest => {
-            "a `cfg` that a `cfg_attr` gives, one with another predicate that isn't known to be on here, and one of a whole file \
-             (`#![cfg(not(test))]`), which are left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; \
+            "a `cfg` that a `cfg_attr` gives and one with another predicate that isn't known to be on here, which are left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; \
              one that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         Lint::ImplTraitInParams | Lint::InlineTraitBounds => {
@@ -411,6 +410,9 @@ mod tests {
             assert_eq!(count(predicate), 0, "{predicate}");
         }
         assert_eq!(places(Lint::CfgNotTest, "fn f() { if cfg!(not(test)) {}\n#[cfg(not(test))]\na!();\n#[cfg(not(test))] {} }"), [(4, 1)]);
+        // Of a whole file, a crate's root too.
+        assert_eq!(places(Lint::CfgNotTest, "//! Docs.\n #![cfg(not(test))]\nfn f() {}\n"), [(2, 2)]);
+        assert_eq!(places(Lint::CfgNotTest, "#![cfg(all(not(test), any()))]\nfn f() {}\n"), []);
         assert_eq!(places(Lint::CfgNotTest, "#[cfg(test)]\nmod m { #[cfg(not(test))] fn f() {} }"), []);
     }
 

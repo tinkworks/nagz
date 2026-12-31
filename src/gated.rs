@@ -463,7 +463,7 @@ pub(crate) fn check<'w>(
             if let Gate::Lacks(what) | Gate::Has(what) = &p.gate {
                 let built = [false, true].map(|test| is_built_in(&module.attrs, &p.attrs, config, test));
                 let has = matches!(p.gate, Gate::Has(_));
-                let asked = || if has { displays().of(names, m, &what.ty) } else { implemented()?.are_lacking(what, config) };
+                let asked = || if has { Some(displays().of(names, m, &what.ty, config)) } else { implemented()?.are_lacking(what, config) };
                 let Some(so) = built.contains(&true).then(asked).flatten() else { continue };
                 let is_one = |test| counts(test) && built[usize::from(test)] && so[usize::from(test)];
                 levels = levels_in(krate, config, p.lint, module, &p.attrs, &is_one);
@@ -547,23 +547,22 @@ fn is_built_in(module: &Attrs, own: &Attrs, config: &Config, test: bool) -> bool
 }
 
 /// The types of the crate that an `impl` in a module is surely of std's `Display` for ([`Gate::Has`]), each by the module and the item that it is,
-/// and whether the build here without `cfg(test)`, and the one with it, are known to have one.
-struct Displays(BTreeMap<(usize, usize), [bool; 2]>);
+/// for the build here without `cfg(test)` and for the one with it, where they are known to have one.
+struct Displays([BTreeSet<(usize, usize)>; 2]);
 
 impl Displays {
     fn of_crate<'n, 'c: 'n, 'a: 'c>(krate: &Crate<'_>, names: impl Fn() -> &'n Names<'c, 'a>, config: &Config) -> Displays {
-        let mut out: BTreeMap<_, [bool; 2]> = BTreeMap::new();
+        let mut out = [BTreeSet::new(), BTreeSet::new()];
         for (m, module) in krate.modules.iter().enumerate() {
             for item in module.items {
                 let Item::Implements { cfg, displayed, .. } = item else { continue };
                 if displayed.is_empty() {
                     continue;
                 }
-                let is_there = |test| module.attrs.cfg.iter().chain(cfg).all(|when| config.built_here(when, test) == Some(true));
-                let there = [false, true].map(is_there);
-                if let Some(ty) = there.contains(&true).then(|| names().only(m, displayed, false, false)).flatten() {
-                    let known = out.entry(ty).or_default();
-                    *known = [known[0] || there[0], known[1] || there[1]];
+                for (test, types) in [false, true].into_iter().zip(&mut out) {
+                    if module.attrs.cfg.iter().chain(cfg).all(|when| config.built_here(when, test) == Some(true)) {
+                        types.extend(names().only_type_in(m, displayed, &|when| config.surely_here(when, test)));
+                    }
                 }
             }
         }
@@ -572,9 +571,12 @@ impl Displays {
 
     /// Whether each build is known to have one for the type `ty` of the module `m`. Most crates have none apart from its type, and then no name
     /// is asked.
-    fn of<'n, 'c: 'n, 'a: 'c>(&self, names: impl Fn() -> &'n Names<'c, 'a>, m: usize, ty: &String) -> Option<[bool; 2]> {
-        let ty = (!self.0.is_empty()).then(|| names().only(m, std::slice::from_ref(ty), false, false)).flatten()?;
-        self.0.get(&ty).copied()
+    fn of<'n, 'c: 'n, 'a: 'c>(&self, names: impl Fn() -> &'n Names<'c, 'a>, m: usize, ty: &String, config: &Config) -> [bool; 2] {
+        [false, true].map(|test| {
+            let types = &self.0[usize::from(test)];
+            let ty = || names().only_type_in(m, std::slice::from_ref(ty), &|when| config.surely_here(when, test));
+            !types.is_empty() && ty().is_some_and(|ty| types.contains(&ty))
+        })
     }
 }
 
