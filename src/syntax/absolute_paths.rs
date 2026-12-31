@@ -314,7 +314,7 @@ pub(super) fn is_on() -> bool {
 pub(crate) const GAP: &str = "a path that a macro writes or gets as its arguments, but for std's; one that starts at `super` or `self` where that is the crate's \
      root, and one that starts at a crate that a glob or a macro of the file may give another meaning, or that a `use a as b` renames; a module whose name is written as a type's, which this takes for one, and a type \
      whose name is written as a module's, which counts as one more; a path to a type of another crate than std's without its parameters, as clippy says nothing where the type \
-     has a lifetime, and one to a type of the crate's in a macro's arguments; code under a `cfg` that a feature or a target decides";
+     has a lifetime, and one to a type of the crate's in a macro's arguments; code under a `cfg` that isn't known to be on here";
 
 #[cfg(test)]
 mod tests {

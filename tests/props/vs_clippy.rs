@@ -103,108 +103,6 @@ const KNOWN: &[Known] = &[
         note: "Lint::gap: a name that a glob of another file may give is not taken for std's or the file's own",
     },
     Known {
-        tag: "cfg-target",
-        lints: &[
-            "clippy::absolute_paths",
-            "clippy::as_conversions",
-            "clippy::as_pointer_underscore",
-            "clippy::as_underscore",
-            "clippy::big_endian_bytes",
-            "clippy::borrowed_box",
-            "clippy::cfg_not_test",
-            "clippy::clone_on_ref_ptr",
-            "clippy::create_dir",
-            "clippy::debug_assert_with_mut_call",
-            "clippy::decimal_literal_representation",
-            "clippy::default_union_representation",
-            "clippy::deref_by_slicing",
-            "clippy::derive_ord_xor_partial_ord",
-            "clippy::derived_hash_with_manual_eq",
-            "clippy::else_if_without_else",
-            "clippy::empty_drop",
-            "clippy::empty_enum_variants_with_brackets",
-            "clippy::empty_enums",
-            "clippy::empty_structs_with_brackets",
-            "clippy::error_impl_error",
-            "clippy::fallible_impl_from",
-            "clippy::field_scoped_visibility_modifiers",
-            "clippy::filetype_is_file",
-            "clippy::format_push_string",
-            "clippy::from_over_into",
-            "clippy::get_unwrap",
-            "clippy::host_endian_bytes",
-            "clippy::if_then_some_else_none",
-            "clippy::impl_trait_in_params",
-            "clippy::implicit_return",
-            "clippy::infallible_try_from",
-            "clippy::infinite_loop",
-            "clippy::inherent_to_string",
-            "clippy::init_numbered_fields",
-            "clippy::inline_trait_bounds",
-            "clippy::iter_on_empty_collections",
-            "clippy::iter_on_single_items",
-            "clippy::let_underscore_untyped",
-            "clippy::linkedlist",
-            "clippy::little_endian_bytes",
-            "clippy::many_single_char_names",
-            "clippy::map_err_ignore",
-            "clippy::map_with_unused_argument_over_ranges",
-            "clippy::mem_forget",
-            "clippy::min_ident_chars",
-            "clippy::missing_assert_message",
-            "clippy::must_use_unit",
-            "clippy::mutex_atomic",
-            "clippy::mutex_integer",
-            "clippy::new_ret_no_self",
-            "clippy::no_mangle_with_rust_abi",
-            "clippy::partial_pub_fields",
-            "clippy::path_buf_push_overwrite",
-            "clippy::pathbuf_init_then_push",
-            "clippy::pub_underscore_fields",
-            "clippy::pub_use",
-            "clippy::pub_with_shorthand",
-            "clippy::pub_without_shorthand",
-            "clippy::question_mark_used",
-            "clippy::redundant_test_prefix",
-            "clippy::ref_patterns",
-            "clippy::renamed_function_params",
-            "clippy::rest_pat_in_fully_bound_structs",
-            "clippy::self_named_constructors",
-            "clippy::semicolon_inside_block",
-            "clippy::semicolon_outside_block",
-            "clippy::separated_literal_suffix",
-            "clippy::shadow_reuse",
-            "clippy::shadow_same",
-            "clippy::shadow_unrelated",
-            "clippy::similar_names",
-            "clippy::single_char_lifetime_names",
-            "clippy::str_to_string",
-            "clippy::string_add",
-            "clippy::string_add_assign",
-            "clippy::string_lit_as_bytes",
-            "clippy::string_lit_chars_any",
-            "clippy::suspicious_operation_groupings",
-            "clippy::suspicious_xor_used_as_pow",
-            "clippy::tests_outside_test_module",
-            "clippy::trailing_empty_array",
-            "clippy::trait_duplication_in_bounds",
-            "clippy::try_err",
-            "clippy::type_repetition_in_bounds",
-            "clippy::unnecessary_self_imports",
-            "clippy::unneeded_field_pattern",
-            "clippy::unseparated_literal_suffix",
-            "clippy::unused_result_ok",
-            "clippy::unused_rounding",
-            "clippy::unwrap_in_result",
-            "clippy::use_debug",
-            "clippy::useless_let_if_seq",
-            "clippy::verbose_file_reads",
-            "clippy::while_float",
-        ],
-        way: Way::NagzSilent,
-        note: "Lint::gap: code under a `cfg` that the target decides (`unix`, `windows`, `target_*`) isn't reported, as nagz can't know the target",
-    },
-    Known {
         tag: "import",
         lints: &["clippy::wildcard_imports", "clippy::enum_glob_use"],
         way: Way::NagzSilent,
@@ -222,6 +120,105 @@ const KNOWN: &[Known] = &[
         way: Way::NagzSilent,
         note: "Lint::gap: two loads of a file, one of them under a `cfg` that a target or a feature decides: nagz doesn't use that it is on here",
     },
+];
+
+/// The lints that say nothing of code under a `cfg` that nagz can't tell to be on, such as one that a build script may set.
+const NEED_A_BUILD: &[&str] = &[
+    "clippy::absolute_paths",
+    "clippy::as_conversions",
+    "clippy::as_pointer_underscore",
+    "clippy::as_underscore",
+    "clippy::big_endian_bytes",
+    "clippy::borrowed_box",
+    "clippy::cfg_not_test",
+    "clippy::clone_on_ref_ptr",
+    "clippy::create_dir",
+    "clippy::debug_assert_with_mut_call",
+    "clippy::decimal_literal_representation",
+    "clippy::default_union_representation",
+    "clippy::deref_by_slicing",
+    "clippy::derive_ord_xor_partial_ord",
+    "clippy::derived_hash_with_manual_eq",
+    "clippy::else_if_without_else",
+    "clippy::empty_drop",
+    "clippy::empty_enum_variants_with_brackets",
+    "clippy::empty_enums",
+    "clippy::empty_structs_with_brackets",
+    "clippy::error_impl_error",
+    "clippy::fallible_impl_from",
+    "clippy::field_scoped_visibility_modifiers",
+    "clippy::filetype_is_file",
+    "clippy::format_push_string",
+    "clippy::from_over_into",
+    "clippy::get_unwrap",
+    "clippy::host_endian_bytes",
+    "clippy::if_then_some_else_none",
+    "clippy::impl_trait_in_params",
+    "clippy::implicit_return",
+    "clippy::infallible_try_from",
+    "clippy::infinite_loop",
+    "clippy::inherent_to_string",
+    "clippy::init_numbered_fields",
+    "clippy::inline_trait_bounds",
+    "clippy::iter_on_empty_collections",
+    "clippy::iter_on_single_items",
+    "clippy::let_underscore_untyped",
+    "clippy::linkedlist",
+    "clippy::little_endian_bytes",
+    "clippy::many_single_char_names",
+    "clippy::map_err_ignore",
+    "clippy::map_with_unused_argument_over_ranges",
+    "clippy::mem_forget",
+    "clippy::min_ident_chars",
+    "clippy::missing_assert_message",
+    "clippy::must_use_unit",
+    "clippy::mutex_atomic",
+    "clippy::mutex_integer",
+    "clippy::new_ret_no_self",
+    "clippy::no_mangle_with_rust_abi",
+    "clippy::partial_pub_fields",
+    "clippy::path_buf_push_overwrite",
+    "clippy::pathbuf_init_then_push",
+    "clippy::pub_underscore_fields",
+    "clippy::pub_use",
+    "clippy::pub_with_shorthand",
+    "clippy::pub_without_shorthand",
+    "clippy::question_mark_used",
+    "clippy::redundant_test_prefix",
+    "clippy::ref_patterns",
+    "clippy::renamed_function_params",
+    "clippy::rest_pat_in_fully_bound_structs",
+    "clippy::self_named_constructors",
+    "clippy::semicolon_inside_block",
+    "clippy::semicolon_outside_block",
+    "clippy::separated_literal_suffix",
+    "clippy::shadow_reuse",
+    "clippy::shadow_same",
+    "clippy::shadow_unrelated",
+    "clippy::similar_names",
+    "clippy::single_char_lifetime_names",
+    "clippy::str_to_string",
+    "clippy::string_add",
+    "clippy::string_add_assign",
+    "clippy::string_lit_as_bytes",
+    "clippy::string_lit_chars_any",
+    "clippy::suspicious_operation_groupings",
+    "clippy::suspicious_xor_used_as_pow",
+    "clippy::tests_outside_test_module",
+    "clippy::trailing_empty_array",
+    "clippy::trait_duplication_in_bounds",
+    "clippy::try_err",
+    "clippy::type_repetition_in_bounds",
+    "clippy::unnecessary_self_imports",
+    "clippy::unneeded_field_pattern",
+    "clippy::unseparated_literal_suffix",
+    "clippy::unused_result_ok",
+    "clippy::unused_rounding",
+    "clippy::unwrap_in_result",
+    "clippy::use_debug",
+    "clippy::useless_let_if_seq",
+    "clippy::verbose_file_reads",
+    "clippy::while_float",
 ];
 
 /// The lints whose findings are in `Cargo.toml`, where no code is: an entry for any lint is about code, and excuses none of these.
@@ -373,13 +370,6 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
                 ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nborrowed_box = \"warn\"\n[workspace]\n")),
                 ("src/lib.rs", "mod a;\npub use self::a::*;\npub fn f(x: &Box<u8>) -> u8 {\n    **x\n}\n".into()),
                 ("src/a.rs", "pub fn g() {}\n".into()),
-            ],
-        ),
-        (
-            "cfg-target",
-            vec![
-                ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nborrowed_box = \"warn\"\n[workspace]\n")),
-                ("src/lib.rs", "#[cfg(unix)]\npub fn f(x: &Box<u8>) -> u8 {\n    **x\n}\n".into()),
             ],
         ),
         (
@@ -1789,7 +1779,6 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("index:inferred", &[("src/lib.rs", 3, "clippy::indexing_slicing")], &[]),
     ("cfg-attr-other", &[("src/lib.rs", 1, "clippy::blanket_clippy_restriction_lints")], &[]),
     ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
-    ("cfg-target", &[("src/lib.rs", 2, "clippy::borrowed_box")], &[]),
     ("import", &[("src/lib.rs", 2, "clippy::wildcard_imports")], &[]),
     ("import:glob", &[("src/lib.rs", 2, "unused_imports")], &[]),
     ("twice-cfg", &[("src/lib.rs", 1, "clippy::duplicate_mod")], &[]),
@@ -1860,7 +1849,7 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
         |found: &BTreeSet<Found>| found.iter().filter(|(path, ..)| path != "(the crate's root)").cloned().collect::<BTreeSet<_>>();
     let files = [("Cargo.toml", manifest.clone()), ("clippy.toml", String::new()), ("src/lib.rs", every_snippet("\n").0)];
     let mut all = in_code(&ours(&files.map(|(path, text)| (path.to_string(), text)).into_iter().collect(), false));
-    // Most snippets have a function that ends in a value, and it is one of those that `cfg-target` is about: the shares below would be its alone.
+    // Most snippets have a function that ends in a value, and it is one of `NEED_A_BUILD`: the shares below would be its alone.
     all.retain(|(.., lint)| lint != "clippy::implicit_return");
     for cfg in ["any()", off, &format!("{off},"), "feature = \"extra\"", "all(test, not(test),)"] {
         let (lib, _) = every_snippet(&format!("#[cfg({cfg})]\n"));
@@ -1894,9 +1883,7 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
         let (more, less) = (of_lib(&found), of_lib(&theirs));
         let only = |a: &BTreeSet<Found>, b: &BTreeSet<Found>| a.difference(b).map(|f| f.2.clone()).collect::<BTreeSet<_>>();
         assert_eq!(only(&more, &less), BTreeSet::new(), "{cfg} with a build script");
-        // What nagz can't tell of a target's `cfg` it can't tell of this one, whatever the setting.
-        let gap = KNOWN.iter().find(|k| k.tag == "cfg-target").expect("an entry");
-        let new: Vec<String> = only(&less, &more).into_iter().filter(|lint| !gap.lints.contains(&lint.as_str())).collect();
+        let new: Vec<String> = only(&less, &more).into_iter().filter(|lint| !NEED_A_BUILD.contains(&lint.as_str())).collect();
         // These wait for the whole crate, so they take another tool's name for off all the same (README, `any(test, has_x)`; #197).
         let silent: &[&str] = if cfg == "docsrs" {
             &[
@@ -1921,6 +1908,41 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
     let files =
         [("Cargo.toml", manifest), ("src/lib.rs", lib.to_string())].map(|(path, text)| (path.to_string(), text)).into_iter().collect();
     assert!(ours(&files, false).contains(&("src/lib.rs".into(), 3, "clippy::needless_return".into())));
+}
+
+/// #42: code under a `cfg` that is on for the target here has the findings of clippy, on an item, in a file and on a file's `mod`.
+#[test]
+fn code_that_is_on_for_this_target_has_the_findings_of_clippy() {
+    let groups = ["all", "pedantic", "nursery", "restriction"].map(|g| format!("{g} = {{ level = \"warn\", priority = -1 }}\n")).concat();
+    let manifest =
+        format!("{MANIFEST_2021}[features]\ndefault = [\"on\"]\non = []\n[lints.clippy]\n{groups}ref_patterns = \"allow\"\n[workspace]\n");
+    let (on, off) = if cfg!(windows) { ("windows", "unix") } else { ("unix", "windows") };
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let script = "fn main() {\n    println!(\"cargo::rustc-check-cfg=cfg(has_x)\");\n}\n";
+    for (cfg, script) in [
+        (on.to_string(), None),
+        (format!("not({off})"), None),
+        (format!("all(target_os = \"{os}\", target_arch = \"{arch}\", not(test))"), None),
+        (format!("any(test, {off})"), None),
+        (format!("all({on}, feature = \"on\")"), Some(script)),
+        (format!("any({on}, has_x)"), Some(script)),
+    ] {
+        // One crate for each: a macro that is exported has one name in the whole crate.
+        let on_items = [("src/lib.rs", every_snippet(&format!("#[cfg({cfg})]\n")).0), ("src/a.rs", String::new())];
+        let on_the_mod = [("src/lib.rs", format!("#[cfg({cfg})]\npub mod a;\n")), ("src/a.rs", every_snippet("").0)];
+        let in_the_file = [("src/lib.rs", "pub mod a;\n".into()), ("src/a.rs", format!("#![cfg({cfg})]\n{}", every_snippet("").0))];
+        for (form, code) in [("items", on_items), ("the mod", on_the_mod), ("the file", in_the_file)] {
+            let script = script.map(|text| ("build.rs", text.to_string()));
+            let files = [("Cargo.toml", manifest.clone()), ("clippy.toml", String::new())].into_iter().chain(code).chain(script);
+            let files = files.map(|(path, text)| (path.to_string(), text)).collect();
+            let (mut theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("{cfg} on {form} doesn't compile:\n{e}"));
+            // `Lint::gap`: a `#![cfg(not(test))]`, whoever decides the rest of it.
+            theirs.retain(|(_, line, lint)| (form, *line, lint.as_str()) != ("the file", 1, "clippy::cfg_not_test"));
+            let only = |a: &BTreeSet<Found>, b: &BTreeSet<Found>| a.difference(b).map(|f| format!("  {f:?}\n")).collect::<String>();
+            assert!(ours == theirs, "{cfg} on {form}: nagz only:\n{}clippy only:\n{}", only(&ours, &theirs), only(&theirs, &ours));
+            assert!(theirs.len() > snippets::SNIPPETS.len(), "{cfg} on {form}: {}", theirs.len());
+        }
+    }
 }
 
 /// Each snippet breaks the lint that it is there for, and nagz and clippy find the same in all of them, with every group on.

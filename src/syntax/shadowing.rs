@@ -236,7 +236,7 @@ impl Walk<'_, '_> {
             }
             predicates.extend(predicate(&attribute).map(str::to_string));
         }
-        predicates.is_empty() || crate::cfg::surely_built(predicates.iter(), &self.config.features)
+        predicates.is_empty() || self.config.surely_built(predicates.iter())
     }
 
     /// Run `f`, and forget the names that it brings into scope.

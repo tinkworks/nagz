@@ -525,9 +525,9 @@ fn taken_back<'m>(
     }
 }
 
-/// Whether a build with the package's features has a node with the attributes `own` in a module with `module`'s, whatever its target is.
+/// Whether a build here has a node with the attributes `own` in a module with `module`'s.
 fn surely_built(module: &Attrs, own: &Attrs, config: &Config) -> bool {
-    crate::cfg::surely_built(module.cfg.iter().chain(&own.cfg), &config.features)
+    config.surely_built(module.cfg.iter().chain(&own.cfg))
 }
 
 /// The `impl`s of the traits that [`Gate::Lacks`] asks about, as far as a crate's files say.

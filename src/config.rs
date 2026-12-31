@@ -690,6 +690,17 @@ impl Config {
         cfg::surely_here(when, test, &self.features, self.build_target.as_deref())
     }
 
+    /// [`Config::surely_here`] for code that is only looked at where it is known to be there: a feature that is on is one, whatever
+    /// else may ask for it.
+    pub(crate) fn built_here(&self, when: &str, test: bool) -> Option<bool> {
+        cfg::built_here(when, test, &self.features, self.build_target.as_deref())
+    }
+
+    /// Whether a build here, with `cfg(test)` or without it, is known to have what is under all of `predicates`.
+    pub(crate) fn surely_built<'a>(&self, predicates: impl Iterator<Item = &'a String> + Clone) -> bool {
+        [false, true].iter().any(|&test| predicates.clone().all(|p| self.built_here(p, test) == Some(true)))
+    }
+
     /// Whether that build is known to have what is under all of `attrs`. Where [`Config::leaves_out`] says no too, that isn't known.
     pub(crate) fn surely_has<'a>(&self, test: bool, mut attrs: impl Iterator<Item = &'a str>) -> bool {
         let known = |when: &str| self.surely_here(when, test);

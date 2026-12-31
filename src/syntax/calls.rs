@@ -448,26 +448,25 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::BigEndianBytes | Lint::HostEndianBytes | Lint::LittleEndianBytes => {
             "a method of this name of a type that isn't a number, which is reported where nothing in the file shows the type; a number's where the file \
              has a function of this name and doesn't show the type, and a function of a number by a path (`core::primitive::u32`) or an alias that another file or crate has \
-             (`c_int::from_le_bytes`), which aren't; code under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` \
+             (`c_int::from_le_bytes`), which aren't; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` \
              gives, which is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         Lint::CreateDir => {
             "a call by a name that a glob of the crate's own gives, or by another name that a `use` in a body gives, or one in the arguments of a macro; code under a `cfg` in \
-             its file that is off or that the target decides, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in \
+             its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in \
              the arguments of a macro that isn't std's"
         }
         Lint::MapWithUnusedArgumentOverRanges => {
             "a closure that has the name of its parameter for something else, or in a string, which is left alone; code under a `cfg` in its file that \
-             is off or that the target decides, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in the arguments \
+             isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in the arguments \
              of a macro that isn't std's"
         }
         Lint::UseDebug => {
             "a format string that a macro writes, such as `concat!`; a call that a macro writes or that is in the arguments of a macro that isn't std's; \
-             with `allow-print-in-tests`, one of a test in the arguments of another macro; code under a `cfg` in its file that is off or that the \
-             target decides, or that a `cfg_attr` gives, which is left alone"
+             with `allow-print-in-tests`, one of a test in the arguments of another macro; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone"
         }
         _ => {
-            "code under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, which is left alone; code that a macro \
+            "code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code that a macro \
              writes or that is in the arguments of a macro that isn't std's"
         }
     }

@@ -124,7 +124,8 @@ fn code_that_a_build_may_leave_out_is_silent() {
     };
     assert_eq!(of("#[inline]"), [1, 1, 1]);
     assert_eq!(of("#[cfg(test)]"), [1, 1, 1]);
-    assert_eq!(of("#[cfg(windows)]"), [0, 0, 0]);
+    assert_eq!(of("#[cfg(target_os = \"none\")]"), [0, 0, 0]);
+    assert_eq!(of("#[cfg(any(unix, windows))]"), [1, 1, 1]);
     assert_eq!(of("#[cfg(feature = \"off\")]"), [0, 0, 0]);
 }
 
