@@ -313,25 +313,25 @@ fn block(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::CfgNotTest => {
-            "a `cfg` that a `cfg_attr` gives, one with another predicate that is off or that the target decides, and one of a whole file \
+            "a `cfg` that a `cfg_attr` gives, one with another predicate that isn't known to be on here, and one of a whole file \
              (`#![cfg(not(test))]`), which are left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; \
              one that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         Lint::ImplTraitInParams | Lint::InlineTraitBounds => {
-            "a function under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, a parameter under one of \
+            "a function under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, a parameter under one of \
              those or under one that `test` decides, and bounds in what a `cfg_attr` for a feature or a target may give `automatically_derived`, which \
              are left alone; a function in a file whose `mod` has a `cfg` that nagz can't tell to be \
              off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an attribute \
              macro rewrites, which is reported as it is written"
         }
         Lint::SemicolonInsideBlock | Lint::SemicolonOutsideBlock => {
-            "a block under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, or whose last statement or value is \
+            "a block under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, or whose last statement or value is \
              under one of those or under one that `test` decides, which is left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be \
              off here, which is reported; one that ends in the call of a macro that writes no expression, which is reported; one that a macro writes or \
              that is in the arguments of a macro that isn't std's; with the unstable `stmt_expr_attributes`, a block that has an attribute"
         }
         _ => {
-            "code under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, which is left alone; code \
+            "code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code \
              in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; code that a macro writes, which clippy reports \
              where it is written when the macro is the crate's own, and that in the arguments of a macro that isn't std's; code that an attribute macro rewrites, \
              which is reported as it is written"
@@ -375,12 +375,17 @@ mod tests {
     #[test]
     fn a_not_around_test_is_found_and_two_are_none() {
         let count = |predicate: &str| places(Lint::CfgNotTest, &format!("#[cfg({predicate})]\nfn f() {{}}")).len();
-        for predicate in
-            ["not(test)", "all(not(test), not(any()))", "any(any(), not(test))", "not(any(any(), test))", "not(not(not(test)))"]
-        {
+        for predicate in [
+            "not(test)",
+            "all(not(test), not(any()))",
+            "any(any(), not(test))",
+            "not(any(any(), test))",
+            "not(not(not(test)))",
+            "all(not(test), any(unix, windows))",
+        ] {
             assert_eq!(count(predicate), 1, "{predicate}");
         }
-        for predicate in ["test", "not(not(test))", "not(any())", "all(not(test), any())", "all(not(test), unix)"] {
+        for predicate in ["test", "not(not(test))", "not(any())", "all(not(test), any())", "all(not(test), target_feature = \"neon\")"] {
             assert_eq!(count(predicate), 0, "{predicate}");
         }
         assert_eq!(places(Lint::CfgNotTest, "fn f() { if cfg!(not(test)) {}\n#[cfg(not(test))]\na!();\n#[cfg(not(test))] {} }"), [(4, 1)]);
@@ -452,7 +457,7 @@ mod tests {
             "async { a };",
             "#[allow(b)] { a };",
             "#[cfg(any())] { a; }",
-            "{ a; #[cfg(unix)] b; }",
+            "{ a; #[cfg(target_feature = \"neon\")] b; }",
         ] {
             assert_eq!((inside(block), outside(block)), (vec![], vec![]), "{block}");
         }

@@ -795,9 +795,9 @@
     "clippy_only": 0
   },
   "clippy::min_ident_chars": {
-    "both": 4127,
+    "both": 4135,
     "nagz_only": 0,
-    "clippy_only": 50
+    "clippy_only": 42
   },
   "clippy::min_max": {
     "both": 0,
@@ -1110,9 +1110,9 @@
     "clippy_only": 0
   },
   "clippy::pub_use": {
-    "both": 73,
+    "both": 74,
     "nagz_only": 0,
-    "clippy_only": 1
+    "clippy_only": 0
   },
   "clippy::pub_with_shorthand": {
     "both": 70,

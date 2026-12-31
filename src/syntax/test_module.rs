@@ -30,7 +30,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     let Some(at) = items.iter().position(is_test_module) else { return };
     let on = &config.features;
     let after = items[at + 1..].iter().filter(|i| !left_out(i, on));
-    // A module that is left out is judged below, with more care, as is one that a feature decides.
+    // A module that is left out is judged below, with more care.
     let after = after.filter(|i| matches!(i, ast::Item::Module(_)) || !left_out_here(i, config)).collect::<Vec<_>>();
     let (off, after): (Vec<&ast::Item>, Vec<&ast::Item>) = after.into_iter().partition(|i| a_module_left_out_here(i, config));
     if after.is_empty() || after.iter().any(|i| says_nothing(i, config)) || after.iter().any(|i| allowed(i, config)) {
@@ -74,17 +74,18 @@ fn may_write(text: &str, config: &Config) -> bool {
     }
 }
 
-/// Is `item` a module that the target clippy builds for here leaves out? clippy doesn't see it then. One that isn't known to
-/// be left out is a module like any other, and says nothing (#166).
+/// Is `item` a module that clippy's build here leaves out, by its target or by a feature that is known to be off (#42)? clippy doesn't
+/// see it then. One that isn't known to be left out is a module like any other, and says nothing (#166).
 fn a_module_left_out_here(item: &ast::Item, config: &Config) -> bool {
     let (on, target) = (&config.features, config.build_target.as_deref());
+    let by_the_target =
+        |cfg: String| crate::cfg::a_target_decides(&cfg, on) && crate::cfg::holds_here(&cfg, true, on, target) == Some(false);
     matches!(item, ast::Item::Module(_))
-        && own_attrs(item.syntax())
-            .filter_map(|a| a.strip_prefix("cfg(")?.strip_suffix(')').map(str::to_string))
-            .any(|cfg| crate::cfg::a_target_decides(&cfg, on) && crate::cfg::holds_here(&cfg, true, on, target) == Some(false))
+        && (left_out_here(item, config)
+            || own_attrs(item.syntax()).filter_map(|a| a.strip_prefix("cfg(")?.strip_suffix(')').map(str::to_string)).any(by_the_target))
 }
 
-/// Is a module after `test_module` one that [`check`] passed over because the target here leaves it out? The finding is only one then
+/// Is a module after `test_module` one that [`check`] passed over because the build here leaves it out? The finding is only one then
 /// where the build here is known to have the test module.
 pub(super) fn passes_over_a_module(test_module: &SyntaxNode, config: &Config) -> bool {
     let mut after = test_module.siblings(Direction::Next).skip(1).filter_map(ast::Item::cast);

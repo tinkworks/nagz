@@ -47,25 +47,37 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, out
         _ => return,
     };
     let Some(body) = body else { return };
-    let mut walk = Walk { config, own, call: None, moved: 0, depth: 0, names: Names::default(), found: Vec::new() };
-    for param in params.into_iter().flat_map(|l| l.params()) {
-        if walk.is_there(param.syntax())
-            && let Some(pat) = param.pat()
-        {
-            walk.bind(&pat, None);
+    // Two bindings of which one is there with `cfg(test)` and the other without it are in no build together: each build is walked by itself, the
+    // second only where something in the body is in one of them alone.
+    let mut said = Vec::new();
+    for test in [false, true] {
+        let mut walk =
+            Walk { config, own, test, differs: false, call: None, moved: 0, depth: 0, names: Names::default(), found: Vec::new() };
+        for param in params.iter().flat_map(ast::ParamList::params) {
+            if walk.is_there(param.syntax())
+                && let Some(pat) = param.pat()
+            {
+                walk.bind(&pat, None);
+            }
         }
-    }
-    walk.visit(body.syntax());
-    let (names, found) = (std::mem::take(&mut walk.names), std::mem::take(&mut walk.found));
-    let mut bindings = names.bindings;
-    for binding in &mut bindings {
-        binding.uses.sort_unstable();
-        binding.maybe.sort_unstable();
-    }
-    for shadow in found {
-        let Some((lint, message)) = shadow.judge(&bindings[shadow.shadowed]) else { continue };
-        if wanted(lint) && is_checked(&shadow.node, config, None) {
-            sink(lint, &shadow.node, shadow.at, message.into());
+        walk.visit(body.syntax());
+        let (differs, names, found) = (walk.differs, std::mem::take(&mut walk.names), std::mem::take(&mut walk.found));
+        let mut bindings = names.bindings;
+        for binding in &mut bindings {
+            binding.uses.sort_unstable();
+            binding.maybe.sort_unstable();
+        }
+        for shadow in found {
+            let Some((lint, message)) = shadow.judge(&bindings[shadow.shadowed]) else { continue };
+            if wanted(lint) && !said.contains(&(lint, shadow.at)) && is_checked(&shadow.node, config, None) {
+                sink(lint, &shadow.node, shadow.at, message.into());
+                if differs {
+                    said.push((lint, shadow.at));
+                }
+            }
+        }
+        if !differs {
+            return;
         }
     }
 }
@@ -204,6 +216,10 @@ const DEEPEST: usize = 8;
 struct Walk<'a, 'o> {
     config: &'a Config,
     own: &'a OwnMacros<'o>,
+    /// The build that is walked has `cfg(test)`.
+    test: bool,
+    /// The other build has something that this one hasn't, or the other way round.
+    differs: bool,
     /// The call in the file whose arguments are walked.
     call: Option<SyntaxNode>,
     /// How far a place in the tree that is walked is from its place in the file.
@@ -223,8 +239,8 @@ impl Walk<'_, '_> {
         Value { expr: Some(expr.clone()), range: self.range(expr.syntax()), except: None }
     }
 
-    /// Does a build here have `node`, as far as its own `cfg`s say? What isn't known to be there isn't looked at.
-    fn is_there(&self, node: &SyntaxNode) -> bool {
+    /// Does the build that is walked have `node`, as far as its own `cfg`s say? What isn't known to be there isn't looked at.
+    fn is_there(&mut self, node: &SyntaxNode) -> bool {
         // Nearly none has an attribute: the green tree says so without a node made.
         if leading(node).next().is_none() {
             return true;
@@ -236,7 +252,13 @@ impl Walk<'_, '_> {
             }
             predicates.extend(predicate(&attribute).map(str::to_string));
         }
-        predicates.is_empty() || crate::cfg::surely_built(predicates.iter(), &self.config.features)
+        if predicates.is_empty() {
+            return true;
+        }
+        let has = |test: bool| predicates.iter().all(|p| self.config.built_here(p, test) == Some(true));
+        let (here, there) = (has(self.test), has(!self.test));
+        self.differs |= here != there;
+        here
     }
 
     /// Run `f`, and forget the names that it brings into scope.
@@ -646,6 +668,31 @@ mod tests {
         assert_eq!(found("let a = m!(\"{a}\");"), []);
         assert_eq!(found("let a = m!(b);"), [(5, "unrelated")]);
         assert_eq!(found("let a = m!(a) + a;"), [(5, "reuse")]);
+    }
+
+    /// #331: a binding that is there with `cfg(test)` alone and one that is there without it are in no build together.
+    #[test]
+    fn bindings_of_two_builds_shadow_nothing() {
+        let off = if cfg!(windows) { "unix" } else { "windows" };
+        let on = if cfg!(windows) { "windows" } else { "unix" };
+        for (first, second) in [
+            ("test".to_string(), "not(test)".to_string()),
+            (format!("any(test, {off})"), format!("not(any(test, {off}))")),
+            (format!("all({on}, test)"), format!("all({on}, not(test))")),
+        ] {
+            for (first, second) in [(&first, &second), (&second, &first)] {
+                assert_eq!(found(&format!("#[cfg({first})]\nlet b = 1;\n#[cfg({second})]\nlet b = 2;\nb")), [], "{first}, {second}");
+                // Each is in a build with what has no `cfg`, and that is said once.
+                let both = format!("let b = 0;\n#[cfg({first})]\nlet b = 1;\n#[cfg({second})]\n   let b = b;\nlet c = 0; let c = 1;");
+                assert_eq!(found(&both), [(5, "unrelated"), (8, "same"), (16, "unrelated")], "{first}, {second}");
+                // What follows shadows one of them in each build.
+                assert_eq!(
+                    found(&format!("#[cfg({first})]\nlet b = 1;\n#[cfg({second})]\nlet b = 2;\n  let b = 3;")),
+                    [(7, "unrelated")],
+                    "{first}, {second}"
+                );
+            }
+        }
     }
 
     #[test]

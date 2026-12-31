@@ -205,15 +205,31 @@ pub(crate) fn a_target_decides(text: &str, on: &BTreeSet<String>) -> bool {
 
 /// [`holds_with`], where `may_be_set` says which names may be on, and `any` that each one may that no tool sets.
 fn with(text: &str, test: bool, on: &BTreeSet<String>, may_be_set: &dyn Fn(&str) -> bool, any: bool) -> Option<bool> {
-    let value = |atom: &str| match atom.split_once('=') {
+    eval(&parse(&read(text)), &|atom| value_with(atom, test, on, may_be_set, any))
+}
+
+/// What [`with`] says of one name, and its value if it has one.
+fn value_with(atom: &str, test: bool, on: &BTreeSet<String>, may_be_set: &dyn Fn(&str) -> bool, any: bool) -> Option<bool> {
+    match atom.split_once('=') {
         Some(("feature", name)) => Some(on.contains(name.trim_matches('"'))),
         Some(_) => None,
         None if atom == "test" => Some(test),
         None if matches!(atom, "unix" | "windows" | "debug_assertions") || may_be_set(atom) || !is_read(atom) => None,
         None if OF_TOOLS.contains(&atom) => Some(false),
         None => settled(atom).or(if any { None } else { Some(false) }),
-    };
-    eval(&parse(&read(text)), &value)
+    }
+}
+
+/// [`holds_with`], for the target that clippy builds for here ([`holds_here`]). `None` where that isn't known, or where something else
+/// decides that nagz doesn't know.
+pub(crate) fn built_here(text: &str, test: bool, on: &BTreeSet<String>, target: Option<&str>) -> Option<bool> {
+    let (may_be_set, any) = (|name: &str| on.contains(&of_cfg(name)), on.contains(ANY_NAME));
+    eval(&parse(&read(text)), &|atom| {
+        if OF_THE_TARGET.contains(&key(atom)) {
+            return holds_here(atom, test, on, target);
+        }
+        value_with(atom, test, on, &may_be_set, any)
+    })
 }
 
 /// In a package's features, says that it isn't known whether the feature `name` is on, or with `*` whether any is.
@@ -458,11 +474,6 @@ pub(crate) fn excludes_tests(text: &str) -> bool {
         }
     }
     false
-}
-
-/// Whether a build with the features `on`, for tests or not, has what is under all of `predicates`, whatever its target is.
-pub(crate) fn surely_built<'a>(predicates: impl Iterator<Item = &'a String> + Clone, on: &BTreeSet<String>) -> bool {
-    [false, true].iter().any(|&test| predicates.clone().all(|p| holds_with(p, test, on) == Some(true)))
 }
 
 /// Whether the predicate holds under clippy, when that is the same for every target and feature.
@@ -846,6 +857,20 @@ mod tests {
         ] {
             assert_eq!(holds_here(cfg, false, &none, None), want, "{cfg}");
         }
+        // The same of code that is looked at only where it is there: a feature that is on is, whatever else may ask for it.
+        let here = format!("all({os},feature=\"a\")");
+        for (cfg, want, with_a_script) in [
+            (here.as_str(), Some(true), Some(true)),
+            ("all(target_os=\"none\",has_x)", Some(false), Some(false)),
+            ("not(target_os=\"none\")", Some(true), Some(true)),
+            ("has_x", Some(false), None),
+            ("debug_assertions", None, None),
+            ("target_feature=\"neon\"", None, None),
+        ] {
+            assert_eq!(built_here(cfg, false, &none, None), want, "{cfg}");
+            assert_eq!(built_here(cfg, false, &on(&[ANY_NAME, &unsure_of("a")]), None), with_a_script, "{cfg}");
+        }
+        assert_eq!(built_here(&here, false, &none, Some("wasm32-unknown-unknown")), None);
         for (mark, cfg) in [(unsure_of("a"), "feature=\"a\""), (unsure_of("*"), "feature=\"b\""), (ANY_NAME.into(), "has_x")] {
             assert_eq!(holds_here(cfg, false, &on(&[&mark]), None), None, "{cfg}");
         }

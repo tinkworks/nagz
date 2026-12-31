@@ -189,18 +189,18 @@ fn cfgs(node: &SyntaxNode) -> Vec<String> {
     own_attrs(node).filter_map(|a| crate::source::predicate(&a).map(str::to_string)).collect()
 }
 
-/// Is `node` in a build with the package's features, whatever its target is? What is under a `cfg` that is off, or that the
-/// target decides, may be code that clippy doesn't see.
+/// Is `node` known to be in a build here? What is under a `cfg` that is off, or that isn't known, may be code that clippy doesn't
+/// see.
 pub(crate) fn is_built(node: &SyntaxNode, config: &Config) -> bool {
     let cfgs: Vec<String> = node.ancestors().flat_map(|n| cfgs(&n)).collect();
-    crate::cfg::surely_built(cfgs.iter(), &config.features)
+    config.surely_built(cfgs.iter())
 }
 
 /// Is what `other` is always there when `node` is? Its own `cfg`s, and those of what holds it and not `node`, are on.
 pub(super) fn is_there_with(other: &SyntaxNode, node: &SyntaxNode, config: &Config) -> bool {
     let shared = other.ancestors().find(|a| a.text_range().contains_range(node.text_range()));
     let apart = other.ancestors().take_while(|a| Some(a) != shared.as_ref());
-    let on = |c: &String| [false, true].iter().all(|t| crate::cfg::holds_with(c, *t, &config.features) == Some(true));
+    let on = |c: &String| [false, true].iter().all(|t| config.built_here(c, *t) == Some(true));
     apart.flat_map(|n| cfgs(&n)).all(|c| on(&c))
 }
 
@@ -242,7 +242,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::InfallibleTryFrom => {
             "an `impl` that an attribute may rewrite; an error that has no value but isn't written as `Infallible`, `!` or an `enum` of the file with no variants: an alias, a `struct` \
-             with such a field, a tuple; an `impl` under a `cfg` that a feature or a target decides; an `impl` that a macro writes"
+             with such a field, a tuple; an `impl` under a `cfg` that isn't known to be on here; an `impl` that a macro writes"
         }
         Lint::InherentToString | Lint::InherentToStringShadowDisplay => {
             "a type that another file has, or an alias of `String`; a `String` where a glob of another file of the crate may give the name \
@@ -256,11 +256,11 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              a function that an attribute may rewrite or a macro writes"
         }
         Lint::MustUseUnit => {
-            "a `must_use` in a `cfg_attr`; a function under a `cfg` that a feature or a target decides; a function that an attribute may rewrite or a macro writes"
+            "a `must_use` in a `cfg_attr`; a function under a `cfg` that isn't known to be on here; a function that an attribute may rewrite or a macro writes"
         }
         Lint::NewRetNoSelf => {
             "a result with a type in it that the file doesn't settle: an import that isn't of std, an alias, `impl Trait`, `dyn Trait`, \
-             an associated type, what an `async fn` gives; a type of the file whose parameter is left out for its default; an `impl` for a type that another file or module has, or for an alias of it; one under a `cfg` that a feature or a target decides; a function that an attribute may rewrite \
+             an associated type, what an `async fn` gives; a type of the file whose parameter is left out for its default; an `impl` for a type that another file or module has, or for an alias of it; one under a `cfg` that isn't known to be on here; a function that an attribute may rewrite \
              or a macro writes"
         }
         _ => {
