@@ -1601,6 +1601,42 @@ fn a_cfg_attr_in_a_file_that_is_off_here_is_not_judged_by_this_run() {
     assert_eq!(of(&lib(on), &file), ["warning duplicated_attributes src/a.rs:1"]);
 }
 
+/// #344: two packages have one file, and only one of them has it in a build here. What the `cfg`s say of an item is asked for each of them.
+#[test]
+fn a_file_of_two_packages_is_judged_by_the_cfgs_of_each() {
+    let (on, off) = if cfg!(windows) { ("windows", "unix") } else { ("unix", "windows") };
+    let root = "[workspace]\nresolver = \"3\"\nmembers = [\"a\", \"b\"]\n";
+    let package = |name: &str, level: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nedition = \"2024\"\n[lints.clippy]\nignore_without_reason = \"{level}\"\ninline_always = \"{level}\"\n"
+        )
+    };
+    let (a, b) = (package("a", "warn"), package("b", "deny"));
+    let lib = |cfg: &str| format!("#[cfg({cfg})]\n#[path = \"../../s.rs\"]\npub mod s;\n");
+    let ignored = format!("#[test]\n#[cfg_attr({on}, ignore)]\nfn t() {{}}\n");
+    let inline = format!("#[cfg_attr({on}, inline(always))]\npub fn f() -> u8 {{\n    1 + 2\n}}\n");
+    // What a macro of the file writes is asked about in the same way.
+    let written = format!(
+        "macro_rules! m {{\n    () => {{\n        #[test]\n        #[cfg_attr({on}, ignore)]\n        fn t() {{}}\n    }};\n}}\nm!();\n"
+    );
+    for (file, found) in
+        [(&ignored, "ignore_without_reason s.rs:2"), (&inline, "inline_always s.rs:1"), (&written, "ignore_without_reason s.rs:4")]
+    {
+        for (of_a, of_b, level) in [(off, on, "error"), (on, off, "warning")] {
+            let (of_a, of_b) = (lib(of_a), lib(of_b));
+            let files = [
+                ("Cargo.toml", root),
+                ("a/Cargo.toml", &a),
+                ("a/src/lib.rs", &of_a),
+                ("b/Cargo.toml", &b),
+                ("b/src/lib.rs", &of_b),
+                ("s.rs", file),
+            ];
+            assert_eq!(run(&files, &["--check-cfg-off"]).0, [format!("{level} {found}")], "{file}");
+        }
+    }
+}
+
 /// Found by the property test (seed 3): a derive that a `cfg_attr` doesn't give here writes nothing after the test module.
 #[test]
 fn a_derive_that_is_off_here_does_not_hide_an_item_after_the_tests() {
