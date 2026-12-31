@@ -1274,6 +1274,48 @@ pub mod b15 { use a::*; pub use self::a::*; mod a { pub fn f() {} } }
 pub mod b16 { use self::a::*; pub use self::a::*; mod a { pub fn f() {} } pub fn g() { f() } }
 ";
 
+/// #42, seed 18002: of the modules that a module's globs name, the one of the first glob gives a name that two have, and other crates have it
+/// where any glob of that module is `pub`. Every order of up to three globs of two modules, for the crate or not, in both builds or in one.
+#[test]
+fn the_first_glob_gives_a_name_however_often_a_module_is_named() {
+    let globs: Vec<(&str, &str, &str)> = ["a", "b"]
+        .into_iter()
+        .flat_map(|of| ["", "pub "].map(|vis| (of, vis)))
+        .flat_map(|(of, vis)| ["", "#[cfg(test)] ", "#[cfg(not(test))] "].map(|cfg| (of, vis, cfg)))
+        .collect();
+    let mut orders: Vec<Vec<(&str, &str, &str)>> = vec![Vec::new()];
+    let mut from = 0;
+    for _ in 0..3 {
+        let to = orders.len();
+        for order in from..to {
+            orders.extend(globs.iter().map(|glob| orders[order].iter().copied().chain([*glob]).collect::<Vec<_>>()).collect::<Vec<_>>());
+        }
+        from = to;
+    }
+    let (mut lib, mut of_line) = (String::new(), Vec::new());
+    for (n, order) in orders.iter().enumerate() {
+        let uses: Vec<String> = order.iter().map(|(of, vis, cfg)| format!("{cfg}{vis}use self::{of}::*;")).collect();
+        lib += &format!("pub mod m{n} {{ mod a {{ pub fn f() {{}} }}\nmod b {{ pub fn f() {{}} }}\n{} }}\n", uses.join(" "));
+        let has_a_cfg = order.iter().any(|(.., cfg)| !cfg.is_empty());
+        of_line.extend([(format!("a of {uses:?}"), has_a_cfg), (format!("b of {uses:?}"), has_a_cfg), (String::new(), false)]);
+    }
+    let manifest = format!("{MANIFEST_2021}[lints.clippy]\nmissing_inline_in_public_items = \"warn\"\n[workspace]\n");
+    let files = [("Cargo.toml", manifest), ("src/lib.rs", lib)];
+    let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    let of = |found: BTreeSet<Found>| {
+        let lines = found.into_iter().filter(|f| f.2 == "clippy::missing_inline_in_public_items").map(|f| f.1);
+        lines.map(|line| &of_line[line as usize - 1]).collect::<BTreeSet<_>>()
+    };
+    let (theirs, ours) = (of(theirs), of(ours));
+    let missed: Vec<_> = theirs.difference(&ours).collect();
+    let extra: Vec<_> = ours.difference(&theirs).collect();
+    assert!(missed.is_empty(), "clippy alone: {missed:#?}");
+    // What two globs hide between them, each in one build, isn't proven hidden, and is reported.
+    assert!(extra.iter().all(|(_, has_a_cfg)| *has_a_cfg), "nagz alone: {extra:#?}");
+    assert!(theirs.len() > 1000 && extra.len() < 100, "{} of clippy, {} of nagz alone", theirs.len(), extra.len());
+}
+
 /// #42: seed 1002, which had a finding of nagz alone.
 #[test]
 fn a_glob_is_exported_by_a_pub_one_after_it() {
