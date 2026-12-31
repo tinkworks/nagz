@@ -311,6 +311,29 @@ mod tests {
         assert_eq!(count("fn f(p: P) -> Result<u8, u8> { p.next().unwrap(); }"), 1);
     }
 
+    /// `ignore`'s `DirEntry` gives an `Option<FileType>`, and std's a `Result`: neither is told by the name of the method.
+    #[test]
+    fn a_file_type_of_an_unknown_value_is_neither() {
+        for ty in ["Option<u8>", "Result<u8, u8>"] {
+            for body in ["e.file_type().unwrap();", "let t = e.file_type(); t.unwrap();"] {
+                let text =
+                    format!("use ignore::DirEntry;\nfn f(e: DirEntry) -> {ty} {{ {body} }}\nfn g() -> {ty} {{ let e = a(); {body} }}");
+                assert_eq!(places(Lint::UnwrapInResult, &text), [], "{ty}: {body}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_type_of_std_s_entry_is_a_result() {
+        let count = |entry: &str, ty: &str| {
+            places(Lint::UnwrapInResult, &format!("{entry}\nfn f(e: &DirEntry) -> {ty} {{ e.file_type().unwrap(); }}")).len()
+        };
+        let own = "struct DirEntry;\nimpl DirEntry { fn file_type(&self) -> Option<u8> { None } }";
+        for (entry, option, result) in [("use std::fs::DirEntry;", 0, 1), ("use ignore::DirEntry;", 0, 0), (own, 1, 0)] {
+            assert_eq!((count(entry, "Option<u8>"), count(entry, "Result<u8, u8>")), (option, result), "{entry}");
+        }
+    }
+
     #[test]
     fn which_functions_are_looked_at() {
         let count = |text: &str| places(Lint::UnwrapInResult, text).len();

@@ -82,6 +82,17 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
     ("clippy::type_repetition_in_bounds", "pub fn f_N<T: Clone>(x: &T)\nwhere\n    T: Copy,\n{\n}"),
     ("clippy::unwrap_in_result", "pub fn f_N(x: Option<u8>) -> Option<u8> {\n    Some(x.unwrap())\n}"),
     ("clippy::useless_let_if_seq", "pub fn f_N(x: bool) -> u8 {\n    let mut y = 1;\n    if x {\n        y = 2;\n    }\n    y\n}"),
+    ("clippy::debug_assert_with_mut_call", "pub fn f_N(x: &mut Vec<u8>) {\n    debug_assert!(x.pop().is_none());\n}"),
+    ("clippy::default_union_representation", "pub union U_N {\n    x: u8,\n    y: i8,\n}"),
+    ("clippy::filetype_is_file", "pub fn f_N(x: ::std::fs::FileType) -> bool {\n    return x.is_file();\n}"),
+    ("clippy::implicit_return", "pub fn f_N() -> u8 {\n    1\n}"),
+    ("clippy::mutex_atomic", "pub fn f_N() {\n    let x = ::std::sync::Mutex::new(true);\n}"),
+    ("clippy::mutex_integer", "pub fn f_N() {\n    let x = ::std::sync::Mutex::new(1u8);\n}"),
+    ("clippy::trailing_empty_array", "pub struct S_N {\n    x: u8,\n    y: [u8; 0],\n}"),
+    (
+        "clippy::verbose_file_reads",
+        "pub fn f_N(mut x: ::std::fs::File, y: &mut Vec<u8>) {\n    use ::std::io::Read;\n    let _ = x.read_to_end(y);\n}",
+    ),
     ("clippy::unused_result_ok", "pub fn f_N(x: Result<u8, u8>) {\n    x.ok();\n}"),
     ("clippy::empty_drop", "pub struct D_N;\n---\nimpl Drop for D_N {\n    fn drop(&mut self) {}\n}"),
     ("clippy::empty_enums", "pub enum E_N {}"),
@@ -142,7 +153,7 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
     ("clippy::little_endian_bytes", "pub fn f_N(x: u16) -> [u8; 2] {\n    x.to_le_bytes()\n}"),
     (
         "clippy::macro_metavars_in_unsafe",
-        "#[macro_export]\nmacro_rules! m_N {\n    ($x:expr) => {\n        // SAFETY: a sum.\n        unsafe { $x + 1 }\n    };\n}\n---\npub fn f_N() -> u8 {\n    m_N!(1)\n}",
+        "#[macro_export]\nmacro_rules! m_N {\n    ($x:expr) => {\n        // SAFETY: a sum.\n        unsafe { $x + 1 }\n    };\n}\n---\npub fn f_N() {\n    let _: u8 = m_N!(1);\n}",
     ),
     ("clippy::manual_assert", "pub fn f_N(a: u8) {\n    if a == 3 {\n        panic!(\"three\");\n    }\n}"),
     (

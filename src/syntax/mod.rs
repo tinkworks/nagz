@@ -8,6 +8,7 @@
 pub(crate) mod absolute_paths;
 pub(crate) mod arguments;
 pub(crate) mod asm;
+pub(crate) mod assertions;
 mod attributes;
 mod bindings;
 mod bit_masks;
@@ -34,6 +35,7 @@ pub(crate) mod imports;
 mod invisible;
 pub(crate) mod item_lints;
 mod items;
+pub(crate) mod layouts;
 pub(crate) mod leftovers;
 pub(crate) mod lifetimes;
 mod literals;
@@ -56,6 +58,8 @@ pub(crate) mod shadowing;
 pub(crate) mod shadows;
 pub(crate) mod single_imports;
 mod std_items;
+pub(crate) mod std_values;
+pub(crate) mod tails;
 mod test_module;
 mod trait_impls;
 pub(crate) mod trait_names;
@@ -409,6 +413,11 @@ static FAMILIES: &[Family] = {
             .of(trait_names::LINTS),
         declared("bounds", bounds::wants, |node, at, sink| bounds::check(node, at.config, at.outside, sink)).of(bounds::LINTS),
         declared("pushes", pushes::wants, |node, at, sink| pushes::check(node, at.config, at.own, at.outside, sink)).of(pushes::LINTS),
+        declared("layouts", layouts::wants, |node, at, sink| layouts::check(node, at.config, at.outside, sink)).of(layouts::LINTS),
+        declared("std_values", std_values::wants, |node, at, sink| std_values::check(node, at.config, at.outside, sink))
+            .of(std_values::LINTS),
+        declared("implicit_return", tails::wants, |node, at, sink| tails::check(node, at.config, at.own, at.outside, sink))
+            .of(tails::LINTS),
         declared("shadowing", shadowing::wants, |node, at, sink| shadowing::check(node, at.config, at.own, at.outside, sink))
             .of(shadowing::LINTS),
         declared("naming", naming::wants, |node, at, sink| naming::check(node, at.config, at.outside, sink)).of(naming::LINTS),
