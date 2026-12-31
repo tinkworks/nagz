@@ -772,8 +772,12 @@ impl Reader<'_> {
         let list = match item {
             ast::Item::MacroCall(call) => {
                 let Some(reader) = self.of_call(call.syntax()) else { return };
+                // The call's own `cfg`s are what it writes has too. Its levels are gone with it.
+                let own = attrs_of(metas(call.syntax())).map_or(0, |own| own.levels.len());
+                let mut attrs = attrs.clone();
+                attrs.levels.truncate(attrs.levels.len() - own);
                 for item in reader.made.iter().flat_map(|(made, ..)| made.root.children()).filter_map(ast::Item::cast) {
-                    reader.item_under(&item, attrs, out);
+                    reader.item_under(&item, &attrs, out);
                 }
                 return;
             }
@@ -783,7 +787,8 @@ impl Reader<'_> {
         };
         for call in list.into_iter().flat_map(|l| counted(l.syntax().children())).filter(|n| n.kind() == SyntaxKind::MACRO_CALL) {
             let Some(reader) = self.of_call(&call) else { continue };
-            let Some(attrs) = attrs_of(metas(&call)).map(|own| attrs.then(&own)) else { continue };
+            let Some(own) = attrs_of(metas(&call)) else { continue };
+            let attrs = attrs.then(&Attrs { levels: Vec::new(), ..own });
             // The head of the `impl` or the trait is around what the call writes.
             for item in reader.made.iter().flat_map(|(made, ..)| made.root.children()).filter_map(ast::Item::cast) {
                 reader.gated(item.syntax(), &attrs, before, out);

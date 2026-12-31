@@ -901,7 +901,7 @@ What rustc 1.100.1 has at warn by default (`rustc -W help`), and who answers it.
 | `unused_attributes` | nagz, in preview | what an attribute is on and the others beside it decide it; what only the root of a crate may have is left to `cargo check` in the attributes of a file itself |
 | `unexpected_cfgs` | nagz, in preview | the manifest, cargo's flags and what the build script prints in plain strings declare the names; with a script that nagz can't read whole, only features are judged |
 | `deprecated` | nagz, in preview | the paths that name an item of the same crate; what another crate deprecates, std and the workspace's own too, and a method or a field of a value are left to `cargo check` |
-| `unused_imports` | nagz, in preview | a name that nothing in reach of the import has; what may be a trait, which its methods use, a glob and a `pub use` are left to `cargo check` |
+| `unused_imports` | nagz, in preview | a name that nothing in reach of the import has; what may be a trait, which its methods use, most globs and a `pub use` that the crate exports are left to `cargo check` |
 | `dead_code` | nagz, in preview | a private item whose name nothing in reach of it has; a `pub` or `pub(crate)` item, a method, a field, a variant and what only dead code names are left to `cargo check` |
 | `unused_macros` | nagz, in preview | a `macro_rules!` that isn't exported and whose name nothing in the crate calls; one that only another unused macro calls is left to `cargo check` |
 | `unreachable_code`, `unreachable_patterns`, `unused_assignments`, `unused_must_use`, `unused_mut`, `unused_unsafe`, `unused_variables` | `cargo check` | they need types, liveness or borrows |
@@ -2466,7 +2466,9 @@ unused when nothing in reach of it has its name.
 - **In the crate**: the outline of a file keeps the names that nothing in it asks for. Of those the crate's pass asks the modules below, all of the crate for a `pub(crate) use`, the macros whose bodies have the name and that the module may
   call, and the files that a macro may load.
 - **Never what may be a trait**, as its methods are used without its name. An import counts when it is seen to be something else: a module, a function, a constant or a variant by how it is written, a type of std's
-  (`src/std-types.txt`, by `scripts/std-types.sh`) or an item of the crate. So `use serde::Deserialize;` and `use std::io::Read;` are left to `cargo check`, and so are a glob, an `as _` and a `pub use`.
+  (`src/std-types.txt`, by `scripts/std-types.sh`) or an item of the crate. So `use serde::Deserialize;` and `use std::io::Read;` are left to `cargo check`, and so is an `as _`.
+- **A `pub use`** counts where nothing exports it, as in rustc: it is in a body, or in a module that no `pub mod` and no `pub use` leads other crates to (`Names::open_modules`).
+- **A glob** counts when it is of a module in braces in the same file, whose names are seen there: it is unused when all of them are. One that may give what isn't seen (a trait, a macro's call, a `use` that isn't private), or more than 64 names, is left to `cargo check`.
 - **What only tests use** is unused in the build without them, as rustc says, with a message for each build where the first name differs.
 - The message has the names that nagz is sure of. rustc's has those that may be traits too.
 
@@ -2474,7 +2476,7 @@ Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-30, Linux
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) |
 |---|--:|--:|--:|
-| `unused_imports` | 35 | 0 | 0 |
+| `unused_imports` | 37 | 0 | 0 |
 
 **crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints unused_imports --work DIR --target DIR --out result.json` on the 446 crates of a local cargo registry
 (2026-12-27, Linux, 4 vCPU, clippy 1.100.1); 221 of them build offline. Both give 33 with the same line, column and message. nagz alone gives 173: 167 under a `cfg` that is off, 1 in test code, 4 in files that the build didn't read, and 1
