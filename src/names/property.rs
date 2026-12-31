@@ -246,9 +246,14 @@ impl Case {
                     0..=7 if to != m => {
                         let cfg = Self::when(&mut rng, self.chain(to));
                         let glob = |public, cfg| Entry::Use { text: format!("{path}::*"), public, cfg };
-                        // Once more, at times: for others or not, and in the same builds or in some.
+                        // Once more, at times: for others or not, and in the same builds, in the other ones or in some.
                         let again = rng.one_in(3).then(|| {
-                            let (public, cfg) = (rng.one_in(2), if rng.one_in(2) { cfg.clone() } else { rng.maybe_pred(2) });
+                            let public = rng.one_in(2);
+                            let cfg = match (rng.below(3), &cfg) {
+                                (0, _) => cfg.clone(),
+                                (1, Some(cfg)) => Some(Pred::Not(Box::new(cfg.clone()))),
+                                _ => rng.maybe_pred(2),
+                            };
                             glob(public, cfg)
                         });
                         std::iter::once(glob(public, cfg)).chain(again).collect()
@@ -458,4 +463,43 @@ fn an_item_that_main_exports_and_this_does_not_is_hidden_in_every_build_that_has
     assert!(missed.is_empty(), "{} silent misses, the first of them:\n{}", missed.len(), missed[0]);
     // The generator reaches what the rule is about: enough that compile, and enough items that are lost.
     assert!(compiled as u64 * 4 > seeds, "{compiled} of {seeds} crates compile");
+}
+
+/// #42: only the order of globs decides here, so the answer is rustc's both ways: up to five globs of three modules that have a
+/// function of one name, each for others or not and under a `cfg` or none, in each of the eight builds.
+#[test]
+fn what_globs_hide_of_each_others_names_is_what_rustc_hides() {
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let (mut shown, mut lost) = (0, 0);
+    for _ in 0..4 {
+        let (mut text, mut functions) = (String::new(), Vec::new());
+        for n in 0..80 {
+            // By module, the `cfg` of its function and the globs that name it.
+            let own = [(); 3].map(|()| rng.maybe_pred(4));
+            let globs: Vec<_> = (0..2 + rng.below(4)).map(|_| (rng.below(3), rng.one_in(2), rng.maybe_pred(2))).collect();
+            let when = |cfg: &Option<Pred>| cfg.as_ref().map_or(String::new(), |cfg| format!("#[cfg({})] ", cfg.text()));
+            let _ = writeln!(text, "pub mod m{n} {{");
+            for (of, public, cfg) in &globs {
+                let _ = writeln!(text, "{}{}use self::{}::*;", when(cfg), if *public { "pub " } else { "" }, ["a", "b", "c"][*of]);
+            }
+            for (name, cfg) in ["a", "b", "c"].iter().zip(own) {
+                let _ = writeln!(text, "mod {name} {{\n{}pub fn f() {{}}\n}}", when(&cfg));
+                functions.push((text.lines().count() - 1, cfg));
+            }
+            text += "}\n";
+        }
+        let [this, ..] = exported(&text);
+        // The root's items are the modules `m`, and each has its three after it: a function is the only item of its module.
+        let answers: Vec<bool> = this[1..].chunks(4).flat_map(|of| of[1..].iter().map(|items| items[0])).collect();
+        assert_eq!(answers.len(), functions.len());
+        let builds: Vec<_> = (0..BUILDS).map(|build| (build, hidden(&text, build).expect("it compiles").0)).collect();
+        for ((line, cfg), ours) in functions.iter().zip(answers) {
+            let has_it = |build: u8| cfg.as_ref().is_none_or(|cfg| cfg.holds(build));
+            let theirs = builds.iter().any(|(build, hidden)| has_it(*build) && !hidden.contains(line));
+            assert_eq!(ours, theirs, "exported here and in rustc, line {line} of:\n{text}");
+            shown += usize::from(theirs);
+            lost += usize::from(!theirs);
+        }
+    }
+    assert!(shown > 200 && lost > 200, "{shown} exported, {lost} not");
 }

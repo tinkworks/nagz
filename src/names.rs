@@ -15,7 +15,7 @@
 //! has it. The one proof there is: in every build that has the item by a glob, that glob gives a name of another item
 //! too, so rustc calls the name ambiguous; or no build has the glob's way to the item at all. The rival is another item
 //! of the crate, in the same space, found by a way whose `cfg`s are all known ([`Names::conditions`]), and each build
-//! that has the item's way has the rival's ([`cfg::implies`]).
+//! that has the item's way has the rival's ([`cfg::implies`]), or that of one of several rivals.
 //!
 //! Anything unproven counts as not hidden: an import under way (it answers nothing, and is no rival), a name from a
 //! `cfg` that nagz doesn't know, two `cfg`s that aren't known to occur together, a way that lost some of its `cfg`s,
@@ -178,6 +178,8 @@ struct Globs<'a> {
     deeper: Vec<(usize, Vis)>,
     /// When rustc defines what each module gives, by the globs that name it.
     order: HashMap<usize, Order>,
+    /// More than one of them name the same module.
+    again: bool,
     /// How many name no module of the crate, and how many of those aren't private.
     foreign: usize,
     foreign_shared: usize,
@@ -214,8 +216,12 @@ struct Rival {
     target: usize,
     /// The place of a glob of the module that names `target`.
     at: usize,
+    /// That glob gives it to other crates.
+    public: bool,
     place: Place,
     cfgs: Vec<String>,
+    /// Those are all of them: each build that has them has the item. Without that it is no proof against another.
+    exact: bool,
 }
 
 /// What a proof of `cfg`s found, by the predicates it was asked of and those it was asked to find in them.
@@ -622,6 +628,7 @@ impl<'c, 'a> Names<'c, 'a> {
                         // Each round finds it again.
                         if !order.plain.contains(i) {
                             order.plain.push(*i);
+                            globs.again |= order.plain.len() > 1;
                         }
                     } else {
                         order.others = true;
@@ -871,7 +878,7 @@ impl<'c, 'a> Names<'c, 'a> {
         out
     }
 
-    /// What the globs of `m` give for `name`, when more than one may. Nothing when it takes more than what is left to
+    /// What the globs of `m` give for `name`, when more than one glob may. Nothing when it takes more than what is left to
     /// spend to find out: no way to an item is then known, and none is a proof.
     fn given(&self, m: usize, name: &'a str, space: Space) -> Rc<Given<'a>> {
         if let Some(known) = self.given.borrow().get(&(m, name, space)) {
@@ -879,7 +886,8 @@ impl<'c, 'a> Names<'c, 'a> {
         }
         let defined = self.defined.get(name).map_or(&[][..], Vec::as_slice);
         let globs = &self.globs[m];
-        if defined.len() < 2 || globs.targets.len() < 2 {
+        // One module's name alone may still be given in no build that has it, where one glob is for others and one isn't.
+        if (defined.len() < 2 || globs.targets.len() < 2) && !globs.again {
             return Rc::default();
         }
         let own = defined.iter().copied().filter(|d| globs.targets.contains_key(d));
@@ -904,9 +912,8 @@ impl<'c, 'a> Names<'c, 'a> {
                 if own.place.0 == target {
                     let mut rival = |at: usize, way: &Way<'a>| {
                         let (cfgs, exact) = self.conditions(way);
-                        if exact {
-                            given.firsts.push(Rival { target, at, place: way.place, cfgs: cfgs.into_iter().collect() });
-                        }
+                        let public = matches!(&self.krate.modules[m].items[at], Item::Use(u) if u.vis == Vis::Public);
+                        given.firsts.push(Rival { target, at, public, place: way.place, cfgs: cfgs.into_iter().collect(), exact });
                     };
                     if let Some(&at) = alone {
                         rival(at, &way);
@@ -954,19 +961,57 @@ impl<'c, 'a> Names<'c, 'a> {
             let (premise, _) = self.conditions(way);
             let premise: Vec<String> = premise.into_iter().collect();
             // Only a module that the globs of modules alone name has its items defined in the order of the globs.
-            let at = self.globs[m].order.get(target).and_then(|order| order.plain.iter().min().copied().filter(|_| !order.others));
-            self.never(&premise)
-                || (way.place.0 == *target
-                    && at.is_some_and(|at| {
-                        given.firsts.iter().take_while(|rival| rival.at < at).any(|rival| {
-                            // One module gives one thing in a build, so what else it gives is no rival of its own.
-                            rival.target != *target
-                                && rival.place != place
-                                && self.spending(|fuel| cfg::spend(fuel, 1))
-                                && self.beats(&premise, &rival.cfgs)
-                        })
-                    }))
+            let ordered = self.globs[m].order.get(target).filter(|order| !order.others);
+            self.never(&premise) || (way.place.0 == *target && ordered.is_some_and(|order| self.loses(&given, order, *target, place)))
         })
+    }
+
+    /// Whether each build that has `place` through a `pub` glob of its module `target` has another module's item of the name
+    /// from a glob before the first one that gives `place`. The globs of `target` are asked one by one: where one of them is on,
+    /// what comes before it is the other module's, or `place` itself by an earlier glob, of which the same is asked. So each
+    /// may lose to another module, or to several that are there in different builds.
+    fn loses(&self, given: &Given<'_>, order: &Order, target: usize, place: Place) -> bool {
+        let globs: BTreeSet<usize> = order.plain.iter().copied().collect();
+        let mut ours: Vec<&Rival> = Vec::new();
+        for at in globs {
+            let known = ours.len();
+            let from = given.firsts.partition_point(|one| one.at < at);
+            let of_glob = given.firsts[from..].iter().take_while(|one| one.at == at);
+            ours.extend(of_glob.filter(|one| one.target == target && one.place == place));
+            if ours.len() == known {
+                return false;
+            }
+        }
+        ours.iter().filter(|shown| shown.public).all(|shown| {
+            ours.iter().take_while(|one| one.at <= shown.at).all(|one| {
+                let premise: Vec<String> = one.cfgs.iter().chain(&shown.cfgs).cloned().collect::<BTreeSet<_>>().into_iter().collect();
+                self.preceded(given, &premise, one)
+            })
+        })
+    }
+
+    /// Whether each build that has all of `premise` has the name of `one` from a glob before that of `one`.
+    fn preceded(&self, given: &Given<'_>, premise: &[String], one: &Rival) -> bool {
+        // One module gives one thing in a build, so what else it gives is no rival of its own.
+        let counts = |other: &&Rival| other.exact && (other.target != one.target || other.place == one.place);
+        let mut before = Vec::new();
+        for other in given.firsts.iter().take_while(|other| other.at < one.at).filter(counts) {
+            if !self.spending(|fuel| cfg::spend(fuel, 1)) {
+                return false;
+            }
+            if self.beats(premise, &other.cfgs) {
+                return true;
+            }
+            before.push(format!("all({})", other.cfgs.join(",")));
+        }
+        match before.len() {
+            // Nothing comes before it, which is no matter if no build has it and is one that `premise` is about.
+            0 => self.never(premise),
+            // The one was asked.
+            1 => false,
+            // None is there in all of the builds: they may be together.
+            _ => self.beats(premise, &[format!("any({})", before.join(","))]),
+        }
     }
 
     /// The predicates that every build that has `way` has, and whether those are all of them: the `cfg`s of the item,
@@ -1826,6 +1871,32 @@ mod tests {
         assert_eq!(lines(&format!("{a}{b}#[cfg(unix)]\nuse b::*;\npub use a::*;\nuse b::*;\n")), [2]);
         assert_eq!(lines(&format!("{a}{b}#[cfg(unix)]\npub use a::*;\npub use b::*;\npub use a::*;\n")), [2, 5]);
         assert_eq!(lines(&format!("{a}{b}#[cfg(unix)]\nuse b::*;\n#[cfg(unix)]\npub use a::*;\nuse b::*;\n")), [0; 0]);
+    }
+
+    /// #42: more globs may hide a name between them, each in builds of its own, and a module's own globs may each lose to another.
+    #[test]
+    fn globs_hide_a_name_between_them() {
+        let (a, b) = ("mod a {\npub unsafe fn f() {}\n}\n", "mod b {\npub unsafe fn f() {}\n}\n");
+        let c = "mod c {\npub unsafe fn f() {}\n}\n";
+        let (on, off) = ("#[cfg(unix)]\n", "#[cfg(not(unix))]\n");
+        assert_eq!(lines(&format!("{a}{b}{on}use b::*;\n{off}use b::*;\npub use a::*;\n")), [0; 0]);
+        assert_eq!(lines(&format!("{a}{b}{c}{on}use b::*;\n{off}use c::*;\npub use a::*;\n")), [0; 0]);
+        // Nothing is before it in a build that has neither.
+        assert_eq!(lines(&format!("{a}{b}{c}{on}use b::*;\n#[cfg(windows)]\nuse c::*;\npub use a::*;\n")), [2]);
+        // Its own globs are in different builds, and each comes after the other module's there.
+        assert_eq!(lines(&format!("{a}{b}{on}use b::*;\n{on}pub use a::*;\n{off}use b::*;\n{off}pub use a::*;\n")), [0; 0]);
+        assert_eq!(lines(&format!("{a}{b}{on}use b::*;\n{on}pub use a::*;\n{off}pub use a::*;\n{off}use b::*;\n")), [2]);
+        // No other module has the name, and the glob for others is in none of the builds that have it.
+        let some = "mod a {\n#[cfg(unix)]\npub unsafe fn f() {}\n}\n";
+        assert_eq!(lines(&format!("{some}{off}pub use a::*;\nuse a::*;\n")), [0; 0]);
+        assert_eq!(lines(&format!("{some}{on}pub use a::*;\nuse a::*;\n")), [3]);
+        // Its own first glob, for the crate alone, is in the builds that don't have the one for others.
+        assert_eq!(lines(&format!("{a}{b}{on}use a::*;\nuse b::*;\n{off}pub use a::*;\n")), [0; 0]);
+        // In a build that has both it is there first, and the later one gives it to others.
+        assert_eq!(lines(&format!("{a}{b}{on}use a::*;\nuse b::*;\npub use a::*;\n")), [2]);
+        // A `cfg` that isn't known is one that a build has or lacks.
+        assert_eq!(lines(&format!("{a}{b}#[cfg(x)]\nuse b::*;\n#[cfg(not(x))]\nuse b::*;\npub use a::*;\n")), [0; 0]);
+        assert_eq!(lines(&format!("{a}{b}#[cfg(x)]\nuse b::*;\n#[cfg(not(y))]\nuse b::*;\npub use a::*;\n")), [2]);
     }
 
     /// The cases of `cfg`s tried and the modules looked at, for the crate that has a glob of a module under each of 64
