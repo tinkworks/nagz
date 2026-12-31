@@ -1,0 +1,103 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::read_zero_byte_vec)]
+
+use std::fs::File;
+use std::io::{Read, Result};
+
+struct Own;
+
+impl Own {
+    fn new() -> Vec<u8> {
+        vec![1]
+    }
+}
+
+fn found(mut a: File, n: usize) -> Result<()> {
+    let mut b = Vec::with_capacity(20);
+    a.read_exact(&mut b).unwrap(); //~ clippy::read_zero_byte_vec
+    let mut c = Vec::with_capacity(n);
+    a.read_exact(&mut c)?; //~ clippy::read_zero_byte_vec
+    let mut d = Vec::new();
+    let e = a.read(&mut d)?; //~ clippy::read_zero_byte_vec
+    let mut f = vec![];
+    a.read(&mut f)?; //~ clippy::read_zero_byte_vec
+    let mut g: Vec<u8> = Default::default();
+    a.read(&mut g)?; //~ clippy::read_zero_byte_vec
+    let mut h = Vec::<u8>::default();
+    if n > 1 {
+        (&mut a).read(&mut h)?; //~ clippy::read_zero_byte_vec
+    }
+    let mut i: Vec<u8> = Vec::new();
+    i.push(1);
+    while a.read(&mut i)? > 0 {} //~ clippy::read_zero_byte_vec
+    let j = {
+        let mut k = Vec::new();
+        a.read(&mut k) //~ clippy::read_zero_byte_vec
+    };
+    Ok(())
+}
+
+// Clippy says one place for each: the last statement that is a `read` itself, or the first `read` in any.
+fn twice(mut a: File) -> Result<()> {
+    let mut b: Vec<u8> = Vec::new();
+    a.read(&mut b)?; //~ clippy::read_zero_byte_vec
+    a.read(&mut b)?;
+    let mut c: Vec<u8> = Vec::new();
+    a.read(&mut c);
+    a.read(&mut c); //~ clippy::read_zero_byte_vec
+    let mut d: Vec<u8> = Vec::new();
+    a.read(&mut d); //~ clippy::read_zero_byte_vec
+    d.resize(1, 0);
+    let mut e: Vec<u8> = Vec::new();
+    e.resize(1, 0);
+    a.read(&mut e); //~ clippy::read_zero_byte_vec
+    Ok(())
+}
+
+fn not_found(mut a: File, mut b: [u8; 3]) -> Result<()> {
+    a.read(&mut b)?;
+    let mut c = Vec::new();
+    c.resize(100, 0);
+    a.read_exact(&mut c)?;
+    let mut d = vec![1, 2, 3];
+    a.read_exact(&mut d)?;
+    let mut e = vec![0; 3];
+    a.read(&mut e)?;
+    let mut f = Vec::new();
+    {
+        f.resize(10, 0);
+        a.read(&mut f)?;
+    }
+    let mut g: Vec<u8> = Vec::new();
+    a.read_to_end(&mut g)?;
+    let mut h: Vec<u8> = Vec::new();
+    a.read(&mut h[..])?;
+    let mut i: Vec<u8> = Vec::from([1]);
+    a.read(&mut i)?;
+    let mut j: Vec<u8> = Own::new();
+    a.read(&mut j)?;
+    let mut k: Vec<u8> = Vec::new();
+    let mut l = || a.read(&mut k).is_ok();
+    let mut m: Vec<u8> = Vec::new();
+    let mut m = vec![1];
+    a.read(&mut m)?;
+    let mut n = Vec::new();
+    #[allow(clippy::read_zero_byte_vec)]
+    a.read(&mut n)?;
+    Ok(())
+}
+
+// A macro's call as a statement ends what clippy looks at.
+fn after_a_macro(mut a: File) -> Result<()> {
+    println!("a");
+    let mut b: Vec<u8> = Vec::new();
+    a.read(&mut b)?;
+    Ok(())
+}
+
+// Not looked into here.
+fn in_an_argument(mut a: File) {
+    let mut b: Vec<u8> = Vec::new();
+    println!("{:?}", a.read(&mut b));
+}

@@ -59,6 +59,17 @@ pub(super) fn own_adt(ty: &ast::Type) -> Option<SyntaxNode> {
     }
 }
 
+/// The types of the file that `ty` may name by itself: more than one where `cfg`s pick one of them.
+pub(super) fn own_adts(ty: &ast::Type) -> Vec<SyntaxNode> {
+    let Some((name, path)) = path_of(ty).and_then(|p| Some((single(&p)?, p))) else { return Vec::new() };
+    let all = match scope::own(&name, path.syntax()) {
+        Own::Item(item) => vec![item],
+        Own::Unclear => scope::picked_by_cfg(&name, path.syntax()),
+        _ => Vec::new(),
+    };
+    if all.iter().all(is_adt) { all } else { Vec::new() }
+}
+
 /// As [`own_adt`], for each build here: the one without `cfg(test)` and the one with it. A `cfg` may pick one of several with the name.
 /// `None` for a build that isn't known to have the one that is meant.
 pub(super) fn own_adt_in(ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>; 2] {

@@ -31,6 +31,7 @@ pub(crate) mod flops;
 pub(crate) mod flow;
 mod formatting;
 pub(crate) mod groupings;
+pub(crate) mod handling;
 mod idioms;
 pub(crate) mod impls;
 pub(crate) mod imports;
@@ -463,6 +464,8 @@ static FAMILIES: &[Family] = {
         declared("flops", flops::wants, |node, at, sink| flops::check(node, at.config, at.own, at.outside, sink)).of(flops::LINTS),
         declared("shortcuts", shortcuts::wants, |node, at, sink| shortcuts::check(node, at.config, at.own, at.outside, sink))
             .of(shortcuts::LINTS),
+        declared("handling", handling::wants, |node, at, sink| handling::check(node, at.config, at.own, at.outside, sink))
+            .of(handling::LINTS),
         declared("implicit_return", tails::wants, |node, at, sink| tails::check(node, at.config, at.own, at.outside, sink))
             .of(tails::LINTS),
         declared("shadowing", shadowing::wants, |node, at, sink| shadowing::check(node, at.config, at.own, at.outside, sink))
@@ -477,6 +480,7 @@ static FAMILIES: &[Family] = {
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
                 crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));
+                impls::to_string(node, at.config, &at.one_build, sink);
             }
         }),
         Family {

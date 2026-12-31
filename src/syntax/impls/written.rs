@@ -50,8 +50,9 @@ const PLAIN: &[&str] = &[
 /// What code says of the `impl`s it has.
 #[derive(Default)]
 pub(crate) struct Written {
-    /// The last names of the trait and the type of each `impl`. One of `From` is an `impl<T> From<T>`.
-    impls: BTreeSet<(String, String)>,
+    /// The last names of the trait and the type of each `impl`, and the predicates that it is under in the file. One of `From` is an
+    /// `impl<T> From<T>`.
+    impls: BTreeSet<(String, String, Vec<String>)>,
     renamed: Renamed,
     /// The words in the calls of macros, each of which may be a type that the macro implements a trait for.
     words: BTreeSet<String>,
@@ -68,7 +69,7 @@ impl Written {
                 SyntaxKind::IMPL => out.extend_by_impl(ast::Impl::cast(node)),
                 SyntaxKind::MACRO_RULES => {
                     let by_macro = ast::MacroRules::cast(node).map_or_default(|r| written_by(&r));
-                    out.impls.extend(by_macro.into_iter().map(|i| (i.of, i.ty)));
+                    out.impls.extend(by_macro.into_iter().map(|i| (i.of, i.ty, Vec::new())));
                 }
                 SyntaxKind::MACRO_CALL => out.extend_by_call(ast::MacroCall::cast(node)),
                 SyntaxKind::TYPE_ALIAS => {
@@ -93,7 +94,7 @@ impl Written {
         // A `use` in a body isn't looked at for the trait's name, so that is kept as it is written.
         let of = trait_name(&imp).map(ToString::to_string).or_else(|| type_path(imp.trait_()).pop());
         if let Some(of) = of.filter(|of| of == "Display" || conversions::is_from_anything(&imp, &path) || trait_name(&imp).is_none()) {
-            self.impls.insert((of, ty));
+            self.impls.insert((of, ty, super::cfgs_around(imp.syntax())));
         }
     }
 
@@ -122,11 +123,12 @@ impl Written {
         }
     }
 
-    /// May the code implement the trait `of` for the type `ty`? `around` has the names that code around it gives.
-    pub(crate) fn may_have(&self, of: &str, ty: &str, around: &Renamed) -> bool {
+    /// The predicates that each `impl` which may be of the trait `of` for the type `ty` is under, in the file: none for one that every build
+    /// may have. `around` has the names that code around it gives.
+    pub(crate) fn under(&self, of: &str, ty: &str, around: &Renamed) -> Vec<&[String]> {
         let [traits, types] = [of, ty].map(|name| names_of(name, &[&self.renamed, around]));
-        self.includes
-            || self.impls.iter().any(|(of, ty)| traits.contains(of) && types.contains(ty))
-            || types.iter().any(|ty| self.words.contains(ty))
+        let impls = self.impls.iter().filter(|(of, ty, _)| traits.contains(of) && types.contains(ty));
+        let by_a_macro = self.includes || types.iter().any(|ty| self.words.contains(ty));
+        impls.map(|(.., cfgs)| cfgs.as_slice()).chain(by_a_macro.then_some(&[][..])).collect()
     }
 }
