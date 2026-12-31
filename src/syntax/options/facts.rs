@@ -19,7 +19,7 @@ pub(in crate::syntax) struct Facts {
     /// The names of the generic parameters, which hide any type of the same name.
     pub(in crate::syntax) generics: HashSet<String>,
     /// The `impl`s of each type, by the last name of the type that they are for.
-    pub(super) impls: HashMap<String, Vec<ast::Impl>>,
+    pub(in crate::syntax) impls: HashMap<String, Vec<ast::Impl>>,
     /// The names of the methods that take `&mut self`, which a method of std's of the same name may not.
     pub(super) mut_methods: HashSet<String>,
     /// There is a glob import from outside std: any name may come from it.

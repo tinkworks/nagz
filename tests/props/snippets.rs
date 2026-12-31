@@ -128,6 +128,17 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
     ("clippy::needless_type_cast", "pub fn f_N() -> i32 {\n    let x: u8 = 1;\n    x as i32\n}"),
     ("clippy::redundant_type_annotations", "pub fn f_N() -> usize {\n    let x: &str = \"a\";\n    x.len()\n}"),
     ("clippy::unused_peekable", "pub fn f_N(x: &[u8]) -> usize {\n    let y = x.iter().peekable();\n    y.count()\n}"),
+    ("clippy::mixed_read_write_in_expression", "pub fn f_N(mut x: u8) -> u8 {\n    x + {\n        x = 1;\n        2\n    }\n}"),
+    ("clippy::pointer_format", "pub fn f_N(x: &u8) -> String {\n    format!(\"{:p}\", x)\n}"),
+    (
+        "clippy::same_name_method",
+        "pub struct S_N;\n---\nimpl ::std::fmt::Debug for S_N {\n    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {\n        f.write_str(\"a\")\n    }\n}\n---\nimpl S_N {\n    fn fmt(&self) {}\n}",
+    ),
+    ("clippy::unnecessary_safety_comment", "pub fn f_N() -> u8 {\n    // SAFETY: a\n    let x = 1;\n    x\n}"),
+    (
+        "clippy::wildcard_enum_match_arm",
+        "pub enum E_N {\n    A,\n    B,\n    C,\n}\n---\npub fn f_N(x: &E_N) -> u8 {\n    match x {\n        E_N::A => 1,\n        _ => 2,\n    }\n}",
+    ),
     ("clippy::clone_on_ref_ptr", "pub fn f_N(x: &::std::rc::Rc<u8>) {\n    let _ = x.clone();\n}"),
     ("clippy::deref_by_slicing", "pub fn f_N(x: &Vec<u8>) {\n    let _ = &x[..];\n}"),
     ("clippy::get_unwrap", "pub fn f_N(x: &[u8]) {\n    let _ = x.get(0).unwrap();\n}"),

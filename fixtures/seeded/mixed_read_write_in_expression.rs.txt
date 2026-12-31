@@ -1,0 +1,425 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::mixed_read_write_in_expression)]
+
+struct S {
+    a: i32,
+    b: i32,
+}
+
+struct T {
+    a: i32,
+}
+
+fn two(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+fn by_ref(a: &i32, b: i32) -> i32 {
+    b
+}
+
+fn operators() {
+    let mut x = 0;
+    let a = {
+        x = 1;
+        1
+    } + x; //~ clippy::mixed_read_write_in_expression
+    let b = x //~ clippy::mixed_read_write_in_expression
+        + {
+            x = 1;
+            1
+        };
+    let b = x //~ clippy::mixed_read_write_in_expression
+        + {
+            x += 1;
+            1
+        };
+    let c = 1 + {
+        x = 1;
+        x
+    };
+    let c = (x == 1)
+        && {
+            x = 1;
+            true
+        };
+    let c = (x == 1) //~ clippy::mixed_read_write_in_expression
+        | {
+            x = 1;
+            true
+        };
+    let c = -x //~ clippy::mixed_read_write_in_expression
+        + {
+            x = 1;
+            1
+        };
+    let c = (x) //~ clippy::mixed_read_write_in_expression
+        + ({
+            x = 1;
+            1
+        });
+    let c = x as i64 //~ clippy::mixed_read_write_in_expression
+        + {
+            x = 1;
+            1
+        };
+    x = 2 + {
+        x = 1;
+        1
+    };
+    x += { //~ clippy::mixed_read_write_in_expression
+        x = 1;
+        1
+    };
+    x = x //~ clippy::mixed_read_write_in_expression
+        + {
+            x = 1;
+            1
+        };
+    x += 1;
+    x = x + 1;
+}
+
+fn calls() {
+    let mut x = 0;
+    two(
+        x, //~ clippy::mixed_read_write_in_expression
+        {
+            x = 1;
+            1
+        },
+    );
+    two(
+        {
+            x = 1;
+            1
+        },
+        x, //~ clippy::mixed_read_write_in_expression
+    );
+    two(
+        *&x,
+        {
+            x = 1;
+            1
+        },
+    );
+    by_ref(
+        &{
+            x = 1;
+            x
+        },
+        x, //~ clippy::mixed_read_write_in_expression
+    );
+    x.max( //~ clippy::mixed_read_write_in_expression
+        {
+            x = 1;
+            1
+        },
+    );
+    two(
+        two(
+            x, //~ clippy::mixed_read_write_in_expression
+            1,
+        ),
+        two(
+            1,
+            {
+                x = 1;
+                1
+            },
+        ),
+    );
+}
+
+fn holders(mut v: [i32; 3]) {
+    let mut x = 0;
+    let a = (
+        x, //~ clippy::mixed_read_write_in_expression
+        {
+            x = 1;
+            1
+        },
+    );
+    let a = [
+        x, //~ clippy::mixed_read_write_in_expression
+        {
+            x = 1;
+            1
+        },
+    ];
+    let a = [{
+        x = 1;
+        1
+    }; 3];
+    let a = S {
+        a: x, //~ clippy::mixed_read_write_in_expression
+        b: {
+            x = 1;
+            1
+        },
+    };
+    let a = S {
+        a: {
+            x = 1;
+            1
+        },
+        ..S { a: 1, b: x } //~ clippy::mixed_read_write_in_expression
+    };
+    let a = x //~ clippy::mixed_read_write_in_expression
+        ..{
+            x = 1;
+            1
+        };
+    let a = x //~ clippy::mixed_read_write_in_expression
+        ..={
+            x = 1;
+            1
+        };
+    let mut i = 0;
+    let a = v[{
+        i = 1;
+        1
+    }];
+    let a = v[i] //~ clippy::mixed_read_write_in_expression
+        + {
+            i = 1;
+            1
+        };
+    v[i] = { //~ clippy::mixed_read_write_in_expression
+        i = 1;
+        1
+    };
+    let mut t = T { a: 1 };
+    let a = t.a //~ clippy::mixed_read_write_in_expression
+        + {
+            t = T { a: 2 };
+            1
+        };
+    let a = {
+        t.a = 1;
+        1
+    } + t.a;
+}
+
+fn sequenced(c: bool) {
+    let mut x = 0;
+    if x == 1 {
+        x = 1;
+    }
+    match x {
+        1 => x = 2,
+        _ => {}
+    }
+    let a = if {
+        x = 1;
+        c
+    } {
+        x
+    } else {
+        1
+    };
+    let a = {
+        x = 1;
+        x
+    };
+    while x < 3 {
+        x = x + 1;
+    }
+    for i in 0..x {
+        x = 1;
+    }
+    let a = Some({
+        x = 1;
+        1
+    })
+    .map(|b| b + x);
+    let a = 1
+        + {
+            x = 1;
+            1
+        }
+        + (|| x)();
+    let a = (
+        move || x = 1,
+        x,
+    );
+    let a = (
+        async move { x = 1 },
+        x,
+    );
+}
+
+fn deeper(c: bool) {
+    let mut x = 0;
+    let a = {
+        x = 1;
+        1
+    } + {
+        let b = x; //~ clippy::mixed_read_write_in_expression
+        b
+    } + if c {
+        x //~ clippy::mixed_read_write_in_expression
+    } else {
+        1
+    } + match x { //~ clippy::mixed_read_write_in_expression
+        1 => x, //~ clippy::mixed_read_write_in_expression
+        _ => 2,
+    };
+    let a = {
+        x = 1;
+        1
+    } + {
+        let x = 3;
+        x
+    };
+    let a = {
+        x = 1;
+        1
+    } + {
+        x = 2;
+        2
+    };
+    let a = {
+        x = 1;
+        1
+    } + {
+        x += 2; //~ clippy::mixed_read_write_in_expression
+        2
+    };
+    let a = {
+        let mut x = 1;
+        x = 2;
+        1
+    } + x;
+    let a = {
+        x = 1;
+        1
+    } + match Some(1) {
+        Some(x) => x,
+        None => x, //~ clippy::mixed_read_write_in_expression
+    };
+    let a = {
+        x = 1;
+        1
+    } + if let Some(x) = Some(1) { x } else { 1 };
+    let a = {
+        if c {
+            x = 1;
+        }
+        1
+    } + x; //~ clippy::mixed_read_write_in_expression
+    let a = {
+        loop {
+            x = 1;
+            break 1;
+        }
+    } + x; //~ clippy::mixed_read_write_in_expression
+    let a = {
+        (x, _) = (1, 2);
+        1
+    } + x; //~ clippy::mixed_read_write_in_expression
+    let a = {
+        x = 1;
+        1
+    } + *&x;
+    let a = {
+        x = 1;
+        1
+    } + [1, 2, x][0]; //~ clippy::mixed_read_write_in_expression
+    let a = vec![
+        x,
+        {
+            x = 1;
+            1
+        },
+    ];
+    let a = {
+        x = 1;
+        1
+    } + vec![x][0];
+    println!(
+        "{}",
+        {
+            x = 1;
+            1
+        } + x
+    );
+}
+
+fn returned(mut x: i32) -> i32 {
+    return two(
+        x, //~ clippy::mixed_read_write_in_expression
+        {
+            x = 1;
+            1
+        },
+    );
+}
+
+fn parameter(mut x: i32) -> i32 {
+    x //~ clippy::mixed_read_write_in_expression
+        + {
+            x = 1;
+            1
+        }
+}
+
+fn closure() {
+    let f = |mut x: i32| {
+        x //~ clippy::mixed_read_write_in_expression
+            + {
+                x = 1;
+                1
+            }
+    };
+}
+
+impl T {
+    fn itself(mut self) -> i32 {
+        self.a //~ clippy::mixed_read_write_in_expression
+            + {
+                self = T { a: 1 };
+                1
+            }
+    }
+}
+
+static mut GLOBAL: i32 = 1;
+
+fn global() -> i32 {
+    unsafe {
+        GLOBAL
+            + {
+                GLOBAL = 1;
+                1
+            }
+    }
+}
+
+#[allow(clippy::mixed_read_write_in_expression)]
+fn allowed() {
+    let mut x = 0;
+    let a = {
+        x = 1;
+        1
+    } + x;
+}
+
+fn question(mut x: i32) -> Option<i32> {
+    let a = two(
+        x, //~ clippy::mixed_read_write_in_expression
+        Some({
+            x = 1;
+            1
+        })?,
+    );
+    let b = two(
+        x, //~ clippy::mixed_read_write_in_expression
+        {
+            x = 1;
+            Some(1)
+        }?,
+    );
+    Some(a)
+}

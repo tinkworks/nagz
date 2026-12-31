@@ -348,6 +348,11 @@ pub(in crate::syntax) fn literal_edits(name: &str, wrapper: &ast::CallExpr) -> O
 pub(in crate::syntax) fn debug_holes(wrapper: &ast::CallExpr, index: usize) -> Vec<TextSize> {
     let Some(ast::Expr::Literal(format)) = wrapper.arg_list().and_then(|l| l.args().nth(index)) else { return Vec::new() };
     let Some(string) = ast::String::cast(format.token()).filter(|s| s.text().contains('?')) else { return Vec::new() };
+    holes(&string).into_iter().filter(|(_, hole)| hole.debug).map(|(at, _)| at).collect()
+}
+
+/// The placeholders of the format string `string`, and where each is.
+fn holes(string: &ast::String) -> Vec<(TextSize, super::format_string::Hole)> {
     let Some(content) = string.quote_offsets().map(|o| o.contents) else { return Vec::new() };
     let text = string.text_without_quotes();
     // Each character that the string stands for, and where it is written.
@@ -362,8 +367,42 @@ pub(in crate::syntax) fn debug_holes(wrapper: &ast::CallExpr, index: usize) -> V
         });
     }
     let holes = parse(&value).unwrap_or_default().into_iter().filter_map(|p| if let Piece::Hole(h) = p { Some(h) } else { None });
-    let place = |hole: super::format_string::Hole| Some(content.start() + TextSize::try_from(*places.get(hole.at.start)?).ok()?);
-    holes.filter(|h| h.debug).filter_map(place).collect()
+    holes.filter_map(|h| Some((content.start() + TextSize::try_from(*places.get(h.at.start)?).ok()?, h))).collect()
+}
+
+/// What a placeholder that may show a pointer is given.
+pub(in crate::syntax) enum Shown {
+    /// `{:p}` shows one, whatever that is.
+    Pointer,
+    /// `{:?}` of this value.
+    Value(ast::Expr),
+    /// `{a:?}` of the variable `a`.
+    Variable(String),
+}
+
+/// The placeholders for `Pointer` and `Debug` in the format string of `wrapper`, its argument at `index`: where each is, and what it shows.
+pub(in crate::syntax) fn shown(wrapper: &ast::CallExpr, index: usize) -> Vec<(TextSize, Shown)> {
+    let mut inputs = wrapper.arg_list().into_iter().flat_map(|l| l.args()).skip(index);
+    let Some(ast::Expr::Literal(format)) = inputs.next() else { return Vec::new() };
+    let Some(string) = ast::String::cast(format.token()) else { return Vec::new() };
+    let arguments: Vec<Argument> = inputs.map(|a| argument(&a)).collect();
+    let value = |position: Position| match position {
+        Position::Index(i) => arguments.get(i).map(|a| Shown::Value(a.value.clone())),
+        Position::Name(name) => {
+            let given = arguments.iter().find(|a| a.name.as_ref() == Some(&name)).map(|a| Shown::Value(a.value.clone()));
+            Some(given.unwrap_or(Shown::Variable(name)))
+        }
+    };
+    let of = |hole: super::format_string::Hole| {
+        if hole.pointer {
+            Some(Shown::Pointer)
+        } else if hole.debug {
+            value(hole.argument)
+        } else {
+            None
+        }
+    };
+    holes(&string).into_iter().filter_map(|(at, hole)| Some((at, of(hole)?))).collect()
 }
 
 /// Where `writeln!(stdout(), "a {}", b)`, whose arguments are `wrapper`'s with the format string at `format`, has what `println!` takes; and whether a macro writes its format string.

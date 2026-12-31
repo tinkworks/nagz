@@ -1,0 +1,379 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::unnecessary_safety_comment)]
+
+use std::fmt::{self, Display};
+
+fn read(p: *const u8) -> u8 {
+    0
+}
+
+unsafe fn danger() -> u8 {
+    0
+}
+
+// SAFETY: a
+struct A; //~ clippy::unnecessary_safety_comment
+
+/// SAFETY: a
+struct B; //~ clippy::unnecessary_safety_comment
+
+// safety: a
+enum C { //~ clippy::unnecessary_safety_comment
+    X,
+}
+
+// SAFETY: a
+#[derive(Debug)]
+struct D(u8); //~ clippy::unnecessary_safety_comment
+
+// SAFETY: a
+
+union E { //~ clippy::unnecessary_safety_comment
+    a: u8,
+}
+
+/* SAFETY: a */
+trait F { //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    fn f();
+    // SAFETY: a
+    const K: u8 = 1;
+}
+
+/*
+ * SAFETY: a
+ */
+type G = u8; //~ clippy::unnecessary_safety_comment
+
+// SAFETY: a
+use std::collections::BTreeMap; //~ clippy::unnecessary_safety_comment
+
+// SAFETY: a
+use std::collections::{BTreeSet, HashMap}; //~ clippy::unnecessary_safety_comment
+
+// SAFETY: a
+pub mod inner { //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    pub struct First; //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    pub struct Second; //~ clippy::unnecessary_safety_comment
+}
+
+mod inner_two { // SAFETY: a
+    struct First;
+}
+
+// SAFETY: a
+const H: u8 = 1; //~ clippy::unnecessary_safety_comment
+
+// SAFETY: a
+const I: u8 = unsafe { 1 };
+
+// SAFETY: a
+const J: u8 = (unsafe { 1 });
+
+// SAFETY: a
+const K: u8 = 1 + unsafe { 1 }; //~ clippy::unnecessary_safety_comment
+
+// SAFETY: a
+static L: u8 = 1; //~ clippy::unnecessary_safety_comment
+
+// SAFETY: a
+static M: u8 = unsafe { 1 };
+
+// SAFETY: a
+static mut N: u8 = 1; //~ clippy::unnecessary_safety_comment
+
+// SAFETY: a
+impl A {
+    // SAFETY: a
+    fn a(&self) {}
+    // SAFETY: a
+    const Z: u8 = 1;
+}
+
+// SAFETY: a
+impl Clone for A { //~ clippy::unnecessary_safety_comment
+    fn clone(&self) -> A {
+        A
+    }
+}
+
+// SAFETY: a
+unsafe impl Send for D {}
+
+// SAFETY: a
+fn plain() {} //~ clippy::unnecessary_safety_comment
+
+// SAFETY: a
+unsafe fn not_plain() {} //~ clippy::unnecessary_safety_comment
+
+/// SAFETY: a
+unsafe fn not_plain_two() {} //~ clippy::unnecessary_safety_comment
+
+/// Some docs.
+///
+/// Safety: a
+pub fn documented() {} //~ clippy::unnecessary_safety_comment
+
+/// ```
+/// // SAFETY: a
+/// ```
+pub fn in_a_code_block() {}
+
+// SAFETY: a
+unsafe extern "C" { //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    fn foreign();
+}
+
+// SAFETY: a
+macro_rules! writes { //~ clippy::unnecessary_safety_comment
+    () => {};
+}
+
+struct Before; // SAFETY: a
+struct After;
+
+// SAFETY: a
+// More.
+struct More; //~ clippy::unnecessary_safety_comment
+
+// SAFETY: a
+/* another */
+struct Other;
+
+// not SAFETY
+struct Not;
+
+// SAFETY: a
+pub(crate) struct Visible; //~ clippy::unnecessary_safety_comment
+
+// SAFETY: a
+async fn later() {} //~ clippy::unnecessary_safety_comment
+
+fn statements(p: *const u8, c: bool) -> u8 {
+    // SAFETY: a
+    let a = 1; //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    let b = unsafe { *p };
+    // SAFETY: a
+    let d;
+    // SAFETY: a
+    d = 1; //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    read(p); //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    unsafe { danger() };
+    // SAFETY: a
+    read(unsafe { p });
+    // SAFETY: a
+    let e = [1, 2].iter().map(|x| unsafe { danger() + x });
+    // SAFETY: a
+    let f = [1, 2].iter().map(|x| { //~ clippy::unnecessary_safety_comment
+        // SAFETY: a
+        unsafe { danger() + x }
+    });
+    // SAFETY: a
+    let g = { 1 }; //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    { //~ clippy::unnecessary_safety_comment
+        read(p);
+    }
+    // SAFETY: a
+    if c { //~ clippy::unnecessary_safety_comment
+        unsafe { danger() };
+    }
+    // SAFETY: a
+    if unsafe { danger() } == 1 {}
+    // SAFETY: a
+    loop {
+        unsafe { danger() };
+        break;
+    }
+    // SAFETY: a
+    while c { //~ clippy::unnecessary_safety_comment
+        unsafe { danger() };
+    }
+    // SAFETY: a
+    while unsafe { danger() } == 1 {}
+    // SAFETY: a
+    for i in 0..1 { //~ clippy::unnecessary_safety_comment
+        unsafe { danger() };
+    }
+    // SAFETY: a
+    for i in 0..unsafe { danger() } {}
+    // SAFETY: a
+    let h = match c {
+        true => unsafe { danger() },
+        false => 1,
+    };
+    // SAFETY: a
+    let h = match c { //~ clippy::unnecessary_safety_comment
+        true => {
+            unsafe { danger() }
+        }
+        false => 1,
+    };
+    // SAFETY: a
+    let (i, j) = (1, 2); //~ clippy::unnecessary_safety_comment
+    let (mut k, mut l) = (1, 2);
+    // SAFETY: a
+    (k, l) = (1, 2); //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    (k, l) = (unsafe { danger() }, 2);
+    // SAFETY: a
+    _ = read(p); //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    _ = unsafe { danger() };
+    // SAFETY: a
+    k += 1; //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    k += unsafe { danger() };
+    // SAFETY: a
+    let Some(m) = Some(1) else { //~ clippy::unnecessary_safety_comment
+        unsafe { danger() };
+        return 1;
+    };
+    // SAFETY: a
+    struct Inside; //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    fn inside() {} //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    let n = async { unsafe { danger() } }; //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    let o = const { 1 }; //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    let q = 1; let r = 2; //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    #[allow(unused)]
+    let s = 1; //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    println!("a");
+    // SAFETY: a
+    let t = vec![1]; //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    let u = || unsafe { danger() };
+    // SAFETY: a
+    let u = || 1; //~ clippy::unnecessary_safety_comment
+    let v = // SAFETY: a
+        1;
+    read(p); // SAFETY: a
+    read(p); //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    if c { return 1; } else { return unsafe { danger() }; } //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    a //~ clippy::unnecessary_safety_comment
+}
+
+fn tail_unsafe(p: *const u8) -> u8 {
+    // SAFETY: a
+    unsafe { *p }
+}
+
+fn tail_safe(p: *const u8) -> u8 {
+    // SAFETY: a
+    read(p) //~ clippy::unnecessary_safety_comment
+}
+
+fn tail_block() -> u8 {
+    // SAFETY: a
+    { 1 } //~ clippy::unnecessary_safety_comment
+}
+
+fn tail_paren() -> u8 {
+    // SAFETY: a
+    (1) //~ clippy::unnecessary_safety_comment
+}
+
+fn tail_macro() -> String {
+    // SAFETY: a
+    format!("a")
+}
+
+fn first_line() -> u8 { // SAFETY: a
+    1
+}
+
+fn within(p: *const u8) {
+    // SAFETY: a
+    unsafe {
+        // SAFETY: a
+        let a = 1;
+        // SAFETY: a
+        struct InUnsafe; //~ clippy::unnecessary_safety_comment
+        fn nested() {
+            // SAFETY: a
+            let b = 1;
+        }
+        // SAFETY: a
+        read(p);
+    }
+}
+
+unsafe fn within_unsafe(p: *const u8) -> u8 {
+    // SAFETY: a
+    let a = 1; //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    read(p) //~ clippy::unnecessary_safety_comment
+}
+
+#[allow(clippy::unnecessary_safety_comment)]
+fn allowed() {
+    // SAFETY: a
+    let a = 1;
+}
+
+#[allow(clippy::unnecessary_safety_comment)]
+mod allowed_too {
+    // SAFETY: a
+    struct A;
+    // SAFETY: a
+    const B: u8 = 1;
+}
+
+fn on_statement() {
+    // SAFETY: a
+    #[allow(clippy::unnecessary_safety_comment)]
+    let a = 1;
+    let b = [
+        // SAFETY: a
+        1,
+    ];
+    let c = move || {
+        // SAFETY: a
+        let d = 1; //~ clippy::unnecessary_safety_comment
+        // SAFETY: a
+        d //~ clippy::unnecessary_safety_comment
+    };
+    async {
+        // SAFETY: a
+        let d = 1; //~ clippy::unnecessary_safety_comment
+        // SAFETY: a
+        d //~ clippy::unnecessary_safety_comment
+    };
+}
+
+async fn in_async() -> u8 {
+    // SAFETY: a
+    let d = 1; //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    d //~ clippy::unnecessary_safety_comment
+}
+
+macro_rules! calls {
+    ($e:expr) => {
+        unsafe { $e }
+    };
+}
+
+fn own_macro() -> u8 {
+    // SAFETY: a
+    let a = calls!(1);
+    // SAFETY: a
+    calls!(1)
+}
+
+// SAFETY: a
+type Last = u8; //~ clippy::unnecessary_safety_comment

@@ -7,7 +7,7 @@ use super::{Place, Sink};
 use crate::source::head_start;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, BinaryOp};
-use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use std::collections::VecDeque;
 
 /// Run the lint on `node`, a block. Not in the arguments of a macro, where the text above isn't the file's.
@@ -53,7 +53,9 @@ pub(super) fn unsafe_impl(node: &SyntaxNode, config: &Config, outside: Option<&P
 }
 
 /// Where the text that may have the comment starts: the lines after the one that this is on.
-enum Floor {
+pub(in crate::syntax) enum Floor {
+    /// The first line of the file is one of them.
+    Start,
     At(TextSize),
     /// clippy can't tell, and takes it that there is a comment.
     Found,
@@ -101,7 +103,7 @@ fn after_previous_item(item: &SyntaxNode, list: &SyntaxNode) -> Floor {
     }
 }
 
-fn previous_item(node: &SyntaxNode) -> Option<SyntaxNode> {
+pub(in crate::syntax) fn previous_item(node: &SyntaxNode) -> Option<SyntaxNode> {
     crate::work::counted(std::iter::successors(node.prev_sibling(), SyntaxNode::prev_sibling)).find(|n| ast::Item::can_cast(n.kind()))
 }
 
@@ -182,26 +184,31 @@ fn statement_start(node: &SyntaxNode) -> Option<TextSize> {
 }
 
 /// The text of the file, and what the options say of it.
-struct Text {
-    root: SyntaxNode,
-    accept_attributes: bool,
+pub(in crate::syntax) struct Text {
+    pub(in crate::syntax) root: SyntaxNode,
+    pub(in crate::syntax) accept_attributes: bool,
 }
 
 impl Text {
     /// Is there a safety comment in the lines above the one that `at` is on, below `floor`?
     fn has_comment(&self, at: TextSize, floor: &Floor) -> bool {
+        self.has_comment_above(line_start(&self.root, at), floor)
+    }
+
+    /// Is there a safety comment in the lines above the one that starts at `line`, below `floor`?
+    pub(in crate::syntax) fn has_comment_above(&self, line: TextSize, floor: &Floor) -> bool {
         let floor = match floor {
             Floor::Found => return true,
             Floor::Never => return false,
-            Floor::At(floor) => *floor,
+            Floor::Start => None,
+            Floor::At(floor) => Some(*floor),
         };
-        let line = line_start(&self.root, at);
         // clippy's `body_line.line < unsafe_line.line`.
-        line > floor && self.above(line, floor, Above::new(&self.root, line, floor))
+        Some(line) > floor && self.above(line, floor, Above::new(&self.root, line, floor))
     }
 
     /// clippy's `text_has_safety_comment` on `lines`, those above `end`, nearest first.
-    fn above(&self, end: TextSize, floor: TextSize, lines: impl Iterator<Item = (TextSize, String)>) -> bool {
+    fn above(&self, end: TextSize, floor: Option<TextSize>, lines: impl Iterator<Item = (TextSize, String)>) -> bool {
         let mut lines = lines.filter_map(|(start, text)| {
             let trimmed = text.trim_start();
             if trimmed.is_empty() || (self.accept_attributes && is_attribute(trimmed)) {
@@ -242,10 +249,8 @@ impl Text {
     }
 
     /// Is the last thing before `end` a block comment that starts its line, with `SAFETY:` in it, after `floor`?
-    fn block_comment_last(&self, end: TextSize, floor: TextSize) -> bool {
-        let Some(mut token) =
-            (end > TextSize::from(0)).then(|| self.root.token_at_offset(end - TextSize::of('\n')).right_biased()).flatten()
-        else {
+    fn block_comment_last(&self, end: TextSize, floor: Option<TextSize>) -> bool {
+        let Some(mut token) = (end > TextSize::from(0)).then(|| token_at(&self.root, end - TextSize::of('\n'))).flatten() else {
             return false;
         };
         crate::work::step(1);
@@ -259,19 +264,31 @@ impl Text {
             start == TextSize::from(0) || token.prev_token().is_some_and(|t| t.kind() == SyntaxKind::WHITESPACE && t.text().contains('\n'));
         token.kind() == SyntaxKind::COMMENT
             && text.starts_with("/*")
-            && start > floor
+            && Some(start) > floor
             && starts_a_line
             && text.to_ascii_uppercase().contains("SAFETY:")
     }
 }
 
-fn is_attribute(text: &str) -> bool {
+pub(in crate::syntax) fn is_attribute(text: &str) -> bool {
     (text.starts_with("#[") || text.starts_with("#![")) && text.trim_end().ends_with(']')
+}
+
+/// The token that the character at `at` is in. Each step down is a binary search, where rowan's `token_at_offset` looks at every child: a long block has many
+/// statements that ask.
+fn token_at(root: &SyntaxNode, at: TextSize) -> Option<SyntaxToken> {
+    let mut node = root.clone();
+    loop {
+        match node.child_or_token_at_range(TextRange::at(at, 1.into()))? {
+            NodeOrToken::Node(inner) => node = inner,
+            NodeOrToken::Token(token) => return Some(token),
+        }
+    }
 }
 
 /// Where the line that `at` is on starts.
 fn line_start(root: &SyntaxNode, at: TextSize) -> TextSize {
-    let Some(mut token) = root.token_at_offset(at).right_biased() else { return at };
+    let Some(mut token) = token_at(root, at) else { return at };
     let mut upto = usize::from(at - token.text_range().start());
     loop {
         if let Some(newline) = token.text()[..upto].rfind('\n') {
@@ -288,7 +305,7 @@ fn line_start(root: &SyntaxNode, at: TextSize) -> TextSize {
 }
 
 /// The lines above the one that starts at `end`, nearest first and each with where it starts, down to those that start
-/// after `floor`. Tokens are read as far as the lines asked for need.
+/// after `floor`, if there is one. Tokens are read as far as the lines asked for need.
 struct Above {
     /// The token whose text is read next.
     token: Option<SyntaxToken>,
@@ -297,15 +314,15 @@ struct Above {
     /// The text of the line that is being read, after the token's, and where the token starts.
     tail: String,
     queue: VecDeque<(TextSize, String)>,
-    floor: TextSize,
+    floor: Option<TextSize>,
     /// The line that starts at `end` is not one of them.
     skipped: bool,
     done: bool,
 }
 
 impl Above {
-    fn new(root: &SyntaxNode, end: TextSize, floor: TextSize) -> Above {
-        let token = (end > TextSize::from(0)).then(|| root.token_at_offset(end - TextSize::of('\n')).right_biased()).flatten();
+    fn new(root: &SyntaxNode, end: TextSize, floor: Option<TextSize>) -> Above {
+        let token = (end > TextSize::from(0)).then(|| token_at(root, end - TextSize::of('\n'))).flatten();
         let first = token.as_ref().map(|t| usize::from(end - t.text_range().start()));
         Above { done: token.is_none(), token, first, tail: String::new(), queue: VecDeque::new(), floor, skipped: false }
     }
@@ -315,7 +332,7 @@ impl Above {
             self.skipped = true;
             return;
         }
-        if start <= self.floor {
+        if Some(start) <= self.floor {
             self.done = true;
             return;
         }

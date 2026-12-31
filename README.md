@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 352 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
+lints that need a parse and nothing else (or no more than what the syntax settles), 357 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
 only once it is proven to be as correct as clippy's, as few are yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
@@ -549,6 +549,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::mistyped_literal_suffixes` | preview | gap |
 | `clippy::mixed_attributes_style` | preview | gap |
 | `clippy::mixed_case_hex_literals` | preview | gap |
+| `clippy::mixed_read_write_in_expression` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::mod_module_files` | preview | a corpus compared without it; gap |
 | `clippy::module_inception` | preview | gap |
 | `clippy::modulo_arithmetic` | preview | a corpus compared without it; gap |
@@ -596,6 +597,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `path_statements` | preview | a corpus compared without it; gap |
 | `clippy::pathbuf_init_then_push` | preview | a corpus compared without it; gap |
 | `clippy::permissions_set_readonly_false` | preview | gap |
+| `clippy::pointer_format` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::pointers_in_nomem_asm_block` | preview | gap; nothing generated |
 | `clippy::possible_missing_comma` | preview | gap |
 | `clippy::possible_missing_else` | preview | gap |
@@ -632,6 +634,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::return_and_then` | preview | a corpus compared without it; gap |
 | `clippy::reversed_empty_ranges` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::same_functions_in_if_condition` | preview | gap |
+| `clippy::same_name_method` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::search_is_some` | preview | a corpus compared without it; gap |
 | `clippy::self_assignment` | preview | a difference on a corpus; gap |
 | `clippy::self_named_constructors` | preview | gap |
@@ -690,6 +693,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::unicode_not_nfc` | preview | gap; nothing generated |
 | `clippy::unimplemented` | preview | gap |
 | `clippy::unnecessary_literal_bound` | preview | gap; nothing generated |
+| `clippy::unnecessary_safety_comment` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::unnecessary_safety_doc` | preview | a corpus compared without it; gap |
 | `clippy::unnecessary_self_imports` | preview | gap; nothing generated |
 | `clippy::unnecessary_struct_initialization` | preview | a corpus compared without it; gap |
@@ -728,6 +732,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::verbose_file_reads` | preview | a corpus compared without it; gap |
 | `clippy::while_float` | preview | a corpus compared without it; gap |
 | `while_true` | preview | a corpus compared without it; gap |
+| `clippy::wildcard_enum_match_arm` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::wildcard_imports` | preview | a difference in the fixtures; a difference on a corpus; gap; known: import; nothing generated |
 | `clippy::write_literal` | preview | gap |
 | `clippy::write_with_newline` | preview | gap |
@@ -862,7 +867,7 @@ kind of machine):
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 352 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 357 lints,
 nearly all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -1481,7 +1486,7 @@ targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
 nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 196
-(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 303 of the 352 have a finding in 1,000 generated crates,
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 308 of the 357 have a finding in 1,000 generated crates,
 at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 

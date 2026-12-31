@@ -1,0 +1,303 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::wildcard_enum_match_arm)]
+
+use std::cmp::Ordering;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Color {
+    Red,
+    Green,
+    Blue,
+    Rgb(u8, u8, u8),
+    Cyan { c: u8 },
+}
+
+#[non_exhaustive]
+enum Open {
+    A,
+    B,
+}
+
+enum Two {
+    A,
+    B,
+}
+
+const RED: Color = Color::Red;
+
+struct Point(u8, u8);
+
+enum Holds {
+    P(Point),
+    Q(Color),
+    R,
+    S,
+}
+
+fn wild(c: Color, d: &Color, t: Two, o: Open, b: bool) {
+    match c {
+        Color::Red => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match c {
+        Color::Red => {}
+        _other => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match c {
+        Color::Red => {}
+        ref other => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match c {
+        Color::Red => {}
+        other @ _ => {}
+    }
+    match d {
+        Color::Red => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match d {
+        &Color::Red => {}
+        &_ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match *d {
+        Color::Red => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match c {
+        _ => {}
+    }
+    match c {
+        _ if b => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match c {
+        Color::Red | Color::Green | Color::Blue | Color::Rgb(..) => {}
+        _ => {}
+    }
+    match c {
+        Color::Red | Color::Green | Color::Blue => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match c {
+        Color::Red | Color::Green | Color::Blue | Color::Rgb(1, ..) => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match c {
+        Color::Red | Color::Green | Color::Blue if b => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match c {
+        Color::Red | Color::Green | Color::Blue | Color::Rgb(..) | Color::Cyan { .. } => {}
+        _ => {}
+    }
+    match c {
+        Color::Red | Color::Green | Color::Blue => {}
+        Color::Rgb(a, _, b) => {}
+        _ => {}
+    }
+    match c {
+        Color::Red | Color::Green | Color::Blue => {}
+        Color::Cyan { c: 1 } => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match c {
+        RED => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match t {
+        Two::A => {}
+        _ => {}
+    }
+    match t {
+        Two::A if b => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match o {
+        Open::A => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match o {
+        Open::A | Open::B => {}
+        _ => {}
+    }
+    match Some(c) {
+        Some(Color::Red) => {}
+        _ => {}
+    }
+    match (c, b) {
+        (Color::Red, _) => {}
+        _ => {}
+    }
+    match c {
+        Color::Red => {}
+        _ if b => {}
+        Color::Green => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match c {
+        Color::Red => {}
+        x if b => {}
+        Color::Green | Color::Blue | Color::Rgb(..) | Color::Cyan { .. } => {}
+    }
+    match c {
+        Color::Red => {}
+        x if b => {}
+        Color::Green | Color::Blue => {}
+        Color::Rgb(..) | Color::Cyan { .. } => {}
+    }
+    match (c) {
+        (Color::Red) => {}
+        (_) => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match c {
+        Color::Red => {}
+        #[cfg(all())]
+        Color::Green => {}
+        _ => {}
+    }
+    match c {
+        Color::Red => {}
+        // A comment.
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+}
+
+fn use_variants(c: Color) {
+    use Color::*;
+    match c {
+        Red => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match c {
+        Red | Rgb(..) => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+}
+
+fn nested(h: Holds) {
+    match h {
+        Holds::P(Point(..)) | Holds::R => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match h {
+        Holds::P(Point(_, _)) | Holds::R => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match h {
+        Holds::Q(Color::Red) | Holds::R | Holds::P(_) => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match h {
+        Holds::Q(_) | Holds::R | Holds::P(_) => {}
+        _ => {}
+    }
+    match h {
+        Holds::R | Holds::P(Point(..)) => {}
+        Holds::Q(ref a) => {}
+        _ => {}
+    }
+}
+
+fn of_std(o: Ordering, e: std::io::ErrorKind, r: Result<u8, u8>) {
+    match o {
+        Ordering::Less => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match o {
+        Ordering::Less | Ordering::Equal => {}
+        _ => {}
+    }
+    match 1.cmp(&2) {
+        std::cmp::Ordering::Less => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match e {
+        std::io::ErrorKind::NotFound => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match std::sync::atomic::Ordering::Relaxed {
+        std::sync::atomic::Ordering::Relaxed => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match r {
+        Ok(_) => {}
+        _ => {}
+    }
+}
+
+impl Color {
+    fn itself(&self) {
+        match self {
+            Self::Red => {}
+            _ => {} //~ clippy::wildcard_enum_match_arm
+        }
+        match *self {
+            Color::Red => {}
+            _ => {} //~ clippy::wildcard_enum_match_arm
+        }
+    }
+}
+
+#[allow(clippy::wildcard_enum_match_arm)]
+fn allowed(c: Color) {
+    match c {
+        Color::Red => {}
+        _ => {}
+    }
+}
+
+fn allowed_on_the_match(c: Color) {
+    #[allow(clippy::wildcard_enum_match_arm)]
+    match c {
+        Color::Red => {}
+        _ => {}
+    }
+    match c {
+        Color::Red => {}
+        #[allow(clippy::wildcard_enum_match_arm)]
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+}
+
+fn in_macros(c: Color) -> bool {
+    let a = matches!(c, Color::Red);
+    println!("{}", match c {
+        Color::Red => 1,
+        _ => 2, //~ clippy::wildcard_enum_match_arm
+    });
+    a
+}
+
+macro_rules! matching {
+    ($e:expr) => {
+        match $e {
+            Color::Red => 1,
+            _ => 2,
+        }
+    };
+}
+
+fn by_a_macro(c: Color) -> u8 {
+    matching!(c)
+}
+
+mod shapes {
+    pub enum Shape {
+        A,
+        B,
+        C,
+    }
+    pub type Alias = Shape;
+}
+
+fn by_a_path(s: shapes::Shape) {
+    match s {
+        shapes::Shape::A => {}
+        _ => {} //~ clippy::wildcard_enum_match_arm
+    }
+    match s {
+        shapes::Alias::A => {}
+        _ => {}
+    }
+}
