@@ -120,7 +120,7 @@ impl Point {
     fn late() {} //~ clippy::arbitrary_source_item_ordering
 }
 
-macro_rules! function {
+macro_rules! function { //~ clippy::arbitrary_source_item_ordering
     ($n:ident) => {
         fn $n() {}
     };
@@ -132,12 +132,12 @@ macro_rules! given {
 }
 macro_rules! both {
     () => {
-        function!(written);
         given! { struct Written; }
+        function!(written);
     };
 }
 
-mod builds {
+mod builds { //~ clippy::arbitrary_source_item_ordering
     #[cfg(not(test))]
     fn without() {}
     struct A; //~ clippy::arbitrary_source_item_ordering
@@ -160,7 +160,7 @@ mod calls {
     function!(a);
     struct A; //~ clippy::arbitrary_source_item_ordering
     both!();
-    struct B;
+    struct B; //~ clippy::arbitrary_source_item_ordering
     const C: u8 = 1; //~ clippy::arbitrary_source_item_ordering
     given! { fn b() {} }
     struct D; //~ clippy::arbitrary_source_item_ordering
