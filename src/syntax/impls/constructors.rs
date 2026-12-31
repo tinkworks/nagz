@@ -8,7 +8,7 @@ use super::types::{Holds, holds_self, may_be_given_impls, own_adt, own_adt_in, o
 use super::{bare, built_in, implements, may_be_rewritten, scope};
 use crate::gated::{Candidate, Implemented, Via, When, in_modules};
 use crate::modtree::squeeze;
-use crate::source::head_start;
+use crate::source::{cfg_attr, head_start, is_test, own_attrs};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
@@ -124,16 +124,25 @@ pub(super) fn to_string(imp: &ast::Impl, out: &mut Vec<Candidate>) {
     }
 }
 
+/// [`built_in`], where a `#[test]` on `node` or around it counts as a `cfg(test)`: rustc leaves such a function out of any other build.
+fn built_with_tests(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
+    let [without, with] = built_in(node, config);
+    let may_give_a_test = |a: &str| is_test(a) || cfg_attr(a).is_some_and(|(_, given)| given.into_iter().any(is_test));
+    // Whether a `cfg_attr` gives it isn't asked: then the build without tests isn't known to have it.
+    let in_a_test = without == Some(true) && node.ancestors().any(|n| own_attrs(&n).any(|a| may_give_a_test(&a)));
+    [without.filter(|_| !in_a_test), with]
+}
+
 /// What the file says by itself of the methods of `imp`, in each build: that a `Display` beside it, or in a body, is shadowed, and in a body, where nothing
 /// else sees the type, that there is none too.
 pub(super) fn to_string_here(imp: &ast::Impl, config: &Config, one_build: &OneBuild, sink: &mut Sink<'_>) {
     for function in methods(imp) {
         let Some(self_ty) = imp.self_ty().map(unparen) else { continue };
-        let (adts, has) = (own_adt_in(&self_ty, config), built_in(function.syntax(), config));
+        let (adts, has) = (own_adt_in(&self_ty, config), built_with_tests(function.syntax(), config));
         let in_build = |build: usize| {
             let adt = adts[build].as_ref().filter(|_| has[build] == Some(true))?;
             let said = |lint, message: String| Some((lint, function.syntax().clone(), head_start(function.syntax()), message.into()));
-            let is_there = |d: &ast::Impl| built_in(d.syntax(), config)[build] == Some(true);
+            let is_there = |d: &ast::Impl| built_with_tests(d.syntax(), config)[build] == Some(true);
             if displays(imp, adt).iter().any(is_there)
                 || scope::displays_in_bodies(imp.syntax()).iter().any(|d| is_there(d) && is_display_of(d, adt, config, build))
             {

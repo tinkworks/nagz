@@ -245,6 +245,27 @@ fn a_display_in_another_module_or_a_body_is_shadowed() {
     assert_eq!(of(&format!("fn f() {{ if true {{\n{own}}} }}\n"), ""), [method.as_str()]);
     assert_eq!(of(&format!("fn f() {{ struct S;\n{own}}}\n"), ""), Vec::<String>::new());
     assert_eq!(of(&format!("fn f() {{\n#[cfg(target_os = \"none\")]\n{own}}}\n"), ""), Vec::<String>::new());
+    // rustc leaves a `#[test]` function out of the build without `cfg(test)`, and so the `Display` in it.
+    let in_a_test = |test: &str| format!("{test}\nfn t() {{ if true {{\n{own}}} }}\n");
+    for (test, without, with) in [
+        ("", 1, 1),
+        ("#[test]", 0, 1),
+        ("#[test]\n#[ignore]", 0, 1),
+        ("#[cfg_attr(unix, test)]", 0, 1),
+        ("#[cfg_attr(all(), ignore)]", 1, 1),
+    ] {
+        for (allowed_in, want) in [("test", without), ("not(test)", with)] {
+            let allow = format!("#![cfg_attr({allowed_in}, allow(clippy::inherent_to_string_shadow_display))]\n");
+            let lib = format!("{allow}{TO_STRING}{}", in_a_test(test));
+            let found = in_crate(&[("src/lib.rs", &lib)], Lint::InherentToStringShadowDisplay).len();
+            assert_eq!(found, want, "{test}: allowed with {allowed_in}");
+        }
+        assert_eq!(of(&in_a_test(test), ""), [method.as_str()], "{test}");
+    }
+    // All of it in the test: it is there, or none of it is.
+    let whole = format!("#[test]\nfn t() {{\n{TO_STRING}const _: () = {{\n{own}}};\n}}\n");
+    assert_eq!(places(Lint::InherentToString, &whole).len(), 0);
+    assert_eq!(places(Lint::InherentToStringShadowDisplay, &whole).len(), 1);
     // One in each build is one finding.
     let (here, there) = (format!("#[cfg(test)]\n{own}"), format!("#[cfg(not(test))]\n{DISPLAY}"));
     assert_eq!(of(&here, &there), [method.as_str()]);
