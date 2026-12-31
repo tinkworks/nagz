@@ -345,3 +345,82 @@ fn types_of_numbers_are_told_apart_where_a_rule_does() {
         assert_eq!(zeros(&format!("{rules}{more}\n")), [3], "{more}");
     }
 }
+
+/// rustc has the parentheses that a call gives as a part of the value, and not those that the definition writes around it.
+#[test]
+fn the_parentheses_of_a_call_are_a_part_of_its_value() {
+    let lint = Lint::AsConversions;
+    let rules = "macro_rules! a { ($e:expr) => { let _ = $e; }; }\nmacro_rules! b { ($e:expr) => { let _ = ($e); }; }\n";
+    let text = format!("{rules}fn f(n: u32) {{\n    a!((n as u8));\n    a!(((n as u8)));\n    b!(n as u8);\n    b!((n as u8));\n}}\n");
+    assert_eq!(found(&[lint], &text), [(lint, 4, 8), (lint, 5, 8), (lint, 6, 8), (lint, 7, 8)]);
+}
+
+/// The first time that a `$t:tt` puts a token somewhere, rustc has it where the call does, and after that at the `$t`. In `$($t)*` it always has it there.
+#[test]
+fn a_token_that_is_put_twice_is_found_once() {
+    let lint = Lint::LossyFloatLiteral;
+    let rules = "macro_rules! a { ($t:tt) => { let _ = $t; let _ = $t; }; }\nmacro_rules! b { ($t:tt) => { c!($t); }; }\n\
+                 macro_rules! c { ($t:tt) => { let _ = $t; }; }\nmacro_rules! d { ($($t:tt)*) => { e!($($t)*); }; }\n\
+                 macro_rules! e { ($($t:tt)*) => { $(let _ = $t;)* }; }\n";
+    let at = |call: &str| found(&[lint], &format!("{rules}fn f() {{\n    {call}\n}}\n"));
+    assert_eq!(at("a!(33554441.0_f32);"), [(lint, 7, 8)]);
+    assert_eq!(at("b!(33554441.0_f32);"), []);
+    assert_eq!(at("c!(33554441.0_f32);"), [(lint, 7, 8)]);
+    assert_eq!(at("d!(33554441.0_f32);"), [(lint, 7, 8)]);
+}
+
+/// `integer_division` is about one of the two, whichever is called first.
+#[test]
+fn floats_and_integers_are_told_apart() {
+    let lint = Lint::IntegerDivision;
+    let rules = "macro_rules! a {\n    ($t:ty) => { const _: $t = (4 as $t) / (2 as $t); };\n}\n";
+    for calls in ["a!(f32); a!(u32);", "a!(u32); a!(f32);", "a!(u8); a!(u32);"] {
+        assert_eq!(found(&[lint], &format!("{rules}{calls}\n")), [(lint, 2, 32)], "{calls}");
+    }
+}
+
+/// `16777217.0` is lost in an `f32` alone, whichever is called first.
+#[test]
+fn types_of_floats_are_told_apart() {
+    let lint = Lint::LossyFloatLiteral;
+    let rules = "macro_rules! a { ($t:ty) => { const _: $t = 16777217.0; }; }\n";
+    for calls in ["a!(f64); a!(f32);", "a!(f32); a!(f64);"] {
+        assert_eq!(found(&[lint], &format!("{rules}{calls}\n")), [(lint, 1, 45)], "{calls}");
+    }
+}
+
+/// In the arguments of `debug_assert_eq!`, where an expansion has only tokens.
+#[test]
+fn a_value_that_a_definition_goes_on_with_is_left_alone_in_arguments() {
+    let lint = Lint::IntegerDivision;
+    let rules = "macro_rules! a {\n    ($n:expr) => { fn f(b: u32) { debug_assert_eq!(b, $n / 8); } };\n}\n";
+    for value in ["256", "9", "(9)", "id(9)"] {
+        assert_eq!(found(&[lint], &format!("{rules}a!({value});\n")), [], "{value}");
+    }
+    let given = "macro_rules! a {\n    ($($n:tt)*) => { fn f(b: u32) { debug_assert_eq!(b, $($n)*); } };\n}\n";
+    assert_eq!(found(&[lint], &format!("{given}a!(256 / 8);\n")), [(lint, 4, 4)]);
+}
+
+/// A finding on what the call gives alone, whatever operator of the definition's is after it.
+#[test]
+fn a_whole_value_in_arguments_is_found_before_an_operator() {
+    for (lint, value, after) in [
+        (Lint::ApproxConstant, "3.14159", "- x < 0.1"),
+        (Lint::ApproxConstant, "3.14159", "== x"),
+        (Lint::ZeroPrefixedLiteral, "012", "== x"),
+        (Lint::ZeroPrefixedLiteral, "012", "as u8 == x"),
+        (Lint::IntPlusOne, "a + 1 <= b", "&& x"),
+        (Lint::AlmostCompleteRange, "'a'..'z'", "== x"),
+        (Lint::OptionEnvUnwrap, "option_env!(\"A\").unwrap()", "== x"),
+    ] {
+        let text = format!("macro_rules! m {{ ($e:expr) => {{ assert!($e {after}) }}; }}\nfn f() {{\n    m!({value});\n}}\n");
+        assert_eq!(found(&[lint], &text), [(lint, 3, 8)], "{value} {after}");
+    }
+    // An operator that is in a call's arguments isn't the value's own.
+    for (value, after) in [("a", "+ 1 <= b"), ("id(a <= c)", "+ 1 <= b")] {
+        let text = format!("macro_rules! m {{ ($e:expr) => {{ assert!($e {after}) }}; }}\nfn f() {{\n    m!({value});\n}}\n");
+        assert_eq!(found(&[Lint::IntPlusOne], &text), [], "{value} {after}");
+    }
+    let pattern = "macro_rules! m { ($p:pat) => { assert!(matches!(x, $p | (2, _))) }; }\nfn f() {\n    m!((1, _));\n}\n";
+    assert_eq!(found(&[Lint::UnnestedOrPatterns], pattern), []);
+}
