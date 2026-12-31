@@ -2051,8 +2051,8 @@ impl Lint {
     /// like any other: the lints that don't look in arguments miss what is in it.
     ///
     /// Where this says that what a macro writes or is given is missed, and [`Lint::within`] names the lint, that is of a macro that
-    /// [`crate::expansion`] doesn't expand: one of another file or crate, a proc macro, and a call that isn't sure to be of a
-    /// `macro_rules!` of the file or that isn't matched or written out as code.
+    /// [`crate::expansion`] doesn't expand: a proc macro, one of a library whose source isn't there, and a call where it isn't sure which
+    /// `macro_rules!` of the file, of the crate's other files or of a library it is of, or that isn't matched or written out as code.
     ///
     /// For every lint: a crate of another workspace that loads a file by a `#[path]` isn't seen, and with `--base` neither is
     /// one of a package that the change doesn't reach. A file that a crate has in more than 256 ways, or below more than
