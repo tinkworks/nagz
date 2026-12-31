@@ -12,6 +12,7 @@ pub enum Lint {
     AllowAttributesWithoutReason,
     AlmostCompleteRange,
     ApproxConstant,
+    ArbitrarySourceItemOrdering,
     AsConversions,
     AsPointerUnderscore,
     AsPtrCastMut,
@@ -159,6 +160,7 @@ pub enum Lint {
     LetWithTypeUnderscore,
     Linkedlist,
     LintGroupsPriority,
+    LiteralStringWithFormattingArgs,
     LittleEndianBytes,
     LossyFloatLiteral,
     MacroMetavarsInUnsafe,
@@ -214,6 +216,7 @@ pub enum Lint {
     NeedlessRawStringHashes,
     NeedlessRawStrings,
     NeedlessReturn,
+    NeedlessTypeCast,
     NewRetNoSelf,
     NoMangleWithRustAbi,
     NonAsciiLiteral,
@@ -262,6 +265,7 @@ pub enum Lint {
     RedundantSemicolons,
     RedundantStaticLifetimes,
     RedundantTestPrefix,
+    RedundantTypeAnnotations,
     RefOptionRef,
     RefPatterns,
     RenamedFunctionParams,
@@ -352,6 +356,7 @@ pub enum Lint {
     UnusedLabels,
     UnusedMacros,
     UnusedParens,
+    UnusedPeekable,
     UnusedResultOk,
     UnusedRounding,
     UnusedSelf,
@@ -416,6 +421,7 @@ impl Lint {
         Lint::AllowAttributesWithoutReason,
         Lint::AlmostCompleteRange,
         Lint::ApproxConstant,
+        Lint::ArbitrarySourceItemOrdering,
         Lint::AsConversions,
         Lint::AsPointerUnderscore,
         Lint::AsPtrCastMut,
@@ -563,6 +569,7 @@ impl Lint {
         Lint::LetWithTypeUnderscore,
         Lint::Linkedlist,
         Lint::LintGroupsPriority,
+        Lint::LiteralStringWithFormattingArgs,
         Lint::LittleEndianBytes,
         Lint::LossyFloatLiteral,
         Lint::MacroMetavarsInUnsafe,
@@ -618,6 +625,7 @@ impl Lint {
         Lint::NeedlessRawStringHashes,
         Lint::NeedlessRawStrings,
         Lint::NeedlessReturn,
+        Lint::NeedlessTypeCast,
         Lint::NewRetNoSelf,
         Lint::NoMangleWithRustAbi,
         Lint::NonAsciiLiteral,
@@ -666,6 +674,7 @@ impl Lint {
         Lint::RedundantSemicolons,
         Lint::RedundantStaticLifetimes,
         Lint::RedundantTestPrefix,
+        Lint::RedundantTypeAnnotations,
         Lint::RefOptionRef,
         Lint::RefPatterns,
         Lint::RenamedFunctionParams,
@@ -756,6 +765,7 @@ impl Lint {
         Lint::UnusedLabels,
         Lint::UnusedMacros,
         Lint::UnusedParens,
+        Lint::UnusedPeekable,
         Lint::UnusedResultOk,
         Lint::UnusedRounding,
         Lint::UnusedSelf,
@@ -792,6 +802,7 @@ impl Lint {
             Lint::AllowAttributesWithoutReason => "clippy::allow_attributes_without_reason",
             Lint::AlmostCompleteRange => "clippy::almost_complete_range",
             Lint::ApproxConstant => "clippy::approx_constant",
+            Lint::ArbitrarySourceItemOrdering => "clippy::arbitrary_source_item_ordering",
             Lint::AsConversions => "clippy::as_conversions",
             Lint::AsPointerUnderscore => "clippy::as_pointer_underscore",
             Lint::AsPtrCastMut => "clippy::as_ptr_cast_mut",
@@ -939,6 +950,7 @@ impl Lint {
             Lint::LetWithTypeUnderscore => "clippy::let_with_type_underscore",
             Lint::Linkedlist => "clippy::linkedlist",
             Lint::LintGroupsPriority => "clippy::lint_groups_priority",
+            Lint::LiteralStringWithFormattingArgs => "clippy::literal_string_with_formatting_args",
             Lint::LittleEndianBytes => "clippy::little_endian_bytes",
             Lint::LossyFloatLiteral => "clippy::lossy_float_literal",
             Lint::MacroMetavarsInUnsafe => "clippy::macro_metavars_in_unsafe",
@@ -994,6 +1006,7 @@ impl Lint {
             Lint::NeedlessRawStringHashes => "clippy::needless_raw_string_hashes",
             Lint::NeedlessRawStrings => "clippy::needless_raw_strings",
             Lint::NeedlessReturn => "clippy::needless_return",
+            Lint::NeedlessTypeCast => "clippy::needless_type_cast",
             Lint::NewRetNoSelf => "clippy::new_ret_no_self",
             Lint::NoMangleWithRustAbi => "clippy::no_mangle_with_rust_abi",
             Lint::NonAsciiLiteral => "clippy::non_ascii_literal",
@@ -1042,6 +1055,7 @@ impl Lint {
             Lint::RedundantSemicolons => "redundant_semicolons",
             Lint::RedundantStaticLifetimes => "clippy::redundant_static_lifetimes",
             Lint::RedundantTestPrefix => "clippy::redundant_test_prefix",
+            Lint::RedundantTypeAnnotations => "clippy::redundant_type_annotations",
             Lint::RefOptionRef => "clippy::ref_option_ref",
             Lint::RefPatterns => "clippy::ref_patterns",
             Lint::RenamedFunctionParams => "clippy::renamed_function_params",
@@ -1125,6 +1139,7 @@ impl Lint {
             Lint::UnusedLabels => "unused_labels",
             Lint::UnusedMacros => "unused_macros",
             Lint::UnusedParens => "unused_parens",
+            Lint::UnusedPeekable => "clippy::unused_peekable",
             Lint::UnusedResultOk => "clippy::unused_result_ok",
             Lint::UnusedRounding => "clippy::unused_rounding",
             Lint::UnwrapInResult => "clippy::unwrap_in_result",
@@ -1205,6 +1220,7 @@ impl Lint {
             Lint::AbsolutePaths
             | Lint::AllowAttributes
             | Lint::AllowAttributesWithoutReason
+            | Lint::ArbitrarySourceItemOrdering
             | Lint::AsConversions
             | Lint::AsPointerUnderscore
             | Lint::AsPtrCastMut
@@ -1277,6 +1293,7 @@ impl Lint {
             | Lint::LargeDigitGroups
             | Lint::LetUnderscoreUntyped
             | Lint::Linkedlist
+            | Lint::LiteralStringWithFormattingArgs
             | Lint::LittleEndianBytes
             | Lint::LossyFloatLiteral
             | Lint::MacroUseImports
@@ -1296,6 +1313,7 @@ impl Lint {
             | Lint::MutexInteger
             | Lint::NeedlessRawStringHashes
             | Lint::NeedlessRawStrings
+            | Lint::NeedlessTypeCast
             | Lint::NoMangleWithRustAbi
             | Lint::NonAsciiLiteral
             | Lint::NonZeroSuggestions
@@ -1317,6 +1335,7 @@ impl Lint {
             | Lint::RcMutex
             | Lint::ReadZeroByteVec
             | Lint::RedundantTestPrefix
+            | Lint::RedundantTypeAnnotations
             | Lint::RefOptionRef
             | Lint::RefPatterns
             | Lint::RenamedFunctionParams
@@ -1371,6 +1390,7 @@ impl Lint {
             | Lint::UnseparatedLiteralSuffix
             | Lint::UnusedAsync
             | Lint::UnusedAsyncTraitImpl
+            | Lint::UnusedPeekable
             | Lint::UnusedResultOk
             | Lint::UnusedRounding
             | Lint::UnusedSelf
@@ -1753,6 +1773,7 @@ impl Lint {
             Lint::AbsolutePaths
             | Lint::AllowAttributes
             | Lint::AllowAttributesWithoutReason
+            | Lint::ArbitrarySourceItemOrdering
             | Lint::AsConversions
             | Lint::AsPointerUnderscore
             | Lint::AsUnderscore
@@ -1825,6 +1846,7 @@ impl Lint {
             | Lint::RcBuffer
             | Lint::RcMutex
             | Lint::RedundantTestPrefix
+            | Lint::RedundantTypeAnnotations
             | Lint::RefPatterns
             | Lint::RenamedFunctionParams
             | Lint::RestPatInFullyBoundStructs
@@ -1869,6 +1891,8 @@ impl Lint {
             | Lint::IterOnEmptyCollections
             | Lint::IterOnSingleItems
             | Lint::IterWithDrain
+            | Lint::LiteralStringWithFormattingArgs
+            | Lint::NeedlessTypeCast
             | Lint::PathBufPushOverwrite
             | Lint::ReadZeroByteVec
             | Lint::SearchIsSome
@@ -1882,6 +1906,7 @@ impl Lint {
             | Lint::TraitDuplicationInBounds
             | Lint::TypeRepetitionInBounds
             | Lint::UnnecessaryStructInitialization
+            | Lint::UnusedPeekable
             | Lint::UnusedRounding
             | Lint::UselessLetIfSeq
             | Lint::WhileFloat => &["clippy::nursery"],
@@ -2593,6 +2618,9 @@ impl Lint {
             | Lint::NonZeroSuggestions
             | Lint::ReadZeroByteVec
             | Lint::SingleOptionMap => crate::syntax::handling::gap(self),
+            Lint::NeedlessTypeCast | Lint::RedundantTypeAnnotations | Lint::UnusedPeekable => crate::syntax::locals::gap(self),
+            Lint::ArbitrarySourceItemOrdering => crate::syntax::ordering::GAP,
+            Lint::LiteralStringWithFormattingArgs => crate::syntax::placeholders::GAP,
             Lint::DefaultUnionRepresentation | Lint::TrailingEmptyArray => crate::syntax::layouts::gap(self),
             Lint::ImplicitReturn => crate::syntax::tails::GAP,
             Lint::DebugAssertWithMutCall => crate::syntax::assertions::GAP,

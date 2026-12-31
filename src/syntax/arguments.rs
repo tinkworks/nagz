@@ -11,11 +11,12 @@ use crate::source::{head_start, own_attrs};
 use crate::work::{counted, metered, step};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, AstToken, HasArgList, HasName};
-use ra_ap_syntax::{NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
+use ra_ap_syntax::{GreenNode, NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Deref;
 
 /// What takes a finding in arguments: the lint, where, the message and the attributes above it in the arguments.
 pub(super) type Inner<'a> = dyn FnMut(Lint, TextSize, Cow<'static, str>, Vec<String>) + 'a;
@@ -685,6 +686,7 @@ pub(super) fn check(
     let Some(takes) = takes(bare(name.text())) else { return };
     let printing = super::idioms::print::format_index(bare(name.text())).is_some();
     let walk = may_find(tree, takes, config)
+        || has_a_placeholder(tree, takes)
         || super::flow::may_find(name.text(), tree, config)
         || super::uses::may_find(tree, config, own, outside.is_none());
     if depth >= DEEPEST || !(walk || printing) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
@@ -1002,8 +1004,49 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
     false
 }
 
+/// Has the call with the arguments `tree` a string for the lint on those that look like a format string? Most have one that is it: this call's own, or
+/// that of a call in its arguments, `format!("{a}")`.
+fn has_a_placeholder(tree: &SyntaxNode, takes: Takes) -> bool {
+    let format = if let Takes::Values(format) = takes { format } else { None };
+    super::placeholders::is_on() && any_placeholder(tree.green(), tree.text_range().start(), format, tree)
+}
+
+/// [`has_a_placeholder`] of the green tree `part` in `tree`, which starts at `start`: it makes a token only of a string that may be one. `format` says which of
+/// its arguments is a format string.
+fn any_placeholder(part: &<GreenNode as Deref>::Target, start: TextSize, format: Option<usize>, tree: &SyntaxNode) -> bool {
+    use SyntaxKind as K;
+    let mut at = start;
+    // How many arguments are before this one, and what is before it that is no space.
+    let (mut before, mut solid) = (0, K::EOF);
+    for (i, child) in part.children().enumerate() {
+        let (kind, from) = (K::from(child.kind().0), at);
+        at += child.text_len();
+        let found = match child {
+            // The first argument of a macro's call in the arguments.
+            NodeOrToken::Node(inner) => any_placeholder(inner, from, (solid == K::BANG).then_some(0), tree),
+            NodeOrToken::Token(token) if kind == K::STRING && super::placeholders::may_matter(token.text()) => {
+                let after = || part.children().skip(i + 1).map(|c| K::from(c.kind().0)).find(|k| !k.is_trivia());
+                let is_the_format = format == Some(before)
+                    && matches!(solid, K::COMMA | K::L_PAREN | K::L_BRACK | K::L_CURLY)
+                    && matches!(after(), Some(K::COMMA | K::R_PAREN | K::R_BRACK | K::R_CURLY));
+                let string = || tree.covering_element(TextRange::at(from, child.text_len())).into_token();
+                !is_the_format && string().is_some_and(|t| super::placeholders::has_one(&t))
+            }
+            NodeOrToken::Token(_) => false,
+        };
+        if found {
+            return true;
+        }
+        before += usize::from(kind == K::COMMA);
+        if !kind.is_trivia() {
+            solid = kind;
+        }
+    }
+    false
+}
+
 /// Which of the families that [`of_a_family`] asks are on, in its order.
-fn families_on(config: &Config) -> [bool; 17] {
+fn families_on(config: &Config) -> [bool; 18] {
     let any_on = |lints: &[Lint]| lints.iter().any(|lint| config.on.has(*lint));
     [
         super::restrictions::is_on(),
@@ -1019,6 +1062,7 @@ fn families_on(config: &Config) -> [bool; 17] {
         super::flops::is_on(),
         super::shortcuts::is_on(),
         super::handling::is_on(),
+        super::locals::is_on(),
         any_on(super::cases::LINTS),
         any_on(super::leftovers::LINTS),
         any_on(super::unused::LINTS),
@@ -1027,7 +1071,7 @@ fn families_on(config: &Config) -> [bool; 17] {
 }
 
 /// May `token` matter to a family that is `on`? `last` is the token before it, and `solid` the one before that is no space.
-fn of_a_family(on: [bool; 17], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
+fn of_a_family(on: [bool; 18], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
     let (kind, text) = (token.kind(), token.text());
     let [
         restricted,
@@ -1043,6 +1087,7 @@ fn of_a_family(on: [bool; 17], token: &SyntaxToken, last: SyntaxKind, solid: Syn
         floats,
         shortcuts,
         handling,
+        locals,
         cases,
         leftovers,
         unused,
@@ -1061,6 +1106,7 @@ fn of_a_family(on: [bool; 17], token: &SyntaxToken, last: SyntaxKind, solid: Syn
         || (floats && super::flops::may_matter(kind, text))
         || (shortcuts && super::shortcuts::may_matter(kind, text, solid))
         || (handling && super::handling::may_matter(kind, text))
+        || (locals && super::locals::may_matter(kind))
         || (cases && super::cases::may_matter(kind, text, solid))
         || (leftovers && super::leftovers::may_matter(kind, text, last, solid))
         || (unused && super::unused::may_matter(token, solid))

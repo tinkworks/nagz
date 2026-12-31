@@ -70,7 +70,10 @@ fn without_self(node: &SyntaxNode) -> Option<(ast::Fn, ast::Impl, TextSize)> {
 fn uses_self(body: &SyntaxNode) -> bool {
     crate::work::counted(body.descendants_with_tokens()).filter_map(NodeOrToken::into_token).any(|t| match t.kind() {
         SyntaxKind::SELF_KW => !starts_a_path(&t),
-        SyntaxKind::STRING | SyntaxKind::BYTE_STRING => t.text().contains("{self"),
+        // One that is an expression captures nothing.
+        SyntaxKind::STRING | SyntaxKind::BYTE_STRING => {
+            t.text().contains("{self") && t.parent().is_none_or(|p| p.kind() != SyntaxKind::LITERAL)
+        }
         _ => false,
     })
 }
@@ -212,6 +215,7 @@ mod tests {
         assert_eq!(unused("struct S;\nimpl S { fn f(&self) { m!(self); } }\n").len(), 0);
         assert_eq!(unused("struct S;\nimpl S { fn f(&self) { dbg!(self); } }\n").len(), 0);
         assert_eq!(unused("struct S;\nimpl S { fn f(&self) { println!(\"{self:?}\"); } }\n").len(), 0);
+        assert_eq!(unused("struct S;\nimpl S { fn f(&self) -> &str { \"{self:?}\" } }\n").len(), 1);
         assert_eq!(unused("struct S;\nimpl S { fn f(&self) { match self { _ => () } } }\n").len(), 0);
     }
 

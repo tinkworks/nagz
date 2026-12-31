@@ -123,6 +123,11 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
         "pub fn f_N(mut x: ::std::fs::File) {\n    use ::std::io::Read;\n    let mut y = Vec::new();\n    let _ = x.read(&mut y);\n}",
     ),
     ("clippy::single_option_map", "pub fn f_N(x: Option<u8>) -> Option<u8> {\n    x.map(|y| !y)\n}"),
+    ("clippy::arbitrary_source_item_ordering", "pub struct S_N {\n    pub b: u8,\n    pub a: u8,\n}"),
+    ("clippy::literal_string_with_formatting_args", "pub fn f_N(x: u8) -> &'static str {\n    \"{x}\"\n}"),
+    ("clippy::needless_type_cast", "pub fn f_N() -> i32 {\n    let x: u8 = 1;\n    x as i32\n}"),
+    ("clippy::redundant_type_annotations", "pub fn f_N() -> usize {\n    let x: &str = \"a\";\n    x.len()\n}"),
+    ("clippy::unused_peekable", "pub fn f_N(x: &[u8]) -> usize {\n    let y = x.iter().peekable();\n    y.count()\n}"),
     ("clippy::clone_on_ref_ptr", "pub fn f_N(x: &::std::rc::Rc<u8>) {\n    let _ = x.clone();\n}"),
     ("clippy::deref_by_slicing", "pub fn f_N(x: &Vec<u8>) {\n    let _ = &x[..];\n}"),
     ("clippy::get_unwrap", "pub fn f_N(x: &[u8]) {\n    let _ = x.get(0).unwrap();\n}"),
@@ -370,12 +375,12 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
 ];
 
 /// The items of the snippet `ix`, as piece `n`: the last one is the one that its attributes go on.
-pub(crate) fn items(ix: u8, n: u32) -> Vec<Vec<String>> {
+pub(crate) fn items(ix: u16, n: u32) -> Vec<Vec<String>> {
     let text = snippet(ix).1.replace("_N", &n.to_string());
     text.split("\n---\n").map(|item| item.lines().map(str::to_string).collect()).collect()
 }
 
 /// The lint and the text of the snippet `ix`, which may be any number.
-pub(crate) fn snippet(ix: u8) -> (&'static str, &'static str) {
+pub(crate) fn snippet(ix: u16) -> (&'static str, &'static str) {
     SNIPPETS[usize::from(ix) % SNIPPETS.len()]
 }

@@ -1,0 +1,232 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::redundant_type_annotations)]
+
+type Text = String;
+
+#[derive(Default)]
+struct Plain {
+    inner: u32,
+}
+
+struct Of<T>(T);
+
+struct Lent<'a>(&'a str);
+
+impl Plain {
+    fn new() -> Self {
+        Self { inner: 1 }
+    }
+
+    fn named() -> Plain {
+        let a: Plain = Self::new(); //~ clippy::redundant_type_annotations
+        let b: Self = Self::new();
+        let c: Self = Plain::new();
+        Plain::new()
+    }
+
+    fn generic<T>() -> u32 {
+        1
+    }
+
+    fn count(&self) -> u32 {
+        let a: u32 = self.count(); //~ clippy::redundant_type_annotations
+        1
+    }
+
+    fn lent(&self) -> &u32 {
+        &self.inner
+    }
+
+    fn of_a_lifetime<'a>(&'a self, b: &'a str) -> &'a str {
+        b
+    }
+
+    fn maybe(&self) -> Option<u32> {
+        None
+    }
+
+    fn text() -> String {
+        String::new()
+    }
+}
+
+impl<T> Of<T> {
+    fn count(&self) -> u32 {
+        1
+    }
+
+    fn made() -> u32 {
+        1
+    }
+}
+
+trait Counts {
+    fn counted(&self) -> u32;
+}
+
+impl Counts for Plain {
+    fn counted(&self) -> u32 {
+        1
+    }
+}
+
+fn number() -> u32 {
+    1
+}
+
+fn text() -> String {
+    String::new()
+}
+
+fn short() -> Text {
+    String::new()
+}
+
+fn plain() -> Plain {
+    Plain::new()
+}
+
+fn lent() -> Lent<'static> {
+    Lent("")
+}
+
+fn generic<T>() -> u32 {
+    1
+}
+
+fn by_impl(a: impl Copy) -> u32 {
+    1
+}
+
+fn slice() -> &'static str {
+    ""
+}
+
+fn maybe() -> Option<u32> {
+    None
+}
+
+const fn constant() -> u8 {
+    1
+}
+
+async fn waits() -> u8 {
+    1
+}
+
+fn calls() {
+    let a: u32 = number(); //~ clippy::redundant_type_annotations
+    let a: String = text(); //~ clippy::redundant_type_annotations
+    let a: std::string::String = text(); //~ clippy::redundant_type_annotations
+    let a: Text = text();
+    let a: String = short(); //~ clippy::redundant_type_annotations
+    let a: Plain = plain(); //~ clippy::redundant_type_annotations
+    let a: Lent = lent();
+    let a: u32 = generic::<u8>();
+    let a: u32 = by_impl(1);
+    let a: &str = slice();
+    let a: Option<u32> = maybe();
+    let a: u8 = constant(); //~ clippy::redundant_type_annotations
+    let a: u8 = (constant()); //~ clippy::redundant_type_annotations
+    let mut a: u32 = number(); //~ clippy::redundant_type_annotations
+    let _: u32 = number(); //~ clippy::redundant_type_annotations
+    let a: String = String::new(); //~ clippy::redundant_type_annotations
+    let a: String = String::with_capacity(1); //~ clippy::redundant_type_annotations
+    let a: String = String::from("a");
+    let a: String = Plain::text(); //~ clippy::redundant_type_annotations
+    let a: Plain = Plain::new(); //~ clippy::redundant_type_annotations
+    let a: Plain = Plain::default();
+    let a: Plain = Default::default();
+    let a: u32 = Plain::generic::<u8>();
+    let a: u32 = Of::<u8>::made();
+    let a: Vec<u8> = Vec::new();
+    let a: u32 = u32::max_value(); //~ clippy::redundant_type_annotations
+    let a: std::time::Instant = std::time::Instant::now(); // missed
+    let a: u32 = Plain { inner: 1 }.inner;
+}
+
+fn methods(p: Plain, s: &str, t: String, v: Vec<u8>, o: Of<u8>) {
+    let a: u32 = p.count(); //~ clippy::redundant_type_annotations
+    let a: &u32 = p.lent(); //~ clippy::redundant_type_annotations
+    let a: u32 = *p.lent();
+    let a: Option<u32> = p.maybe();
+    let a: u32 = p.counted();
+    let a: u32 = o.count();
+    let a: &str = p.of_a_lifetime("");
+    let a: usize = s.len(); //~ clippy::redundant_type_annotations
+    let a: usize = t.len(); //~ clippy::redundant_type_annotations
+    let a: usize = v.len();
+    let a: String = s.to_string();
+    let a: String = s.to_owned();
+    let a: String = s.to_uppercase(); //~ clippy::redundant_type_annotations
+    let a: &str = s.trim();
+    let a: &str = t.as_str();
+    let a: bool = s.is_empty(); //~ clippy::redundant_type_annotations
+    let a: u32 = 1u32.pow(2); // missed
+    let a: bool = s.contains("a");
+    let a: String = s.replace("a", "b");
+    let a: f32 = 1f32.sqrt(); // missed
+}
+
+fn literals() {
+    let a: &str = "a"; //~ clippy::redundant_type_annotations
+    let a: &'static str = "a"; //~ clippy::redundant_type_annotations
+    let a: &[u8; 1] = b"a"; //~ clippy::redundant_type_annotations
+    let a: &[u8] = b"a";
+    let a: u8 = b'a'; //~ clippy::redundant_type_annotations
+    let a: char = 'a'; //~ clippy::redundant_type_annotations
+    let a: bool = true; //~ clippy::redundant_type_annotations
+    let a: u8 = 1u8; //~ clippy::redundant_type_annotations
+    let a: u8 = 1_u8; //~ clippy::redundant_type_annotations
+    let a: u8 = 1;
+    let a: f32 = 1f32; //~ clippy::redundant_type_annotations
+    let a: f32 = 1.0;
+    let a: i8 = -1i8;
+    let a: &std::ffi::CStr = c"a"; //~ clippy::redundant_type_annotations
+    let a: Box<str> = "a".into();
+    let a: &str = ("a"); //~ clippy::redundant_type_annotations
+    let a: &dyn std::fmt::Debug = &"a";
+    let a: impl_free::Alias = "a"; //~ clippy::redundant_type_annotations
+    let a = "a";
+    const B: &str = "a";
+    static C: &str = "a";
+}
+
+mod impl_free {
+    pub type Alias = &'static str;
+}
+
+fn constants() {
+    let a: u32 = u32::MAX; //~ clippy::redundant_type_annotations
+    let a: u32 = std::u32::MAX;
+    let a: u64 = u32::MAX as u64;
+    let a: f32 = f32::EPSILON; //~ clippy::redundant_type_annotations
+    let a: f32 = std::f32::consts::PI;
+    let a: usize = Holder::LEN;
+    let a: u8 = <u8>::MAX; //~ clippy::redundant_type_annotations
+}
+
+struct Holder;
+
+impl Holder {
+    const LEN: usize = 1;
+}
+
+fn elsewhere() {
+    let Some(a): Option<u8> = Some(1) else { return };
+    let (a, b): (u8, u8) = (1, 2);
+    #[allow(clippy::redundant_type_annotations)]
+    let a: &str = "a";
+    #[rustfmt::skip]
+    let a: &str = "a"; //~ clippy::redundant_type_annotations
+    /* before */ let a: u32 = number(); //~ clippy::redundant_type_annotations
+    assert!({
+        let a: &str = "a"; //~ clippy::redundant_type_annotations
+        a.is_empty()
+    });
+    let c = || {
+        let a: &str = "a"; //~ clippy::redundant_type_annotations
+        a.len()
+    };
+}

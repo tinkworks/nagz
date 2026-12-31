@@ -302,9 +302,7 @@ impl<'a> At<'a> {
             return;
         }
         let names = names_of(self.node, self.outside.is_some());
-        let mut local = Local { name: bare(name.text()), stmt: self.node, list: &list, names: &names, bound_again: None };
-        let bound_again = local.uses().find(|(_, used)| matches!(used, Use::Bind | Use::Let(..)));
-        local.bound_again = bound_again.map(|(at, _)| at);
+        let local = Local::new(bare(name.text()), self.node, &list, &names);
         // Most variables say by how they are used that they are none of these, and a type costs more to find.
         let reads = if wanted(Lint::ReadZeroByteVec) && !names.reads.is_empty() && is_made_empty(&stmt) {
             local.statements_with_a_read()
@@ -466,7 +464,7 @@ fn is_given_a_call(node: &SyntaxNode) -> bool {
 
 /// How a name is used at a place of a tree.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum Use {
+pub(super) enum Use {
     /// By an expression, where it may be only set or changed ([`may_write`]).
     Write,
     /// By any other expression.
@@ -482,20 +480,22 @@ enum Use {
 /// What the names of one tree are used for, read once for all of its variables: a look through the rest of the block for each of them would grow with the
 /// square of the block.
 #[derive(Default)]
-struct Names {
+pub(super) struct Names {
     /// By the hash of the name, then by the place.
     uses: Vec<(u64, TextSize, Use)>,
     /// The bindings of the `let`s: by the hash of the name, then by where the block starts, then by where the `let` ends.
     lets: Vec<(u64, TextSize, TextSize)>,
     /// Where the blocks start that have the call of a macro as a statement, and where the first one of each is.
     macros: Vec<(TextSize, TextSize)>,
+    /// The hashes of the names that any pattern binds, each once.
+    bound: Vec<u64>,
     /// Where a call of a `read` or a `read_exact` starts, and ends.
     reads: Vec<TextRange>,
 }
 
 /// The names of the tree that `node` is in, which is that of a macro's arguments if `in_arguments`. Those of the last tree of each of the two kinds are kept,
 /// with its root, so that no other is taken for it.
-fn names_of(node: &SyntaxNode, in_arguments: bool) -> Rc<Names> {
+pub(super) fn names_of(node: &SyntaxNode, in_arguments: bool) -> Rc<Names> {
     type Kept = Option<(SyntaxNode, Rc<Names>)>;
     thread_local! {
         static LAST: RefCell<[Kept; 2]> = const { RefCell::new([None, None]) };
@@ -520,6 +520,9 @@ fn names_of(node: &SyntaxNode, in_arguments: bool) -> Rc<Names> {
         names.lets = lets.collect();
         names.lets.sort_unstable();
         names.macros.sort_unstable();
+        // They are sorted by the hash.
+        names.bound = names.uses.iter().filter(|(.., used)| matches!(used, Use::Bind | Use::Let(..))).map(|(hash, ..)| *hash).collect();
+        names.bound.dedup();
         let names = Rc::new(names);
         *kept = Some((root, Rc::clone(&names)));
         names
@@ -602,6 +605,11 @@ impl Names {
         }
     }
 
+    /// Does any pattern of the tree bind `name`?
+    pub(super) fn is_bound(&self, name: &str) -> bool {
+        self.bound.binary_search(&hash_of(name)).is_ok()
+    }
+
     /// Is `name` bound by a `let` of the block that starts at `list`, one that ends before `at`?
     fn is_bound_in(&self, name: &str, list: TextSize, at: TextSize) -> bool {
         let hash = hash_of(name);
@@ -655,7 +663,7 @@ fn may_write(node: &Green) -> bool {
 }
 
 /// The variable `name` that the `let` `stmt` of the block `list` binds.
-struct Local<'a> {
+pub(super) struct Local<'a> {
     name: &'a str,
     stmt: &'a SyntaxNode,
     list: &'a SyntaxNode,
@@ -664,7 +672,33 @@ struct Local<'a> {
     bound_again: Option<TextSize>,
 }
 
-impl Local<'_> {
+impl<'a> Local<'a> {
+    pub(super) fn new(name: &'a str, stmt: &'a SyntaxNode, list: &'a SyntaxNode, names: &'a Names) -> Local<'a> {
+        let mut local = Local { name, stmt, list, names, bound_again: None };
+        let bound_again = local.uses().find(|(_, used)| matches!(used, Use::Bind | Use::Let(..)));
+        local.bound_again = bound_again.map(|(at, _)| at);
+        local
+    }
+
+    /// The expressions that name the variable, or `None` where a macro's call or definition may name it too.
+    pub(super) fn paths(&self) -> Option<Vec<ast::PathExpr>> {
+        // Most say so by themselves, and no node is needed for it.
+        if self.uses().any(|(_, used)| used == Use::Token) {
+            return None;
+        }
+        let mut out = Vec::new();
+        for (at, used) in self.uses() {
+            if matches!(used, Use::Bind | Use::Let(..)) {
+                continue;
+            }
+            let node = self.token(at)?;
+            if self.bound_again.is_none_or(|b| b > at) || self.is_seen_from(&node) {
+                out.push(node.ancestors().find_map(ast::PathExpr::cast)?);
+            }
+        }
+        Some(out)
+    }
+
     /// The uses of the name that may mean the variable, and the other bindings of it among them: those in the block, up to the end of the next `let` of the
     /// name there.
     fn uses(&self) -> impl Iterator<Item = (TextSize, Use)> {

@@ -358,6 +358,20 @@ impl<'f> Packages<'f> {
         config.take_clippy_toml(&self.clippy[&path]);
     }
 
+    /// Refuse the `clippy.toml` of the package in `dir` when it sorts a group of items that there isn't: clippy takes that where the lint
+    /// is off. An attribute on an item alone, which turns the lint on for clippy too, isn't seen here.
+    fn refuse_unknown_group(&mut self, dir: &Path, config: &Config) {
+        let Some(why) = config.items.order.unknown_group() else { return };
+        let lint = Lint::ArbitrarySourceItemOrdering;
+        let is_on = [false, true].iter().any(|&test| !config.allows_lint(lint, test, &[], std::iter::empty()));
+        if config.on.has(lint)
+            && is_on
+            && let Some(Place { path, .. }) = self.files.clippy_toml(dir)
+        {
+            self.refuse(&path, why, true);
+        }
+    }
+
     fn resolve(&mut self, dir: &Path) -> Option<usize> {
         if self.files.members.excludes(dir) {
             return None;
@@ -450,6 +464,7 @@ impl<'f> Packages<'f> {
             if dir != self.root && doc.get("package").and_then(|p| p.get("metadata")).is_some_and(|m| m.get("nagz").is_some()) {
                 self.warnings.insert((manifest.clone(), "nagz reads `metadata.nagz` in the root's `Cargo.toml` alone, not here".into()));
             }
+            self.refuse_unknown_group(dir, &config);
             let (from, taken) =
                 if lints.inherits { (self.root.join("Cargo.toml"), self.shared.as_ref()) } else { (manifest, Some(&lints)) };
             for config in [Some(&config), config.host.as_deref()].into_iter().flatten() {

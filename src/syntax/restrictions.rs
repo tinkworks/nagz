@@ -135,7 +135,7 @@ fn inner_of_a_statement(node: &SyntaxNode) -> Option<SyntaxNode> {
 }
 
 /// Is the attribute `cfg_attr(a, cfg(b))`? `cfg_attr(a, doc(cfg(b)))` isn't.
-fn gives_a_cfg(attribute: &str) -> bool {
+pub(super) fn gives_a_cfg(attribute: &str) -> bool {
     cfg_attr(attribute).is_some_and(|(_, given)| given.into_iter().any(|a| predicate(a).is_some() || gives_a_cfg(a)))
 }
 

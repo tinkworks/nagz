@@ -387,7 +387,8 @@ pub(crate) fn check_options(doc: &toml::Table) -> Result<(), String> {
     crate::syntax::imports::Options::default().apply(doc).map_err(strip)?;
     crate::syntax::non_expressive_names::Options::default().apply(doc).map_err(strip)?;
     crate::syntax::item_lints::Options::default().apply(doc).map_err(strip)?;
-    crate::syntax::numbers::Options::default().apply(doc).map_err(strip)
+    crate::syntax::numbers::Options::default().apply(doc).map_err(strip)?;
+    crate::order_options::OrderOptions::default().apply(doc)
 }
 
 /// Whether the Rust `version` ("1.16" or "1.16.0") is before 1.`minor`.

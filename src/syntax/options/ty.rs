@@ -536,7 +536,7 @@ impl<'a> Cx<'a> {
     }
 
     /// What `function` returns, as it writes it.
-    fn returned(&self, function: &ast::Fn) -> Ty {
+    pub(in crate::syntax) fn returned(&self, function: &ast::Fn) -> Ty {
         if function.async_token().is_some() {
             return Ty::Unknown;
         }
