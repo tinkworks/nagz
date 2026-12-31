@@ -1190,12 +1190,21 @@ impl<'c, 'a> Names<'c, 'a> {
 
     /// The types and traits `path` names from `m`, through type aliases.
     pub(crate) fn types(&self, m: usize, path: &[String]) -> Vec<Place> {
+        self.types_in(m, path, None, &mut |_| ())
+    }
+
+    /// [`Names::types`], with `known` only those that the build that it is of may have. `elsewhere` is called with what else the names on
+    /// the way are, or are in some build.
+    fn types_in(&self, m: usize, path: &[String], known: Option<Known<'_>>, elsewhere: &mut dyn FnMut(&Found<'a>)) -> Vec<Place> {
         let mut out = Vec::new();
         let mut todo = vec![(m, path)];
         let mut done = HashSet::new();
         while let Some((m, path)) = todo.pop() {
-            for Way { place, .. } in self.resolve(m, path, Space::Type, false).places {
-                if !done.insert(place) {
+            let found = self.resolve(m, path, Space::Type, false);
+            elsewhere(&found);
+            for way in found.places {
+                let place = way.place;
+                if known.is_some_and(|known| self.is_off(&way, known)) || !done.insert(place) {
                     continue;
                 }
                 match &self.krate.modules[place.0].items[place.1] {
@@ -1205,6 +1214,40 @@ impl<'c, 'a> Names<'c, 'a> {
             }
         }
         out
+    }
+
+    /// Does the build that `known` is of surely lack what `way` finds, or a step of it?
+    fn is_off(&self, way: &Way<'_>, known: Known<'_>) -> bool {
+        let is_off = |cfgs: &[String]| cfgs.iter().any(|cfg| cfg != LOST && known(cfg) == Some(false));
+        let (m, i) = way.place;
+        is_off(cfg_of(&self.krate.modules[m].items[i]))
+            || way.modules().into_iter().any(|m| is_off(&self.krate.modules[m].attrs.cfg))
+            || way.through.iter().any(|(_, cfgs)| is_off(cfgs))
+    }
+
+    /// Whether other crates can name the type that `path` names from `m`, as `reach` says of each that it may be: [`Reach::Private`] only
+    /// where each is, in every build, or with `known` in the one that it is of. In a build that lacks a name under a `cfg`, there or on
+    /// the way, it may be what a glob gives. What another crate gives isn't asked for: no `impl` without a trait is of its types.
+    pub(crate) fn reach_of_type(
+        &self,
+        m: usize,
+        path: &[String],
+        known: Option<Known<'_>>,
+        reach: impl Fn(usize, usize) -> Reach,
+    ) -> Reach {
+        let mut another = false;
+        let counts = |way: &Way<'_>| {
+            let (m, i) = way.place;
+            let item = &self.krate.modules[m].items[i];
+            let is_private = || matches!(item, Item::Type { alias, .. } if alias.is_empty()) && reach(m, i) == Reach::Private;
+            !matches!(item, Item::Use(_)) && !known.is_some_and(|known| self.is_off(way, known)) && !is_private()
+        };
+        let places = self.types_in(m, path, known, &mut |found| another |= found.more || found.elsewhere.iter().any(counts));
+        let all: Vec<Reach> = places.iter().map(|&(m, i)| reach(m, i)).collect();
+        match all.first() {
+            Some(first) if !another && all.iter().all(|r| r == first) => *first,
+            _ => Reach::Unknown,
+        }
     }
 
     /// The items that other crates can name: `pub` ones in modules that they can name, and what those modules

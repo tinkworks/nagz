@@ -154,15 +154,29 @@ fn names_a_private_type(import: &Import, facts: &Facts) -> bool {
         });
         (scope? == start).then_some(())
     };
-    let mut types = facts.declared.get(name).into_iter().flatten().filter(|ty| is_there(ty).is_some()).peekable();
-    types.peek().is_some()
-        && types.all(|ty| {
-            let public = ast::AnyHasVisibility::cast(ty.clone()).is_some_and(|d| is_pub(d.visibility()));
+    let types: Vec<&SyntaxNode> = facts.declared.get(name).into_iter().flatten().filter(|ty| is_there(ty).is_some()).collect();
+    !types.is_empty()
+        && types.iter().all(|ty| {
+            let public = ast::AnyHasVisibility::cast((*ty).clone()).is_some_and(|d| is_pub(d.visibility()));
             // A `use` beside the type may give its name under another `cfg`, and an alias is the type that it names.
             let or_another = facts.imports(name).iter().any(|i| Some(&i.scope) == ty.parent().as_ref());
             let or_another = or_another || ty.parent().is_some_and(|scope| facts.a_glob_may_stand_in(ty, &scope));
+            let on_the_path = ty.ancestors().filter(|a| a.kind() == SyntaxKind::MODULE).take(modules.len());
+            let or_another =
+                or_another || on_the_path.zip(modules.iter().rev()).any(|(m, name)| another_may_stand_in(&m, name, &types, facts));
             !public && !or_another && ty.kind() != SyntaxKind::TYPE_ALIAS
         })
+}
+
+/// May `module`, named `name`, be left out of a build in which something else beside it gives that name: a glob, a `use` of the name, or
+/// a module of the name with none of `types` in it, which may hand on a type of another place?
+fn another_may_stand_in(module: &SyntaxNode, name: &str, types: &[&SyntaxNode], facts: &Facts) -> bool {
+    let Some(scope) = module.parent().filter(|_| super::under::may_be_left_out(module)) else { return false };
+    let named = |m: &SyntaxNode| ast::Module::cast(m.clone()).and_then(|m| m.name()).is_some_and(|n| bare(n.text()) == name);
+    let has_one = |m: &SyntaxNode| types.iter().any(|ty| ty.ancestors().any(|a| a == *m));
+    facts.a_glob_may_stand_in(module, &scope)
+        || facts.imports(name).iter().any(|i| i.scope == scope)
+        || crate::work::counted(scope.children()).any(|m| named(&m) && !has_one(&m))
 }
 
 /// Is `visibility` a plain `pub`?
@@ -293,6 +307,18 @@ mod tests {
         assert_eq!(there("struct Q;", "#[cfg(a)] use super::Q; #[cfg(b)] use b::*;"), 0);
         assert_eq!(there("struct Q; pub use b::*;", "use super::Q; use b::*;"), 1);
         assert_eq!(there("#[cfg(a)] struct Q;", "use super::Q; use b::*;"), 1);
+        // So may a module of the path (#306): by a glob, a `use` of its name, or another module of the name that hands on a type.
+        let m = "#[cfg(a)] mod m { pub(super) struct Q; }";
+        assert_eq!(there(&format!("{m} #[cfg(b)] pub use b::*;"), "use super::m::Q;"), 0);
+        assert_eq!(there(&format!("{m} #[cfg(b)] pub use b::m;"), "use super::m::Q;"), 0);
+        assert_eq!(there(&format!("{m} #[cfg(b)] pub use b::n as m;"), "use super::m::Q;"), 0);
+        assert_eq!(there(&format!("{m} #[cfg(b)] mod m {{ pub use b::Q; }}"), "use super::m::Q;"), 0);
+        assert_eq!(there(&format!("mod n {{ {m} pub use b::*; }}"), "use super::n::m::Q;"), 0);
+        assert_eq!(there("#[cfg(a)] mod n { pub mod m { pub(crate) struct Q; } } pub use b::*;", "use super::n::m::Q;"), 0);
+        assert_eq!(there(m, "use super::m::Q;"), 1);
+        assert_eq!(there(&format!("{m} #[cfg(b)] mod m {{ pub(super) struct Q; }}"), "use super::m::Q;"), 1);
+        assert_eq!(there(&format!("{m} pub use b::n; mod o {{ pub use b::*; }}"), "use super::m::Q;"), 1);
+        assert_eq!(there("mod m { pub(super) struct Q; } pub use b::*;", "use super::m::Q;"), 1);
         // An alias is another type.
         assert_eq!(there("pub struct T; type Q = T;", "use super::Q;"), 0);
     }

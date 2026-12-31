@@ -344,13 +344,11 @@ fn spared<'n, 'c: 'n, 'a: 'c>(
     build: Option<bool>,
 ) -> Spared {
     let open = Cell::new(false);
+    let known = |when: &str, test| crate::cfg::surely_here(when, test, &config.features, config.build_target.as_deref());
     let reach = |m: usize, i: usize| {
         let reach = match build {
             None => names().reach(m, i),
-            Some(test) => {
-                let known = |when: &str| crate::cfg::surely_here(when, test, &config.features, config.build_target.as_deref());
-                names().reach_in(m, i, test, &known)
-            }
+            Some(test) => names().reach_in(m, i, test, &|when| known(when, test)),
         };
         open.set(open.get() || reach == Reach::Unknown);
         reach
@@ -376,6 +374,13 @@ fn spared<'n, 'c: 'n, 'a: 'c>(
     }
     let reach = match &p.gate {
         Gate::Item { back } => reach(m, i - back),
+        Gate::Type(of) if p.spare => {
+            let in_build = build.map(|test| move |when: &str| known(when, test));
+            let reach = names().reach_of_type(m, of, in_build.as_ref().map(|k| k as _), reach);
+            // Another build may have another type by the name.
+            open.set(open.get() || reach == Reach::Unknown);
+            reach
+        }
         Gate::Type(of) => Names::reach_of(&names().types(m, of), reach),
         // Nothing exports it.
         _ => Reach::Private,
