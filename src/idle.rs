@@ -778,10 +778,10 @@ mod tests {
         assert_eq!(read_with(OFF, &lib, &[], &[("src/tools", "bin")]), both);
         let lib = [("src/lib.rs", "pub mod p { include!(\"../all/bin/x.rs\"); }\n"), ("src/bin/x.rs", ""), ("src/bin/z.rs", "")];
         assert_eq!(read_with(OFF, &lib, &[], &[("all", "src")]), both);
-        // By the link's name alone.
+        // By the link's name alone. The macro loads the link, which is a file of the crate by its own name, as after a `mod y;`.
         let lib = format!("{MODS}mods!(y);\n");
         let files = [("src/lib.rs", lib.as_str()), ("src/bin/x.rs", ""), ("src/bin/z.rs", "")];
-        assert_eq!(read_with(OFF, &files, &[], &[("src/y.rs", "bin/x.rs")]), both);
+        assert_eq!(read_with(OFF, &files, &[], &[("src/y.rs", "bin/x.rs")]), ["src/bin/x.rs", "src/lib.rs", "src/y.rs"]);
     }
 
     /// A text may name the same thousand files a thousand times, by strings that differ.

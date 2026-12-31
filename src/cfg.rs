@@ -744,7 +744,7 @@ pub(crate) fn plain(text: &str) -> String {
 }
 
 /// The value of the string literal that `text` starts with, and how many bytes it takes.
-fn literal(text: &str) -> Option<(String, usize)> {
+pub(crate) fn literal(text: &str) -> Option<(String, usize)> {
     if let Some(raw) = text.strip_prefix('r') {
         let hashes = raw.bytes().take_while(|b| *b == b'#').count();
         let body = raw[hashes..].strip_prefix('"')?;

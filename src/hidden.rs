@@ -218,8 +218,8 @@ mod tests {
         let there = [("src/a.rs", ""), ("shared/rt/mod.rs", USES)];
         assert_eq!(unused(&mods, &there, &[("src/rt", "../shared/rt")]), [""; 0]);
         assert_eq!(unused("other::all!();", &there, &[("src/rt", "../shared/rt")]), [""; 0]);
-        // A link out of the tree: what is there can't be read.
-        assert_eq!(unused(&mods, &[("src/a.rs", "")], &[("src/rt", "../../rt")]), [""; 0]);
+        // A link out of the tree: what is there can't be read, which a run says of a module that it is seen to be.
+        assert_eq!(unused("other::all!();", &[("src/a.rs", "")], &[("src/rt", "../../rt")]), [""; 0]);
         let deep = [("src/a.rs", "mod rt;\n"), ("shared/rt/mod.rs", USES)];
         assert_eq!(unused(&format!("{MODS}mods!(a);"), &deep, &[("src/a/rt", "../../shared/rt")]), [""; 0]);
         // A linked file is read, and a linked directory without a Rust file is none of the crate's.

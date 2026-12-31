@@ -446,8 +446,9 @@ impl Matcher<'_> {
         }
         let ends = |n: &usize| trees[n - 1].opens(self.call) == Some(b'{') || trees[n - 1].text(self.call) == ";";
         let is_one = |n: &usize| {
-            let list = statement(&self.call[first.at.start..trees[n - 1].at.end], self.year);
-            list.is_some_and(|l| matches!(l.statements().next(), Some(ast::Stmt::Item(_))))
+            let text = &self.call[first.at.start..trees[n - 1].at.end];
+            let list = statement(text, self.year);
+            list.is_some_and(|l| matches!(l.statements().next(), Some(ast::Stmt::Item(_)))) || is_a_call(text, self.year)
         };
         (1..=trees.len()).filter(ends).take(MOST_ENDS).find(is_one).map(Some).ok_or(Unsure)
     }
@@ -479,6 +480,16 @@ fn statement(text: &str, year: u16) -> Option<ast::StmtList> {
     // `(a, b)` and `()` are no expression in parentheses.
     let whole = matches!(tail, None | Some(ast::Expr::ParenExpr(_)));
     (whole && list.statements().count() + usize::from(tail.is_some()) == 1).then_some(list)
+}
+
+/// Whether `text` is one item that is a macro's call, which among statements is an expression.
+fn is_a_call(text: &str, year: u16) -> bool {
+    if !text.contains('!') {
+        return false;
+    }
+    let Some(parse) = nesting::parse(text, nesting::edition(year)).filter(|p| p.errors().is_empty()) else { return false };
+    let mut items = parse.tree().items();
+    matches!((items.next(), items.next()), (Some(ast::Item::MacroCall(_)), None))
 }
 
 /// What is before the text in [`body`].

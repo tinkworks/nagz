@@ -16,7 +16,7 @@ use crate::source::{cfg_attr, head_start, is_cfg_test, is_test_attr, needs_test,
 use crate::syntax::arguments::{self, StdNames};
 use crate::targets::{self, Builds};
 use crate::work::step;
-use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
+use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, SourceFile, VisibilityKind};
 use ra_ap_syntax::{AstNode, AstToken, Edition, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -95,7 +95,31 @@ pub(crate) fn attr_walk(attr: &ast::Attr, mut each: impl FnMut(&str, TextRange))
     }
     let body = text.trim_start_matches('#').trim_start_matches('!');
     let body = body.strip_prefix('[').and_then(|b| b.strip_suffix(']')).unwrap_or(body);
-    if body.starts_with("cfg") && body.contains(",)") { without_last_commas(body) } else { body.to_string() }
+    let body = if body.contains("=(") { Cow::Owned(without_parentheses(body)) } else { Cow::Borrowed(body) };
+    if body.starts_with("cfg") && body.contains(",)") { without_last_commas(&body) } else { body.into_owned() }
+}
+
+/// `text` with the string of each `name=("value")` out of its parentheses: they are put around the `$p` of an `expr` where a macro writes
+/// `#[path = $p]`, and nobody writes them.
+fn without_parentheses(text: &str) -> String {
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some(next) = rest.chars().next() {
+        let after = if out.ends_with('=') { rest.trim_start_matches('(') } else { rest };
+        let depth = rest.len() - after.len();
+        let string = if after.starts_with(['"', 'r']) { crate::cfg::literal(after) } else { None };
+        let used = match string {
+            Some((_, used)) if after[used..].starts_with(&")".repeat(depth)) => {
+                out.push_str(&after[..used]);
+                depth + used + depth
+            }
+            _ => {
+                out.push(next);
+                next.len_utf8()
+            }
+        };
+        rest = &rest[used..];
+    }
+    out
 }
 
 /// The predicate or `cfg_attr` `text` without a comma before a closing parenthesis: rustc takes one, and it says nothing.
@@ -381,7 +405,8 @@ impl Loaders {
     }
 
     /// Those in the whole file `root`, whose text is `text`: only the places that a scan of the text finds are looked at.
-    fn read(&mut self, text: &str, root: &SyntaxNode) {
+    /// Nothing of a call that `written` has: what that writes is read by itself.
+    fn read(&mut self, text: &str, root: &SyntaxNode, written: &Written) {
         let at = |place: usize| token_at(root, TextSize::try_from(place).ok()?);
         let mut decls = Vec::new();
         // Where the last macro's tokens end: they are read once.
@@ -392,6 +417,9 @@ impl Loaders {
             }
             if let Some(tokens) = token.parent_ancestors().filter(|n| n.kind() == SyntaxKind::TOKEN_TREE).last() {
                 done = usize::from(tokens.text_range().end());
+                if tokens.parent().is_some_and(|call| written.contains_key(&call)) {
+                    continue;
+                }
                 in_tokens(ast::TokenTree::cast(tokens), &[], &mut decls);
             } else if token.kind() == SyntaxKind::MOD_KW
                 && token.parent_ancestors().any(|n| n.kind() == SyntaxKind::STMT_LIST)
@@ -407,7 +435,8 @@ impl Loaders {
         // One in the arguments of another is what makes that one's path unknown.
         done = 0;
         for token in includes(text).filter_map(at).filter(|t| t.text() == "include") {
-            if usize::from(token.text_range().start()) < done {
+            let is_written = || token.parent_ancestors().any(|n| written.contains_key(&n));
+            if usize::from(token.text_range().start()) < done || !written.is_empty() && is_written() {
                 continue;
             }
             let Some(open) = next(&token).filter(|t| t.text() == "!").and_then(|t| next(&t)) else { continue };
@@ -577,6 +606,9 @@ pub(crate) fn may_say_of_its_mod(text: &str) -> bool {
     }
 }
 
+/// What the calls of macros among a file's items write, and those in that ([`crate::expansion::of_items`]).
+pub(crate) type Written = HashMap<SyntaxNode, SyntaxNode>;
+
 /// The [`Summary`] of a file's text. A file with no `mod name;`, no `#![..]` that sets a level and no macro of one of std's names needs no
 /// parse. One that nests too deep to be parsed ([`Report::too_deep`](crate::Report::too_deep)) has an empty summary, whatever it declares.
 #[must_use]
@@ -596,16 +628,12 @@ pub fn summarize(text: &str) -> Summary {
     }
     let Some(source) = nesting::tree(text) else { return summary };
     if modules || made || inner || has_rules {
-        let texts: Vec<String> = source.attrs().map(|a| attr_text(&a)).collect();
-        kept_texts(&texts, &mut summary.inner);
-        summary.cfgs = cfgs_of(&texts);
-        summary.scopes.macro_use = texts.iter().any(|t| t.contains("macro_use"));
-        collect(source.items(), &mut Vec::new(), (&Inherited::default(), &[]), [false, false, true], &mut summary);
+        read_items(&source, &Written::new(), &mut summary);
     }
     // Most files have every `mod name;` among their items.
     let plain = || summary.mods.iter().all(|m| m.inline_paths.is_empty()) && file_modules(text).count() == summary.mods.len();
     if includes || (modules && !plain()) {
-        summary.loaders.read(text, source.syntax());
+        summary.loaders.read(text, source.syntax(), &Written::new());
     }
     // Inline modules with neither say nothing.
     if !summary.scopes.items.iter().any(|s| matches!(s, Scoped::Rules { .. } | Scoped::File { .. })) {
@@ -617,6 +645,30 @@ pub fn summarize(text: &str) -> Summary {
     summary
 }
 
+/// `summary`, that of the file `source`, with what its macros write in the place of the calls that `written` has.
+pub(crate) fn with_written(summary: &Summary, source: &SourceFile, written: &Written) -> Summary {
+    let text = source.syntax().text().to_string();
+    let any = summary.loaders.any && (names_a_module(&text) || renames_include(&text));
+    let mut out = Summary { has_rules: summary.has_rules, macros: summary.macros.clone(), ..Summary::default() };
+    out.loaders.any = any;
+    read_items(source, written, &mut out);
+    for root in written.values().chain([source.syntax()]) {
+        out.loaders.read(&root.text().to_string(), root, written);
+    }
+    out
+}
+
+/// Fill in what the items of `source` and its own `#![..]`s say.
+fn read_items(source: &SourceFile, written: &Written, summary: &mut Summary) {
+    let texts: Vec<String> = source.attrs().map(|a| attr_text(&a)).collect();
+    kept_texts(&texts, &mut summary.inner);
+    summary.cfgs = cfgs_of(&texts);
+    summary.scopes.macro_use = texts.iter().any(|t| t.contains("macro_use"));
+    let none = Inherited::default();
+    let around = Around { above: &none, cfgs: &[], public: false, macro_use: false, open: true, end: None };
+    collect(source.items(), &mut Vec::new(), &around, written, summary);
+}
+
 /// The predicates of the `cfg(..)`s among attributes as [`attr_text`] writes them.
 fn cfgs_of(texts: &[String]) -> Vec<String> {
     texts.iter().filter_map(|t| Some(t.strip_prefix("cfg(")?.strip_suffix(')')?.to_string())).collect()
@@ -624,8 +676,8 @@ fn cfgs_of(texts: &[String]) -> Vec<String> {
 
 /// The modules among `items` that a `pub use name::*;` or `pub use self::name::*;` among them hands on: what is `pub` in them is
 /// reachable, whatever they are themselves.
-fn reexported(items: &[ast::Item]) -> Vec<String> {
-    let globs = items.iter().filter_map(|item| match item {
+fn reexported<'a>(items: impl Iterator<Item = &'a ast::Item>) -> Vec<String> {
+    let globs = items.filter_map(|item| match item {
         ast::Item::Use(u) if matches!(u.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub)) => u.use_tree(),
         _ => None,
     });
@@ -682,34 +734,81 @@ pub(crate) fn imports(tree: &ast::UseTree) -> Vec<Import> {
     out
 }
 
+/// The definition `rules`. The text of one that a macro writes, whose call ends at `written`, is in no file.
+fn definition(rules: &ast::MacroRules, written: Option<u32>) -> Option<Scoped> {
+    let own = u32::from(head_start(rules.syntax()))..u32::from(rules.syntax().text_range().end());
+    Some(Scoped::Rules {
+        name: rules.name()?.text().trim_start_matches("r#").to_string(),
+        at: written.map_or(own, |end| end..end),
+        sure: written.is_none() && !rules.attrs().any(|a| attr_text(&a).starts_with("cfg")),
+        exported: rules.attrs().any(|a| attr_text(&a).contains("macro_export")),
+    })
+}
+
+/// What is around the items that [`collect`] reads.
+struct Around<'a> {
+    /// The kept attributes, and the predicates of every `cfg`, of the inline modules around them.
+    above: &'a Inherited,
+    cfgs: &'a [String],
+    /// See [`ModDecl`].
+    public: bool,
+    macro_use: bool,
+    open: bool,
+    /// Where the call ends that writes them, for what isn't in the file itself.
+    end: Option<u32>,
+}
+
+/// An item, with the `cfg(..)`s on the calls that write it, and where the outermost of these ends in the file.
+struct Placed {
+    item: ast::Item,
+    on: Vec<String>,
+    end: Option<u32>,
+}
+
+/// `items`, each call that `written` has replaced by what it writes.
+fn placed(items: impl Iterator<Item = ast::Item>, (on, end): (&[String], Option<u32>), written: &Written, out: &mut Vec<Placed>) {
+    for item in items {
+        let made = if let ast::Item::MacroCall(call) = &item { written.get(call.syntax()) } else { None };
+        let Some(made) = made.and_then(|root| SourceFile::cast(root.clone())) else {
+            out.push(Placed { item, on: on.to_vec(), end });
+            continue;
+        };
+        // rustc gives a macro's call no level.
+        let texts = item.attrs().map(|a| attr_text(&a)).filter(|t| t.starts_with("cfg("));
+        let on: Vec<String> = on.iter().cloned().chain(texts).collect();
+        let end = end.unwrap_or_else(|| item.syntax().text_range().end().into());
+        placed(made.items(), (&on, Some(end)), written, out);
+    }
+}
+
 fn collect(
     items: impl Iterator<Item = ast::Item>,
     inline: &mut Vec<(String, Option<String>)>,
-    (above, cfgs): (&Inherited, &[String]),
-    around: [bool; 3],
+    around: &Around<'_>,
+    written: &Written,
     out: &mut Summary,
 ) {
-    let items: Vec<ast::Item> = items.collect();
-    let handed_on = reexported(&items);
+    let mut items_here = Vec::new();
+    placed(items, (&[], around.end), written, &mut items_here);
+    let handed_on = reexported(items_here.iter().map(|placed| &placed.item));
     // The `use`s without a visibility, and whether one that has it ends in a `*`.
     let (mut private, mut has_star) = (Vec::new(), false);
-    for item in items {
+    for Placed { item, on: on_call, end: end_of_call } in items_here {
+        let (mut above, mut cfgs) = (Cow::Borrowed(around.above), Cow::Borrowed(around.cfgs));
+        if !on_call.is_empty() {
+            kept_texts(&on_call, above.to_mut());
+            cfgs.to_mut().extend(cfgs_of(&on_call));
+        }
         let module = match item {
             ast::Item::Module(module) => module,
             ast::Item::MacroCall(call) => {
                 in_tokens(call.token_tree(), inline, &mut out.in_macros);
-                out.made.extend(made_by_a_script(&call, inline, (above, cfgs)));
+                out.made.extend(made_by_a_script(&call, inline, (&above, &cfgs)));
                 continue;
             }
             ast::Item::MacroRules(rules) => {
                 in_tokens(rules.token_tree(), inline, &mut out.in_macros);
-                if let Some(name) = rules.name() {
-                    let at = u32::from(head_start(rules.syntax()))..u32::from(rules.syntax().text_range().end());
-                    let sure = !rules.attrs().any(|a| attr_text(&a).starts_with("cfg"));
-                    let name = name.text().trim_start_matches("r#").to_string();
-                    let exported = rules.attrs().any(|a| attr_text(&a).contains("macro_export"));
-                    out.scopes.items.push(Scoped::Rules { name, at, sure, exported });
-                }
+                out.scopes.items.extend(definition(&rules, end_of_call));
                 continue;
             }
             // Only the modules below have it, which isn't followed.
@@ -718,24 +817,25 @@ fn collect(
                 continue;
             }
             ast::Item::Use(of) => {
-                has_star |= hand_on(&of, &mut out.scopes.items);
+                has_star |= hand_on(&of, on_call.is_empty(), &mut out.scopes.items);
                 continue;
             }
             _ => continue,
         };
         let Some(name) = module_name(&module) else { continue };
-        let public = around[0] || matches!(module.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub));
+        let is_pub = matches!(module.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub));
+        let public = around.public || is_pub;
         let texts: Vec<String> = module.attrs().map(|a| attr_text(&a)).collect();
-        let open = around[2] && (matches!(module.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub)) || handed_on.contains(&name));
+        let open = around.open && (is_pub || handed_on.contains(&name));
         let hidden = texts.iter().any(|t| t == "doc(hidden)" || (t.starts_with("cfg_attr(") && t.contains("doc(hidden)")));
         let its_own = texts.iter().any(|t| t.contains("macro_use"));
-        let macro_use = around[1] || its_own;
-        let sure = !texts.iter().any(|t| t.starts_with("cfg"));
-        let end = u32::from(module.syntax().text_range().end());
-        let mut here = above.clone();
+        let macro_use = around.macro_use || its_own;
+        let sure = on_call.is_empty() && !texts.iter().any(|t| t.starts_with("cfg"));
+        let end = end_of_call.unwrap_or_else(|| module.syntax().text_range().end().into());
+        let mut here = above.clone().into_owned();
         kept_texts(&texts, &mut here);
         let own = here.attrs.len() - above.attrs.len();
-        let mut on = cfgs.to_vec();
+        let mut on = cfgs.into_owned();
         on.extend(cfgs_of(&texts));
         if let Some(list) = module.item_list() {
             // An inline module's own `#![..]` sit in its item list.
@@ -755,14 +855,20 @@ fn collect(
                 with.push(cfg.clone());
                 inline.push((name.clone(), Some(path.clone())));
                 out.scopes.items.push(of_scope.clone());
-                collect(list.items(), inline, (&here, &with), [public, macro_use, open], out);
+                collect(
+                    list.items(),
+                    inline,
+                    &Around { above: &here, cfgs: &with, public, macro_use, open, end: end_of_call },
+                    written,
+                    out,
+                );
                 out.scopes.items.push(Scoped::Close { end });
                 inline.pop();
             }
             on.extend(given.iter().map(|(_, cfg)| format!("not({cfg})")));
             inline.push((name, path_attr(&texts)));
             out.scopes.items.push(of_scope);
-            collect(list.items(), inline, (&here, &on), [public, macro_use, open], out);
+            collect(list.items(), inline, &Around { above: &here, cfgs: &on, public, macro_use, open, end: end_of_call }, written, out);
             out.scopes.items.push(Scoped::Close { end });
             inline.pop();
         } else {
@@ -790,8 +896,8 @@ fn collect(
 }
 
 /// Adds what `of`, which has a visibility, gives a name to. Whether a `*` is among it.
-fn hand_on(of: &ast::Use, out: &mut Vec<Scoped>) -> bool {
-    let sure = !of.attrs().any(|a| attr_text(&a).starts_with("cfg"));
+fn hand_on(of: &ast::Use, sure: bool, out: &mut Vec<Scoped>) -> bool {
+    let sure = sure && !of.attrs().any(|a| attr_text(&a).starts_with("cfg"));
     let mut given = of.use_tree().map_or_default(|tree| imports(&tree));
     given.retain(|given| !given.name.as_deref().is_some_and(is_capital));
     let has_star = given.iter().any(|given| given.name.is_none());
@@ -1725,5 +1831,125 @@ mod tests {
         };
         assert_eq!(below(""), ["c"]);
         assert_eq!(below(allow), ["a", "c"]);
+    }
+
+    const ITEMS: &str = "macro_rules! items { ($($i:item)*) => { $($i)* }; }\n";
+    const NAMES: &str = "macro_rules! names { ($($n:ident)*) => { $(pub mod $n;)* }; }\n";
+    const QUIET: &str = "macro_rules! quiet { ($($i:item)*) => { $(#[allow(clippy::zero_prefixed_literal)] $i)* }; }\n";
+    const ALLOW: &str = "#[allow(clippy::zero_prefixed_literal)]\n";
+    const ONE: &str = "pub const A: u8 = 01;\n";
+
+    /// Where a `01` is found in `files`, on this machine.
+    fn ones(files: &[(&str, &str)]) -> Vec<String> {
+        crate::crate_lints::tests::found_here(files, crate::Lint::ZeroPrefixedLiteral)
+    }
+
+    /// Each as clippy 1.100.1 has it (2026-12-30).
+    #[test]
+    fn a_module_that_a_macro_writes_has_the_levels_of_its_place() {
+        let a = ("src/a.rs", ONE);
+        for (lib, found) in [
+            (format!("{ITEMS}items! {{ pub mod a; }}\n"), &["src/a.rs:1"][..]),
+            (format!("{QUIET}quiet! {{ pub mod a; }}\n"), &[]),
+            (format!("{ITEMS}items! {{ {ALLOW} pub mod a; }}\n"), &[]),
+            // rustc gives a call no level.
+            (format!("{ITEMS}{ALLOW}items! {{ pub mod a; }}\n"), &["src/a.rs:1"]),
+            (format!("{ITEMS}#[cfg(any())]\nitems! {{ pub mod a; }}\n"), &[]),
+            // The word that keeps a file's macros from being expanded for lints.
+            (format!("// The msrv.\n{QUIET}quiet! {{ pub mod a; }}\n"), &[]),
+            // The last definition before the call is its macro.
+            (format!("{QUIET}macro_rules! quiet {{ ($i:item) => {{ $i }}; }}\nquiet! {{ pub mod a; }}\n"), &["src/a.rs:1"]),
+            // One in what another writes, of either.
+            (format!("{ITEMS}{QUIET}items! {{ quiet! {{ pub mod a; }} }}\n"), &[]),
+            (format!("{ITEMS}macro_rules! w {{ ($($i:item)*) => {{ $(#[cfg(any())] $i)* }}; }}\nw! {{ items! {{ pub mod a; }} }}\n"), &[]),
+        ] {
+            assert_eq!(ones(&[("src/lib.rs", &lib), a]), found, "{lib}");
+        }
+        let inline = format!("{ITEMS}{ALLOW}pub mod i {{ items! {{ pub mod a; }} }}\n");
+        assert_eq!(ones(&[("src/lib.rs", &inline), ("src/i/a.rs", ONE)]), [""; 0]);
+    }
+
+    /// rustc takes a string that is given as an `expr` in an attribute, in what another macro hands on too.
+    #[test]
+    fn a_path_that_a_macro_is_given_as_an_expression_is_followed() {
+        assert_eq!(without_parentheses(r#"cfg_attr(a=(("b)")),path=("c"),d="=(e)")"#), r#"cfg_attr(a="b)",path="c",d="=(e)")"#);
+        for path in ["#[path = $p]", "#[cfg_attr(all(), path = $p)]"] {
+            let rules = format!("macro_rules! load {{ ($n:ident, $p:expr) => {{ {path} pub mod $n; }}; }}\n");
+            for call in ["load!(a, \"imp/x.rs\");", "macro_rules! deep { ($p:expr) => { load!(a, $p); }; }\ndeep!(\"imp/x.rs\");"] {
+                let lib = format!("{rules}{ALLOW}pub mod quiet {{}}\n{call}\n");
+                let files = [("Cargo.toml", "[package]\nname = \"p\"\nedition = \"2024\"\n"), ("src/lib.rs", &lib), ("src/imp/x.rs", ONE)];
+                let files = Memory::new(files.map(|(path, text)| (PathBuf::from(path), text.as_bytes().to_vec())));
+                let report = crate::lint_files(&files, &crate::Config::with_every_preview(), &mut crate::Cache::default(), 1);
+                assert_eq!((report.unchecked(), report.alone), (Vec::new(), Vec::new()), "{lib}");
+            }
+        }
+    }
+
+    /// An `include!` by another name may load any file, also beside a macro that writes a `mod`.
+    #[test]
+    fn a_renamed_include_still_counts_where_a_macro_writes_a_module() {
+        let lib =
+            format!("{ITEMS}use std::include as inc;\nitems! {{ mod b; }}\n#[cfg(any())]\nmod a;\nmod i {{ super::inc!(\"a.rs\"); }}\n");
+        assert_eq!(ones(&[("src/lib.rs", &lib), ("src/a.rs", ONE), ("src/b.rs", "")]), ["src/a.rs:1"]);
+    }
+
+    /// The macro is of another file, by its name, a path or a `use`, and the module's name is what the call gives.
+    #[test]
+    fn a_module_is_written_by_a_macro_of_another_file() {
+        let shared = format!("{NAMES}{QUIET}pub(crate) use names;\n");
+        let lib = format!("#[macro_use]\nmod mac;\n{ALLOW}pub mod x;\npub mod y;\n");
+        let (mac, x_a, y_a, y_b) = (("src/mac.rs", shared.as_str()), ("src/x/a.rs", ONE), ("src/y/a.rs", ONE), ("src/y/b.rs", ONE));
+        for call in ["names!(a);\n", "crate::mac::names!(a);\n", "use crate::mac::names;\nnames!(a);\n"] {
+            let files =
+                [("src/lib.rs", lib.as_str()), mac, ("src/x.rs", call), x_a, ("src/y.rs", "names!(a);\nquiet! { mod b; }\n"), y_a, y_b];
+            assert_eq!(ones(&files), ["src/y/a.rs:1"], "{call}");
+        }
+    }
+
+    /// The next macro, or its call, is in a file that the last one loads.
+    #[test]
+    fn a_module_that_a_macro_writes_may_have_the_next_one() {
+        let lib = format!("{ITEMS}{ALLOW}pub mod q {{ items! {{ pub mod a; }} }}\n");
+        let deep = [("src/lib.rs", lib.as_str()), ("src/q/a.rs", "items! { mod b; }\n"), ("src/q/a/b.rs", "items! { mod c; }\n")];
+        assert_eq!(ones(&[&deep[..], &[("src/q/a/b/c.rs", ONE)]].concat()), [""; 0]);
+        let one = "macro_rules! one { () => { pub const A: u8 = 01; }; }\n";
+        let lib = format!("{ITEMS}items! {{ #[macro_use] mod mac; }}\nmod a;\n");
+        assert_eq!(ones(&[("src/lib.rs", &lib), ("src/mac.rs", one), ("src/a.rs", "one!();\n")]), ["src/mac.rs:1"]);
+        let lib = format!("{one}{ITEMS}items! {{ mod a; }}\n");
+        assert_eq!(ones(&[("src/lib.rs", &lib), ("src/a.rs", "one!();\n")]), ["src/lib.rs:1"]);
+        // One that loads itself by a macro ends.
+        let lib = format!("{ITEMS}mod a;\n");
+        assert_eq!(
+            ones(&[("src/lib.rs", &lib), ("src/a.rs", "items! { #[path = \"a.rs\"] mod a; }\nconst A: u8 = 01;\n")]),
+            ["src/a.rs:2"]
+        );
+    }
+
+    /// A `cfg_if!` of the crate's own calls itself for each of its branches.
+    #[test]
+    fn a_macro_with_many_branches_writes_the_module_of_each() {
+        let rules = "macro_rules! pick {\n    ($(if #[cfg($m:meta)] { $($i:item)* })else*) => { pick! { @ () ; $(($m) ($($i)*),)* } };\n    (@ ($($n:meta,)*) ;) => {};\n    (@ ($($n:meta,)*) ; ($m:meta) ($($i:item)*), $($rest:tt)*) => {\n        pick! { @each cfg(all($m, not(any($($n),*)))), $($i)* }\n        pick! { @ ($($n,)* $m,) ; $($rest)* }\n    };\n    (@each $m:meta, $($i:item)*) => { $(#[$m] $i)* };\n}\n";
+        let branch = |i: usize| format!("if #[cfg({})] {{ mod m{i}; }}", if i < 30 { format!("k{i}") } else { "all()".to_string() });
+        let lib = format!("{rules}pick! {{ {} }}\n", (0..32).map(branch).collect::<Vec<_>>().join(" else "));
+        let names: Vec<String> = (0..32).map(|i| format!("src/m{i}.rs")).collect();
+        let mut files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), ONE)).collect();
+        files.push(("src/lib.rs", &lib));
+        // The first branch that holds has the only one that is built.
+        assert_eq!(ones(&files), ["src/m30.rs:1"]);
+    }
+
+    /// The second run has what the macros write from the cache, and asks again when only a definition in another file changes.
+    #[test]
+    fn what_a_macro_writes_is_kept_by_the_text_of_its_definition() {
+        let run = |mac: &str, cache: &mut crate::Cache| {
+            let files = [("Cargo.toml", "[package]\nname = \"p\"\n"), ("src/lib.rs", "#[macro_use]\nmod mac;\nquiet! { mod a; }\n")];
+            let files = files.into_iter().chain([("src/mac.rs", mac), ("src/a.rs", ONE)]);
+            let files = files.map(|(path, text)| (PathBuf::from(path), text.as_bytes().to_vec()));
+            let report = crate::lint_files(&Memory::new(files), &crate::Config::with_every_preview(), cache, 1);
+            report.findings.iter().filter(|(_, f)| f.lint == crate::Lint::ZeroPrefixedLiteral).count()
+        };
+        let mut cache = crate::Cache::default();
+        let loud = ITEMS.replace("items", "quiet");
+        assert_eq!([QUIET, QUIET, &loud, QUIET].map(|mac| run(mac, &mut cache)), [0, 0, 1, 0]);
     }
 }

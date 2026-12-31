@@ -1,0 +1,13 @@
+// By the macros of the file above.
+wm_as_given! {
+    #[allow(clippy::zero_prefixed_literal)]
+    mod wm_inline {
+        wm_as_given! { mod wm_in_quiet; }
+    }
+    mod wm_loud;
+}
+#[allow(clippy::zero_prefixed_literal)]
+wm_as_given! {
+    // The attribute is on the call, which has no level for what it writes.
+    mod wm_under_a_call;
+}
