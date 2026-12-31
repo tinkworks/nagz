@@ -2013,6 +2013,7 @@ impl Lint {
             Lint::RcBuffer | Lint::RcMutex => &["String", "Vec", "alloc", "std"],
             Lint::ManualCStrLiterals => &["CStr"],
             Lint::ReadZeroByteVec => &["Vec"],
+            Lint::StringAdd | Lint::StringAddAssign => &["String"],
             _ => &[],
         }
     }

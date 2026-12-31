@@ -308,6 +308,8 @@ pub(crate) struct Scope {
     pub(crate) of_crate: bool,
     /// The finding is on an attribute of the file itself, and has the levels of what loads the file.
     pub(crate) of_what_loads: bool,
+    /// The macro call that has the finding, where the levels are asked at another: the call in the file that writes it.
+    pub(crate) by: Option<SyntaxNode>,
     /// The finding is only one where clippy has this lint at allow.
     #[cfg(feature = "types")]
     pub(crate) allowing: Option<crate::config::Aside>,

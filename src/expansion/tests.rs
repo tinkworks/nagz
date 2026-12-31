@@ -472,6 +472,9 @@ fn a_name_of_the_file_s_own_is_not_std_s_in_what_a_macro_writes() {
         (Lint::CollectionIsNeverRead, "fn f() { let mut a = Vec::new(); a.push(1); }", "use heapless::Vec;", "let"),
         (Lint::CollectionIsNeverRead, "fn f() { let mut a = String::new(); a.push('b'); }", "use heapless::String;", "let"),
         (Lint::ReadZeroByteVec, "fn f(r: &mut R) { let mut a = Vec::new(); r.read(&mut a); }", "use heapless::Vec;", "r.read"),
+        (Lint::StringAdd, "fn f(s: String) { let t = s + \"b\"; }", "use bumpalo::collections::String;", "s + "),
+        (Lint::StringAdd, "fn f(s: String) { let t = s + \"b\"; }", "struct String;", "s + "),
+        (Lint::StringAddAssign, "fn f(mut s: String) { s = s + \"b\"; }", "use bumpalo::collections::String;", "s = "),
         (Lint::LetUnderscoreUntyped, "fn f() { let _ = later(); }", "async fn later() {}", "let"),
         (Lint::NonSnakeCase, "fn f(a: u8) { let Camel = a; }", "struct Camel;", "Camel"),
     ] {
@@ -575,4 +578,24 @@ fn a_lint_that_another_comes_before_is_found_where_that_is_allowed() {
     // The `+` is the call's, among the tokens that the definition gives `println!`.
     let given = "macro_rules! m { ($t:tt) => { fn f(a: String) { println!(\"{}\", a $t \"b\"); } } }\nm!(+);\n";
     assert_eq!(found(&[Lint::StringAdd], given), []);
+}
+
+/// `allow-print-in-tests` is for `println!` and its kin and not for `write!`, whatever the macro that writes the call is named.
+#[test]
+fn a_test_may_print_for_debug_by_the_macro_that_prints() {
+    let lines = |allowed: bool, name: &str, code: &str| {
+        let mut config = Config::default();
+        config.set(Lint::UseDebug, Level::Warn);
+        config.allow_print_in_tests = allowed;
+        let text = format!("macro_rules! {name} {{ ($($t:tt)*) => {{ $($t)* }} }}\n#[test]\nfn f() {{ {name}! {{ {code} }} }}\n");
+        let found = lint_source(&text, &config).into_iter().filter(|f| f.lint == Lint::UseDebug);
+        found.map(|f| f.line).collect::<Vec<_>>()
+    };
+    let (prints, writes) = ("println!(\"{:?}\", 1);", "write!(w, \"{:?}\", 1);");
+    for name in ["plain", "write_all"] {
+        assert_eq!(lines(false, name, prints), [3], "{name}");
+        assert_eq!(lines(false, name, writes), [3], "{name}");
+        assert_eq!(lines(true, name, prints), [] as [u32; 0], "{name}");
+        assert_eq!(lines(true, name, writes), [3], "{name}");
+    }
 }

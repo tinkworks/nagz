@@ -1073,7 +1073,9 @@ fn lint_expansions(
             let around = made.attrs.iter().cloned().chain(attrs_within(node)).chain(inner.attrs.iter().cloned());
             // A build may have another file's definition without this call: only one that is sure to be in a build counts for it.
             let sure = inner.sure || start.0 != 0;
-            let scope = tokens::Scope { attrs: Rc::new(around.collect()), constant, sure, shadow, ..inner.clone() };
+            // Which macro prints is asked of the call that does, not of the one that writes it.
+            let by = (lint == Lint::UseDebug).then(|| node.clone());
+            let scope = tokens::Scope { attrs: Rc::new(around.collect()), constant, sure, shadow, by, ..inner.clone() };
             let levels = levels(lint, &made.call, &attrs.of(&made.call), &scope, (crates, at), &macros);
             // There is no suggestion: the node's places are the expansion's, and an edit of a definition is one of all its calls.
             for level in levels {
@@ -1485,7 +1487,7 @@ fn levels(
         }
         // `write!` is none of the macros that the option is for.
         Lint::UseDebug => {
-            let name = ast::MacroCall::cast(node.clone()).and_then(|c| c.path()?.segment()?.name_ref());
+            let name = ast::MacroCall::cast(inner.by.as_ref().unwrap_or(node).clone()).and_then(|c| c.path()?.segment()?.name_ref());
             config.allow_print_in_tests && name.is_some_and(|n| !n.text().starts_with("write"))
         }
         _ => false,
