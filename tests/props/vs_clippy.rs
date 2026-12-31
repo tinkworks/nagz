@@ -893,55 +893,76 @@ fn a_glob_of_a_module_in_braces_that_leads_elsewhere_gives_no_name_of_the_file()
 /// #42: seed 9825. A type that an item has as a parameter is none of the module's, whatever an import there is called.
 #[test]
 fn a_parameter_hides_the_import_of_its_name() {
-    // What is beside the import, and whether that is unused.
+    // What is beside the import, and how many of the imports are unused.
     let cases = [
-        ("pub fn f<short>(a: short) -> short {\n    a\n}\n", true),
+        ("pub fn f<short>(a: short) -> short {\n    a\n}\n", 1),
         (
             "pub struct S<short>(pub Vec<short>);\nimpl<short: Clone> S<short> {\n    pub fn g(&self) -> Vec<short> {\n        self.0.clone()\n    }\n}\n",
-            true,
+            1,
         ),
-        ("pub trait T<short> {\n    fn g(&self) -> short;\n}\n", true),
-        ("pub fn f<short: Iterator>(a: short) -> Option<short::Item> {\n    a.last()\n}\n", true),
+        ("pub trait T<short> {\n    fn g(&self) -> short;\n}\n", 1),
+        ("pub fn f<short: Iterator>(a: short) -> Option<short::Item> {\n    a.last()\n}\n", 1),
         // Another item, a value of the name, a path in an expression and one that names the module beside the parameter.
-        ("pub fn f<short>(a: short) -> short {\n    a\n}\npub fn g() -> short::Result {\n    Ok(())\n}\n", false),
-        ("pub fn f<T>(a: T) -> (T, short::Error) {\n    (a, short::Error)\n}\n", false),
+        ("pub fn f<short>(a: short) -> short {\n    a\n}\npub fn g() -> short::Result {\n    Ok(())\n}\n", 0),
+        ("pub fn f<T>(a: T) -> (T, short::Error) {\n    (a, short::Error)\n}\n", 0),
         (
             "pub mod m {\n    pub fn f<short>(a: short) -> short {\n        a\n    }\n    pub fn g() -> super::short::Result {\n        Ok(())\n    }\n}\n",
-            false,
+            0,
         ),
+        // An import in the item is nearer than its parameter, which hides the one outside. The parameter of an item beside it is nearer still.
+        ("pub fn f<short>(a: short) -> short {\n    use std::fmt as short;\n    let _x: short::Result = Ok(());\n    a\n}\n", 1),
+        (
+            "pub struct S<T>(pub T);\nimpl<short> S<short> {\n    pub fn g(&self) {\n        use std::fmt as short;\n        let _x: short::Result = Ok(());\n    }\n}\n",
+            1,
+        ),
+        ("pub fn f() -> u8 {\n    use std::fmt as short;\n    fn g<short>(a: short) -> short {\n        a\n    }\n    g(1)\n}\n", 2),
     ];
-    for (n, (rest, is_unused)) in cases.into_iter().enumerate() {
+    for (n, (rest, unused)) in cases.into_iter().enumerate() {
         let lib = format!("#![allow(non_camel_case_types)]\nuse std::fmt as short;\n{rest}");
         let files = [("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", lib)];
         let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
         let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("{n}: it doesn't compile:\n{e}"));
         let of = |found: BTreeSet<Found>| found.into_iter().filter(|f| f.2 == "unused_imports").count();
-        assert_eq!((of(theirs), of(ours)), (usize::from(is_unused), usize::from(is_unused)), "{n}: {rest}");
+        assert_eq!((of(theirs), of(ours)), (unused, unused), "{n}: {rest}");
     }
 }
 
 /// #42: a macro of another file may write a glob beside a name, in a body or among the items of a module.
 #[test]
 fn a_glob_that_a_macro_writes_may_give_a_name() {
-    let macros = "macro_rules! up {\n    () => {\n        use super::*;\n    };\n}\nmacro_rules! none {\n    () => {\n        let _ = 1;\n    };\n}\n";
+    let none = "macro_rules! none {\n    () => {\n        let _ = 1;\n    };\n}\n";
+    let up = "macro_rules! up {\n    () => {\n        use super::*;\n    };\n}\n";
+    // The `use` after a bracket, and after a variable.
+    let in_brackets = "macro_rules! up {\n    () => (use super::*;);\n}\n";
+    let of_a_list = "macro_rules! up {\n    () => { up!(super); };\n    ($($m:ident)*) => { $(use $m::*;)* };\n}\n";
+    let after_a_variable = "macro_rules! up {\n    () => { up!(pub(self)); };\n    ($v:vis) => { $v use super::*; };\n}\n";
     // What is in the module beside the function, and whether it is one in braces.
     let of_body = "pub fn g() {\n    up!();\n    none!();\n    helper();\n}\n";
     let of_items = "up!();\npub fn g() {\n    none!();\n    helper();\n}\n";
-    for rest in [of_body.to_string(), of_items.to_string(), format!("pub use std::cmp::*;\n{of_body}")] {
+    let beside_another = format!("pub use std::cmp::*;\n{of_body}");
+    let cases = [
+        (up, of_body),
+        (up, of_items),
+        (up, &beside_another),
+        (in_brackets, &beside_another),
+        (of_a_list, &beside_another),
+        (after_a_variable, &beside_another),
+    ];
+    for (up, rest) in cases {
         for is_a_file in [false, true] {
             let x =
                 if is_a_file { "fn helper() {}\npub mod a;\n".to_string() } else { format!("fn helper() {{}}\npub mod a {{\n{rest}}}\n") };
             let mut files = vec![
                 ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
                 ("src/lib.rs", "#[macro_use]\nmod m;\npub mod x;\n".to_string()),
-                ("src/m.rs", macros.to_string()),
+                ("src/m.rs", format!("{up}{none}")),
                 ("src/x.rs", x),
             ];
-            files.extend(is_a_file.then(|| ("src/x/a.rs", rest.clone())));
+            files.extend(is_a_file.then(|| ("src/x/a.rs", rest.to_string())));
             let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
-            let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}\n{rest}"));
+            let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}\n{up}{rest}"));
             let of = |found: BTreeSet<Found>| found.into_iter().filter(|f| f.2 == "dead_code" || f.2 == "unused_imports").count();
-            assert_eq!((of(theirs), of(ours)), (0, 0), "in a file: {is_a_file}\n{rest}");
+            assert_eq!((of(theirs), of(ours)), (0, 0), "in a file: {is_a_file}\n{up}{rest}");
         }
     }
 }

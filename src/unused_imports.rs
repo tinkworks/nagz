@@ -477,8 +477,9 @@ impl Spot {
         }
     }
 
-    /// Whether it is a type that an item around it has as a parameter: `fn f<T>(x: T)`, whatever `T` is outside.
-    fn is_a_parameter(&self) -> bool {
+    /// Whether it is a type that an item around it has as a parameter: `fn f<T>(x: T)`, whatever `T` is outside. An `import` in the item
+    /// is nearer than its parameters.
+    fn is_a_parameter(&self, import: &Import<'_>) -> bool {
         let path = self.node.ancestors().take(6).find(|a| a.kind() == SyntaxKind::PATH_TYPE);
         // The first name of a path, which may be all of it: `T` and `T::Item`.
         let is_a_type = path.is_some_and(|of| of.first_token().as_ref() == Some(&self.token));
@@ -489,9 +490,12 @@ impl Spot {
             });
             names.any(|name| name.text().trim_start_matches("r#") == self.token.text().trim_start_matches("r#"))
         };
-        is_a_type
-            && matches!(self.how, Written::Alone)
-            && self.node.ancestors().filter_map(ast::AnyHasGenericParams::cast).filter_map(|item| item.generic_param_list()).any(has_it)
+        let has_the_import = |item: &ast::AnyHasGenericParams| match import.seen {
+            Seen::Own(scope, _) => item.syntax().text_range().contains_range(scope.list.text_range()),
+            Seen::Below | Seen::Macros => false,
+        };
+        let mut items = self.node.ancestors().filter_map(ast::AnyHasGenericParams::cast).filter(|item| !has_the_import(item));
+        is_a_type && matches!(self.how, Written::Alone) && items.any(|item| item.generic_param_list().is_some_and(has_it))
     }
 
     fn is_in_tokens(&self) -> bool {
@@ -971,7 +975,7 @@ impl Code {
 
     /// In which builds `spot` may mean `import`.
     fn names(&self, spot: &Spot, import: &Import<'_>) -> Named {
-        if spot.spaces() & import.spaces == 0 || !self.may_mean(spot, import) || spot.is_a_parameter() {
+        if spot.spaces() & import.spaces == 0 || !self.may_mean(spot, import) || spot.is_a_parameter(import) {
             return Named::No;
         }
         if self.is_for_tests(&spot.node) { Named::Tests } else { Named::Yes }
@@ -1642,11 +1646,19 @@ fn by_use(found: Vec<Candidate>, text: &str, tree: &SyntaxNode, lines: &LineInde
     out
 }
 
-/// Whether a macro defined in the file writes a `use` with a glob, by the text of its definition.
+/// Whether a macro defined in the file writes a `use` with a glob, by the text of its definition. Anything may be before the `use` there:
+/// `() => (use super::*;)`, `$v use super::*;`.
 pub(crate) fn writes_a_glob(text: &str, tree: &SyntaxNode) -> bool {
     let has_a_glob = |at: &usize| text[*at..].split(';').next().is_some_and(|item| item.contains('*'));
-    let is_in_a_macro = |at: usize| token_at(tree, at, "use").is_some_and(|t| t.parent_ancestors().any(|a| is_a_macro(a.kind())));
-    may_define(text) && use_places(text).filter(has_a_glob).any(is_in_a_macro)
+    let is_a_word = |at: &usize| {
+        let (before, after) = (&text.as_bytes()[..*at], &text.as_bytes()[at + "use".len()..]);
+        !before.last().is_some_and(|b| is_word(*b)) && !after.first().is_some_and(|b| is_word(*b))
+    };
+    let is_in_a_macro = |at: usize| {
+        let token = token_at(tree, at, "use").filter(|t| t.kind() == SyntaxKind::USE_KW);
+        token.is_some_and(|t| t.parent_ancestors().any(|a| is_a_macro(a.kind())))
+    };
+    may_define(text) && text.match_indices("use").map(|(at, _)| at).filter(is_a_word).filter(has_a_glob).any(is_in_a_macro)
 }
 
 /// Whether `text` has an `include!`, whose file may name anything.
