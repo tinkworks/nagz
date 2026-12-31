@@ -2211,7 +2211,7 @@ impl Lint {
             // clippy too says nothing of a member's manifest, and `tests/props` compares the levels of the command line.
             Lint::LintGroupsPriority => {
                 "a crate's root with an attribute that may allow or raise the lint, or with a `cfg` and a level, under a predicate that nagz can't \
-                 know (`debug_assertions`, `panic = ..`, a name that a build script sets), of which it says nothing"
+                 know (`target_feature`, `panic = ..`, a name that a build script sets), of which it says nothing"
             }
             Lint::MixedAttributesStyle => {
                 "an item with an attribute that may be a macro, which is left alone; an item under a `cfg` that nagz can't tell to be off here, which is reported"

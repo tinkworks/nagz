@@ -310,9 +310,12 @@ mod tests {
                 // One build of the two has it.
                 ("test", 1),
                 ("not(test)", 1),
-                // Clippy's profile decides, which nagz doesn't read.
+                // The profile has it.
                 ("debug_assertions", 0),
-                ("not(debug_assertions)", 0),
+                ("not(debug_assertions)", 1),
+                // Nagz can't tell.
+                ("target_feature = \"avx\"", 0),
+                ("not(target_feature = \"avx\")", 0),
             ] {
                 assert_eq!(of(&[], when, lint), count, "{} {when}", lint.name());
             }

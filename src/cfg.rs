@@ -178,7 +178,7 @@ pub(crate) fn on_hosts<'a>(texts: impl IntoIterator<Item = &'a str>, on: &BTreeS
     let table = table();
     let mut hosts = table.targets.iter().filter(|(name, _)| HOSTS.contains(name)).map(|(_, names)| {
         let value = |atom: &str| match atom.split_once('=') {
-            _ if of_the_profile(atom).is_some() => of_the_profile(atom),
+            _ if of_the_profile(atom).is_some() => by_profile(atom, on).or(of_the_profile(atom)),
             Some(("feature", name)) => {
                 let name = name.trim_matches('"');
                 let unsure = || on.contains(&unsure_of("*")) || on.contains(&unsure_of(name));
@@ -214,7 +214,8 @@ fn value_with(atom: &str, test: bool, on: &BTreeSet<String>, may_be_set: &dyn Fn
         Some(("feature", name)) => Some(on.contains(name.trim_matches('"'))),
         Some(_) => None,
         None if atom == "test" => Some(test),
-        None if matches!(atom, "unix" | "windows" | "debug_assertions") || may_be_set(atom) || !is_read(atom) => None,
+        None if matches!(atom, "debug_assertions" | "overflow_checks") => by_profile(atom, on),
+        None if matches!(atom, "unix" | "windows") || may_be_set(atom) || !is_read(atom) => None,
         None if OF_TOOLS.contains(&atom) => Some(false),
         None => settled(atom).or(if any { None } else { Some(false) }),
     }
@@ -272,7 +273,7 @@ const OF_THE_TARGET: &[&str] = &[
 
 /// Whether the predicate holds in the build, with `cfg(test)` or not, that `cargo clippy` makes here of a package with the
 /// features `on`. `None` when that isn't known: a feature that is on in some builds of the package, a name that something may set,
-/// `debug_assertions`, or a target that isn't known well enough.
+/// `debug_assertions` where the profile isn't known, or a target that isn't known well enough.
 ///
 /// The target is this machine's. Where a configuration (in `on`) or `target`, the caller's, names one, a build script and a proc
 /// macro are still built for this machine, so a predicate is known only when both say the same.
@@ -295,7 +296,8 @@ pub(crate) fn holds_here(text: &str, test: bool, on: &BTreeSet<String>, target: 
             here(atom, &named)
         }
         // `version(..)` and the like, which only a nightly compiler has, can't be read.
-        _ if atom.contains('=') || !is_read(atom) || matches!(atom, "debug_assertions" | "overflow_checks" | "ub_checks") => None,
+        _ if atom.contains('=') || !is_read(atom) || atom == "ub_checks" => None,
+        _ if matches!(atom, "debug_assertions" | "overflow_checks") => by_profile(atom, on),
         _ if on.contains(&of_cfg(atom)) => None,
         _ if OF_TOOLS.contains(&atom) => Some(false),
         _ => settled(atom).or(if any { None } else { Some(false) }),
@@ -325,6 +327,8 @@ pub(crate) fn surely_here(text: &str, test: bool, on: &BTreeSet<String>, target:
             None
         }
         _ if OF_THE_TARGET.contains(&key(atom)) => holds_here(atom, test, on, target),
+        // No build script sets it: rustc refuses that.
+        "debug_assertions" => holds_here(atom, test, on, target),
         // rustc has more names for the target, some on a nightly compiler alone.
         _ if any || atom.starts_with("target_") || OF_THE_COMPILER.contains(&atom) => None,
         _ => holds_here(atom, test, on, target),
@@ -339,6 +343,10 @@ pub(crate) const EXACT: &str = "cfg:exact";
 /// In a package's features, says that a predicate which isn't known holds, where [`EXACT`] alone says that it doesn't. What a run
 /// finds with one of the two and not with the other hangs on such a predicate.
 pub(crate) const UNKNOWN_IS_ON: &str = "cfg:exact=unknown";
+
+/// In a package's features, says that the profile has `debug_assertions`. Where neither this nor [`NO_DEBUG_ASSERTIONS`] is there, or
+/// [`of_cfg`] says that something else may set it, it isn't known.
+pub(crate) const DEBUG_ASSERTIONS: &str = "cfg:debug-assertions";
 
 /// In a package's features, says that the profile has no `debug_assertions`.
 pub(crate) const NO_DEBUG_ASSERTIONS: &str = "cfg:no-debug-assertions";
@@ -648,6 +656,18 @@ fn table() -> &'static Table {
     })
 }
 
+/// What the profile of the build that `cargo clippy` makes here says of `debug_assertions` and `overflow_checks`, when the features `on`
+/// have it. Without the first, a profile may still have the second.
+fn by_profile(atom: &str, on: &BTreeSet<String>) -> Option<bool> {
+    if [atom, "debug_assertions"].iter().any(|name| on.contains(&of_cfg(name))) {
+        None
+    } else if on.contains(NO_DEBUG_ASSERTIONS) {
+        (atom == "debug_assertions").then_some(false)
+    } else {
+        on.contains(DEBUG_ASSERTIONS).then_some(true)
+    }
+}
+
 /// What the build being linted says of a name on every target: cargo's dev profile, which `cargo clippy` builds, turns
 /// `debug_assertions` and `overflow_checks` on.
 fn of_the_profile(atom: &str) -> Option<bool> {
@@ -856,6 +876,21 @@ mod tests {
             ("x=\"1\"", None),
         ] {
             assert_eq!(holds_here(cfg, false, &none, None), want, "{cfg}");
+        }
+        // A profile that is read decides, unless something else may too. A build script may not.
+        for (marks, debug, overflow) in [
+            (&[DEBUG_ASSERTIONS][..], Some(true), Some(true)),
+            (&[NO_DEBUG_ASSERTIONS], Some(false), None),
+            (&[DEBUG_ASSERTIONS, "cfg:debug_assertions"], None, None),
+            (&[DEBUG_ASSERTIONS, "cfg:overflow_checks"], Some(true), None),
+        ] {
+            let on = on(marks);
+            for (cfg, want) in [("debug_assertions", debug), ("overflow_checks", overflow)] {
+                let all = [holds_here(cfg, false, &on, None), built_here(cfg, false, &on, None), holds_with(cfg, false, &on)];
+                assert_eq!(all, [want; 3], "{cfg} {marks:?}");
+            }
+            let with_a_script = on.into_iter().chain([ANY_NAME.to_string()]).collect();
+            assert_eq!(surely_here("debug_assertions", false, &with_a_script, None), debug, "{marks:?}");
         }
         // The same of code that is looked at only where it is there: a feature that is on is, whatever else may ask for it.
         let here = format!("all({os},feature=\"a\")");

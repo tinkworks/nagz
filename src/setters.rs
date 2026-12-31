@@ -5,9 +5,10 @@
 //! name that may be set is one that isn't known to be off, and saying so for nothing only has nagz check more.
 
 use crate::builds::Features;
-use crate::cfg::{ANY_NAME, asked_for, built_for, is_read, of_cfg};
+use crate::cfg::{ANY_NAME, DEBUG_ASSERTIONS, NO_DEBUG_ASSERTIONS, PANIC_OF_PROFILE, asked_for, built_for, is_read, of_cfg};
 use crate::check_cfg::by_flag;
 use crate::conf;
+use std::collections::BTreeSet;
 use std::path::Path;
 use toml::{Table, Value};
 
@@ -125,7 +126,7 @@ fn in_a_variable(profile: &str) -> String {
 }
 
 /// What the table `[profile]` says of [`OF_A_PROFILE`], in each profile, its `build-override` and its `package`s.
-pub(crate) fn by_profiles(profiles: &Table) -> Features {
+fn by_profiles(profiles: &Table) -> Features {
     let mut out = Features::new();
     for (name, profile) in profiles {
         let mut add = |of: &str, table: &Value| {
@@ -156,15 +157,95 @@ fn by_variable(key: &str, value: &str) -> Option<String> {
 }
 
 /// What `said`, by [`by_profiles`] and [`by_variable`], has for `key` in `profile`.
-pub(crate) fn in_profile<'a>(said: &'a Features, profile: &str, key: &str) -> impl Iterator<Item = &'a str> {
+fn in_profile<'a>(said: &'a Features, profile: &str, key: &str) -> impl Iterator<Item = &'a str> {
     let start = format!("{PROFILE}{}:{key}=", in_a_variable(profile));
     said.iter().filter_map(move |name| name.strip_prefix(&start))
 }
 
 /// The packages of which `said` has `key` in `profile`, each as the profile names it, with the value.
-pub(crate) fn in_packages<'a>(said: &'a Features, profile: &str, key: &str) -> impl Iterator<Item = (&'a str, &'a str)> {
+fn in_packages<'a>(said: &'a Features, profile: &str, key: &str) -> impl Iterator<Item = (&'a str, &'a str)> {
     let (start, end) = (format!("{PROFILE}{}:package:", in_a_variable(profile)), format!(":{key}="));
     said.iter().filter_map(move |name| name.strip_prefix(&start)?.rsplit_once(&end))
+}
+
+/// Whether the package id specification `spec`, as a profile has it, is of a package named `package`, in some version: `name`,
+/// `name@1.2`, `name:1.2`, `url#name@1.2`, or `url` and `url#1.2`, which name it by the end of the path. `*` is of no member.
+fn is_named(spec: &str, package: &str) -> bool {
+    let (url, name) = match spec.split_once('#') {
+        Some((url, name)) => (url, Some(name).filter(|name| !name.starts_with(|c: char| c.is_ascii_digit()))),
+        None if spec.contains("://") => (spec, None),
+        None => ("", Some(spec)),
+    };
+    let last = || url.split('?').next().unwrap_or(url).trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+    name.map_or_else(last, |name| name.split(['@', ':']).next().unwrap_or(name)) == package
+}
+
+/// What decides `debug_assertions` beside the names that [`Assertions::of`] adds for every package.
+pub(crate) struct Assertions {
+    /// A profile may say otherwise for what is built for this machine: its `build-override`.
+    pub(crate) host_differs: bool,
+    /// The packages for which one may, as it names them.
+    differ: Vec<String>,
+}
+
+impl Assertions {
+    /// What `profile` says, where `profiles` is the table in the root's manifest and `names` has what cargo's configuration and the
+    /// environment set. Takes out of `names` what these say of a profile, and adds [`NO_DEBUG_ASSERTIONS`] or [`DEBUG_ASSERTIONS`], and
+    /// the names of which it isn't known what the profile, a flag or a wrapper makes of them. `None` when there is no such profile.
+    pub(crate) fn of(profiles: Option<&Table>, profile: &str, names: &mut Features) -> Option<Assertions> {
+        // Cargo's configuration and the environment go before the manifest.
+        let outside: Features = names.iter().filter(|name| is_of_a_profile(name)).cloned().collect();
+        names.retain(|name| !is_of_a_profile(name));
+        let mut name = profile;
+        let (mut debug, mut seen, mut chain) = (None, BTreeSet::new(), Vec::new());
+        // Whether they have a profile inherit another than the manifest does.
+        let mut inherits_other = false;
+        let has_debug = loop {
+            let table = profiles.and_then(|p| p.get(name));
+            debug = debug.or_else(|| table?.get("debug-assertions")?.as_bool());
+            for (key, may_be) in [("overflow-checks", of_cfg("overflow_checks")), ("panic", PANIC_OF_PROFILE.to_string())] {
+                if table.is_some_and(|t| t.get(key).is_some()) || in_profile(&outside, name, key).next().is_some() {
+                    names.insert(may_be);
+                }
+            }
+            let inherits = table.and_then(|t| t.get("inherits")).and_then(Value::as_str);
+            inherits_other |= in_profile(&outside, name, "inherits").any(|other| Some(other) != inherits);
+            chain.push(name);
+            name = match (name, inherits) {
+                ("dev", _) => break debug.unwrap_or(true),
+                ("release", _) => break debug.unwrap_or(false),
+                (_, Some(from)) if seen.insert(name) => from,
+                ("test", _) => "dev",
+                ("bench", _) => "release",
+                _ => return None,
+            };
+        };
+        names.insert(if has_debug { DEBUG_ASSERTIONS } else { NO_DEBUG_ASSERTIONS }.to_string());
+        if let Some(profiles) = profiles {
+            by_table(profiles, names);
+        }
+        // Where all that say something of it say the same, it doesn't matter which one cargo takes.
+        let differs = |value: &str| value != if has_debug { "true" } else { "false" };
+        let key = "debug-assertions";
+        if inherits_other || chain.iter().any(|name| in_profile(&outside, name, key).any(differs)) {
+            names.insert(of_cfg("debug_assertions"));
+        }
+        names.extend(inherits_other.then(|| PANIC_OF_PROFILE.to_string()));
+        // A wrapper, a file of flags or a configuration that isn't read may set these too.
+        if names.contains(ANY_NAME) {
+            names.extend(["debug_assertions", "overflow_checks", "panic", "target_feature"].map(of_cfg));
+        }
+        let said: Features = profiles.map(by_profiles).into_iter().flatten().chain(outside).collect();
+        let host_differs = chain.iter().any(|name| in_profile(&said, name, "build-override:debug-assertions").any(differs));
+        let of_packages = chain.iter().flat_map(|name| in_packages(&said, name, key));
+        let differ = of_packages.filter(|(_, value)| differs(value)).map(|(spec, _)| spec.to_string()).collect();
+        Some(Assertions { host_differs, differ })
+    }
+
+    /// Whether a profile may say otherwise for the package `name` alone, or for all that are no `member` of the workspace.
+    pub(crate) fn differ_in(&self, name: &str, member: bool) -> bool {
+        self.differ.iter().any(|spec| is_named(spec, name) || (spec == "*" && !member))
+    }
 }
 
 /// The names that the `rustflags` in `table` set, for any target, and the `rustc-cfg` that stands in for a build script.

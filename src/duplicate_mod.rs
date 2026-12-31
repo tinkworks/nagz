@@ -162,7 +162,7 @@ mod tests {
             let root: String = cfgs.iter().enumerate().map(load).collect();
             duplicates(&[("src/lib.rs", &root), ("src/x.rs", "")])
         };
-        for undecided in ["target_feature = \"avx\"", "not(target_feature = \"avx\")", "debug_assertions"] {
+        for undecided in ["target_feature = \"avx\"", "not(target_feature = \"avx\")", "panic = \"abort\""] {
             assert_eq!(of(&[undecided, "all()"]), [""; 0], "{undecided}");
             assert_eq!(of(&["all()", undecided]), [""; 0], "{undecided}");
             // Where it is on the first is the one that clippy names, elsewhere the second.

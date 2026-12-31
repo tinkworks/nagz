@@ -754,7 +754,11 @@ switched off, also in a repository whose own clippy run turns that feature on. W
 target, give nagz the same flags ("One configuration, or several"). To check all code whatever its `cfg`, put `check-cfg-off = true` in
 nagz's table, or pass `--check-cfg-off`.
 
-- nagz can't tell either, and checks the code, for: `debug_assertions`, `panic = ".."`, `target_feature`, a name with a value that isn't a
+- `debug_assertions` is what the `dev` profile in the root's `Cargo.toml` makes of it, and on where that says nothing, so code under
+  `cfg(not(debug_assertions))` counts as switched off by default. nagz can't tell, and checks the code, where something else may say otherwise:
+  cargo's configuration, a `CARGO_PROFILE_DEV_*` variable, a flag of rustc's, a wrapper, the profile's `build-override` (for every package), its table for the
+  package, or a manifest above the root. A run of `cargo clippy --release` is one with flags ("One configuration, or several").
+- nagz can't tell either, and checks the code, for: `panic = ".."`, `target_feature`, a name with a value that isn't a
   feature's, a feature that only some builds of the package have, and a package that is in no run over the workspace. A file that nagz only
   guesses to be loaded by a `mod`, or that a macro which it can't expand may load, is judged by its own `cfg`s alone. So is any file that a macro
   may load by a name that it is given (`mod $name;`), as nagz doesn't follow each use of such a macro.
@@ -1583,7 +1587,7 @@ A `cfg_attr` for a feature or a target sets its level where its predicate is kno
 run has: `#![cfg_attr(not(feature = "x"), forbid(unsafe_code))]` says nothing of code under `cfg(feature = "x")`. The target is
 this machine's; where `CARGO_BUILD_TARGET`, or else `build.target` in cargo's configuration, names another, only what is the same for both is
 known, as build scripts and proc macros are still built for this machine. Not known, so with no level, are a feature that only a
-`[target]` table turns on, one that is on in a package that a build script or a proc macro needs, any of a package outside of the workspace, `debug_assertions`,
+`[target]` table turns on, one that is on in a package that a build script or a proc macro needs, any of a package outside of the workspace, `debug_assertions` where more than the root's `dev` profile may set it,
 `panic`, `target_feature`, what differs between the C libraries of Linux (`target_env`), and a name that something may set.
 A crate of another
 package of the workspace judges by its own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file

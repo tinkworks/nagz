@@ -1522,7 +1522,9 @@ fn an_attribute_that_a_cfg_attr_may_give_silences_what_it_would() {
         ("all(unix, windows)", true, true),
         ("feature = \"on\"", false, false),
         ("feature = \"off\"", true, true),
-        ("not(debug_assertions)", true, false),
+        ("debug_assertions", false, false),
+        ("not(debug_assertions)", true, true),
+        ("target_feature = \"avx512f\"", true, false),
         ("all(test, any(unix, windows))", true, true),
         ("any(test, unix, windows)", false, false),
     ];
@@ -2025,7 +2027,7 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
     let mut all = in_code(&ours(&files.map(|(path, text)| (path.to_string(), text)).into_iter().collect(), false));
     // Most snippets have a function that ends in a value, and it is one of `NEED_A_BUILD`: the shares below would be its alone.
     all.retain(|(.., lint)| lint != "clippy::implicit_return");
-    for cfg in ["any()", off, &format!("{off},"), "feature = \"extra\"", "all(test, not(test),)"] {
+    for cfg in ["any()", off, &format!("{off},"), "feature = \"extra\"", "all(test, not(test),)", "not(debug_assertions)"] {
         let (lib, _) = every_snippet(&format!("#[cfg({cfg})]\n"));
         let files = [
             ("Cargo.toml", manifest.clone()),
@@ -2077,8 +2079,8 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
         // Another tool's name takes what waits for the crate with it (`silent`).
         assert!(of_lib(&found).len() * 5 > all.len() * 2, "{cfg}: {} of {}", of_lib(&found).len(), all.len());
     }
-    // Clippy's build has `debug_assertions` or hasn't, by a profile that nagz doesn't read.
-    let lib = "#[cfg(not(debug_assertions))]\npub fn f() -> u8 {\n    return 1;\n}\n";
+    // Clippy's build may have the processor's feature or not, which nagz doesn't ask rustc.
+    let lib = "#[cfg(target_feature = \"avx512f\")]\npub fn f() -> u8 {\n    return 1;\n}\n";
     let files =
         [("Cargo.toml", manifest), ("src/lib.rs", lib.to_string())].map(|(path, text)| (path.to_string(), text)).into_iter().collect();
     assert!(ours(&files, false).contains(&("src/lib.rs".into(), 3, "clippy::needless_return".into())));
@@ -2090,6 +2092,7 @@ fn code_that_is_on_for_this_target_has_the_findings_of_clippy() {
     let groups = ["all", "pedantic", "nursery", "restriction"].map(|g| format!("{g} = {{ level = \"warn\", priority = -1 }}\n")).concat();
     let manifest =
         format!("{MANIFEST_2021}[features]\ndefault = [\"on\"]\non = []\n[lints.clippy]\n{groups}ref_patterns = \"allow\"\n[workspace]\n");
+    let without = format!("{manifest}[profile.dev]\ndebug-assertions = false\n");
     let (on, off) = if cfg!(windows) { ("windows", "unix") } else { ("unix", "windows") };
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let script = "fn main() {\n    println!(\"cargo::rustc-check-cfg=cfg(has_x)\");\n}\n";
@@ -2100,7 +2103,10 @@ fn code_that_is_on_for_this_target_has_the_findings_of_clippy() {
         (format!("any(test, {off})"), None),
         (format!("all({on}, feature = \"on\")"), Some(script)),
         (format!("any({on}, has_x)"), Some(script)),
+        ("debug_assertions".to_string(), Some(script)),
+        ("not(debug_assertions)".to_string(), None),
     ] {
+        let manifest = if cfg == "not(debug_assertions)" { &without } else { &manifest };
         // One crate for each: a macro that is exported has one name in the whole crate.
         let on_items = [("src/lib.rs", every_snippet(&format!("#[cfg({cfg})]\n")).0), ("src/a.rs", String::new())];
         let on_the_mod = [("src/lib.rs", format!("#[cfg({cfg})]\npub mod a;\n")), ("src/a.rs", every_snippet("").0)];
@@ -2116,6 +2122,25 @@ fn code_that_is_on_for_this_target_has_the_findings_of_clippy() {
             assert!(ours == theirs, "{cfg} on {form}: nagz only:\n{}clippy only:\n{}", only(&ours, &theirs), only(&theirs, &ours));
             assert!(theirs.len() > snippets::SNIPPETS.len(), "{cfg} on {form}: {}", theirs.len());
         }
+    }
+}
+
+/// #340: a type and its `impl` under one `cfg` that the profile decides, and under one that nagz can't tell of.
+#[test]
+fn a_type_and_an_impl_under_debug_assertions_are_compared() {
+    let both = |cfg: &str, name: &str| {
+        format!(
+            "#[cfg({cfg})]\npub mod {name} {{\n    #[derive(Hash)]\n    pub struct A;\n    impl PartialEq for A {{\n        \
+             fn eq(&self, _: &Self) -> bool {{\n            true\n        }}\n    }}\n}}\n"
+        )
+    };
+    let lib = both("debug_assertions", "a") + &both("not(debug_assertions)", "b");
+    for (profile, line) in [("", 3), ("[profile.dev]\ndebug-assertions = false\n", 13)] {
+        let files = [("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n{profile}")), ("src/lib.rs", lib.clone())];
+        let files = files.map(|(path, text)| (path.to_string(), text)).into_iter().collect();
+        let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("doesn't compile:\n{e}"));
+        assert_eq!(ours, theirs, "{profile}");
+        assert_eq!(theirs, BTreeSet::from([("src/lib.rs".into(), line, "clippy::derived_hash_with_manual_eq".into())]), "{profile}");
     }
 }
 
@@ -2214,8 +2239,9 @@ fn a_manifests_lint_has_the_level_of_the_root_and_of_the_command_line() {
         ("#![warn(clippy::lint_groups_priority)]", Some(("-A", Level::Allow, "clippy::all")), 2),
         ("#![cfg_attr(any(unix, windows), allow(clippy::all))]", None, 0),
         ("#![cfg_attr(all(unix, windows), allow(clippy::all))]", None, 2),
-        // Predicates that nagz can't know: it says nothing, and so does clippy where they hold.
         ("#![cfg_attr(debug_assertions, allow(clippy::all))]", None, 0),
+        ("#![cfg_attr(not(debug_assertions), allow(clippy::all))]", None, 2),
+        // Predicates that nagz can't know: it says nothing, and so does clippy where they hold.
         ("#![cfg_attr(panic = \"unwind\", allow(clippy::all))]", None, 0),
         ("#![cfg_attr(mycfg, allow(clippy::all))]", None, 0),
         ("#![cfg(mycfg)]\n#![allow(clippy::all)]", None, 0),

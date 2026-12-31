@@ -242,7 +242,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::ImplHashBorrowWithStrAndBytes => {
             "the `impl`s of `Borrow<str>`, `Borrow<[u8]>` and `Hash` have to be in one module of a file with the type, which has no \
-             generic parameters; an `impl` that a macro writes"
+             generic parameters; one of them or the type under a `cfg` that isn't known to be on or off here; an `impl` that a macro writes"
         }
         Lint::FromOverInto => {
             "an `impl` for a type that isn't a primitive, a reference, a tuple, an array, `String`, `Vec` or a type of the file; one with a \
