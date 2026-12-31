@@ -1,0 +1,55 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::as_ptr_cast_mut)]
+
+use std::cell::Cell;
+use std::ffi::CStr;
+use std::ptr::NonNull;
+
+struct Wraps(Vec<u8>);
+
+impl Wraps {
+    fn as_ptr(&mut self) -> *const u8 {
+        self.0.as_ptr()
+    }
+}
+
+fn found(a: String, b: Vec<u8>, c: [u8; 3], d: &[u16], e: Box<[u8]>, f: &str, g: &mut Vec<u8>, h: Wraps) {
+    a.as_ptr() as *mut u8; //~ clippy::as_ptr_cast_mut
+    b.as_ptr() as *mut i8; //~ clippy::as_ptr_cast_mut
+    b.as_ptr() as *mut u8 as *mut u16; //~ clippy::as_ptr_cast_mut
+    b.as_ptr() as *mut (u8, u8); //~ clippy::as_ptr_cast_mut
+    c.as_ptr() as *mut u8; //~ clippy::as_ptr_cast_mut
+    d.as_ptr() as *mut u16; //~ clippy::as_ptr_cast_mut
+    e.as_ptr() as *mut u8; //~ clippy::as_ptr_cast_mut
+    f.as_ptr() as *mut u8; //~ clippy::as_ptr_cast_mut
+    g.as_ptr() as *mut u8; //~ clippy::as_ptr_cast_mut
+    h.0.as_ptr() as *mut u8; //~ clippy::as_ptr_cast_mut
+    (a.as_ptr()) as *mut u8; //~ clippy::as_ptr_cast_mut
+    ({ a.as_ptr() }) as *mut u8; //~ clippy::as_ptr_cast_mut
+    ("a".as_ptr() as *mut std::ffi::c_void); //~ clippy::as_ptr_cast_mut
+    b[1..].as_ptr() as *mut u8; //~ clippy::as_ptr_cast_mut
+    b.as_slice().as_ptr() as *mut u8; //~ clippy::as_ptr_cast_mut
+    let i: *mut u8 = a.as_ptr() as *mut _; //~ clippy::as_ptr_cast_mut
+    println!("{:?}", a.as_ptr() as *mut u8); //~ clippy::as_ptr_cast_mut
+}
+
+fn not_found(mut a: String, b: &Cell<u8>, c: NonNull<u8>, mut d: Wraps) {
+    a.as_ptr() as *const i8;
+    a.as_ptr() as usize as *mut u8;
+    a.as_ptr() as *const u8 as *mut u8;
+    a.as_ptr().cast_mut();
+    a.as_mut_ptr() as *mut u8;
+    a.as_mut_ptr() as *mut i8;
+    b.as_ptr() as *mut i8;
+    c.as_ptr() as *mut i8;
+    d.as_ptr() as *mut u8;
+    #[allow(clippy::as_ptr_cast_mut)]
+    let e = a.as_ptr() as *mut u8;
+}
+
+// The type of the cast, or of the value, isn't one that is looked at here.
+fn missed(a: String, b: &CStr) {
+    let c: *mut u8 = a.as_ptr() as _;
+    b.as_ptr() as *mut u8;
+}
