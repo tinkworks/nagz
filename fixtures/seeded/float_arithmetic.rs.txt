@@ -1,0 +1,130 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::float_arithmetic)]
+
+const HALF: f64 = 0.5 * 1.0;
+static LEFT: f32 = -1.0 / 3.0;
+const WITH: fn(f32) -> f32 = |a| a * 2.0;
+
+struct S {
+    a: f32,
+    all: [f64; 3],
+}
+
+struct V(f32);
+
+impl std::ops::Mul<f32> for V {
+    type Output = V;
+    fn mul(self, by: f32) -> V {
+        V(self.0 * by) //~ clippy::float_arithmetic
+    }
+}
+
+impl std::ops::Mul<V> for f32 {
+    type Output = V;
+    fn mul(self, by: V) -> V {
+        V(self * by.0) //~ clippy::float_arithmetic
+    }
+}
+
+const fn twice(a: f32) -> f32 {
+    a * 2.0 //~ clippy::float_arithmetic
+}
+
+fn found(a: f32, b: f64, s: &S) {
+    a + 1.0; //~ clippy::float_arithmetic
+    a - a; //~ clippy::float_arithmetic
+    a * 2.0; //~ clippy::float_arithmetic
+    a / 2.0; //~ clippy::float_arithmetic
+    a % 2.0; //~ clippy::float_arithmetic
+    1.0 + 2.0; //~ clippy::float_arithmetic
+    -a; //~ clippy::float_arithmetic
+    -HALF; //~ clippy::float_arithmetic
+    -(1.0 + 2.0); //~ clippy::float_arithmetic
+    -f64::MAX;
+    -s.a; //~ clippy::float_arithmetic
+    s.a + a; //~ clippy::float_arithmetic
+    s.all[0] * b; //~ clippy::float_arithmetic
+    b * b.sqrt(); //~ clippy::float_arithmetic
+    b * f64::EPSILON; //~ clippy::float_arithmetic
+    std::f64::consts::PI * 2.0; //~ clippy::float_arithmetic
+    (b as f32) * 2.0; //~ clippy::float_arithmetic
+    &a + &a; //~ clippy::float_arithmetic
+    &a * 2.0; //~ clippy::float_arithmetic
+    twice(a) * a; //~ clippy::float_arithmetic
+    (a) + (a); //~ clippy::float_arithmetic
+    let mut c = 1.0;
+    c += a; //~ clippy::float_arithmetic
+    c -= 1.0; //~ clippy::float_arithmetic
+    c *= a; //~ clippy::float_arithmetic
+    c /= 2.0; //~ clippy::float_arithmetic
+    c %= 2.0; //~ clippy::float_arithmetic
+}
+
+fn only_the_outermost(a: f32, b: f64, s: &S) {
+    a * 2.0 + 1.0; //~ clippy::float_arithmetic
+    (a * 2.0 + 1.0) / a; //~ clippy::float_arithmetic
+    -(a * a); //~ clippy::float_arithmetic
+    -a * a; //~ clippy::float_arithmetic
+    twice(a * 2.0) + a; //~ clippy::float_arithmetic
+    let mut c = a * 2.0 - a; //~ clippy::float_arithmetic
+    c += a * 2.0; //~ clippy::float_arithmetic
+    twice(a * 2.0); //~ clippy::float_arithmetic
+    if a * 2.0 < 1.0 {} //~ clippy::float_arithmetic
+    f32::max(a * 2.0, a - 1.0); //~ clippy::float_arithmetic
+    a + { a * 2.0 }; //~ clippy::float_arithmetic
+    a + [a * 2.0, 1.0][0]; //~ clippy::float_arithmetic
+    a + (|x: f32| x * 2.0)(a); //~ clippy::float_arithmetic
+}
+
+fn in_macros(a: f32) {
+    println!("{}", a * 2.0); //~ clippy::float_arithmetic
+    let b = format!("{}", a + 1.0); //~ clippy::float_arithmetic
+    assert!(a * 2.0 > 1.0); //~ clippy::float_arithmetic
+    assert_eq!(a / 2.0, -a); //~ clippy::float_arithmetic
+}
+
+fn in_constants(a: f32) {
+    const LOCAL: f32 = 1.0 + 2.0;
+    static OTHER: f32 = 2.0 * 2.0;
+    let _ = const { 1.0 + 2.0 };
+    const {
+        fn inner(a: f32) -> f32 {
+            a * 2.0
+        }
+    }
+    let _ = [0u8; (1.0 + 2.0) as usize];
+    a * 2.0; //~ clippy::float_arithmetic
+}
+
+fn of_ranges_and_time(d: std::time::Duration) {
+    let mut sum = 0.0;
+    for i in 0..10 {
+        sum += i as f64 * 0.5; //~ clippy::float_arithmetic
+    }
+    d.as_secs_f64() * 1000.0; //~ clippy::float_arithmetic
+}
+
+fn not_found(a: f32, b: u8, v: V) {
+    -1.0;
+    -(1.0);
+    b + 1;
+    b / 2;
+    -(b as i32);
+    a < 1.0;
+    a == 1.0 && a > 0.0;
+    v * a;
+    b << 2;
+    a;
+    #[allow(clippy::float_arithmetic)]
+    {
+        a * 2.0;
+    }
+}
+
+fn of_constants_of_std(a: f32) {
+    -f32::EPSILON;
+    -std::f32::consts::PI;
+    -std::f32::MAX;
+    a + f32::MAX; //~ clippy::float_arithmetic
+}

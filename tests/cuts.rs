@@ -72,7 +72,8 @@ fn pieces() -> Vec<String> {
 /// The nine that ask for the type of a value (#112), of 700 lines, left the thinnest piece 49 cuts: 1.5% more.
 /// These together, in main at 8bb9217, left it 49 cuts, and the case of #291 is on top: 0.3% more.
 /// The one of bodies that end in a call of the file's own macro (#42), of 55 short functions, left it 49 cuts: 1.2% more.
-const BUDGET: u64 = 34_100_000;
+/// The eight on arithmetic, casts and `drain` (#112), of 670 lines, left it 49 cuts: 1.8% more.
+const BUDGET: u64 = 34_700_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a

@@ -31,6 +31,7 @@ pub enum Lint {
     CharsLastCmp,
     CharsNextCmp,
     CheckedConversions,
+    ClearWithDrain,
     CloneOnRefPtr,
     CmpNull,
     CognitiveComplexity,
@@ -100,7 +101,9 @@ pub enum Lint {
     FallibleImplFrom,
     FieldScopedVisibilityModifiers,
     FiletypeIsFile,
+    FloatArithmetic,
     FnParamsExcessiveBools,
+    FnToNumericCastAny,
     FormatPushString,
     FourForwardSlashes,
     FromOverInto,
@@ -132,6 +135,8 @@ pub enum Lint {
     InlineModules,
     InlineTraitBounds,
     IntPlusOne,
+    IntegerDivision,
+    IntegerDivisionRemainderUsed,
     InvisibleCharacters,
     IsDigitAsciiRadix,
     ItemsAfterStatements,
@@ -140,6 +145,7 @@ pub enum Lint {
     IterOnEmptyCollections,
     IterOnSingleItems,
     IterSkipZero,
+    IterWithDrain,
     IteratorStepByZero,
     JustUnderscoresAndDigits,
     LargeDigitGroups,
@@ -149,6 +155,7 @@ pub enum Lint {
     Linkedlist,
     LintGroupsPriority,
     LittleEndianBytes,
+    LossyFloatLiteral,
     MacroMetavarsInUnsafe,
     MacroUseImports,
     MainRecursion,
@@ -180,6 +187,7 @@ pub enum Lint {
     MixedCaseHexLiterals,
     ModModuleFiles,
     ModuleInception,
+    ModuloArithmetic,
     ModuloOne,
     MultiAssignments,
     MultipleBoundLocations,
@@ -414,6 +422,7 @@ impl Lint {
         Lint::CharsLastCmp,
         Lint::CharsNextCmp,
         Lint::CheckedConversions,
+        Lint::ClearWithDrain,
         Lint::CloneOnRefPtr,
         Lint::CmpNull,
         Lint::CognitiveComplexity,
@@ -483,7 +492,9 @@ impl Lint {
         Lint::FallibleImplFrom,
         Lint::FieldScopedVisibilityModifiers,
         Lint::FiletypeIsFile,
+        Lint::FloatArithmetic,
         Lint::FnParamsExcessiveBools,
+        Lint::FnToNumericCastAny,
         Lint::FormatPushString,
         Lint::FourForwardSlashes,
         Lint::FromOverInto,
@@ -515,6 +526,8 @@ impl Lint {
         Lint::InlineModules,
         Lint::InlineTraitBounds,
         Lint::IntPlusOne,
+        Lint::IntegerDivision,
+        Lint::IntegerDivisionRemainderUsed,
         Lint::InvisibleCharacters,
         Lint::IsDigitAsciiRadix,
         Lint::ItemsAfterStatements,
@@ -523,6 +536,7 @@ impl Lint {
         Lint::IterOnEmptyCollections,
         Lint::IterOnSingleItems,
         Lint::IterSkipZero,
+        Lint::IterWithDrain,
         Lint::IteratorStepByZero,
         Lint::JustUnderscoresAndDigits,
         Lint::LargeDigitGroups,
@@ -532,6 +546,7 @@ impl Lint {
         Lint::Linkedlist,
         Lint::LintGroupsPriority,
         Lint::LittleEndianBytes,
+        Lint::LossyFloatLiteral,
         Lint::MacroMetavarsInUnsafe,
         Lint::MacroUseImports,
         Lint::MainRecursion,
@@ -563,6 +578,7 @@ impl Lint {
         Lint::MixedCaseHexLiterals,
         Lint::ModModuleFiles,
         Lint::ModuleInception,
+        Lint::ModuloArithmetic,
         Lint::ModuloOne,
         Lint::MultiAssignments,
         Lint::MultipleBoundLocations,
@@ -769,6 +785,7 @@ impl Lint {
             Lint::CharsLastCmp => "clippy::chars_last_cmp",
             Lint::CharsNextCmp => "clippy::chars_next_cmp",
             Lint::CheckedConversions => "clippy::checked_conversions",
+            Lint::ClearWithDrain => "clippy::clear_with_drain",
             Lint::CloneOnRefPtr => "clippy::clone_on_ref_ptr",
             Lint::CmpNull => "clippy::cmp_null",
             Lint::CognitiveComplexity => "clippy::cognitive_complexity",
@@ -838,7 +855,9 @@ impl Lint {
             Lint::FallibleImplFrom => "clippy::fallible_impl_from",
             Lint::FieldScopedVisibilityModifiers => "clippy::field_scoped_visibility_modifiers",
             Lint::FiletypeIsFile => "clippy::filetype_is_file",
+            Lint::FloatArithmetic => "clippy::float_arithmetic",
             Lint::FnParamsExcessiveBools => "clippy::fn_params_excessive_bools",
+            Lint::FnToNumericCastAny => "clippy::fn_to_numeric_cast_any",
             Lint::FormatPushString => "clippy::format_push_string",
             Lint::FourForwardSlashes => "clippy::four_forward_slashes",
             Lint::FromOverInto => "clippy::from_over_into",
@@ -870,6 +889,8 @@ impl Lint {
             Lint::InlineModules => "clippy::inline_modules",
             Lint::InlineTraitBounds => "clippy::inline_trait_bounds",
             Lint::IntPlusOne => "clippy::int_plus_one",
+            Lint::IntegerDivision => "clippy::integer_division",
+            Lint::IntegerDivisionRemainderUsed => "clippy::integer_division_remainder_used",
             Lint::InvisibleCharacters => "clippy::invisible_characters",
             Lint::IsDigitAsciiRadix => "clippy::is_digit_ascii_radix",
             Lint::ItemsAfterStatements => "clippy::items_after_statements",
@@ -878,6 +899,7 @@ impl Lint {
             Lint::IterOnEmptyCollections => "clippy::iter_on_empty_collections",
             Lint::IterOnSingleItems => "clippy::iter_on_single_items",
             Lint::IterSkipZero => "clippy::iter_skip_zero",
+            Lint::IterWithDrain => "clippy::iter_with_drain",
             Lint::IteratorStepByZero => "clippy::iterator_step_by_zero",
             Lint::JustUnderscoresAndDigits => "clippy::just_underscores_and_digits",
             Lint::LargeDigitGroups => "clippy::large_digit_groups",
@@ -887,6 +909,7 @@ impl Lint {
             Lint::Linkedlist => "clippy::linkedlist",
             Lint::LintGroupsPriority => "clippy::lint_groups_priority",
             Lint::LittleEndianBytes => "clippy::little_endian_bytes",
+            Lint::LossyFloatLiteral => "clippy::lossy_float_literal",
             Lint::MacroMetavarsInUnsafe => "clippy::macro_metavars_in_unsafe",
             Lint::MacroUseImports => "clippy::macro_use_imports",
             Lint::MainRecursion => "clippy::main_recursion",
@@ -918,6 +941,7 @@ impl Lint {
             Lint::MixedCaseHexLiterals => "clippy::mixed_case_hex_literals",
             Lint::ModModuleFiles => "clippy::mod_module_files",
             Lint::ModuleInception => "clippy::module_inception",
+            Lint::ModuloArithmetic => "clippy::modulo_arithmetic",
             Lint::ModuloOne => "clippy::modulo_one",
             Lint::MultiAssignments => "clippy::multi_assignments",
             Lint::MultipleBoundLocations => "clippy::multiple_bound_locations",
@@ -1148,6 +1172,7 @@ impl Lint {
             | Lint::BigEndianBytes
             | Lint::CfgNotTest
             | Lint::CheckedConversions
+            | Lint::ClearWithDrain
             | Lint::CloneOnRefPtr
             | Lint::CognitiveComplexity
             | Lint::CollapsibleElseIf
@@ -1181,7 +1206,9 @@ impl Lint {
             | Lint::FallibleImplFrom
             | Lint::FieldScopedVisibilityModifiers
             | Lint::FiletypeIsFile
+            | Lint::FloatArithmetic
             | Lint::FnParamsExcessiveBools
+            | Lint::FnToNumericCastAny
             | Lint::FormatPushString
             | Lint::GetUnwrap
             | Lint::HostEndianBytes
@@ -1197,13 +1224,17 @@ impl Lint {
             | Lint::InlineAsmX86IntelSyntax
             | Lint::InlineModules
             | Lint::InlineTraitBounds
+            | Lint::IntegerDivision
+            | Lint::IntegerDivisionRemainderUsed
             | Lint::ItemsAfterStatements
             | Lint::IterOnEmptyCollections
             | Lint::IterOnSingleItems
+            | Lint::IterWithDrain
             | Lint::LargeDigitGroups
             | Lint::LetUnderscoreUntyped
             | Lint::Linkedlist
             | Lint::LittleEndianBytes
+            | Lint::LossyFloatLiteral
             | Lint::MacroUseImports
             | Lint::ManualAssert
             | Lint::ManySingleCharNames
@@ -1216,6 +1247,7 @@ impl Lint {
             | Lint::MissingErrorsDoc
             | Lint::MissingInlineInPublicItems
             | Lint::ModModuleFiles
+            | Lint::ModuloArithmetic
             | Lint::MutexAtomic
             | Lint::MutexInteger
             | Lint::NeedlessRawStringHashes
@@ -1695,6 +1727,8 @@ impl Lint {
             | Lint::ExpectUsed
             | Lint::FieldScopedVisibilityModifiers
             | Lint::FiletypeIsFile
+            | Lint::FloatArithmetic
+            | Lint::FnToNumericCastAny
             | Lint::GetUnwrap
             | Lint::HostEndianBytes
             | Lint::IfThenSomeElseNone
@@ -1706,8 +1740,11 @@ impl Lint {
             | Lint::InlineAsmX86IntelSyntax
             | Lint::InlineModules
             | Lint::InlineTraitBounds
+            | Lint::IntegerDivision
+            | Lint::IntegerDivisionRemainderUsed
             | Lint::LetUnderscoreUntyped
             | Lint::LittleEndianBytes
+            | Lint::LossyFloatLiteral
             | Lint::MapErrIgnore
             | Lint::MapWithUnusedArgumentOverRanges
             | Lint::MemForget
@@ -1715,6 +1752,7 @@ impl Lint {
             | Lint::MissingAssertMessage
             | Lint::MissingInlineInPublicItems
             | Lint::ModModuleFiles
+            | Lint::ModuloArithmetic
             | Lint::MutexAtomic
             | Lint::MutexInteger
             | Lint::NeedlessRawStrings
@@ -1765,11 +1803,13 @@ impl Lint {
             | Lint::UseDebug
             | Lint::VerboseFileReads => &["clippy::restriction"],
             Lint::DebugAssertWithMutCall
+            | Lint::ClearWithDrain
             | Lint::DocLinkCode
             | Lint::EmptyEnums
             | Lint::FallibleImplFrom
             | Lint::IterOnEmptyCollections
             | Lint::IterOnSingleItems
+            | Lint::IterWithDrain
             | Lint::PathBufPushOverwrite
             | Lint::StringLitAsBytes
             | Lint::SuspiciousOperationGroupings
@@ -2370,6 +2410,14 @@ impl Lint {
             | Lint::StringAdd
             | Lint::StringAddAssign
             | Lint::WhileFloat => crate::syntax::typed::gap(self),
+            Lint::ClearWithDrain
+            | Lint::FloatArithmetic
+            | Lint::FnToNumericCastAny
+            | Lint::IntegerDivision
+            | Lint::IntegerDivisionRemainderUsed
+            | Lint::IterWithDrain
+            | Lint::LossyFloatLiteral
+            | Lint::ModuloArithmetic => crate::syntax::arithmetic::gap(self),
             Lint::DefaultUnionRepresentation | Lint::TrailingEmptyArray => crate::syntax::layouts::gap(self),
             Lint::ImplicitReturn => crate::syntax::tails::GAP,
             Lint::DebugAssertWithMutCall => crate::syntax::assertions::GAP,

@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 326 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
+lints that need a parse and nothing else (or no more than what the syntax settles), 334 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
 only once it is proven to be as correct as clippy's, as few are yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
@@ -390,6 +390,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::chars_last_cmp` | preview | gap |
 | `clippy::chars_next_cmp` | preview | gap |
 | `clippy::checked_conversions` | preview | gap |
+| `clippy::clear_with_drain` | preview | a corpus compared without it; gap |
 | `clippy::clone_on_ref_ptr` | preview | a corpus compared without it; gap |
 | `clippy::cmp_null` | preview | gap |
 | `clippy::cognitive_complexity` | preview | a difference on a corpus; gap; nothing generated |
@@ -458,7 +459,9 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::fallible_impl_from` | preview | a corpus compared without it; gap |
 | `clippy::field_scoped_visibility_modifiers` | preview | a difference on a corpus; gap |
 | `clippy::filetype_is_file` | preview | a corpus compared without it; gap |
+| `clippy::float_arithmetic` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::fn_params_excessive_bools` | preview | gap |
+| `clippy::fn_to_numeric_cast_any` | preview | a corpus compared without it; gap |
 | `clippy::format_push_string` | preview | a corpus compared without it; gap |
 | `clippy::four_forward_slashes` | preview | gap |
 | `clippy::from_over_into` | preview | gap; known: glob-in-module |
@@ -490,6 +493,8 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::inline_modules` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::inline_trait_bounds` | preview | a corpus compared without it; gap |
 | `clippy::int_plus_one` | preview | gap |
+| `clippy::integer_division` | preview | a corpus compared without it; gap |
+| `clippy::integer_division_remainder_used` | preview | a corpus compared without it; gap |
 | `clippy::invisible_characters` | preview | gap; nothing generated |
 | `clippy::is_digit_ascii_radix` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::items_after_statements` | preview | a difference on a corpus; gap |
@@ -498,6 +503,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::iter_on_empty_collections` | preview | a corpus compared without it; gap |
 | `clippy::iter_on_single_items` | preview | a corpus compared without it; gap |
 | `clippy::iter_skip_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::iter_with_drain` | preview | a corpus compared without it; gap |
 | `clippy::iterator_step_by_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::just_underscores_and_digits` | preview | gap |
 | `clippy::large_digit_groups` | preview | gap |
@@ -507,6 +513,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::linkedlist` | preview | gap; known: glob-in-module |
 | `clippy::lint_groups_priority` | preview | gap |
 | `clippy::little_endian_bytes` | preview | a corpus compared without it; gap |
+| `clippy::lossy_float_literal` | preview | a corpus compared without it; gap |
 | `clippy::macro_metavars_in_unsafe` | preview | a corpus compared without it; gap |
 | `clippy::macro_use_imports` | preview | a difference in the fixtures; gap; nothing generated |
 | `clippy::main_recursion` | preview | gap; nothing generated |
@@ -538,6 +545,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::mixed_case_hex_literals` | preview | gap |
 | `clippy::mod_module_files` | preview | a corpus compared without it; gap |
 | `clippy::module_inception` | preview | gap |
+| `clippy::modulo_arithmetic` | preview | a corpus compared without it; gap |
 | `clippy::modulo_one` | preview | gap |
 | `clippy::multi_assignments` | preview | gap |
 | `clippy::multiple_bound_locations` | preview | gap |
@@ -833,7 +841,7 @@ kind of machine):
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 326 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 334 lints,
 nearly all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -1430,7 +1438,7 @@ targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
 nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 196
-(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 277 of the 326 have a finding in 1,000 generated crates,
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 285 of the 334 have a finding in 1,000 generated crates,
 at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
@@ -2430,6 +2438,52 @@ Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-31, Linux
 
 **Time**, against main at 80ab63d with the lints off, but for `string_add_assign` where a workspace has `pedantic` on (2026-12-31, 4 vCPU Intel Xeon, 16 GB, Linux 6.18): with no cache on one thread, waaagh at a127110 takes 4,642 to 4,661 M
 instructions (+0.40%, `valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 9 --threads 4` on this repository and on the crate `cc` 1.15.0 finds no metric slower, no real difference for 15, and can't tell for 1. The findings are the same.
+
+### Twelfth batch of #112: 8 lints on arithmetic, casts and `drain`
+
+`float_arithmetic`, `fn_to_numeric_cast_any`, `integer_division`, `integer_division_remainder_used`, `lossy_float_literal` and `modulo_arithmetic` of clippy's `restriction` group, `clear_with_drain` and `iter_with_drain` of its `nursery`.
+All are in `src/syntax/arithmetic.rs`, ported from clippy's source at 1.100.0. They are off, as clippy's are, until something turns one on, and in preview.
+
+- **The types** are read as for the eleventh batch, with `Cx::exact` of `src/syntax/options/ty.rs`. It knows now whether an integer can be negative, that a name is a function's, what a `for` over a range or a closure that a range is mapped with is given, and
+  what a `HashSet` and a `BinaryHeap` are. What a `len`, a `capacity`, an `addr`, a `size_of` or an `as_secs` gives is taken for an unsigned integer, also of a type that isn't known: a guess, by the name.
+- An operator has a finding only where the types of both sides are known. `a / 2` of an `a` that isn't may be a `Duration`'s.
+- `float_arithmetic` has the outermost operator alone, and nothing in a constant. Where what is around an operator may be of floats, neither has a finding: clippy has one of the two, and nagz can't tell which.
+- `modulo_arithmetic` folds literals, operators on them, the file's constants and `i32::MAX`, for `-5 % 2`. `allow-comparison-to-zero` in clippy.toml is read: `a % 2 == 0` has no finding unless it is `false`.
+- `lossy_float_literal` takes a literal for an `f32` by its suffix, a cast, or the type of its `let` or constant. Any other has a finding only where an `f64` loses its value too.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-31, Linux, 4 vCPU, toolchain 1.100.1; with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::clear_with_drain` | 34 | 0 | 0 |
+| `clippy::float_arithmetic` | 93 | 0 | 3 |
+| `clippy::fn_to_numeric_cast_any` | 17 | 0 | 0 |
+| `clippy::integer_division` | 97 | 0 | 0 |
+| `clippy::integer_division_remainder_used` | 218 | 0 | 0 |
+| `clippy::iter_with_drain` | 16 | 0 | 0 |
+| `clippy::lossy_float_literal` | 22 | 0 | 0 |
+| `clippy::modulo_arithmetic` | 57 | 0 | 0 |
+
+The three of `float_arithmetic` are a `0.0 / 0.0` that a macro of the file writes or is given, and one whose sides are a block and an `if`.
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints <the 8> --work DIR --target DIR --out result.json`, then `table`, on the 183 crates of a local cargo registry
+(2026-12-31, Linux, 4 vCPU, clippy 1.100.1); 101 of them build offline.
+
+| lint | both | nagz only: `cfg` off | nagz only: test code | nagz only: file not read | nagz only: unexplained | clippy only |
+|---|--:|--:|--:|--:|--:|--:|
+| `float_arithmetic` | 12 | 0 | 0 | 0 | 0 | 4 |
+| `fn_to_numeric_cast_any` | 2 | 0 | 0 | 0 | 0 | 0 |
+| `integer_division` | 63 | 11 | 10 | 27 | 0 | 52 |
+| `integer_division_remainder_used` | 118 | 15 | 14 | 52 | 0 | 119 |
+| `iter_with_drain` | 1 | 0 | 0 | 0 | 0 | 0 |
+| `modulo_arithmetic` | 1 | 0 | 2 | 0 | 0 | 4 |
+
+- **`integer_division` and `integer_division_remainder_used` miss about half of what clippy finds there**: 52 of 115 and 119 of 237. Those read, 35 of the 119, have a constant of another file or of a trait on one side (`offset / BYTE`, `% V::BYTES`),
+  a number that a method of another type gives, what the closure of a `retain` is given, or are in a macro.
+- `clear_with_drain` and `lossy_float_literal` have no finding there, and the others but the two on integers have few: for those the fixtures and the property tests say more.
+
+**Time**, against main at 1a929a3 with the lints off (2026-12-31, 4 vCPU Intel Xeon @ 2.10GHz, 16 GB, Linux 6.18): with no cache on one thread, waaagh at a127110 takes 4,467 to 4,468 M instructions (+0.01%,
+`valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4` on this repository and on the crate `cc` 1.15.0 finds no metric slower, no real difference for 7, and can't tell for 9: the machine was too noisy. The findings are the same.
 
 ### First batch of #113: 8 of rustc's own lints
 

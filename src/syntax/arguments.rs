@@ -1002,7 +1002,7 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
 }
 
 /// Which of the families that [`of_a_family`] asks are on, in its order.
-fn families_on(config: &Config) -> [bool; 13] {
+fn families_on(config: &Config) -> [bool; 14] {
     let any_on = |lints: &[Lint]| lints.iter().any(|lint| config.on.has(*lint));
     [
         super::restrictions::is_on(),
@@ -1014,6 +1014,7 @@ fn families_on(config: &Config) -> [bool; 13] {
         super::std_values::is_on(),
         super::tails::is_on(),
         super::typed::is_on(),
+        super::arithmetic::is_on(),
         any_on(super::cases::LINTS),
         any_on(super::leftovers::LINTS),
         any_on(super::unused::LINTS),
@@ -1022,9 +1023,9 @@ fn families_on(config: &Config) -> [bool; 13] {
 }
 
 /// May `token` matter to a family that is `on`? `last` is the token before it, and `solid` the one before that is no space.
-fn of_a_family(on: [bool; 13], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
+fn of_a_family(on: [bool; 14], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
     let (kind, text) = (token.kind(), token.text());
-    let [restricted, forbids, constructs, calls, values, pushes, of_std, tails, typed, cases, leftovers, unused, unexpected] = on;
+    let [restricted, forbids, constructs, calls, values, pushes, of_std, tails, typed, numbers, cases, leftovers, unused, unexpected] = on;
     (restricted && super::restrictions::may_matter(kind, text, last, solid))
         || (forbids && super::usages::may_matter(kind, text, solid, config))
         || (constructs && super::constructs::may_matter(kind, text, solid))
@@ -1034,6 +1035,7 @@ fn of_a_family(on: [bool; 13], token: &SyntaxToken, last: SyntaxKind, solid: Syn
         || (of_std && super::std_values::may_matter(kind, text))
         || (tails && super::tails::may_matter(kind, solid))
         || (typed && super::typed::may_matter(kind, text, last))
+        || (numbers && super::arithmetic::may_matter(kind, text))
         || (cases && super::cases::may_matter(kind, text, solid))
         || (leftovers && super::leftovers::may_matter(kind, text, last, solid))
         || (unused && super::unused::may_matter(token, solid))
