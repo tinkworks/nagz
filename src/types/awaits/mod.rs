@@ -15,6 +15,7 @@ use super::disallowed::Paths;
 use super::made::{Made, Of, is_core, is_std};
 use super::spans::{expression, without_parens};
 use crate::Lint;
+use crate::suggest::Told;
 use lower::{Context, Lowering, Origin};
 use ra_ap_hir_def::hir::{ClosureKind, CoroutineKind, CoroutineSource, Expr, ExprId};
 use ra_ap_hir_def::signatures::StructSignature;
@@ -127,6 +128,7 @@ fn of_body(of: &Of<'_>, lints: &[Lint], (coroutine, root, source): (ExprId, Expr
                         attrs: attrs.clone(),
                         of_crate: false,
                         paths: Paths::default(),
+                        told: Told::Nothing,
                     },
                 )),
             }

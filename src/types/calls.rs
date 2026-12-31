@@ -7,6 +7,7 @@
 use super::made::{Of, Seen, is_core, is_std};
 use super::spans::{At, Expansion, expression, tokens};
 use crate::Lint;
+use crate::suggest::Told;
 use crate::syntax::{C_STR_LITERALS, CONCAT, FROM_BYTES, FROM_PTR, MANUALLY, is_nul_terminated, is_useless_as, printed};
 use ra_ap_hir_def::hir::{Expr, ExprId, Literal};
 use ra_ap_hir_def::signatures::{FunctionSignature, StructSignature};
@@ -284,7 +285,15 @@ impl Of<'_> {
                 _ => return None,
             },
             _ if ty.is_none_or(super::bodies::is_unknown) => {
-                return Some(Seen { lint: Lint::ExplicitWrite, expr: Some(expr), node, message: None, since: 0, place });
+                return Some(Seen {
+                    lint: Lint::ExplicitWrite,
+                    expr: Some(expr),
+                    node,
+                    message: None,
+                    since: 0,
+                    place,
+                    told: Told::Nothing,
+                });
             }
             _ => return None,
         };
@@ -293,7 +302,7 @@ impl Of<'_> {
             None => format!("{to}().write_fmt(...)"),
         };
         let message = Some(format!("use of `{used}.unwrap()`").into());
-        Some(Seen { lint: Lint::ExplicitWrite, expr: Some(expr), node, message, since: 0, place })
+        Some(Seen { lint: Lint::ExplicitWrite, expr: Some(expr), node, message, since: 0, place, told: Told::Nothing })
     }
 
     /// The macro, `write` or `writeln`, that wrote the call `written` of `write_fmt`.
@@ -379,6 +388,7 @@ impl Of<'_> {
             message: Some(MANUALLY.into()),
             since: C_STR_LITERALS,
             place,
+            told: Told::Nothing,
         })
     }
 
@@ -419,7 +429,7 @@ impl Of<'_> {
             None => self.place(&node),
         };
         let message = Some(if from_ptr { FROM_PTR } else { FROM_BYTES }.into());
-        Some(Seen { lint: Lint::ManualCStrLiterals, expr: Some(expr), node, message, since: C_STR_LITERALS, place })
+        Some(Seen { lint: Lint::ManualCStrLiterals, expr: Some(expr), node, message, since: C_STR_LITERALS, place, told: Told::Nothing })
     }
 
     /// Whether the crate's edition has `c".."`.
@@ -463,7 +473,7 @@ impl Of<'_> {
 /// What is found of `node`, a macro's call.
 fn seen(lint: Lint, within: &Expansion<'_>, node: &SyntaxNode, place: At, message: Cow<'static, str>) -> Seen {
     let node = InFile::new(within.call.into(), node.clone());
-    Seen { lint, expr: None, node, message: Some(message), since: 0, place: Some(place) }
+    Seen { lint, expr: None, node, message: Some(message), since: 0, place: Some(place), told: Told::Nothing }
 }
 
 /// `edition` as a year.

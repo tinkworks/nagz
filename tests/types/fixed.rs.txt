@@ -1,0 +1,41 @@
+pub struct Row {
+    pub o: Option<String>,
+}
+
+pub fn operators(x: i32, y: i32, r: &i32) -> i32 {
+    let _ = (x + y + 0) * y;
+    let _ = 0 + (x * 1);
+    let _ = (x + 0).abs();
+    let _ = r + 0;
+    0 + { x } * 2;
+    x + y + 0
+}
+
+pub fn calls(c: char, s: &str, b: &[u8]) -> bool {
+    let _ = (s.repeat(1), b.repeat(1), s.chars().map(|c| c).nth(0));
+    s.chars().next() == Some('a') || c.is_digit(10) || c.is_digit(16)
+}
+
+pub fn ranges(x: i32, a: bool) -> bool {
+    (a && x >= 1 && x < 9) || x < 1 || x > 20
+}
+
+pub fn maps(o: Option<i32>, row: &mut Row) -> Option<i32> {
+    match &mut row.o {
+        Some(x) => Some(x.pop()),
+        None => None,
+    };
+    if let Some(x) = &row.o {
+        Some(x.len())
+    } else {
+        None
+    };
+    match o {
+        Some(x) => Some(match Some(x + 0) {
+            Some(y) => Some(y.abs()),
+            None {} => None,
+        }),
+        None { .. } => None,
+    }
+    .and_then(|x| x)
+}

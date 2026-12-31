@@ -4,7 +4,7 @@
 //! The first looks only at what is written in a file. The two on masks want the comparison, its operators and its constants to be from one
 //! place, and leave alone what a macro of another crate writes. The last three take what any macro makes.
 
-use super::bodies::is_unknown;
+use super::bodies::{is_unknown, written_at};
 use super::bounds::{has_a_variable, is_taken_for_a_proc_macro_s, node_of, place, variable};
 use super::constants::{Found, is_same, token_of};
 use super::consts::{self, Consts, Int, No};
@@ -12,6 +12,7 @@ use super::made::{Of, Seen};
 use super::same::{Same, has_side_effects};
 use super::spans::{At, Expansion, without_parens};
 use crate::Lint;
+use crate::suggest::Told;
 use ra_ap_hir_def::HasModule;
 use ra_ap_hir_def::expr_store::ExpressionStore;
 use ra_ap_hir_def::hir::{ArithOp, BinaryOp, BindingId, CmpOp, Expr, ExprId, LogicOp, Ordering as Direction};
@@ -79,8 +80,10 @@ pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
         {
             let (less, more) = if ordering == Direction::Less { (lhs, rhs) } else { (rhs, lhs) };
             if reader.may_be_absurd(less, more, strict) && reader.context(&node).is_none() {
-                let answer = reader.is_absurd(id, less, more, strict).map(|found| found.then_some(ABSURD));
-                reader.say(Lint::AbsurdExtremeComparisons, (id, &node), answer);
+                let answer = reader.absurd(id, less, more, strict);
+                let told = answer.ok().flatten().and_then(|absurd| reader.explained(absurd, lhs, rhs)).unwrap_or_default();
+                let at = place(of, &node);
+                reader.say_at(Lint::AbsurdExtremeComparisons, (id, &node), at, answer.map(|found| found.map(|_| ABSURD)), told);
             }
         }
         if is_on(Lint::BadBitMask) || is_on(Lint::IneffectiveBitMask) {
@@ -117,19 +120,38 @@ struct Reader<'a> {
 /// A variable's comparison with a constant.
 struct Bound {
     variable: BindingId,
+    /// Where it is named.
+    name: ExprId,
     value: ExprId,
     /// Which side of the value the variable is on.
     side: Ordering,
     is_closed: bool,
 }
 
+/// Why a comparison is absurd: `end` is the least value of its type, or else the greatest.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Absurd {
+    end: ExprId,
+    is_least: bool,
+    so: Always,
+}
+
+/// Clippy's `AbsurdComparisonResult`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Always {
+    False,
+    True,
+    /// The two sides are equal wherever it is true.
+    Equal,
+}
+
 impl<'a> Reader<'a> {
     fn say(&mut self, lint: Lint, (id, node): Whole<'_>, answer: Answer<Option<&'static str>>) {
         let at = place(self.of, node);
-        self.say_at(lint, (id, node), at, answer);
+        self.say_at(lint, (id, node), at, answer, Told::Nothing);
     }
 
-    fn say_at(&mut self, lint: Lint, (id, node): Whole<'_>, at: Option<At>, answer: Answer<Option<&'static str>>) {
+    fn say_at(&mut self, lint: Lint, (id, node): Whole<'_>, at: Option<At>, answer: Answer<Option<&'static str>>, told: Told) {
         let message = match answer {
             Ok(None) | Err(No::Constant) => return,
             Ok(Some(message)) => Some(message.into()),
@@ -137,7 +159,7 @@ impl<'a> Reader<'a> {
         };
         // `RangeInclusive::contains` is of 1.35.
         let since = if lint == Lint::ManualRangeContains { 35 } else { 0 };
-        self.out.seen.push(Seen { lint, expr: Some(id), node: node.clone(), message, since, place: at });
+        self.out.seen.push(Seen { lint, expr: Some(id), node: node.clone(), message, since, place: at, told });
     }
 
     fn consts(&mut self, id: ExprId) -> Answer<Consts<'a>> {
@@ -172,23 +194,55 @@ impl<'a> Reader<'a> {
     }
 
     /// Clippy's `detect_absurd_comparison`.
-    fn is_absurd(&mut self, id: ExprId, less: ExprId, more: ExprId, strict: bool) -> Answer<bool> {
+    fn absurd(&mut self, id: ExprId, less: ExprId, more: ExprId, strict: bool) -> Answer<Option<Absurd>> {
         let consts = self.consts(id)?;
         let (one, other) = (consts.infer.expr_ty(less), consts.infer.expr_ty(more));
         let (left, right) = (consts.extreme(less), consts.extreme(more));
         if (left, right) == (Err(No::Constant), Err(No::Constant)) {
-            return Ok(false);
+            return Ok(None);
         }
         // The type of a number may be known by the other side alone.
         if is_unknown(one) || is_unknown(other) {
             return Err(No::Answer);
         }
         if !is_same(one, other) || self.casts_a_size(&consts, less)? || self.casts_a_size(&consts, more)? {
-            return Ok(false);
+            return Ok(None);
         }
         let end = |end: Answer<Option<Ordering>>| if end == Err(No::Constant) { Ok(None) } else { end };
         let (left, right) = (end(left)?, end(right)?);
-        Ok(if strict { left == Some(Ordering::Greater) || right == Some(Ordering::Less) } else { left.is_some() || right.is_some() })
+        let (is_least, is_greatest) = (|end| end == Some(Ordering::Less), |end| end == Some(Ordering::Greater));
+        let so = |end: ExprId, is_least: bool, so: Always| Some(Absurd { end, is_least, so });
+        Ok(match strict {
+            true if is_greatest(left) => so(less, false, Always::False),
+            true if is_least(right) => so(more, true, Always::False),
+            false if is_least(left) => so(less, true, Always::True),
+            false if is_greatest(left) => so(less, false, Always::Equal),
+            false if is_least(right) => so(more, true, Always::Equal),
+            false if is_greatest(right) => so(more, false, Always::True),
+            _ => None,
+        })
+    }
+
+    /// Why `lhs` and `rhs` are absurd to compare, as clippy says it.
+    fn explained(&self, absurd: Absurd, lhs: ExprId, rhs: ExprId) -> Option<Told> {
+        let so = match absurd.so {
+            Always::False => "this comparison is always false".to_owned(),
+            Always::True => "this comparison is always true".to_owned(),
+            Always::Equal => format!(
+                "the case where the two sides are not equal never occurs, consider using `{} == {}` instead",
+                self.source(lhs)?,
+                self.source(rhs)?
+            ),
+        };
+        let which = if absurd.is_least { "minimum" } else { "maximum" };
+        Some(Told::Help(format!("because `{}` is the {which} value for this type, {so}", self.source(absurd.end)?)))
+    }
+
+    /// The text of `expr` with the parentheses around it, when it is written in a file and no macro's.
+    fn source(&self, expr: ExprId) -> Option<&'a str> {
+        let (node, ..) = written_at(self.of.db, self.of.map, expr)?;
+        let (file, range) = place(self.of, &node)?;
+        self.of.db.file_text(file).text(self.of.db).get(range.start().into()..range.end().into())
     }
 
     /// Whether `expr` is a cast between a `usize` or an `isize` and another type.
@@ -334,9 +388,11 @@ impl<'a> Reader<'a> {
             let first = self.bound(left).filter(|first| first.variable == last.variable && first.side != last.side);
             if let Some(first) = first {
                 let answer = self.range(whole.0, is_and, &first, &last);
+                let told = if matches!(answer, Ok(Some(_))) { self.contains(is_and, &first, &last) } else { None };
+                let told = told.unwrap_or_default();
                 match at {
-                    None => self.say(Lint::ManualRangeContains, whole, answer),
-                    at => self.say_at(Lint::ManualRangeContains, whole, at, answer),
+                    None => self.say_at(Lint::ManualRangeContains, whole, place(self.of, whole.1), answer, told),
+                    at => self.say_at(Lint::ManualRangeContains, whole, at, answer, told),
                 }
             }
             match self.of.body[left] {
@@ -366,11 +422,21 @@ impl<'a> Reader<'a> {
             return None;
         };
         let side = if ordering == Direction::Less { Ordering::Less } else { Ordering::Greater };
-        let (variable, value, side) = match variable(self.of, self.of.body, lhs) {
-            Some(variable) => (variable, rhs, side),
-            None => (variable(self.of, self.of.body, rhs)?, lhs, side.reverse()),
+        let (variable, name, value, side) = match variable(self.of, self.of.body, lhs) {
+            Some(variable) => (variable, lhs, rhs, side),
+            None => (variable(self.of, self.of.body, rhs)?, rhs, lhs, side.reverse()),
         };
-        self.may_be_constant(value).then_some(Bound { variable, value, side, is_closed: !strict })
+        self.may_be_constant(value).then_some(Bound { variable, name, value, side, is_closed: !strict })
+    }
+
+    /// The call of `contains` that says what `one` and `other` do, which [`Reader::range`] is right for.
+    fn contains(&self, is_and: bool, one: &Bound, other: &Bound) -> Option<Told> {
+        // Of an `or`, what is below the range is below its start.
+        let (lower, upper) = if (one.side == Ordering::Less) == is_and { (other, one) } else { (one, other) };
+        let dots = if upper.is_closed == is_and { "..=" } else { ".." };
+        let (name, low, high) = (self.source(one.name)?, self.source(lower.value)?, self.source(upper.value)?);
+        let (not, space) = (if is_and { "" } else { "!" }, if low.ends_with('.') { " " } else { "" });
+        Some(Told::Contains(format!("{not}({low}{space}{dots}{high}).contains(&{name})")))
     }
 
     /// What clippy says of the bounds `one` and `other`, on two sides of one variable.

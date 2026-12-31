@@ -11,6 +11,7 @@ use super::disallowed::with_dollar;
 use super::made::{Of, Seen};
 use super::spans::{At, Expansion, expression, tokens};
 use crate::Lint;
+use crate::suggest::Told;
 use ra_ap_hir_def::expr_store::ExpressionStore;
 use ra_ap_hir_def::hir::{BinaryOp, BindingId, Expr, ExprId};
 use ra_ap_hir_def::resolver::{HasResolver, ValueNs};
@@ -58,7 +59,15 @@ pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
         };
         if !is_taken_for_a_proc_macro_s(of, &node) {
             let place = node_of(of, at).and_then(|node| place(of, &node));
-            out.seen.push(Seen { lint: LINT, expr: Some(id), node, message: message.map(Into::into), since: 0, place });
+            out.seen.push(Seen {
+                lint: LINT,
+                expr: Some(id),
+                node,
+                message: message.map(Into::into),
+                since: 0,
+                place,
+                told: Told::Nothing,
+            });
         }
     }
     out
