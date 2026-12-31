@@ -121,12 +121,14 @@ struct Piece {
     is_name: bool,
     /// Whether it is, or has, a `$b:block`.
     is_block: bool,
+    /// Whether it is one token that a `$t:tt` has put here ([`rules::Expansion::single`]).
+    is_single: bool,
 }
 
 impl Piece {
     /// What the definition `by` in `text` has itself.
     fn of_rule(segment: &rules::Segment, text: Source, by: usize, outside: bool) -> Piece {
-        Piece { at: segment.at.clone(), file: segment.of.start, text, by, outside, is_name: false, is_block: false }
+        Piece { at: segment.at.clone(), file: segment.of.start, text, by, outside, is_name: false, is_block: false, is_single: false }
     }
 }
 
@@ -251,12 +253,16 @@ impl Expanded {
         block.is_some() && before.all(|item| self.ends(&item) == block)
     }
 
+    /// Whether the call gives all of `node`, the parentheses that it is in too: those that are written around a `$e` to keep it in one are nobody's.
+    fn gives(&self, node: &SyntaxNode) -> bool {
+        self.piece(node.text_range().start().into()).is_some() && self.is_given(node)
+    }
+
     /// `node` without the parentheses around it that the call didn't give, when it gave what is in them: rustc has the `$e` of a
     /// `($e)` where that is written.
     fn peeled(&self, node: &SyntaxNode) -> SyntaxNode {
         let inside = |n: &SyntaxNode| if n.kind() == SyntaxKind::PAREN_EXPR { n.first_child() } else { None };
-        let peeled = std::iter::successors(Some(node.clone()), inside).last().unwrap_or_else(|| node.clone());
-        if !self.is_given(node) && self.is_given(&peeled) { peeled } else { node.clone() }
+        std::iter::successors(Some(node.clone()), inside).find(|n| self.gives(n)).unwrap_or_else(|| node.clone())
     }
 
     /// The value that the call gives, where it is an expression.
@@ -340,15 +346,33 @@ impl Expanded {
         }
     }
 
+    /// Whether the definition goes on with a value that `given` begins in `node`, as in `$a / 8`.
+    fn is_followed_by_an_operator(&self, node: &SyntaxNode, given: &Piece) -> bool {
+        let Some(end) = given.at.end.checked_sub(1).and_then(|at| TextSize::try_from(at).ok()) else { return false };
+        let last = if node.text_range().contains(end) { node.token_at_offset(end).left_biased() } else { None };
+        let next = std::iter::successors(last.and_then(|t| t.next_token()), SyntaxToken::next_token);
+        let mut next = next.skip_while(|t| t.kind().is_trivia() || self.piece(t.text_range().start().into()).is_none());
+        next.next().is_some_and(|t| {
+            let is_operator = t.kind().is_punct() && !matches!(t.text(), "," | ";" | ")" | "]" | "}" | "{" | "=>" | ":");
+            let is_given = self.piece(t.text_range().start().into()).is_some_and(|p| p.by == 0);
+            !is_given && (is_operator || t.kind() == SyntaxKind::AS_KW)
+        })
+    }
+
     /// Where the file, or the definition of another one, has a finding on `node` that starts at `start`. What a definition begins is there, whatever `$name` it has in
     /// it. `None` for what an argument begins and the definition goes on with, as in `$a == $b`: clippy says nothing of some of it,
     /// and rustc has the rest at the `$a` or after it.
     pub(crate) fn place(&self, node: &SyntaxNode, start: TextSize, lint: Lint) -> Option<(Source, TextSize)> {
         let node = &self.peeled(node);
         let own = node.text_range().start();
-        // What the call didn't give before what it gave is the parentheses around it.
+        // What the call didn't give before what it gave is the parentheses around it. Those that it gave are a part of it to rustc.
         let is_put_around = self.piece(start.into()).is_none_or(|p| p.by != 0);
-        let start = if start < own && is_put_around && self.is_given(node) { own } else { start };
+        let start = if start < own && is_put_around && self.is_given(node) {
+            let around = node.ancestors().skip(1).take_while(|n| n.kind() == SyntaxKind::PAREN_EXPR);
+            around.filter(|n| self.gives(n)).last().map_or(own, |n| n.text_range().start())
+        } else {
+            start
+        };
         let at = usize::from(start);
         // A parenthesis of the definition's before what the call gave isn't where that starts.
         let first = self.piece(at).filter(|first| !first.outside).filter(|first| {
@@ -365,6 +389,10 @@ impl Expanded {
         // A field without a visibility starts with its name or its type, and rustc has it at the `$name` when that is of an argument.
         let is_field = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::RECORD_FIELD | SyntaxKind::TUPLE_FIELD) && !is_visibility(n);
         if self.unseen.contains(&at) || first.is_name && whole.as_ref().is_some_and(is_field) {
+            return None;
+        }
+        // In the arguments of a macro of std's there are only tokens: what a definition's operator follows may be one side of a value.
+        if whole.is_none() && first.by == 0 && self.is_followed_by_an_operator(node, first) {
             return None;
         }
         // clippy says nothing of an item that a library's macro has a part in, whatever is in a visibility that the call gave, nor of what
@@ -539,7 +567,7 @@ enum Asked {
 /// What a file's crates want of the calls of libraries' macros ([`of_libraries`]).
 #[derive(Clone, Copy)]
 pub(crate) struct Wanted<'a> {
-    /// Whether the value that a call has may be a finding, whatever it is given.
+    /// Whether a plain name or value that a call gives, or the value that it has, may be a finding.
     pub(crate) values: bool,
     /// The names that `clippy.toml` disallows.
     pub(crate) names: &'a [&'a str],
@@ -601,6 +629,7 @@ fn pieces(
 ) -> (Vec<Piece>, Vec<usize>) {
     let mut pieces = Vec::new();
     let mut unseen = expansion.unseen.clone();
+    let mut single = HashSet::new();
     for segment in &expansion.segments {
         if segment.from == rules::From::Rule {
             pieces.push(Piece::of_rule(segment, source, by, outside));
@@ -611,6 +640,11 @@ fn pieces(
         let start = segment.at.start + put;
         let is_name = segment.from == rules::From::Other;
         let is_block = segment.from == rules::From::Block;
+        // The second time that a `$t:tt` puts a token somewhere, rustc has it at that `$t`.
+        let is_single = expansion.single.binary_search(&segment.at.start).is_ok();
+        if is_single && !single.insert(segment.of.start) {
+            unseen.push(start);
+        }
         let Some(outer) = call.pieces else {
             pieces.push(Piece {
                 at: start..segment.at.end - put,
@@ -620,6 +654,7 @@ fn pieces(
                 outside: false,
                 is_name,
                 is_block,
+                is_single,
             });
             continue;
         };
@@ -627,6 +662,9 @@ fn pieces(
         unseen.extend(inside.map(|at| start + at - segment.of.start));
         let first = outer.partition_point(|p| p.at.end <= segment.of.start);
         for piece in outer[first..].iter().take_while(|p| p.at.start < segment.of.end) {
+            if is_single && piece.is_single {
+                unseen.push(start);
+            }
             let (from, to) = (piece.at.start.max(segment.of.start), piece.at.end.min(segment.of.end));
             pieces.push(Piece {
                 at: start + from - segment.of.start..start + to - segment.of.start,
@@ -636,6 +674,7 @@ fn pieces(
                 outside: piece.outside,
                 is_name: is_name || piece.is_name,
                 is_block: is_block || piece.is_block,
+                is_single: is_single || piece.is_single,
             });
         }
     }

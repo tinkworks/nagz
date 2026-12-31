@@ -230,13 +230,14 @@ pub(crate) fn lint_shared(
     let mut written = metered("expansions", || crate::expansion::of_given(text, file.syntax(), &own, given));
     if !libraries.is_empty() {
         let all = [given, libraries].concat();
-        // `implicit_return` is about the value of a call, whatever is in it.
+        // Some lints may be about any call, whatever it is given.
         let above = |c: &Crates<'_>| c.views.iter().flat_map(|v| v.above.attrs.iter().chain(v.below.values().flatten())).cloned().collect();
         let may = |c: &Crates<'_>| -> bool {
             let above: Vec<String> = above(c);
-            c.config.may_report(Lint::ImplicitReturn, above.iter())
+            OF_ANY_CALL.iter().any(|lint| c.config.may_report(*lint, above.iter()))
         };
-        let wants_values = text.contains("implicit_return") || text.contains("restriction") || crates.iter().any(may);
+        let names_one = || OF_ANY_CALL.iter().any(|lint| text.contains(lint.name().trim_start_matches("clippy::")));
+        let wants_values = text.contains("restriction") || names_one() || crates.iter().any(may);
         let names: Vec<&str> = crates.iter().flat_map(|c| &c.config.items.disallowed_names).map(String::as_str).collect();
         let wanted = crate::expansion::Wanted { values: wants_values, names: &names };
         let of_libraries = || crate::expansion::of_libraries(text, file.syntax(), &own, (&all, handed), wanted);
@@ -934,6 +935,39 @@ fn lint_for(
     }
     out
 }
+
+/// The lints that may be about a plain name or value that a library's macro is given (`v[0]`, `a / b`), or about the value of its call. All of
+/// them are off by default. Where one is on, no call is skipped by what it is given ([`crate::expansion::Wanted::values`]).
+const OF_ANY_CALL: &[Lint] = &[
+    Lint::AsConversions,
+    Lint::AsUnderscore,
+    Lint::BigEndianBytes,
+    Lint::CloneOnRefPtr,
+    Lint::CreateDir,
+    Lint::DefaultInsteadOfIterEmpty,
+    Lint::DerefBySlicing,
+    Lint::FiletypeIsFile,
+    Lint::FloatArithmetic,
+    Lint::FnToNumericCastAny,
+    Lint::HostEndianBytes,
+    Lint::ImplicitReturn,
+    Lint::IndexingSlicing,
+    Lint::IntegerDivision,
+    Lint::IntegerDivisionRemainderUsed,
+    Lint::IterOnEmptyCollections,
+    Lint::IterOnSingleItems,
+    Lint::IterWithDrain,
+    Lint::LittleEndianBytes,
+    Lint::MemForget,
+    Lint::MinIdentChars,
+    Lint::ModuloArithmetic,
+    Lint::QuestionMarkUsed,
+    Lint::StrToString,
+    Lint::StringSlice,
+    Lint::TryErr,
+    Lint::UnusedResultOk,
+    Lint::VerboseFileReads,
+];
 
 /// What takes a finding with what is around it in a macro's arguments.
 type Report<'a> = dyn FnMut(Lint, &SyntaxNode, TextSize, String, &tokens::Scope) + 'a;

@@ -12,8 +12,9 @@ const PLAIN: [&str; 11] = ["Self", "as", "await", "crate", "dyn", "false", "in",
 const PLAIN_MACROS: [&str; 10] =
     ["concat", "env", "file", "format", "format_args", "include_bytes", "include_str", "line", "stringify", "vec"];
 
-/// Methods that a lint is about wherever they are called.
-const METHODS: [&str; 4] = ["expect", "expect_err", "unwrap", "unwrap_err"];
+/// Methods that a lint is about wherever they are called, a trait that one is about wherever it is implemented, and a keyword that is one only
+/// before a name.
+const WORDS: [&str; 6] = ["Wake", "expect", "expect_err", "union", "unwrap", "unwrap_err"];
 
 fn in_word(c: char) -> bool {
     c == '_' || c.is_alphanumeric()
@@ -43,8 +44,13 @@ fn is_plain_number(word: &str, rest: &str) -> bool {
 
 /// Whether a lint that looks into expansions may have a finding in `text`, the tokens that a file or a macro of its crate gives a library's.
 /// `whose` says of the name of a macro that is known whether only libraries have it: one of the crate's own may be given by its name, for the
-/// library's to call. `names` are those that `clippy.toml` disallows. It may say yes for nothing, and says yes to what it doesn't know.
+/// library's to call. `names` are those that `clippy.toml` disallows. It may say yes for nothing, and says yes to what it doesn't know. It isn't
+/// asked where a lint is on that is about plain names and values. A name that a definition makes a type's or a constant's is missed.
 pub(super) fn may_tell(text: &str, names: &[&str], whose: &dyn Fn(&str) -> Option<bool>) -> bool {
+    // One of them may be one that can't be seen.
+    if !text.is_ascii() {
+        return true;
+    }
     let mut rest = text;
     // The word before, when only spaces and one `:` are after it, and whether there is a `=` since the last `,`.
     let (mut before, mut joins, mut assigns) = ("", false, false);
@@ -74,7 +80,7 @@ pub(super) fn may_tell(text: &str, names: &[&str], whose: &dyn Fn(&str) -> Optio
             let tells = word.chars().all(|c| c == '_' || c.is_ascii_digit())
                 || TELLING.contains(&word)
                 || names.contains(&word)
-                || METHODS.contains(&word)
+                || WORDS.contains(&word)
                 || SyntaxKind::from_keyword(word, KEYWORDS).is_some() && !PLAIN.contains(&word)
                 || whose(word) == Some(false)
                 || is_call && !PLAIN_MACROS.contains(&word) && whose(word).is_none()
@@ -106,6 +112,8 @@ pub(super) fn may_tell(text: &str, names: &[&str], whose: &dyn Fn(&str) -> Optio
             '-' if rest.starts_with(|c: char| c.is_ascii_digit()) && before.is_empty() && !after_value => {}
             // A reference, and not what takes two numbers' bits or two conditions.
             '&' if !rest.starts_with(|c: char| c.is_whitespace() || c.is_ascii_digit() || matches!(c, '&' | '=')) => before = "",
+            // `% 1` is always 0.
+            '%' if rest.trim_start().trim_start_matches('-').starts_with('1') => return true,
             '*' | '%' if !rest.starts_with('=') => before = "",
             '!' | '<' | '>' if !rest.starts_with(first) => before = "",
             '(' | ')' | '[' | ']' | '{' | '}' | '?' | '.' | '$' => (before, joins) = ("", false),
@@ -204,6 +212,11 @@ mod tests {
             "loop {}",
             "b'a'",
             "mine",
+            "\"a\u{200b}b\"",
+            "x % 1",
+            "x %-1",
+            "std::task::Wake",
+            "union A { b: u8 }",
         ] {
             assert!(tells(text), "{text}");
         }
