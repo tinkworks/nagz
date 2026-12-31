@@ -685,6 +685,12 @@ impl Config {
         self.only_built && attrs.any(|text| crate::source::keeps(text, &known) == Some(false) && !of_a_target(text))
     }
 
+    /// Whether that build is known to have what is under all of `attrs`. Where [`Config::leaves_out`] says no too, that isn't known.
+    pub(crate) fn surely_has<'a>(&self, test: bool, mut attrs: impl Iterator<Item = &'a str>) -> bool {
+        let known = |when: &str| cfg::surely_here(when, test, &self.features, self.build_target.as_deref());
+        self.only_built && attrs.all(|text| crate::source::keeps(text, &known) == Some(true))
+    }
+
     /// Those of the `builds` that count for what is under the predicates `cfgs` in a crate that has the builds `of_crate`: all of them,
     /// or those that the crate has and [`Config::leaves_out`] doesn't say.
     pub(crate) fn not_left_out(&self, of_crate: Builds, builds: &[bool], cfgs: &[&str]) -> Vec<bool> {

@@ -186,9 +186,13 @@ pub(crate) struct Leaf {
     /// The names of std's crates that something in the file has it after: a use of it where its module or one around it is called so.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub if_std: u8,
-    /// A `pub` glob after this one gives the same: to rustc this one is as exported as that, where other crates may have the module's names.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub if_open: bool,
+    /// The `pub` globs after this one that give the same, each as the attributes with a `cfg` around it: to rustc this one is as exported
+    /// as those, where other crates may have the module's names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub if_open: Vec<Vec<String>>,
+    /// The globs before this one that give the same, in the same way: in a build with one of them, that one is exported and this one isn't.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub if_first: Vec<Vec<String>>,
     /// Code of the file under a `cfg` names it: for each such place, the attributes with a `cfg` around it. No other place names it, but for
     /// what `tests` says.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -798,6 +802,15 @@ impl Code {
         out
     }
 
+    /// [`Code::cfgs_around`], with the `cfg(test)` that it leaves to [`Code::is_for_tests`].
+    fn builds_of(&self, node: &SyntaxNode) -> Vec<String> {
+        let mut out = self.cfgs_around(node);
+        if self.is_for_tests(node) && !out.iter().any(|cfg| cfg == "cfg(test)") {
+            out.push("cfg(test)".to_string());
+        }
+        out
+    }
+
     /// Whether the module `list` has a glob, in a body of it or a module of its too, and doesn't itself say what `spot` is, which may be
     /// `import`.
     fn may_get(&self, list: &SyntaxNode, spot: &Spot, import: &Import<'_>) -> bool {
@@ -1163,12 +1176,13 @@ struct Candidate {
     if_alike: bool,
     if_root: bool,
     if_std: u8,
-    /// [`Leaf::if_open`] and [`Leaf::under`].
-    if_open: bool,
+    /// [`Leaf::if_open`], [`Leaf::if_first`] and [`Leaf::under`].
+    if_open: Vec<Vec<String>>,
+    if_first: Vec<Vec<String>>,
     under: Vec<Vec<String>>,
 }
 
-/// The most places under a `cfg` that are kept of a name: one with more is taken for used.
+/// The most places under a `cfg` that are kept of a name: one with more is taken for used. Of the globs around one too.
 const MOST_UNDER_A_CFG: usize = 8;
 
 /// Each name of a `use` of the file and each item of it that may be a finding, in the order of the file.
@@ -1216,7 +1230,8 @@ fn candidates(text: &str, tree: &SyntaxNode, code: &Code) -> Vec<Candidate> {
             if_alike: false,
             if_root: false,
             if_std: 0,
-            if_open: false,
+            if_open: Vec::new(),
+            if_first: Vec::new(),
             under: Vec::new(),
         };
         found.extend(leaves.map(|(tree, path, name)| candidate(&tree, path, name, false)));
@@ -1252,7 +1267,8 @@ fn candidates(text: &str, tree: &SyntaxNode, code: &Code) -> Vec<Candidate> {
             if_alike: false,
             if_root: false,
             if_std: 0,
-            if_open: false,
+            if_open: Vec::new(),
+            if_first: Vec::new(),
             under: Vec::new(),
         });
     }
@@ -1263,7 +1279,8 @@ fn candidates(text: &str, tree: &SyntaxNode, code: &Code) -> Vec<Candidate> {
 }
 
 /// Says of each glob in `found` whether a `pub` one after it in the same module gives the same items. rustc keeps the first of two globs that
-/// give an item, and the item is as visible as the second makes it: where that exports it, the first isn't unused.
+/// give an item, and the item is as visible as the second makes it: where that exports it, the first isn't unused. The crate says which of
+/// them a build here has.
 fn hand_on(found: &mut [Candidate], code: &Code) {
     if !found.iter().any(|c| c.glob) {
         return;
@@ -1271,10 +1288,11 @@ fn hand_on(found: &mut [Candidate], code: &Code) {
     // The path of a module, however it is written from beside it.
     let of = |path: &[String]| path.iter().skip_while(|name| *name == "self").cloned().collect::<Vec<_>>();
     // The `pub` globs, by the list that they are in.
-    let mut open: HashMap<SyntaxNode, Vec<(TextSize, Vec<String>)>> = HashMap::new();
+    let mut open: HashMap<SyntaxNode, Vec<PubGlob>> = HashMap::new();
     for item in code.uses.iter().filter(|item| vis(*item) == Vis::Public && code.has_a_glob_in(item.syntax().text_range())) {
         let Some(list) = item.syntax().parent() else { continue };
         let trees = item.syntax().descendants().filter_map(ast::UseTree::cast).filter(|tree| tree.star_token().is_some());
+        let cfgs = Rc::new(code.builds_of(item.syntax()));
         open.entry(list).or_default().extend(trees.filter_map(|tree| {
             let mut path = Vec::new();
             for tree in tree.syntax().ancestors().filter_map(ast::UseTree::cast) {
@@ -1283,7 +1301,8 @@ fn hand_on(found: &mut [Candidate], code: &Code) {
                 path = all;
             }
             // What std gives is nothing of this crate.
-            (!is_std(&path)).then(|| (tree.syntax().text_range().start(), of(&path)))
+            let at = tree.syntax().text_range().start();
+            (!is_std(&path)).then(|| PubGlob { at, path: of(&path), cfgs: cfgs.clone() })
         }));
     }
     if open.is_empty() {
@@ -1294,16 +1313,40 @@ fn hand_on(found: &mut [Candidate], code: &Code) {
     let from = |c: &Candidate| of(if c.name.is_some() { &c.path[..c.path.len() - 1] } else { &c.path });
     let known: HashMap<TextSize, Vec<String>> =
         found.iter().filter(|c| is_glob(c)).map(|c| (c.tree.text_range().start(), from(c))).collect();
-    // The first glob of each path has the item, and those after it nothing.
-    let mut first: HashMap<(SyntaxNode, Vec<String>), TextSize> = HashMap::new();
+    // Those of each path so far, with their `cfg`s: the first that a build has gives the item there, and those after it nothing.
+    let mut before: HashMap<(SyntaxNode, Vec<String>), Vec<GlobAt>> = HashMap::new();
     for c in found.iter_mut().filter(|c| is_glob(c) && c.name.is_some()) {
         let Some(open) = open.get(&c.scope.list) else { continue };
         let (at, path) = (c.tree.text_range().start(), from(c));
         // One of a module that isn't seen may give the same item under another path.
-        let gives = |(start, other): &(TextSize, Vec<String>)| *start > at && (*other == path || !known.contains_key(start));
-        let is_given = open.iter().any(gives);
-        c.if_open = *first.entry((c.scope.list.clone(), path)).or_insert(at) == at && is_given;
+        let gives = |other: &&PubGlob| other.at > at && (other.path == path || !known.contains_key(&other.at));
+        let mut after: Vec<Vec<String>> = open.iter().filter(gives).map(|other| other.cfgs.to_vec()).collect();
+        let before = before.entry((c.scope.list.clone(), path)).or_default();
+        // A glob is here once for each name that it gives.
+        if before.last().is_none_or(|(last, _)| *last != at) {
+            before.push((at, code.builds_of(&c.of)));
+        }
+        let [before @ .., (_, own)] = before.as_slice() else { continue };
+        // Every build with this one has that one.
+        if after.is_empty() || before.iter().any(|(_, cfgs)| cfgs.iter().all(|cfg| own.contains(cfg))) {
+            continue;
+        }
+        if after.len() > MOST_UNDER_A_CFG || after.iter().any(Vec::is_empty) {
+            after = vec![Vec::new()];
+        }
+        c.if_open = after;
+        c.if_first = before.iter().take(MOST_UNDER_A_CFG).map(|(_, cfgs)| cfgs.clone()).collect();
     }
+}
+
+/// Where a glob is, and the attributes with a `cfg` around it.
+type GlobAt = (TextSize, Vec<String>);
+
+/// A `pub` glob that may give items of the crate: where it is, the path of its module, and the attributes with a `cfg` around it.
+struct PubGlob {
+    at: TextSize,
+    path: Vec<String>,
+    cfgs: Rc<Vec<String>>,
 }
 
 /// The `use`s and the items of a file with names that nothing in it asks for, the last first. The outline adds the attributes around each.
@@ -1427,6 +1470,7 @@ fn by_use(found: Vec<Candidate>, text: &str, tree: &SyntaxNode, lines: &LineInde
             if_root: c.if_root,
             if_std: c.if_std,
             if_open: c.if_open,
+            if_first: c.if_first,
             under: c.under,
         };
         if let Some((_, unused)) = out.last_mut() {
@@ -1641,19 +1685,37 @@ struct Asker<'c, 'k, 't, 'f> {
 /// The lints that [`check`] has the findings of.
 const LINTS: [Lint; 3] = [Lint::DeadCode, Lint::UnusedImports, Lint::UnusedMacros];
 
-/// Which builds here may have code of the file that is under a `cfg` and names `leaf`, of `found` in the module `m`. What only those without
-/// `cfg(test)` have counts as used in every one.
+/// Which builds here may have code of the file that is under a `cfg` and names `leaf`, of `found` in the module `m`.
 fn named_under(krate: &Crate<'_>, config: &Config, m: usize, found: &Unused, leaf: &Leaf) -> Named {
     if leaf.under.is_empty() {
         return Named::No;
     }
+    named_where(krate, config, m, found, &|test| may_have_one(config, test, &leaf.under))
+}
+
+/// Which builds here may have a `pub` glob that exports what the glob `leaf` gives, if other crates may have the names of the module `m`.
+fn open_under(krate: &Crate<'_>, config: &Config, m: usize, found: &Unused, leaf: &Leaf) -> Named {
+    if leaf.if_open.is_empty() {
+        return Named::No;
+    }
+    let is_first = |test: bool| !leaf.if_first.iter().any(|cfgs| config.surely_has(test, cfgs.iter().map(String::as_str)));
+    named_where(krate, config, m, found, &|test| may_have_one(config, test, &leaf.if_open) && is_first(test))
+}
+
+/// Whether the build that `test` says may have one of `places`, each the attributes with a `cfg` around it.
+fn may_have_one(config: &Config, test: bool, places: &[Vec<String>]) -> bool {
+    places.iter().any(|cfgs| !config.leaves_out(test, cfgs.iter().map(String::as_str)))
+}
+
+/// In which builds `found`, in the module `m`, is named, when `has` says it of the one with `cfg(test)` and of the one without. What only
+/// that one has counts as used in every one.
+fn named_where(krate: &Crate<'_>, config: &Config, m: usize, found: &Unused, has: &dyn Fn(bool) -> bool) -> Named {
     // Where no build here has the import, it is looked at for one that isn't known, which may have what names it too.
     let of_it = krate.modules[m].attrs.cfg.iter().chain(&found.attrs.cfg);
     let of_it: Vec<String> = of_it.map(|cfg| format!("cfg({cfg})")).collect();
     if [false, true].into_iter().all(|test| config.leaves_out(test, of_it.iter().map(String::as_str))) {
         return Named::Yes;
     }
-    let has = |test: bool| leaf.under.iter().any(|cfgs| !config.leaves_out(test, cfgs.iter().map(String::as_str)));
     match (has(false), has(true)) {
         (true, _) => Named::Yes,
         (false, true) => Named::Tests,
@@ -1832,7 +1894,9 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         if (leaf.if_alike && is_alike) || (leaf.if_root && is_root) || leaf.if_std & std_around != 0 {
             return Named::Yes;
         }
-        if leaf.if_open && self.may_be_exported(m) {
+        let open = open_under(self.krate, self.config, m, found, leaf);
+        let open = if open != Named::No && self.may_be_exported(m) { open } else { Named::No };
+        if open == Named::Yes || (only_tests && open == Named::Tests) {
             return Named::Yes;
         }
         // The modules that see the import, by their files.
@@ -1848,7 +1912,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
             Import { name, path: &leaf.path, shared: is_shared, is_alike, std_around, is_root, is_a_macro, spaces, seen: Seen::Below };
         // Where only tests have it, one of them that names it is all there is to know: the macros are read for no more.
         let is_told = |all: Named| all == Named::Yes || (only_tests && all == Named::Tests);
-        let mut all = under.max(if leaf.tests { Named::Tests } else { Named::No });
+        let mut all = under.max(open).max(if leaf.tests { Named::Tests } else { Named::No });
         // The answer is the same in any order, and a parse costs the most: every file's text is asked first, then the files that are
         // parsed already.
         let most = |test: bool| if test { Named::Tests } else { Named::Yes };

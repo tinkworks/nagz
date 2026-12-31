@@ -1057,6 +1057,34 @@ fn a_glob_is_exported_by_a_pub_one_after_it() {
     assert_eq!(lines, [2, 3, 4, 8, 9, 10, 11, 13]);
 }
 
+/// The same with one of them under a `cfg`: `on` is a feature that is on, and `off` one that isn't.
+const GLOBS_UNDER_A_CFG: &str = "#![allow(clippy::all)]
+pub mod a1 { use self::a::*; #[cfg(feature = \"off\")] pub use self::a::*; mod a { pub fn f() {} } }
+pub mod a2 { use self::a::*; #[cfg(feature = \"on\")] pub use self::a::*; mod a { pub fn f() {} } }
+pub mod a3 { use self::a::*; #[cfg(any())] pub use self::a::*; #[cfg(feature = \"on\")] pub use self::a::*; mod a { pub fn f() {} } }
+pub mod a4 { use self::a::*; #[cfg(feature = \"off\")] pub use self::a::*; #[cfg(any())] pub use self::a::*; mod a { pub fn f() {} } }
+pub mod a5 { #[cfg(feature = \"on\")] use self::a::*; #[cfg(feature = \"on\")] pub use self::a::*; mod a { pub fn f() {} } }
+#[cfg(feature = \"on\")] pub mod a6 { use self::a::*; pub use self::a::*; mod a { pub fn f() {} } }
+pub mod a7 { use self::a::*; #[cfg_attr(all(), cfg(feature = \"off\"))] pub use self::a::*; mod a { pub fn f() {} } }
+pub mod a8 { use self::a::*; #[cfg(test)] pub use self::a::*; mod a { pub fn f() {} } }
+pub mod a9 { use self::a::*; #[cfg(all(test, feature = \"off\"))] pub use self::a::*; mod a { pub fn f() {} } }
+pub mod b1 { #[cfg(feature = \"off\")] use self::a::*; use self::a::*; pub use self::a::*; mod a { pub fn f() {} } }
+pub mod b2 { #[cfg(feature = \"on\")] use self::a::*; use self::a::*; pub use self::a::*; mod a { pub fn f() {} } }
+pub mod b3 { #[cfg(feature = \"off\")] use self::a::*; use self::a::*; mod a { pub fn f() {} pub fn g() {} } #[cfg(feature = \"off\")] pub use self::a::*; }
+pub mod b4 { #[cfg(feature = \"off\")] pub use self::a::*; use self::a::*; mod a { pub fn f() {} } }
+";
+
+/// #42: a build here exports a glob only by one that it has.
+#[test]
+fn a_glob_is_not_exported_by_one_under_a_cfg_that_is_off() {
+    let manifest = format!("{MANIFEST_2021}[features]\ndefault = [\"on\"]\non = []\noff = []\n[workspace]\n");
+    let files = [("Cargo.toml".to_string(), manifest), ("src/lib.rs".to_string(), GLOBS_UNDER_A_CFG.to_string())].into_iter().collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let lines: Vec<u32> = theirs.iter().filter(|f| f.2 == "unused_imports").map(|f| f.1).collect();
+    assert_eq!(lines, [2, 5, 8, 9, 10, 12, 13, 14]);
+}
+
 /// Each line has what its own code under a `cfg` names; `on` is a feature that is on, and `off` one that isn't.
 const NAMED_UNDER_A_CFG: &str = "#![allow(clippy::all)]
 pub mod a1 { macro_rules! m1 { () => {}; } #[cfg(feature = \"off\")] pub fn g() { m1!(); } }
