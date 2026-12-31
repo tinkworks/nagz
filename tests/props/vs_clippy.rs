@@ -1738,6 +1738,34 @@ fn unused_self_is_found_on_a_private_type_of_another_module_where_a_macro_writes
     assert_eq!(at, ["src/a.rs", "src/b.rs"], "{theirs:?}");
 }
 
+/// #306: what a `use` names, or a module on its path, may be left out of a build in which something else has the name, whose type the crate
+/// exports. The build here has the private type, or the other one.
+#[test]
+fn unused_self_is_silent_where_another_build_has_another_type_by_the_path_of_a_use() {
+    let b = "pub mod b {\n    pub struct Q;\n    pub mod m {\n        pub struct Q;\n    }\n}\n";
+    let private = "mod m {\n    pub(super) struct Q;\n}";
+    for (first, other, import, always) in [
+        (private, "pub use b::*;", "super::m::Q", false),
+        (private, "pub use b::m;", "super::m::Q", false),
+        (private, "mod m {\n    pub use super::b::m::Q;\n}", "super::m::Q", false),
+        (private, private, "super::m::Q", true),
+        ("struct Q;", "pub use b::*;", "super::Q", false),
+    ] {
+        for (here, there, is_here) in [("windows", "not(windows)", cfg!(windows)), ("not(windows)", "windows", !cfg!(windows))] {
+            let z = format!("mod z {{\n    use {import};\n    impl Q {{\n        pub fn f(&self) {{}}\n    }}\n}}\n");
+            let lib = format!("#[cfg({here})]\n{first}\n#[cfg({there})]\n{other}\n{b}{z}");
+            let files = [
+                ("Cargo.toml".to_string(), format!("{MANIFEST_2021}[lints.clippy]\nunused_self = \"warn\"\n[workspace]\n")),
+                ("src/lib.rs".to_string(), lib.clone()),
+            ];
+            let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+            assert_eq!(ours, theirs, "{lib}");
+            let found = theirs.iter().any(|f| f.2 == "clippy::unused_self");
+            assert_eq!(found, is_here || always, "{lib}{theirs:?}");
+        }
+    }
+}
+
 /// #42: seed 3 at 300 cases. No build of an example has `cfg(test)`, so rustc never loads the file; a library's has.
 #[test]
 fn a_file_that_only_a_test_build_would_load_is_left_alone_in_a_target_that_has_none() {
