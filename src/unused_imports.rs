@@ -909,6 +909,19 @@ impl Code {
         if self.is_for_tests(&spot.node) { Named::Tests } else { Named::Yes }
     }
 
+    /// Whether only a glob among the items of a module can make `spot`, in another file than `import`, mean it. One in a body, in a macro's
+    /// arguments or in its definition isn't among those that the crate knows, and what is in a macro's arguments may go anywhere.
+    fn is_by_a_glob(&self, spot: &Spot, import: &Import<'_>) -> bool {
+        let is_in_tokens = || spot.node.ancestors().any(|a| a.kind() == SyntaxKind::TOKEN_TREE);
+        let is_an_item = |at: &TextSize| {
+            let i = self.uses.partition_point(|of| of.syntax().text_range().start() < *at);
+            let of = self.uses.get(i).map(AstNode::syntax).filter(|of| of.text_range().start() == *at);
+            of.is_some_and(crate::gated::in_modules)
+        };
+        let is_elsewhere = import.is_a_macro || spot.in_a_macro || (import.is_root && spot.is_in_a_use()) || is_in_tokens();
+        matches!(spot.how, Written::Alone) && !is_elsewhere && self.globs.iter().all(is_an_item)
+    }
+
     fn may_mean(&self, spot: &Spot, import: &Import<'_>) -> bool {
         let (is_in, is_direct) = match import.seen {
             Seen::Own(scope, own) => {
@@ -1713,6 +1726,10 @@ struct Asker<'c, 'k, 't, 'f> {
     seers: RefCell<HashMap<Range<usize>, SeenBy<'k>>>,
     /// The files that were asked, `None` for one that can't be read.
     files: RefCell<HashMap<PathBuf, Option<Rc<Known>>>>,
+    /// The modules of each file, once one is asked for.
+    of_files: OnceCell<HashMap<&'k Path, Vec<usize>>>,
+    /// What the globs of a file's modules give the names of ([`Names::given_from`]).
+    given: RefCell<HashMap<PathBuf, Option<BTreeSet<usize>>>>,
 }
 
 /// The builds that a call of a macro may load a file in, by whether they have `cfg(test)`; `None` is any, known here or not.
@@ -1848,6 +1865,8 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree:
         wanted,
         seers: RefCell::default(),
         files: RefCell::default(),
+        of_files: OnceCell::new(),
+        given: RefCell::default(),
     };
     for (m, found, only_tests) in asked {
         let (module, lint) = (&krate.modules[m], found.kind.lint());
@@ -1979,7 +1998,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         for (file, test, of) in asks {
             // One that can't say more isn't parsed.
             if all.or(most(test)) != all {
-                all = all.or(self.by_parse(file, &below_it, of).and(most(test)));
+                all = all.or(self.by_parse(file, m, &below_it, of).and(most(test)));
             }
             if is_told(all) {
                 return Named::Yes;
@@ -2002,7 +2021,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         let in_builds = if is_one { 0..1 } else { 1..3 };
         for i in in_builds.filter(|i| loads.iter().any(|loads| loads[*i])) {
             let named = match self.hidden(i) {
-                Some(hidden) => hidden.iter().map(|file| self.in_file(file, &below_it, false)).fold(Named::No, Named::or),
+                Some(hidden) => hidden.iter().map(|file| self.in_file(file, m, &below_it)).fold(Named::No, Named::or),
                 None => Named::Yes,
             };
             all = all.or(named.and([Named::Yes, Named::Plain, Named::Tests][i]));
@@ -2136,10 +2155,10 @@ impl<'k> Asker<'_, 'k, '_, '_> {
 
     /// Whether something in `file` may name `import`: yes too where that can't be told. Of a file that `is_for_tests`, which only they have,
     /// whether that is in tests alone isn't asked.
-    fn in_file(&self, file: &Path, import: &Import<'_>, is_for_tests: bool) -> Named {
-        match self.by_text(file, import, is_for_tests) {
+    fn in_file(&self, file: &Path, m: usize, import: &Import<'_>) -> Named {
+        match self.by_text(file, import, false) {
             Told::Named(named) => named,
-            Told::Asks(of) => self.by_parse(file, import, of),
+            Told::Asks(of) => self.by_parse(file, m, import, of),
         }
     }
 
@@ -2218,12 +2237,37 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         if rest.is_empty() { Told::Named(Named::No) } else { Told::Asks(Asks { places: rest, known: known.clone() }) }
     }
 
-    /// [`Asker::in_file`], of the places that its text doesn't tell of.
-    fn by_parse(&self, file: &Path, import: &Import<'_>, Asks { known, places }: Asks) -> Named {
+    /// Whether a glob of a module in `file` may give what the module `m` has. Yes for a file that isn't one of the crate's.
+    fn may_be_given(&self, file: &Path, m: usize) -> bool {
+        if let Some(given) = self.given.borrow().get(file) {
+            return given.as_ref().is_none_or(|given| given.contains(&m));
+        }
+        let of_file = self.of_files.get_or_init(|| {
+            let mut all: HashMap<&Path, Vec<usize>> = HashMap::new();
+            for (m, module) in self.krate.modules.iter().enumerate() {
+                all.entry(module.file).or_default().push(m);
+            }
+            all
+        });
+        let given = of_file.get(file).and_then(|of| self.names().given_from(of, is_std));
+        let may_be = given.as_ref().is_none_or(|given| given.contains(&m));
+        self.given.borrow_mut().insert(file.to_path_buf(), given);
+        may_be
+    }
+
+    /// [`Asker::in_file`], of the places that its text doesn't tell of, for an import of the module `m`.
+    fn by_parse(&self, file: &Path, m: usize, import: &Import<'_>, Asks { known, places }: Asks) -> Named {
         let Some(code) = self.code(file, &known) else { return Named::Yes };
         let mut all = Named::No;
         for spot in places.into_iter().filter_map(|at| code.spot(at, import.name)) {
-            all = all.or(code.names(&spot, import));
+            let named = code.names(&spot, import);
+            if all.or(named) == all {
+                continue;
+            }
+            if code.is_by_a_glob(&spot, import) && !self.may_be_given(file, m) {
+                continue;
+            }
+            all = all.or(named);
             if all == Named::Yes {
                 break;
             }
@@ -2317,6 +2361,25 @@ mod tests {
             "// Path\npub fn f() { let _ = \"Path\"; }\n",
         ] {
             assert_eq!(of(private, a), 1, "{a}");
+        }
+        // A glob gives what the module that it leads to has.
+        for (a, count) in [
+            ("pub use self::b::*;\npub mod b {}\npub fn f(_: &Path) {}\n", 1),
+            ("pub use std::cmp::*;\npub fn f(_: &Path) {}\n", 1),
+            ("pub enum E { A }\npub use self::E::*;\npub fn f(_: &Path) {}\n", 1),
+            ("pub use self::b::*;\npub mod b { pub use super::super::*; }\npub fn f(_: &Path) {}\n", 0),
+            ("pub use self::b::*;\npub mod b { pub use self::c::*; mod c { pub use crate::*; } }\npub fn f(_: &Path) {}\n", 0),
+            ("pub use self::b::*;\npub mod b { m!(); }\npub fn f(_: &Path) {}\n", 0),
+            ("pub use other::*;\npub fn f(_: &Path) {}\n", 0),
+            // In another build the path names the root.
+            ("#[cfg(windows)]\nmod up {}\n#[cfg(not(windows))]\nuse super as up;\npub use self::up::*;\npub fn f(_: &Path) {}\n", 0),
+            ("#[cfg(windows)]\nmod up {}\n#[cfg(not(windows))]\nmod up {}\npub use self::up::*;\npub fn f(_: &Path) {}\n", 1),
+            ("pub use self::b::*;\npub mod b {}\npub fn f() { use super::*; let _ = Path::new(\"\"); }\n", 0),
+            ("pub use self::b::*;\npub mod b {}\npub fn f() { m!(Path); }\n", 0),
+            ("pub use self::b::*;\npub mod b {}\nm! { use super::*; }\npub fn f(_: &Path) {}\n", 0),
+        ] {
+            let found = unused(&[("src/lib.rs", private), ("src/a.rs", a)]);
+            assert_eq!(found.iter().filter(|at| at.contains("lib.rs")).count(), count, "{a}: {found:?}");
         }
         // One that the crate sees may be named from anywhere in it.
         let shared = "mod a;\nmod b { pub(crate) use std::path::Path; }\n";

@@ -279,7 +279,8 @@ pub(crate) fn clippy(root: &Path, cargo: &[&str], flags: &[&str]) -> Result<BTre
                     if let Some(s) = spans.iter().find(|s| s["is_primary"] == true) {
                         let file = s["file_name"].as_str().unwrap_or("");
                         let [line, column] = ["line_start", "column_start"].map(|k| u32::try_from(s[k].as_u64().unwrap_or(0)).unwrap_or(0));
-                        found.insert(place(file, (line, column), code));
+                        // An empty file has no line to rustc, which says 0.
+                        found.insert(place(file, (line.max(1), column), code));
                     }
                 } else if level == "error" && !text.starts_with("aborting due to") && !text.starts_with("could not compile") {
                     // A lint at deny is an error too, with its lint's name as the code.
@@ -805,6 +806,124 @@ fn a_checked_cast_is_found_beside_a_module_with_the_name_of_an_integer() {
     assert_eq!(ours, theirs);
     let found = |lint: &str| theirs.iter().filter(|f| f.2 == lint).count();
     assert_eq!((found("clippy::checked_conversions"), found("clippy::legacy_numeric_constants") > 0), (3, true), "{theirs:?}");
+}
+
+/// #42: seed 9211. A name that stands alone in another file is an import's only where a glob there leads to the import's module.
+#[test]
+fn a_glob_that_leads_elsewhere_gives_no_name_of_another_module() {
+    let word = "pub fn f(x: u32) -> u32 {\n    x\n}\n";
+    // What the module's file has beside the word, and whether the import is unused.
+    let cases = [
+        ("pub use self::inner::*;\npub mod inner {\n    pub fn g() {}\n}\n", true),
+        ("pub use std::cmp::*;\npub fn g(a: u8) -> u8 {\n    min(a, 1)\n}\n", true),
+        ("pub enum E {\n    A,\n}\npub use self::E::*;\n", true),
+        (
+            "pub use self::inner::*;\npub mod inner {\n    pub use std::cmp::*;\n    pub use self::deeper::*;\n    pub mod deeper {\n        pub fn g() {}\n    }\n}\n",
+            true,
+        ),
+        // The glob gives the name of the root, by itself or through another module.
+        ("use super as up;\nuse self::up::*;\npub fn g() -> u32::Error {\n    u32::Error\n}\n", false),
+        (
+            "macro_rules! m {\n    () => {\n        use super::*;\n    };\n}\nm!();\npub use std::cmp::*;\npub fn g() -> u32::Error {\n    u32::Error\n}\n",
+            false,
+        ),
+        (
+            "#[cfg(windows)]\nmod up {}\n#[cfg(not(windows))]\nuse super as up;\nuse self::up::*;\npub fn g() -> u32::Error {\n    u32::Error\n}\n",
+            false,
+        ),
+        ("use super::*;\npub fn g() -> u32::Error {\n    u32::Error\n}\n", false),
+        ("use self::inner::*;\nmod inner {\n    pub use crate::*;\n}\npub fn g() -> u32::Error {\n    u32::Error\n}\n", false),
+        (
+            "pub use self::inner::*;\npub mod inner {\n    pub fn g() {}\n}\npub fn h() {\n    use crate::*;\n    let _ = u32::Error;\n}\n",
+            false,
+        ),
+    ];
+    for (n, (rest, is_unused)) in cases.into_iter().enumerate() {
+        let manifest = format!("{MANIFEST_2021}[workspace]\n");
+        let text = if is_unused { format!("{rest}{word}") } else { rest.to_string() };
+        let lib = "mod a;\nuse std::fmt as u32;\npub fn top() {}\n".to_string();
+        let files = [("Cargo.toml", manifest), ("src/lib.rs", lib), ("src/a.rs", text)];
+        let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+        let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("{n}: it doesn't compile:\n{e}"));
+        let of = |found: BTreeSet<Found>| found.into_iter().filter(|f| f.2 == "unused_imports" && f.0 == "src/lib.rs").count();
+        assert_eq!((of(theirs), of(ours)), (usize::from(is_unused), usize::from(is_unused)), "{n}: {rest}");
+    }
+}
+
+/// #42: seeds 9431 and 9448. Clippy asks what is around a struct or a function whether it is test code: its own `#[cfg(test)]` doesn't count.
+#[test]
+fn the_cfg_test_of_an_item_itself_makes_it_no_test_code() {
+    let array = "struct S { x: u8, y: [u8; 0] }";
+    let param = "fn f(_: impl Clone) {}";
+    let test = "#[cfg(test)]";
+    let mut lib = "#![allow(dead_code)]\n#![warn(clippy::trailing_empty_array, clippy::impl_trait_in_params)]\npub struct T;\n".to_string();
+    let mut found = 0;
+    for (n, (text, count)) in [
+        (format!("{test}\npub {array}\n{test}\npub {param}"), 2),
+        (format!("pub mod a {{\n{test}\npub {array}\n{test}\npub {param}\n}}"), 2),
+        (format!("{test}\npub mod a {{\n{test}\npub {array}\npub {param}\n}}"), 0),
+        (format!("pub fn g() {{\n{test}\n{array}\n}}"), 1),
+        (format!("{test}\npub fn g() {{\n{array}\n}}"), 0),
+        (format!("#[test]\nfn g() {{\n{array}\n}}"), 0),
+        (format!("impl super::T {{\n{test}\npub fn a(_: impl Clone) {{}}\n}}"), 1),
+        (format!("{test}\nimpl super::T {{\npub fn b(_: impl Clone) {{}}\n}}"), 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        lib += &format!("pub mod m{n} {{\n{text}\n}}\n");
+        found += count;
+    }
+    let files = [("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", lib)];
+    let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    let of = |lint: &str| theirs.iter().filter(|f| f.2 == lint).count();
+    assert_eq!((of("clippy::trailing_empty_array") + of("clippy::impl_trait_in_params"), &ours), (found, &theirs));
+}
+
+/// #42: seeds 9501 and 9510. The sum of `a = a + b` is one of `string_add` where `string_add_assign` is allowed there, whatever it is elsewhere.
+#[test]
+fn a_sum_that_is_assigned_goes_by_the_level_of_the_other_lint_there() {
+    let body = "x = x + \"a\"; x";
+    let assign = |level: &str| format!("#[{level}(clippy::string_add_assign)]");
+    let mut lib = "#![warn(clippy::string_add)]\n".to_string();
+    for (n, (attr, body)) in [
+        (String::new(), body.to_string()),
+        (assign("warn"), body.to_string()),
+        (assign("allow"), body.to_string()),
+        (assign("expect"), body.to_string()),
+        (assign("warn"), format!("{} {{ x = x + \"a\"; }} x", assign("allow"))),
+        (format!("{}\n#[allow(clippy::string_add)]", assign("warn")), body.to_string()),
+        ("#[cfg_attr(test, warn(clippy::string_add_assign))]".to_string(), body.to_string()),
+        (assign("warn"), "x = (x + \"a\") + \"b\"; x".to_string()),
+        (assign("allow"), "x = (x + \"a\"); x".to_string()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        lib += &format!("{attr}\npub fn f{n}(mut x: String) -> String {{\n{body}\n}}\n");
+    }
+    let files = [("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", lib)];
+    let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    let of = |found: &BTreeSet<Found>| found.iter().filter(|f| f.2.starts_with("clippy::string_add")).cloned().collect::<BTreeSet<_>>();
+    assert_eq!(of(&ours), of(&theirs));
+    let count = |lint: &str| theirs.iter().filter(|f| f.2 == lint).count();
+    assert!(count("clippy::string_add") > 4 && count("clippy::string_add_assign") > 2, "{theirs:?}");
+}
+
+/// #42: seed 9459. A call of a macro that the file has, and that writes no module, loads no file, whatever another crate beside it loads.
+#[test]
+fn a_macro_that_writes_no_module_hides_no_unused_import() {
+    let files = [
+        ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
+        ("src/lib.rs", "use std::fmt as u21;\nmacro_rules! m {\n    () => {\n        pub fn g() {}\n    };\n}\nm!();\n".to_string()),
+        ("src/bin/tool/main.rs", "#[path = \"b.rs\"]\nmod a;\nfn main() {\n    a::f();\n}\n".to_string()),
+        ("src/bin/tool/b.rs", "pub fn f() {}\n".to_string()),
+    ];
+    let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!((theirs.iter().filter(|f| f.2 == "unused_imports").count(), &ours), (1, &theirs));
 }
 
 /// #42: the attributes on a `mod` and those in its file are one list to rustc, in each build.
