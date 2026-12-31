@@ -10,14 +10,14 @@
     "clippy_only": 23
   },
   "clippy::allow_attributes": {
-    "both": 599,
+    "both": 601,
     "nagz_only": 0,
-    "clippy_only": 2
+    "clippy_only": 0
   },
   "clippy::allow_attributes_without_reason": {
-    "both": 921,
+    "both": 924,
     "nagz_only": 0,
-    "clippy_only": 3
+    "clippy_only": 0
   },
   "clippy::almost_complete_range": {
     "both": 16,

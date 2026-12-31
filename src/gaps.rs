@@ -123,7 +123,7 @@ pub(crate) fn of(lint: Lint) -> &'static str {
         }
         Lint::PartialeqNeImpl | Lint::ToStringTraitImpl => {
             "an `impl` that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; for `partialeq_ne_impl` one that a \
-             `cfg_attr` for a feature or a target may give `automatically_derived`; a trait that a glob \
+             `cfg_attr` may give `automatically_derived` where nagz can't tell whether the run here has it; a trait that a glob \
              of the crate (`use super::*`) or a path into the crate (`use crate::prelude::ToString`) leads to, which this takes for \
              another: a file with a glob of the crate has no finding, since the glob may give the name"
         }

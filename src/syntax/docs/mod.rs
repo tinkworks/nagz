@@ -196,9 +196,21 @@ pub(crate) type Footnotes = HashMap<TextSize, Option<Footnote>>;
 /// Those in the docs of `node`.
 pub(crate) fn footnotes(node: &SyntaxNode, config: &Config) -> Footnotes {
     let list = super::attributes::list::of(node, &config.features);
-    let Pieces { texts, fragments, .. } = pieces(&list);
-    let raw: Vec<Option<String>> = texts.iter().map(|(kind, text)| (*kind == Kind::Raw).then(|| text.clone())).collect();
     let mut found = HashMap::new();
+    if list.by_build || !list.undecided.is_empty() {
+        for test in [false, true] {
+            footnotes_in(node, &super::attributes::list::here(node, test, config), &mut found);
+        }
+    } else {
+        footnotes_in(node, &list, &mut found);
+    }
+    found
+}
+
+/// Adds those that `node` has with the attributes `list`.
+fn footnotes_in(node: &SyntaxNode, list: &List, found: &mut Footnotes) {
+    let Pieces { texts, fragments, .. } = pieces(list);
+    let raw: Vec<Option<String>> = texts.iter().map(|(kind, text)| (*kind == Kind::Raw).then(|| text.clone())).collect();
     in_markdown(&markdown(texts), &fragments, node, &mut |at, one, label| {
         if one.lint != Lint::DocSuspiciousFootnotes {
             return;
@@ -218,7 +230,6 @@ pub(crate) fn footnotes(node: &SyntaxNode, config: &Config) -> Footnotes {
             *known = None;
         }
     });
-    found
 }
 
 fn range_of(range: TextRange) -> std::ops::Range<usize> {

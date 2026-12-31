@@ -239,7 +239,7 @@ fn duplicated(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, add: &mut A
         // Each place, with the builds in which it is a repeat.
         let mut places: BTreeMap<TextSize, Vec<bool>> = BTreeMap::new();
         for (test, mut left) in [false, true].into_iter().zip(repeated) {
-            for (level, at) in levels_of_file(file.syntax(), test, &config.features) {
+            for (level, at) in levels_of_file(file.syntax(), test, config) {
                 if left.remove(&level) {
                     places.entry(at).or_default().push(test);
                 }
@@ -259,7 +259,7 @@ fn levels_set(levels: &[String], test: bool, config: &Config) -> BTreeSet<String
     let mut out = BTreeSet::new();
     for text in levels {
         let given = match cfg_attr(text) {
-            Some((when, given)) if cfg::holds_in(when, test, &config.features) == Some(true) => given,
+            Some((when, given)) if config.gives_here(when, test) == Some(true) => given,
             Some(_) => continue,
             None => vec![text.as_str()],
         };

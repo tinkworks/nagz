@@ -1731,17 +1731,27 @@ pub(crate) fn cfg_attr(text: &str) -> Option<(&str, Vec<&str>)> {
     (!parts.is_empty()).then(|| (parts.remove(0), parts))
 }
 
-/// Whether `node` may have the attribute `word` in both builds, with `cfg(test)` and without it, in a package with the features `on`:
-/// as it is written, or from a `cfg_attr` whose predicate isn't known to be off.
-pub(crate) fn may_have(node: &SyntaxNode, word: &str, on: &crate::builds::Features) -> bool {
-    [false, true].into_iter().all(|test| own_attrs(node).any(|attr| may_give(&attr, word, test, on)))
+/// Whether the build here, with `cfg(test)` or without it, as `test` says, surely lacks `node`, by the `cfg`s on it and on what is around it.
+pub(crate) fn is_off(node: &SyntaxNode, test: bool, config: &Config) -> bool {
+    let off = |text: String| predicate(&text).is_some_and(|when| config.surely_here(when, test) == Some(false));
+    work::counted(node.ancestors()).any(|n| own_attrs(&n).any(off))
 }
 
-fn may_give(text: &str, word: &str, test: bool, on: &crate::builds::Features) -> bool {
+/// Whether `node` may have the attribute `word` in both builds here, with `cfg(test)` and without it: as it is written, or from a `cfg_attr`
+/// whose predicate isn't known to be off. In code that no build here has, what only this run says of a predicate isn't known.
+pub(crate) fn may_have(node: &SyntaxNode, word: &str, config: &Config) -> bool {
+    [false, true].into_iter().all(|test| {
+        let is_out = |when: &str| {
+            let settled = cfg::holds_in(when, test, &config.features);
+            settled.map_or_else(|| config.surely_here(when, test) == Some(false) && !is_off(node, test, config), |holds| !holds)
+        };
+        own_attrs(node).any(|attr| may_give(&attr, word, &is_out))
+    })
+}
+
+fn may_give(text: &str, word: &str, is_out: &dyn Fn(&str) -> bool) -> bool {
     match cfg_attr(text) {
-        Some((when, attrs)) => {
-            attrs.into_iter().any(|a| may_give(a, word, test, on)) && crate::cfg::holds_in(when, test, on) != Some(false)
-        }
+        Some((when, attrs)) => attrs.into_iter().any(|a| may_give(a, word, is_out)) && !is_out(when),
         None => text == word,
     }
 }

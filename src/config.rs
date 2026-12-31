@@ -693,6 +693,12 @@ impl Config {
         cfg::surely_here(when, test, &self.features, self.build_target.as_deref())
     }
 
+    /// Whether a `cfg_attr` with the predicate `when` gives what it holds in that build: by what every run of clippy settles, or else by
+    /// what this one does.
+    pub(crate) fn gives_here(&self, when: &str, test: bool) -> Option<bool> {
+        cfg::holds_in(when, test, &self.features).or_else(|| self.surely_here(when, test))
+    }
+
     /// [`Config::surely_here`] for code that is only looked at where it is known to be there: a feature that is on is one, whatever
     /// else may ask for it.
     pub(crate) fn built_here(&self, when: &str, test: bool) -> Option<bool> {

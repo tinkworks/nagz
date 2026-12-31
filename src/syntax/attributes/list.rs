@@ -6,7 +6,7 @@
 //! nothing for a feature or a target. An attribute under a predicate that isn't settled is no entry but one of
 //! [`List::undecided`]: a lint that such an attribute would silence asks there, so that what is found from this list is a
 //! subset of what clippy finds. Where a `cfg_attr` asks for `test`, each build has a list of its own
-//! ([`in_build`]).
+//! ([`in_build`]), and where a feature or a target decides, one by what the run here is known to have ([`here`]).
 
 use super::meta::{Args, Attr, Inner, Meta};
 use crate::Config;
