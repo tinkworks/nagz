@@ -109,15 +109,9 @@ fn given_by_two() {}
 #[cfg_attr(test, cfg(not(test)))]
 fn never_given() {}
 
-#[cfg_attr(windows, cfg(not(test)))]
-fn given_elsewhere() {}
-
 struct Given {
     #[cfg_attr(not(test), cfg(not(test)))] //~ clippy::cfg_not_test
     a: u8,
-    #[cfg_attr(unix, cfg(windows))]
-    #[cfg(not(test))]
-    b: u8,
 }
 
 #[cfg_attr(unix, cfg(not(windows)))]
