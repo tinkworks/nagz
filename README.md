@@ -290,7 +290,6 @@ On 2026-12-23, on an Apple M3 Max, with `nagz . -D warnings` when it still check
 | repository | findings | with | findings |
 |---|--:|---|--:|
 | tinkworks/rok at 9394ad4 | 67 | `--skip bench` | 0 |
-| tinkworks/brrrlift at b9b1abe | 87 | `--skip patches/checks` | 0 |
 | tinkworks/rune-a11y-lint at 152b86d | 3 | `--skip tests/fixtures` | 0 |
 
 ### Proven and preview
@@ -829,7 +828,7 @@ repository with CI's `--locked --all-targets --profile ci`, nagz gives 0 finding
 tinkworks/waaagh with 7 sets of flags, 2 `expect_used` in compiled code, which nagz has without flags too, and none in other code. No finding
 that `--check-cfg-off` has and clippy too is lost in any of them. To compare again: `cargo test --test props nagz_with_cargo_s_flags`, on random workspaces.
 
-On the 17 pinned repositories, with the flags of each of the 26 clippy runs that their CI makes (`python3 -I scripts/scoreboard.py corpus --all`, the same day and
+On the 17 repositories pinned then (one since archived), with the flags of each of the 26 clippy runs that their CI makes (`python3 -I scripts/scoreboard.py corpus --all`, the same day and
 kind of machine):
 
 - At the repositories' own levels nagz gives clippy's findings, but for 2 `map_unwrap_or` in tot whose receiver's type the text doesn't say. It misses them without flags too,
@@ -940,7 +939,7 @@ What rustc has at deny by default is `cargo check`'s too. An attribute, `[lints.
 ### Which repositories can switch
 
 A repository's pull requests move from clippy to nagz once nagz covers every clippy lint that has failed there
-(tinkworks/mek#363; #44 tracks it). Read on 2026-12-23 for the 28 Rust repositories of tinkworks: the logs of the
+(tinkworks/mek#363; #44 tracks it). Read on 2026-12-23 for the 28 Rust repositories of tinkworks (one, since archived, is left out below): the logs of the
 failed jobs in CI runs whose last attempt failed. Left out are workflows and jobs whose name says that they run no
 clippy, spectra's runs up to 2026-08-06 and two of pgmem's in May, whose logs GitHub no longer had. 24 runs failed on a clippy lint, on 8
 lints between them, and nagz ports all 8. A ported lint can still miss the site, so nagz (43eecec) ran on the head
@@ -950,7 +949,7 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
 |---|---|---|---|
 | ci-verdict, kae-spectra-proc, kae-spectra-sys, lock-rules, one-unit, perf-report, release-plan, repo-rules, repo-upkeep, rune-goldens, rune-i18n-lint, rune-render-lint, rune-web-build, tlala | none | | nothing found |
 | kae-spectra-host | `doc_markdown` (2) | finds both | nothing found |
-| brrrlift, nagz, rok, rune-a11y-lint | none | | findings on main in files that their clippy step doesn't lint (#98) |
+| nagz, rok, rune-a11y-lint | none | | findings on main in files that their clippy step doesn't lint (#98) |
 | pgmem | `cognitive_complexity` (6) | finds all 6 with `-D clippy::cognitive_complexity`, as its CI passes to clippy | that CI step has `--lib --bins`, and nagz with the flag also reports 3 test functions on main (#105) |
 | pgmig | `cognitive_complexity` (2) | finds both, with the same flag | the same, with 1 test function |
 | spectra | `cognitive_complexity` (1), `disallowed_methods` (1) | finds the first; none of the second's 162 sites | they are in `desktop/`, whose `clippy.toml` is the one above it; #99, fixed since that run, has nagz find 139 of the 162 |
@@ -972,7 +971,7 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
 - "Nothing found" is only as good as the logs: a lint that a hook caught before the push, or a run that passed when tried again,
   isn't in them.
 - **On today's mains nothing is in the way in nagz.** On 2026-12-25 (UTC), on a Linux x86_64 VM with 4 cores, nagz at 0bd198e with `skip` in its table ran with `nagz . -D warnings` on
-  the main of each repository in the table above but nagz, with the table that the repository would need added to its root's `Cargo.toml`. All 27 exit 0 with
+  the main of each repository in the table above but nagz, with the table that the repository would need added to its root's `Cargo.toml`. All 26 listed here exit 0 with
   no finding. So do nagz itself and the nested workspaces `desktop/` of spectra and rust-build, with `--preview all` and no table.
   Beside `preview = ["all"]` the table needs:
 
@@ -980,14 +979,13 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
   |---|---|
   | mek, pgmem, pgmig, spectra, erk, tot, reseetz | `off = ["clippy::await_holding_lock"]`, which they deny and only `--types` checks |
   | rust-build | the same and `clippy::multiple_unsafe_ops_per_block` |
-  | brrrlift | `skip = ["patches/checks"]` |
   | rok | `skip = ["bench"]` |
   | rune-a11y-lint | `skip = ["tests/fixtures"]` |
   | the other 16 | nothing |
 
   That is one run on a clean main: it shows no false finding there, not that a failure would be found. pgmem and pgmig pass
   `cognitive_complexity` as a flag, which a run without options doesn't have (#105). What `off` names stays with the clippy step.
-- Only mek and nagz call `nagz()` in their `mek/pull-request.js`; brrrlift has no such file. nagz's call (#81) is `advisory`, so
+- Only mek and nagz call `nagz()` in their `mek/pull-request.js`. nagz's call (#81) is `advisory`, so
   it fails nothing: the nagz that mek pins (06c7d635, next point) gives `needless_range_loop` once on nagz's main at ad1f85a, in
   `spike/hir/patched/`, and nagz at ad1f85a gives nothing there (`nagz . -D warnings` with each, 2026-12-25, on a Linux x86_64 VM with 4 cores).
   mek also counts one file as not checked, for an `include!` of a computed path: `tests/doc-links-workspace/links/src/lib.rs` (its check on #217).
@@ -2804,7 +2802,7 @@ the receiver is an `Option` or `Result`, finds 55 of clippy's 159 (35%) and give
 a rule by method names alone (`.map(..).unwrap_or(..)` on anything) finds 139 of them and gives 4 findings that clippy doesn't make
 on built code, besides the 4 under a `cfg`. A wrong finding is worse than a miss that the gap names.
 
-**On the tinkworks repositories** (the 17 of `scoreboard/*.pin`, at their pins, `python3 -I scripts/scoreboard.py corpus --all`, Linux
+**On the tinkworks repositories** (the 17 then in `scoreboard/*.pin`, one since archived, at their pins, `python3 -I scripts/scoreboard.py corpus --all`, Linux
 x86_64, same VM; the records in `scoreboard/*.json` are from a Mac and aren't touched): at the repositories' own lint levels the 23 lints give
 0 findings that clippy doesn't give (a first run gave 8 `unused_async` and `unused_async_trait_impl` in `mek` and `rust-build`, on functions
 that use `tokio::select!`, whose expansion awaits; nagz is now silent in a function that has a macro that may await) and miss 2 `map_unwrap_or` in `tot`.
@@ -2840,7 +2838,7 @@ Median of 7 runs of each build in turn (fastest to slowest) on 2026-12-20: Intel
 
 The first build of the branch took 5.9 s on simee with 4 threads (+95%): `cognitive_complexity` walked every function and `exit` looked every call up.
 Now a function is walked only when its tokens can score over the threshold, `exit`, `Option` and the attribute are asked of the file's tokens once,
-and a lint that needs a block's items looks at blocks that have one. The nagz-only findings on the 260 crates and the 17 repositories were the same
+and a lint that needs a block's items looks at blocks that have one. The nagz-only findings on the 260 crates and the 17 repositories pinned then were the same
 before and after those changes (54,718 lines of output compared).
 
 ### Batch 22 of #61: 8 lints
@@ -2931,8 +2929,8 @@ finding is `(file, line, column, lint, message)`, with every lint at warn wherev
   `include_str!`, a glob into another file or another crate, and, for `pub_underscore_fields`, a type that a `pub use` makes
   reachable (since #42 one of the same file is followed) or a feature that clippy was given and nagz's default doesn't have.
 - **The tinkworks repositories** at the pins of `scoreboard/*.pin` (main on 2026-12-20): `python3 -I scripts/scoreboard.py corpus
-  brrrlift ci-setup ci-verdict erk lock-rules mek nagz one-unit pgmem pgmig release-plan repo-rules reseetz rust-build tot`, the
-  `force-warn` table. At `fd91f17`: 15 repositories, 0 findings that clippy doesn't give. Both give `doc_markdown` 198, `many_single_char_names`
+  ci-setup ci-verdict erk lock-rules mek nagz one-unit pgmem pgmig release-plan repo-rules reseetz rust-build tot`, the
+  `force-warn` table. At `fd91f17`: 14 repositories, 0 findings that clippy doesn't give. Both give `doc_markdown` 198, `many_single_char_names`
   46, `similar_names` 80, `unnested_or_patterns` 4 and `elidable_lifetime_names` 2; only clippy gives `enum_glob_use` 11 (globs
   of another file or crate) and one each of `doc_markdown`, `many_single_char_names` and `similar_names`. simee and spectra were not compared with clippy (clippy doesn't build them in 4 GB): nagz
   gives 3,346 and 494 findings of these lints on them at every site, and none of them at the repositories' own levels except
@@ -2949,7 +2947,6 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, the 48 
 
 | corpus | at its own levels | every site (`--force-warn`) | nagz |
 |---|--:|--:|--:|
-| brrrlift | 0 / 0 / 0 | 0 / 0 / 0 | 4 ms |
 | ci-setup | 0 / 0 / 0 | 0 / 0 / 0 | 20 ms |
 | ci-verdict | 0 / 0 / 0 | 0 / 0 / 0 | 17 ms |
 | erk | 0 / 0 / 0 | 0 / 0 / 0 | 28 ms |
