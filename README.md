@@ -2733,7 +2733,7 @@ The other three have no finding in either.
 - Three things that this showed are fixed, and are in the tests or the fixtures: the false finding on a `for` in hashbrown, the `else` of a `let` in proc-macro2, and `assert_eq!("0x0", format!("{a:p}"))` in either.
 - `same_name_method` misses a trait or an `impl` of another file: 53 of 97.
 
-**Time**, against main at baed0a9 with the lints off (2026-12-31, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 2a511d1 takes 5,168.8 M instructions before and 5,168.9 M after (+0.001%,
+**Time**, against main after #362 with the lints off (2026-12-31, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 2a511d1 takes 5,168.8 M instructions before and 5,168.9 M after (+0.001%,
 `valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`). The findings are the same.
 
 ### First batch of #113: 8 of rustc's own lints
