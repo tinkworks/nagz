@@ -33,12 +33,35 @@ use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
+/// The lints of [`functions`].
+pub(super) const OF_FUNCTIONS: &[Lint] = &[
+    Lint::Exit,
+    Lint::OnlyUsedInRecursion,
+    Lint::SelfOnlyUsedInRecursion,
+    Lint::UnusedAsync,
+    Lint::UnusedAsyncTraitImpl,
+    Lint::UnusedSelf,
+];
+
+/// The lints of [`check`].
+pub(super) const OF_LISTS: &[Lint] = &[
+    Lint::AwaitHoldingInvalidType,
+    Lint::DisallowedFields,
+    Lint::DisallowedMethods,
+    Lint::DisallowedTypes,
+    Lint::MissingEnforcedImportRenames,
+];
+
+/// The kinds of node that [`functions`] is for.
+pub(super) fn wants_functions(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::CALL_EXPR | SyntaxKind::FN)
+}
+
 /// The kinds of node that [`check`] is for.
 pub(super) fn wants(kind: SyntaxKind) -> bool {
     matches!(
         kind,
-        SyntaxKind::CALL_EXPR
-            | SyntaxKind::PATH_EXPR
+        SyntaxKind::PATH_EXPR
             | SyntaxKind::METHOD_CALL_EXPR
             | SyntaxKind::PATH_TYPE
             | SyntaxKind::USE
@@ -47,14 +70,25 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
             | SyntaxKind::RECORD_PAT
             | SyntaxKind::LET_STMT
             | SyntaxKind::PARAM
-            | SyntaxKind::FN
     )
 }
 
-/// Run every lint of this module on `node` itself. `outside` is the macro call whose arguments `node` is in.
-pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+/// Run the lints on functions and what they do on `node` itself. `outside` is the macro call whose arguments `node` is in.
+pub(super) fn functions(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     match node.kind() {
         SyntaxKind::CALL_EXPR => metered("exit", || exit::check(node, outside, sink)),
+        SyntaxKind::FN if outside.is_none() => {
+            metered("unused_async", || unused_async::check(node, sink));
+            metered("unused_self", || unused_self::check(node, config, sink));
+            metered("only_used_in_recursion", || recursion::check(node, sink));
+        }
+        _ => {}
+    }
+}
+
+/// Run the lints on what a list of clippy.toml's names on `node` itself. `outside` is the macro call whose arguments `node` is in.
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    match node.kind() {
         SyntaxKind::PATH_EXPR | SyntaxKind::METHOD_CALL_EXPR => {
             metered("disallowed_methods", || disallowed::check(node, config, outside, sink));
             metered("disallowed_types", || listed::types(node, config, outside, sink));
@@ -64,11 +98,6 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         SyntaxKind::FIELD_EXPR | SyntaxKind::RECORD_PAT => metered("disallowed_fields", || listed::fields(node, config, outside, sink)),
         SyntaxKind::LET_STMT | SyntaxKind::PARAM => {
             metered("await_holding_invalid_type", || awaits::check(node, config, outside, sink));
-        }
-        SyntaxKind::FN if outside.is_none() => {
-            metered("unused_async", || unused_async::check(node, sink));
-            metered("unused_self", || unused_self::check(node, config, sink));
-            metered("only_used_in_recursion", || recursion::check(node, sink));
         }
         _ => {}
     }
@@ -241,7 +270,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              parameter that isn't a tuple; a function with a `cfg` in it"
         }
         Lint::Exit => {
-            "a call in code that a macro writes, such as the body of a `macro_rules!`, and a path through a type alias or a glob that isn't std's"
+            "a call that a macro that nagz can't expand writes, or that a macro writes without the function around it, and a path through a type alias or a glob that isn't std's"
         }
         Lint::UnusedAsync => {
             "a function that another file may name: any word of its name that is no call in a file of the crate counts as a use \

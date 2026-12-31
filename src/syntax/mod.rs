@@ -8,6 +8,7 @@
 pub(crate) mod absolute_paths;
 pub(crate) mod arguments;
 pub(crate) mod arithmetic;
+pub(crate) mod around_calls;
 pub(crate) mod asm;
 pub(crate) mod assertions;
 mod attributes;
@@ -406,7 +407,8 @@ static FAMILIES: &[Family] = {
         ]),
         metering(cognitive::wants, |node, at, sink| cognitive::check(node, at.config, at.own, at.outside, sink))
             .of(&[Lint::CognitiveComplexity, Lint::TooManyLines]),
-        metering(uses::wants, |node, at, sink| uses::check(node, at.config, at.outside, sink)),
+        metering(uses::wants_functions, |node, at, sink| uses::functions(node, at.config, at.outside, sink)).of(uses::OF_FUNCTIONS),
+        metering(uses::wants, |node, at, sink| uses::check(node, at.config, at.outside, sink)).of(uses::OF_LISTS),
         metering(declarations::wants, |node, at, sink| declarations::check(node, at.config, at.outside, sink)).of(&[
             Lint::FnParamsExcessiveBools,
             Lint::OptionOption,
@@ -509,7 +511,8 @@ static FAMILIES: &[Family] = {
                 crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));
                 impls::to_string(node, at.config, &at.one_build, sink);
             }
-        }),
+        })
+        .of(crate::gated::OF_ONE_FILE),
         Family {
             meter: None,
             kinds: Kinds::Given(|kind| kind == K::SOURCE_FILE),
@@ -645,10 +648,10 @@ fn by_kind() -> Vec<Vec<&'static Family>> {
     kinds.map(|kind| FAMILIES.iter().filter(|f| f.kinds.has(kind, false)).collect()).collect()
 }
 
-/// The meters of the families that say their lints, without those that a call in [`lint`] counts for too.
+/// The meters of the families that say their lints, without those that a call in [`lint`] or a file's outline counts for too.
 #[cfg(test)]
 pub(crate) fn listed_meters() -> Vec<&'static str> {
-    let shared = ["invisible_characters", "pedantic_attributes", "unicode"];
+    let shared = ["exports", "invisible_characters", "pedantic_attributes", "unicode"];
     FAMILIES.iter().filter(|f| f.lints.is_some()).filter_map(|f| f.meter).filter(|m| !shared.contains(m)).collect()
 }
 

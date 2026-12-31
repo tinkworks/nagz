@@ -244,6 +244,25 @@ pub(crate) fn in_modules(node: &SyntaxNode) -> bool {
     node.ancestors().skip(1).all(|a| matches!(a.kind(), SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST | SyntaxKind::MODULE))
 }
 
+/// The lints that [`direct`] may find, and `impls::to_string` beside it.
+pub(crate) const OF_ONE_FILE: &[Lint] = &[
+    Lint::BoxCollection,
+    Lint::EnumVariantNames,
+    Lint::ExtraUnusedTypeParameters,
+    Lint::FromOverInto,
+    Lint::InherentToString,
+    Lint::InherentToStringShadowDisplay,
+    Lint::ManualNonExhaustive,
+    Lint::MissingErrorsDoc,
+    Lint::ModuleInception,
+    Lint::RcBuffer,
+    Lint::RcMutex,
+    Lint::TooLongFirstDocParagraph,
+    Lint::UnnecessarySafetyDoc,
+    Lint::UnusedSelf,
+    Lint::UpperCaseAcronyms,
+];
+
 /// The kinds of node that [`direct`] is for.
 pub(crate) fn wants(kind: SyntaxKind) -> bool {
     matches!(kind, SyntaxKind::MACRO_RULES | SyntaxKind::MODULE) || is_exported_kind(kind)
