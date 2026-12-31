@@ -9,8 +9,8 @@ It puts all the code of a fixture (fixtures/**/*.rs.txt) into a macro of the fil
 - body: the definition has it, `macro_rules! wrapped { () => { .. } } wrapped! {}`;
 - tts: the call gives it as `$($t:tt)*`;
 - items: the call gives it as `$($i:item)*`.
-It does so twice: with the macro in the file of the call, and with it in another one (`shared.rs`, by a `#[macro_use] mod shared;`), whose ways
-are `body, shared` and so on.
+It does so three times: with the macro in the file of the call, with it in another one (`shared.rs`, by a `#[macro_use] mod shared;`), whose ways
+are `body, shared` and so on, and with it in a library (`lib/`, a package that the crate depends on by a path), called by its path.
 A fixture that has a `$`, a `macro_rules!`, a module in another file or a `//!` further down is left out, and so is one that doesn't
 compile so. Each is a crate of its own for the pinned clippy, with and without `--test`, and for nagz, every ported lint at warn.
 
@@ -31,6 +31,7 @@ WAYS = {
     "items": ("macro_rules! wrapped { ($($i:item)*) => { $($i)* } } ", "wrapped! { ", " }\n"),
 }
 SHARED = ", shared"
+LIBRARY = ", library"
 
 
 def wrapped(text, way):
@@ -45,8 +46,11 @@ def wrapped(text, way):
     if re.search(r"^\s*#!\[|^//!", rest, re.M):
         return None
     top = "".join(line + "\n" for line in lines[:head])
-    first, second, third = WAYS[way.removesuffix(SHARED)]
+    first, second, third = WAYS[way.removesuffix(SHARED).removesuffix(LIBRARY)]
     of_body = way.startswith("body")
+    if way.endswith(LIBRARY):
+        definition, call = (first + rest + second, third) if of_body else (first, second + rest + third)
+        return {"src/lib.rs": top + "outside::" + call, "lib/src/lib.rs": "#[macro_export] " + definition + "\n"}
     if not way.endswith(SHARED):
         return {"src/lib.rs": top + (first + rest + second if of_body else first + second + rest) + third}
     shared = "#[macro_use] mod shared; "
@@ -59,10 +63,17 @@ def wrapped(text, way):
 
 def clippy(crate, lints):
     """clippy's (lint, file, line, column) set, with and without `--test`; None when the code doesn't compile."""
-    found = set()
+    found, extern = set(), []
+    if (crate / "lib").is_dir():
+        made = crate / "liboutside.rmeta"
+        r = subprocess.run(["rustc", "--edition=2024", "--crate-type=lib", "--crate-name=outside", "--emit=metadata", "-o", str(made), "--cap-lints=allow",
+                            "lib/src/lib.rs"], cwd=crate, env=sb.env(), capture_output=True)
+        if r.returncode:
+            return None
+        extern = ["--extern", f"outside={made}"]
     for test in ([], ["--test"]):
         r = subprocess.run(["clippy-driver", "--edition=2024", "--crate-type=lib", "--emit=metadata", "-o", str(crate / "out"), "--error-format=json",
-                            "--cap-lints=warn", *test, *(x for l in lints for x in ("-W", l)), "src/lib.rs"], cwd=crate, env=sb.env(), capture_output=True, text=True)
+                            "--cap-lints=warn", *test, *extern, *(x for l in lints for x in ("-W", l)), "src/lib.rs"], cwd=crate, env=sb.env(), capture_output=True, text=True)
         for line in r.stderr.splitlines():
             m = json.loads(line) if line.startswith("{") else {}
             if m.get("level") == "error":
@@ -75,14 +86,20 @@ def clippy(crate, lints):
 
 def nagz(crate, lints, binary):
     of = lambda prefix: "".join(f'{l.removeprefix("clippy::")} = "warn"\n' for l in lints if l.startswith("clippy::") == prefix)
-    (crate / "Cargo.toml").write_text(f'[package]\nname = "x"\nversion = "0.0.0"\nedition = "2024"\n[workspace]\n[lints.rust]\n{of(False)}[lints.clippy]\n{of(True)}')
+    package = lambda name: f'[package]\nname = "{name}"\nversion = "0.0.0"\nedition = "2024"\n'
+    depends = ""
+    if (crate / "lib").is_dir():
+        (crate / "lib/Cargo.toml").write_text(package("outside"))
+        depends = '[dependencies]\noutside = { path = "lib" }\n'
+    (crate / "Cargo.toml").write_text(f'{package("x")}{depends}[workspace]\nmembers = ["."]\n[lints.rust]\n{of(False)}[lints.clippy]\n{of(True)}')
     r = subprocess.run([str(binary), str(crate), "--preview", "all"], capture_output=True, text=True)
     if r.returncode not in (0, 1) and not sb.only_lints(r.returncode, r.stderr):
         sys.exit(f"nagz failed ({r.returncode}):\n{r.stderr[-2000:]}")
     found, at = set(), None
     for line in r.stdout.splitlines():
-        if m := re.match(r"\s+--> (?:.*/)?(src/[^/]+):(\d+):(\d+)$", line):
-            at = (m[1], int(m[2]), int(m[3]))
+        if m := re.match(r"\s+--> (.*/)?(src/[^/]+):(\d+):(\d+)$", line):
+            # Clippy isn't asked for the library itself.
+            at = None if (m[1] or "").endswith("lib/") else (m[2], int(m[3]), int(m[4]))
         elif (m := re.match(r"\s+= note: `([^`]+)`", line)) and at:
             found.add((m[1], *at))
     return found
@@ -98,7 +115,7 @@ def main():
     if unknown := asked - set(ported):
         sys.exit(f"not ported: {', '.join(sorted(unknown))}")
     binary = sb.nagz_binary()
-    ways = [way + at for at in ("", SHARED) for way in WAYS]
+    ways = [way + at for at in ("", SHARED, LIBRARY) for way in WAYS]
     with tempfile.TemporaryDirectory() as d:
         crates = []
         for f in sorted((sb.REPO / "fixtures").rglob("*.rs.txt")):
@@ -106,8 +123,8 @@ def main():
             for way in ways:
                 if (files := wrapped(f.read_text(), way)) is not None:
                     crate = pathlib.Path(d) / f"{name.replace('/', '-')}-{way.replace(', ', '-')}"
-                    (crate / "src").mkdir(parents=True)
                     for path, text in files.items():
+                        (crate / path).parent.mkdir(parents=True, exist_ok=True)
                         (crate / path).write_text(text)
                     crates.append((name, way, crate, {path: text.split("\n") for path, text in files.items()}))
         # nagz is asked last: clippy-driver reads the levels of no `Cargo.toml`, and shouldn't find one that differs.

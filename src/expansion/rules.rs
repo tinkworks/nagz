@@ -3,6 +3,7 @@
 use crate::nesting;
 use ra_ap_syntax::ast::{self, HasModuleItem};
 use ra_ap_syntax::{Edition, NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
+use std::cell::OnceCell;
 use std::ops::Range;
 
 /// The most bytes that a call may expand to, and the most tokens it may be given: one past them isn't looked into.
@@ -92,7 +93,7 @@ pub(crate) fn arguments(group: &SyntaxNode, text: &str) -> Result<Vec<Tree>, Uns
 }
 
 /// The edition whose keywords are looked for: the one that has the most.
-const KEYWORDS: Edition = Edition::Edition2024;
+pub(super) const KEYWORDS: Edition = Edition::Edition2024;
 
 /// Whether `token` is the name of a type of numbers.
 fn is_number_type(token: &str) -> bool {
@@ -101,7 +102,7 @@ fn is_number_type(token: &str) -> bool {
 }
 
 /// Words that a lint may have something to say of where a call gives them, beside the keywords: names that aren't to be used.
-const TELLING: [&str; 3] = ["baz", "foo", "quux"];
+pub(super) const TELLING: [&str; 3] = ["baz", "foo", "quux"];
 
 /// `text`, which a macro is given, with one sign for every type of numbers; `None` when a lint may find something in it. A macro that
 /// is given two texts that are the same then writes the same but for those types, unless a rule asks for one of them
@@ -239,21 +240,35 @@ fn parts(trees: &[Tree], text: &str, matcher: bool) -> Result<Vec<Part>, Unsure>
     Ok(out)
 }
 
-/// A rule: what it matches and what it writes.
-struct Rule<'a> {
-    matches: &'a Tree,
-    writes: &'a Tree,
+/// A rule: what it matches and what it writes, each read once and only when a call comes to it.
+struct Rule {
+    matches: Tree,
+    writes: Tree,
+    matcher: OnceCell<Result<Vec<Part>, Unsure>>,
+    writer: OnceCell<Result<Vec<Part>, Unsure>>,
+}
+
+impl Rule {
+    fn matcher(&self, text: &str) -> Result<&[Part], Unsure> {
+        let read = || parts(self.matches.inner.as_deref().unwrap_or_default(), text, true);
+        self.matcher.get_or_init(read).as_deref().map_err(|unsure| *unsure)
+    }
+
+    fn writer(&self, text: &str) -> Result<&[Part], Unsure> {
+        let read = || parts(self.writes.inner.as_deref().unwrap_or_default(), text, false);
+        self.writer.get_or_init(read).as_deref().map_err(|unsure| *unsure)
+    }
 }
 
 /// The rules of a definition, from what is between its delimiters.
-fn rules<'a>(definition: &'a [Tree], text: &str) -> Result<Vec<Rule<'a>>, Unsure> {
+fn rules(definition: &[Tree], text: &str) -> Result<Vec<Rule>, Unsure> {
     let mut out = Vec::new();
     for rule in definition.split(|t| t.inner.is_none() && t.text(text) == ";").filter(|r| !r.is_empty()) {
         let [matches, arrow, writes] = rule else { return Err(Unsure) };
         if matches.inner.is_none() || writes.inner.is_none() || arrow.text(text) != "=>" {
             return Err(Unsure);
         }
-        out.push(Rule { matches, writes });
+        out.push(Rule { matches: matches.clone(), writes: writes.clone(), matcher: OnceCell::new(), writer: OnceCell::new() });
     }
     Ok(out)
 }
@@ -692,11 +707,12 @@ pub(crate) struct Definition<'t> {
     pub(crate) text: &'t str,
     pub(crate) trees: Vec<Tree>,
     at: TextSize,
+    rules: OnceCell<Result<Vec<Rule>, Unsure>>,
 }
 
 impl<'t> Definition<'t> {
     pub(crate) fn new(group: &SyntaxNode, text: &'t str) -> Definition<'t> {
-        Definition { text, trees: joined(trees(group), text), at: group.text_range().start() }
+        Definition { text, trees: joined(trees(group), text), at: group.text_range().start(), rules: OnceCell::new() }
     }
 
     /// Where it is, which tells it from the file's others.
@@ -709,19 +725,22 @@ impl<'t> Definition<'t> {
         fn has_one(tree: &Tree, text: &str) -> bool {
             tree.inner.as_ref().map_or_else(|| is_number_type(tree.text(text)), |inner| inner.iter().any(|t| has_one(t, text)))
         }
-        rules(&self.trees, self.text).is_ok_and(|rules| rules.iter().any(|rule| has_one(rule.matches, self.text)))
+        self.rules().is_ok_and(|rules| rules.iter().any(|rule| has_one(&rule.matches, self.text)))
+    }
+
+    fn rules(&self) -> Result<&[Rule], Unsure> {
+        self.rules.get_or_init(|| rules(&self.trees, self.text)).as_deref().map_err(|unsure| *unsure)
     }
 
     /// What a call with the arguments `given`, in the text `call`, writes in the edition `year`. With `alike`, rounds that differ only in
     /// types of numbers are written once.
     pub(crate) fn expand(&self, given: &[Tree], call: &str, year: u16, wide: bool, alike: bool) -> Result<Expansion, Unsure> {
         let matcher = Matcher { rule: self.text, call, year, wide };
-        for rule in rules(&self.trees, self.text)? {
-            let inner = |t: &Tree, matcher| parts(t.inner.as_deref().unwrap_or_default(), self.text, matcher);
+        for rule in self.rules()? {
             let mut bound = Bindings::new();
-            if matcher.all(&inner(rule.matches, true)?, given, &mut bound)? {
+            if matcher.all(rule.matcher(self.text)?, given, &mut bound)? {
                 let mut out = Expansion { wide, alike, ..Expansion::default() };
-                out.write(&inner(rule.writes, false)?, &bound, self.text, call)?;
+                out.write(rule.writer(self.text)?, &bound, self.text, call)?;
                 return Ok(out);
             }
         }

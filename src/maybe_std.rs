@@ -91,7 +91,8 @@ impl<'a> Dependencies<'a> {
         self.lock.get_or_init(|| self.tree.text(&self.tree.root().join("Cargo.lock")).map_or_default(|text| Lock::of(&text)))
     }
 
-    fn source(&mut self, package: usize) -> Option<Arc<Source>> {
+    /// The source of `package`, one of the lock, when cargo put it there.
+    pub(crate) fn source(&mut self, package: usize) -> Option<Arc<Source>> {
         if !self.sources.contains_key(&package) {
             let found = self.home.as_deref().and_then(|home| source(self.lock(), package, home));
             self.sources.insert(package, found.map(Arc::new));
