@@ -901,7 +901,8 @@ And what to know of nagz itself before it gates anything:
 - `missing_safety_doc` reports an item unless nagz proves that it is hidden in every build that has it (the rule is at the
   top of `src/names.rs`). Where rustc calls a name ambiguous, clippy takes the item of one glob; nagz hides an item only
   when both come from globs of modules and the first is seen to give the name in each build that has the other (one glob of its
-  module that comes first is enough, however many more name it, and so are several that share the builds between them), and it reports the rest too, which can be a finding too many. Nor does it take for a proof an import under way, a name from a
+  module that comes first is enough, however many more name it, and so are several that share the builds between them; a glob whose path goes
+  through an import, as `use a as b; use b::*;`, comes after every one that doesn't, wherever it is written), and it reports the rest too, which can be a finding too many. Nor does it take for a proof an import under way, a name from a
   `cfg` it doesn't know, two `cfg`s that aren't known to be on together, another crate's name, or a name that a `cfg`
   leaves out of some builds, and a crate that asks for more proofs than a bound of work per crate allows (`FUEL_BASE`) is
   read without them.
