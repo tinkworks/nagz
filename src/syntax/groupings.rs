@@ -291,7 +291,7 @@ pub(super) fn is_on() -> bool {
 
 /// What the lint gets wrong, which [`Lint::gap`] says.
 pub(crate) const GAP: &str = "a sequence in which an operation has a macro's call or an attribute, which is left alone; code that a macro writes or gets as its arguments, but \
-     for std's; code under a `cfg` that a feature or a target decides";
+     for std's; code under a `cfg` that isn't known to be on here";
 
 #[cfg(test)]
 mod tests {

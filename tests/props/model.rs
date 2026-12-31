@@ -367,8 +367,7 @@ pub(crate) const GENERATED: &[&str] = &[
 ];
 
 /// The tags that a module's file has from the `mod`s that reach it.
-const INHERITED: &[&str] =
-    &["cfg-attr-other", "cfg-attr-test-raises", "cfg-attr-test", "cfg-target", "glob-in-module", "restriction-raised"];
+const INHERITED: &[&str] = &["cfg-attr-other", "cfg-attr-test-raises", "cfg-attr-test", "glob-in-module", "restriction-raised"];
 
 /// The tags of a group tied at one priority with another entry, in the order of the groups in [`LINTS`].
 const TIES: [&str; 5] =
@@ -1303,9 +1302,6 @@ fn with_cfg(tags: &[&'static str], attrs: &[Attr]) -> Vec<&'static str> {
     }
     if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
         tags.push("cfg-attr-test-raises");
-    }
-    if attrs.iter().any(|a| matches!(a, Attr::Cfg(Pred::Unix | Pred::Windows | Pred::TestOrWindows))) {
-        tags.push("cfg-target");
     }
     if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
         tags.push("cfg-attr-test");

@@ -50,13 +50,13 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, _outside: Option<&Place<
     }
 }
 
-/// Is `node`, or what holds it (a file's `#![cfg]` too), under a `cfg` that the target decides, which nagz doesn't know and
-/// clippy's one run does? The code may be one that clippy doesn't see: the lints of this family are
+/// Is `node`, or what holds it (a file's `#![cfg]` too), under a `cfg` that the target decides, and that isn't known to be on
+/// for the one that clippy builds for here? The code may be one that clippy doesn't see: the lints of this family are
 /// silent there, and the item lints of [`super::item_lints`] with them.
 pub(super) fn under_a_cfg_that_a_target_decides(node: &SyntaxNode, config: &Config) -> bool {
     node.ancestors().any(|n| {
         let mut predicates = own_attrs(&n).filter_map(|a| crate::source::predicate(&a).map(str::to_string));
-        predicates.any(|cfg| crate::cfg::a_target_decides(&cfg, &config.features))
+        predicates.any(|cfg| crate::cfg::a_target_decides(&cfg, &config.features) && !config.surely_built(std::iter::once(&cfg)))
     })
 }
 
@@ -326,7 +326,7 @@ fn levenstein_not_1(a_name: &str, b_name: &str) -> bool {
 pub(crate) fn gap(_lint: Lint) -> &'static str {
     "a binding that a macro brings: in a macro call's arguments (`matches!`, `vec![..]`, a macro of the code's own) or in what a \
      `macro_rules!` expands to; a statement or an arm under its own `cfg` is left out, and so is a function under a `cfg` that a \
-     target decides (`target_*`, `unix`, `windows`), which clippy's one run may not see"
+     target decides (`target_*`, `unix`, `windows`) and that isn't known to be on here"
 }
 
 /// The `clippy.toml` options of these lints.
@@ -481,11 +481,13 @@ mod tests {
     }
 
     #[test]
-    fn a_target_s_cfg_leaves_it_to_the_one_run_of_clippy() {
+    fn a_target_s_cfg_counts_where_it_is_known_to_be_on() {
         let body = "fn f() { let first = 1; let firsd = 2; }";
-        assert_eq!(similar(&format!("#[cfg(target_arch = \"aarch64\")]\n{body}")), []);
-        assert_eq!(similar(&format!("#![cfg(target_os = \"linux\")]\n{body}")), []);
-        assert_eq!(similar(&format!("#[cfg(unix)] mod m {{ {body} }}")), []);
+        assert_eq!(similar(&format!("#[cfg(target_feature = \"neon\")]\n{body}")), []);
+        assert_eq!(similar(&format!("#![cfg(target_os = \"none\")]\n{body}")), []);
+        assert_eq!(similar(&format!("#[cfg(target_os = \"none\")] mod m {{ {body} }}")), []);
+        assert_eq!(similar(&format!("#[cfg(any(unix, windows))]\n{body}")), [(2, 29)]);
+        assert_eq!(similar(&format!("#[cfg(any(test, target_os = \"none\"))]\n{body}")), [(2, 29)]);
         // What no target decides is the engine's: a test build, or a feature.
         assert_eq!(similar(&format!("#[cfg(test)]\n{body}")), [(2, 29)]);
         assert_eq!(similar(&format!("#[cfg(not(test))]\n{body}")), [(2, 29)]);
