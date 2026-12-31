@@ -180,7 +180,7 @@
     "clippy_only": 0
   },
   "clippy::default_union_representation": {
-    "both": 14,
+    "both": 15,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -775,7 +775,7 @@
     "clippy_only": 0
   },
   "clippy::min_ident_chars": {
-    "both": 3972,
+    "both": 3977,
     "nagz_only": 0,
     "clippy_only": 50
   },

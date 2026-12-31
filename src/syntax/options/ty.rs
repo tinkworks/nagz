@@ -43,6 +43,7 @@ pub(in crate::syntax) enum Ty {
     Ref(Box<Ty>, bool),
     /// The one struct, enum or union of this name in the file.
     Adt(String),
+    DirEntry,
     OpenOptions,
     File,
     FileType,
@@ -92,6 +93,8 @@ pub(in crate::syntax) struct Cx<'a> {
     /// The node the question is about, which names are looked up from.
     at: SyntaxNode,
     fuel: Rc<Cell<u32>>,
+    /// Is a `file_type()` of an unknown type taken for a `DirEntry`'s ([`Cx::guessing_file_types`])?
+    guesses_file_types: bool,
 }
 
 /// What a name written as a local is.
@@ -103,7 +106,13 @@ enum Local {
 
 impl<'a> Cx<'a> {
     pub(in crate::syntax) fn new(at: &SyntaxNode, outside: Option<&'a Place<'a>>) -> Cx<'a> {
-        Cx { facts: facts(at, outside), outside, at: at.clone(), fuel: Rc::new(Cell::new(FUEL)) }
+        Cx { facts: facts(at, outside), outside, at: at.clone(), fuel: Rc::new(Cell::new(FUEL)), guesses_file_types: false }
+    }
+
+    /// The same place, where what a `file_type()` of an unknown type gives is taken for the `Result<FileType, _>` of std's `DirEntry`. Only for a question about
+    /// the `FileType` in it: that of another crate may be an `Option`, as `ignore`'s is, or the `FileType` itself.
+    pub(in crate::syntax) fn guessing_file_types(self) -> Cx<'a> {
+        Cx { guesses_file_types: true, ..self }
     }
 
     /// The same place, for a question about the node `at`.
@@ -115,6 +124,7 @@ impl<'a> Cx<'a> {
             outside: if same_tree { self.outside } else { None },
             at: at.clone(),
             fuel: Rc::clone(&self.fuel),
+            guesses_file_types: self.guesses_file_types,
         }
     }
 
@@ -407,10 +417,11 @@ impl<'a> Cx<'a> {
                 "try_clone" => Ty::Result(Box::new(Ty::File)),
                 _ => Ty::Unknown,
             },
+            Ty::DirEntry if name == "file_type" => Ty::Result(Box::new(Ty::FileType)),
             Ty::Metadata if name == "permissions" => Ty::Permissions,
             Ty::Metadata if name == "file_type" => Ty::FileType,
-            // That of a `DirEntry`. A guess, which `std_values::gap` names: another type's may give something else.
-            Ty::Unknown | Ty::Named if name == "file_type" && !self.facts.defs.contains_key("file_type") => {
+            // Taken for that of a `DirEntry`. A guess, which `std_values::gap` names: another type's may give something else.
+            Ty::Unknown | Ty::Named if self.guesses_file_types && name == "file_type" && !self.facts.defs.contains_key("file_type") => {
                 Ty::Result(Box::new(Ty::FileType))
             }
             on @ (Ty::Path | Ty::PathBuf) => path_method(&name, &on),
@@ -567,6 +578,11 @@ impl<'a> Cx<'a> {
                     let wanted = |p: &[String]| std_type(p).is_some();
                     return std_path(path, Ns::Type, at, self.outside, &wanted).and_then(|p| std_type(&p));
                 }
+                // One of the file's own is an [`Ty::Adt`].
+                "DirEntry" if !self.facts.defs.contains_key(name) => {
+                    let wanted = |p: &[String]| std_type(p).is_some();
+                    return std_path(path, Ns::Type, at, self.outside, &wanted).and_then(|p| std_type(&p));
+                }
                 "Box" | "String" | "Vec" if !self.facts.declares(name) => return Some(container(name, &argument)),
                 _ => {}
             }
@@ -601,7 +617,7 @@ impl<'a> Cx<'a> {
                 }
                 Some(wrapped(&last, &argument))
             }
-            "File" | "FileType" | "OpenOptions" | "Metadata" | "Path" | "PathBuf" | "Permissions" => {
+            "DirEntry" | "File" | "FileType" | "OpenOptions" | "Metadata" | "Path" | "PathBuf" | "Permissions" => {
                 let wanted = |p: &[String]| std_type(p).is_some();
                 std_path(path, Ns::Type, at, self.outside, &wanted).and_then(|p| std_type(&p))
             }
@@ -858,6 +874,7 @@ fn std_type(path: &[String]) -> Option<Ty> {
             _ => None,
         },
         [a, b, c] if a == "std" && b == "fs" => match c.as_str() {
+            "DirEntry" => Some(Ty::DirEntry),
             "File" => Some(Ty::File),
             "FileType" => Some(Ty::FileType),
             "OpenOptions" => Some(Ty::OpenOptions),

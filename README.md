@@ -2303,7 +2303,7 @@ difference for 5, and can't tell for 11 on this noisy machine. The findings are 
   future to clippy: `async fn f() { g() }` is reported. A closure doesn't say it, so nagz reports one only where the value is written as something else than `()`, or where a method such as `map` or `filter` is given the closure.
 - A closure whose whole body is a call of a macro or a range has no finding (`|x| format!("{x}")`, `|i| i..i + 1`), as with clippy, and one in braces has.
 - `debug_assert_with_mut_call` (`src/syntax/assertions.rs`) reports the expression that clippy's walk went into last before the `&mut`, which for `a(1, &mut b)` is the `1`.
-- `default_union_representation` (`src/syntax/layouts.rs`) doesn't count the fields that take no space, among them the file's own structs without any. `[T; 0]` counts: rustc gives no layout for it.
+- `default_union_representation` (`src/syntax/layouts.rs`) doesn't count the fields that take no space, among them the file's own structs without any and its aliases of such a type. `[T; 0]` counts: rustc gives no layout for it.
 - `mutex_atomic` and `mutex_integer` (`src/syntax/std_values.rs`) take a number that doesn't say its type for an `i32`.
 - `filetype_is_file` reports `assert!(a.is_file())` as a denial, at the `assert!`, since that writes a `!` before it. For `debug_assert!(a.is_file())` clippy names a line of std's own file, and nagz says nothing.
 - `implicit_return` and `trailing_empty_array` have findings in what a file's own macros write, and `default_union_representation` in what those are given (`Lint::within`). `scripts/in_macros.py` finds nothing there that nagz alone reports.
@@ -2313,7 +2313,7 @@ Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-30, Linux
 | lint | both | nagz only (false positives) | clippy only (false negatives) |
 |---|--:|--:|--:|
 | `clippy::debug_assert_with_mut_call` | 31 | 0 | 0 |
-| `clippy::default_union_representation` | 14 | 0 | 0 |
+| `clippy::default_union_representation` | 15 | 0 | 0 |
 | `clippy::filetype_is_file` | 22 | 0 | 0 |
 | `clippy::implicit_return` | 1,496 | 0 | 10 |
 | `clippy::mutex_atomic` | 19 | 0 | 0 |

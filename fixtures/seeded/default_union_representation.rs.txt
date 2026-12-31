@@ -162,3 +162,18 @@ union Allowed {
     a: u8,
     b: i8,
 }
+
+type Nothing = ();
+
+type Byte = u8;
+
+union Aliased {
+    a: u8,
+    b: Nothing,
+    c: ManuallyDrop<Nothing>,
+}
+
+union AliasOfSomething { //~ clippy::default_union_representation
+    a: u8,
+    b: Byte,
+}

@@ -9,6 +9,7 @@ use super::idioms::resolve::{Ns, std_path};
 use super::options::facts::facts;
 use super::options::ty::{Cx, Length, Ty};
 use super::scan::{Demand, wanted};
+use super::std_values::alias;
 use super::{Place, Sink, bare};
 use crate::source::{cfg_attr, head_start, own_attrs};
 use crate::work::counted;
@@ -134,6 +135,9 @@ fn is_nothing(ty: &ast::Type, cx: &Cx<'_>, depth: usize) -> bool {
 fn is_a_name_of_nothing(path: &ast::Path, cx: &Cx<'_>, depth: usize) -> bool {
     let Some(segment) = path.segment() else { return false };
     let Some(name) = segment.name_ref().map(|n| bare(n.text()).to_string()) else { return false };
+    if let Some(ty) = alias(path, cx.outside) {
+        return is_nothing(&ty, cx, depth);
+    }
     if path.qualifier().is_none()
         && let Some(item) = cx.facts.adt(&name)
     {
@@ -172,7 +176,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              struct with a `repr` that a `cfg_attr` gives, one whose last field is under a `cfg`, one that a macro writes, and code under a `cfg` that nagz can't tell to be on here"
         }
         Lint::DefaultUnionRepresentation => {
-            "a field of a type of another file or crate that takes no space is counted for one that does, so a union with one may be reported; a union with a `repr` that a `cfg_attr` gives is \
+            "a field of a type that takes no space is counted for one that does where the type is of another file or crate, or is a struct or an alias that takes none only by what its parameter is \
+             given (`W<()>`), so a union with one may be reported; a union with a `repr` that a `cfg_attr` gives is \
              missed, a field under a `cfg` isn't counted, and code under a `cfg` that nagz can't tell to be on here is missed, as is a union that a macro is given"
         }
         _ => "",
@@ -223,16 +228,18 @@ mod tests {
     #[test]
     fn a_union_of_two_that_take_space_is_found() {
         let count = |ty: &str| {
-            let types = "use std::{marker::PhantomData, mem::ManuallyDrop};\nstruct Unit;\nstruct Empty {}\nstruct One(u8);\nstruct Zeros((), Unit);\nenum A { A }\nenum B { A, B }\n";
+            let types = "use std::{marker::PhantomData, mem::ManuallyDrop};\nstruct Unit;\nstruct Empty {}\nstruct One(u8);\nstruct Zeros((), Unit);\nenum A { A }\nenum B { A, B }\ntype Nothing = ();\ntype Byte = u8;\n";
             places(Lint::DefaultUnionRepresentation, &format!("{types}union U<T: Copy> {{ a: u8, b: {ty} }}")).len()
         };
-        for ty in ["i8", "One", "B", "T", "[T; 0]", "ManuallyDrop<String>", "ManuallyDrop<T>", "([T; 0],)", "a::Other", "[u8; 1]"] {
+        for ty in ["i8", "One", "B", "T", "[T; 0]", "ManuallyDrop<String>", "ManuallyDrop<T>", "Byte", "([T; 0],)", "a::Other", "[u8; 1]"] {
             assert_eq!(count(ty), 1, "{ty}");
         }
         for ty in [
             "()",
             "((), ())",
             "Unit",
+            "Nothing",
+            "ManuallyDrop<Nothing>",
             "Empty",
             "Zeros",
             "A",

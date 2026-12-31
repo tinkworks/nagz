@@ -137,7 +137,7 @@ pub(super) fn assertion(
 
 /// Is `value` a `FileType`, and no reference to one?
 fn is_file_type(value: &ast::Expr, outside: Option<&Place<'_>>) -> bool {
-    let cx = Cx::new(value.syntax(), outside);
+    let cx = Cx::new(value.syntax(), outside).guessing_file_types();
     match cx.expr(value) {
         Ty::FileType => true,
         // What a `file_type` of an unknown type gives is taken for a `Result`, and that has no `is_file`: it is walkdir's, say, which gives the type itself.
@@ -235,7 +235,7 @@ fn argument(path: &ast::Path) -> Option<ast::Type> {
 }
 
 /// What the alias of the file without parameters that `path` names is of.
-fn alias(path: &ast::Path, outside: Option<&Place<'_>>) -> Option<ast::Type> {
+pub(super) fn alias(path: &ast::Path, outside: Option<&Place<'_>>) -> Option<ast::Type> {
     let names = path_names(path)?;
     let [name] = names.as_slice() else { return None };
     let facts = facts(path.syntax(), outside);
