@@ -678,16 +678,21 @@ impl Config {
     /// Whether clippy's build here, with `cfg(test)` or without it, as `test` says, is known to lack what is under all of `attrs`,
     /// as [`crate::modtree::attr_text`] gives them, and such code isn't checked. Where a predicate isn't known, it is.
     pub(crate) fn leaves_out<'a>(&self, test: bool, mut attrs: impl Iterator<Item = &'a str>) -> bool {
-        let known = |when: &str| cfg::surely_here(when, test, &self.features, self.build_target.as_deref());
+        let known = |when: &str| self.surely_here(when, test);
         // Of a package that is in no run here, nobody knows which targets a run has, nor of one that something else may ask for a feature.
         let unsure = || self.features.contains(&cfg::unsure_of("*")) || self.features.contains(&cfg::asked_for("*"));
         let of_a_target = |text: &str| crate::source::predicate(text) == Some(NEVER) && unsure();
         self.only_built && attrs.any(|text| crate::source::keeps(text, &known) == Some(false) && !of_a_target(text))
     }
 
+    /// Whether the predicate `when` holds in the build with `cfg(test)` or not that a run here makes, where that is known.
+    pub(crate) fn surely_here(&self, when: &str, test: bool) -> Option<bool> {
+        cfg::surely_here(when, test, &self.features, self.build_target.as_deref())
+    }
+
     /// Whether that build is known to have what is under all of `attrs`. Where [`Config::leaves_out`] says no too, that isn't known.
     pub(crate) fn surely_has<'a>(&self, test: bool, mut attrs: impl Iterator<Item = &'a str>) -> bool {
-        let known = |when: &str| cfg::surely_here(when, test, &self.features, self.build_target.as_deref());
+        let known = |when: &str| self.surely_here(when, test);
         self.only_built && attrs.all(|text| crate::source::keeps(text, &known) == Some(true))
     }
 

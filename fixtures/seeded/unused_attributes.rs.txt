@@ -240,3 +240,20 @@ struct OnInOne;
 
 #[cfg_attr(test, cold)] //~ unused_attributes
 struct InTests;
+
+// For a target or a feature: what the run here has.
+#[cfg_attr(not(target_os = "none"), allow(dead_code))] //~ unused_attributes
+given!();
+
+#[cfg_attr(target_os = "none", allow(dead_code))]
+given!();
+
+#[cfg_attr(not(target_os = "none"), cfg(target_os = "none"), allow(dead_code))]
+given!();
+
+#[cfg_attr(not(target_os = "none"), cfg_attr(not(target_os = "none"), cold))] //~ unused_attributes
+struct ForATarget;
+
+#[inline]
+#[cfg_attr(not(target_os = "none"), inline)] //~ unused_attributes
+fn inline_once_more() {}

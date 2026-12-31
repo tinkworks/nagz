@@ -540,8 +540,10 @@ fn starts_an_expression(tree: &Tree, text: &str) -> bool {
 pub(crate) enum From {
     /// The definition.
     Rule,
-    /// An argument that the parser takes as one thing: an expression, a literal or a block.
+    /// An argument that the parser takes as one thing: an expression or a literal.
     Whole,
+    /// A block that the parser takes as one thing.
+    Block,
     /// Tokens, which the parser reads as if the call were written so.
     Tokens,
     /// A name, a type, a path, a pattern or a lifetime: clippy takes no part of one for an expression of the call's.
@@ -619,7 +621,8 @@ impl Expansion {
                         self.unseen.push(self.text.len());
                     }
                     let from = match fragment {
-                        Fragment::Expr | Fragment::Literal | Fragment::Block => From::Whole,
+                        Fragment::Expr | Fragment::Literal => From::Whole,
+                        Fragment::Block => From::Block,
                         Fragment::Tt | Fragment::Stmt | Fragment::Item => From::Tokens,
                         Fragment::Ident
                         | Fragment::Lifetime

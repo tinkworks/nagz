@@ -107,7 +107,7 @@ fn cfg_not_test(node: &SyntaxNode, sink: &mut Sink<'_>) {
 }
 
 /// The expression `node` with the parentheses around it, which rustc no longer has when clippy's late passes run: they are a part of it then.
-fn with_parentheses(node: &SyntaxNode) -> SyntaxNode {
+pub(super) fn with_parentheses(node: &SyntaxNode) -> SyntaxNode {
     let around = node.ancestors().skip(1).take_while(|n| n.kind() == SyntaxKind::PAREN_EXPR);
     around.last().unwrap_or_else(|| node.clone())
 }

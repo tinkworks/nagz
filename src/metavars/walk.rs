@@ -147,8 +147,8 @@ impl<'e> Walk<'e> {
                 // The macro may write its arguments in another order.
                 Some((start.min(end), start.max(end)))
             }
-            (From::Whole, From::Whole) if segments.len() == 1 => Some((first.of.start, first.of.end)),
-            (From::Tokens, From::Whole) | (From::Whole, From::Tokens) => return Err(Unsure),
+            (From::Whole | From::Block, From::Whole | From::Block) if segments.len() == 1 => Some((first.of.start, first.of.end)),
+            (From::Tokens, From::Whole | From::Block) | (From::Whole | From::Block, From::Tokens) => return Err(Unsure),
             _ => None,
         })
     }

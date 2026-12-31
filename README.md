@@ -2324,6 +2324,8 @@ difference for 5, and can't tell for 11 on this noisy machine. The findings are 
 - `implicit_return` (`src/syntax/tails.rs`) looks at functions, closures and `async` blocks. Clippy leaves a body of type `()` or `!` alone. A function says that where it is written, but for an `async` one, which gives a
   future to clippy: `async fn f() { g() }` is reported. A closure doesn't say it, so nagz reports one only where the value is written as something else than `()`, or where a method such as `map` or `filter` is given the closure.
 - A closure whose whole body is a call of a macro or a range has no finding (`|x| format!("{x}")`, `|i| i..i + 1`), as with clippy, and one in braces has.
+- Where a body ends in a call of one of the crate's own `macro_rules!` (#42), the value is what that writes. Clippy has the finding where the call has an argument that is all of the value (`m!(a + 1)` by `$e`), and at the call where the
+  definition has a part in it (`{ $e }`, `$e + 1`, a `$name`, a `$b:block`). `fixtures/seeded/implicit_return_in_macros.rs.txt` has 55 such functions, with clippy's places.
 - `debug_assert_with_mut_call` (`src/syntax/assertions.rs`) reports the expression that clippy's walk went into last before the `&mut`, which for `a(1, &mut b)` is the `1`.
 - `default_union_representation` (`src/syntax/layouts.rs`) doesn't count the fields that take no space, among them the file's own structs without any and its aliases of such a type. `[T; 0]` counts: rustc gives no layout for it.
 - `mutex_atomic` and `mutex_integer` (`src/syntax/std_values.rs`) take a number that doesn't say its type for an `i32`.
@@ -2343,7 +2345,7 @@ Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-30, Linux
 | `clippy::trailing_empty_array` | 12 | 0 | 0 |
 | `clippy::verbose_file_reads` | 11 | 0 | 0 |
 
-The 10 of `implicit_return` are bodies that a macro writes, or that end in one that isn't known to give a value (6), functions under an attribute that is a macro, where clippy reports the attribute (3), and a closure that ends in a method whose name the file has too (1).
+The 10 of `implicit_return` were bodies that a macro writes, or that end in one that isn't known to give a value (6; since #42 it is 1,594 in both and 8 that clippy alone gives, by the same command on 2026-12-31), functions under an attribute that is a macro, where clippy reports the attribute (3), and a closure that ends in a method whose name the file has too (1).
 
 **crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/release/nagz --lints <the 8> --work DIR --target DIR --out result.json`, then `table`, on the 183 crates of a local cargo registry
 (2026-12-30, Linux, 4 vCPU, clippy 1.100.1); 101 of them build offline.
@@ -2523,6 +2525,7 @@ Ported from rustc 1.100.1, in `src/syntax/unused_attributes.rs`. It is at warn a
 - **On a macro's call**, where nearly all of them do nothing: `#[allow(..)] println!()`.
 - **Once more** (`#[inline]` twice), **with nothing in it** (`#[allow()]`, `#[cfg_attr(unix,)]`), or made useless by what is beside it: `#[inline]` on a function with `#[no_mangle]`, `#[path]` on an inline module that has no file in it.
 - **For a lint that only a whole crate can set**: `#[allow(non_ascii_idents)]` on an item. `unused_crate_dependencies` is one too, but cargo sets it by `--force-warn`, and then rustc says nothing.
+- **In a `cfg_attr`** for a feature or a target, an attribute counts where the run here is known to have it: `#[cfg_attr(unix, allow(..))] m!();` on Linux and on a Mac (#42).
 - An empty `cfg_attr` has the level of the crate, and an attribute on a macro's call that of what is around it: an `allow` beside them doesn't count, as in rustc.
 - In the attributes of a file itself, what only a crate's root may have is left alone: the file doesn't say whether it is one. So is an item with an attribute that may be a macro, and what is directly in it.
 
@@ -2857,7 +2860,7 @@ finding is `(file, line, column, lint, message)`, with every lint at warn wherev
   `timespec` module, mio's `net`), which `-Zunpretty=expanded` shows is not compiled. What only clippy gives is code of a macro
   (the lints do not read what a macro writes or the arguments of a macro that isn't std's), docs by `#[doc = ..]` or
   `include_str!`, a glob into another file or another crate, and, for `pub_underscore_fields`, a type that a `pub use` makes
-  reachable or a feature that clippy was given and nagz's default doesn't have.
+  reachable (since #42 one of the same file is followed) or a feature that clippy was given and nagz's default doesn't have.
 - **The tinkworks repositories** at the pins of `scoreboard/*.pin` (main on 2026-12-20): `python3 -I scripts/scoreboard.py corpus
   brrrlift ci-setup ci-verdict erk lock-rules mek nagz one-unit pgmem pgmig release-plan repo-rules reseetz rust-build tot`, the
   `force-warn` table. At `fd91f17`: 15 repositories, 0 findings that clippy doesn't give. Both give `doc_markdown` 198, `many_single_char_names`

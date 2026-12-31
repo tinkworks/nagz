@@ -141,6 +141,67 @@ fn it_is_for_a_field_of_a_struct_that_is_reachable() {
     assert_eq!(underscore("pub struct S(pub u8);"), []);
 }
 
+/// #42: seed 1007 at 60 cases.
+#[test]
+fn a_pub_use_of_the_file_makes_a_struct_reachable() {
+    let of = |uses: &str| underscore(&format!("mod m {{ pub struct S {{ pub _a: u8 }} }}\n{uses}")).len();
+    for (uses, want) in [
+        ("pub use self::m::*;", 1),
+        ("pub use self::m::S;", 1),
+        ("pub use self::m::{S as T};", 1),
+        ("pub use self::m::{self as n, T};", 0),
+        ("pub use self::{m::{T, S}};", 1),
+        ("pub mod n { pub use super::m::S; }", 1),
+        ("mod n { pub use super::m::S; }", 0),
+        ("mod n { pub use super::m::S; }\npub use self::n::*;", 1),
+        ("mod n { pub use super::m::S as T; }\npub use self::n::S;", 0),
+        ("mod n { pub use super::m::S as T; }\npub use self::n::T;", 1),
+        ("mod n { pub use super::m::*; }\npub use self::n::S;", 1),
+        ("mod n { pub use super::o::*; }\nmod o { pub use super::n::*; pub use super::m::*; }", 0),
+        ("pub use self::m::S as _;", 1),
+        ("use self::m::*;", 0),
+        ("pub(crate) use self::m::*;", 0),
+        ("fn f() { pub use self::m::*; }", 0),
+        ("#[cfg(any())]\npub use self::m::*;", 0),
+        ("#[cfg(all())]\npub use self::m::*;", 1),
+        // What else has the name hides that of a glob.
+        ("pub use self::m::*;\nstruct S;", 0),
+        ("pub use self::m::*;\nuse a::S;", 0),
+        ("pub use self::m::*;\nuse a::B as S;", 0),
+        ("pub use self::m::*;\nfn S() {}", 1),
+        ("pub use self::m::*;\nuse a::*;", 1),
+        ("pub use self::m::*;\nm!(S);", 0),
+        ("pub use self::m::*;\nm!(T);", 1),
+        // Of another file, as far as this one says.
+        ("pub use crate::m::*;", 0),
+        ("pub use super::m::*;", 0),
+    ] {
+        assert_eq!(of(uses), want, "{uses}");
+    }
+    let inside = |vis: &str| format!("mod m {{ {vis}mod n {{ pub struct S {{ pub _a: u8 }} }} }}\npub use self::m::*;");
+    assert_eq!(underscore(&inside("pub ")).len(), 1);
+    assert_eq!(underscore(&inside("")), []);
+}
+
+#[test]
+fn modules_that_all_have_a_glob_of_each_other_end() {
+    let globs: String = (0..40).map(|i| format!("pub use super::m{i}::*; ")).collect();
+    let text: String = (0..40).map(|i| format!("mod m{i} {{ {globs} pub struct S{i} {{ pub _a: u8 }} }}\n")).collect();
+    assert_eq!(underscore(&text), []);
+}
+
+#[test]
+fn a_path_without_self_is_of_the_crate_in_edition_2015() {
+    let of = |edition| {
+        let mut config = Config::default();
+        config.edition = edition;
+        config.set(Lint::PubUnderscoreFields, Level::Warn);
+        let found = crate::lint_source("mod m { pub struct S { pub _a: u8 } }\npub use m::*;", &config);
+        found.iter().filter(|f| f.lint == Lint::PubUnderscoreFields).count()
+    };
+    assert_eq!([2015, 2018, 2021, 2024].map(of), [0, 1, 1, 1]);
+}
+
 #[test]
 fn a_hidden_field_and_a_phantom_one_are_left() {
     assert_eq!(underscore("pub struct S { #[doc(hidden)] pub _a: u8 }"), []);
