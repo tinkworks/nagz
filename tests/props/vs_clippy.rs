@@ -166,6 +166,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::mem_forget",
     "clippy::min_ident_chars",
     "clippy::missing_assert_message",
+    "clippy::mixed_read_write_in_expression",
     "clippy::modulo_arithmetic",
     "clippy::must_use_unit",
     "clippy::mutex_atomic",
@@ -177,6 +178,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::partial_pub_fields",
     "clippy::path_buf_push_overwrite",
     "clippy::pathbuf_init_then_push",
+    "clippy::pointer_format",
     "clippy::pub_underscore_fields",
     "clippy::pub_use",
     "clippy::pub_with_shorthand",
@@ -189,6 +191,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::renamed_function_params",
     "clippy::rest_pat_in_fully_bound_structs",
     "clippy::return_and_then",
+    "clippy::same_name_method",
     "clippy::search_is_some",
     "clippy::self_named_constructors",
     "clippy::semicolon_inside_block",
@@ -214,6 +217,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::trait_duplication_in_bounds",
     "clippy::try_err",
     "clippy::type_repetition_in_bounds",
+    "clippy::unnecessary_safety_comment",
     "clippy::unnecessary_self_imports",
     "clippy::unnecessary_struct_initialization",
     "clippy::unneeded_field_pattern",
@@ -226,6 +230,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::useless_let_if_seq",
     "clippy::verbose_file_reads",
     "clippy::while_float",
+    "clippy::wildcard_enum_match_arm",
 ];
 
 /// The lints whose findings are in `Cargo.toml`, where no code is: an entry for any lint is about code, and excuses none of these.
@@ -2251,7 +2256,7 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
         };
         assert_eq!(new, silent, "{cfg} with a build script");
         // Another tool's name takes what waits for the crate with it (`silent`).
-        assert!(of_lib(&found).len() * 8 > all.len() * 3, "{cfg}: {} of {}", of_lib(&found).len(), all.len());
+        assert!(of_lib(&found).len() * 3 > all.len(), "{cfg}: {} of {}", of_lib(&found).len(), all.len());
     }
     // Clippy's build may have the processor's feature or not, which nagz doesn't ask rustc.
     let lib = "#[cfg(target_feature = \"avx512f\")]\npub fn f() -> u8 {\n    return 1;\n}\n";

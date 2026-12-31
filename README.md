@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 352 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
+lints that need a parse and nothing else (or no more than what the syntax settles), 357 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
 only once it is proven to be as correct as clippy's, as few are yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
@@ -549,6 +549,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::mistyped_literal_suffixes` | preview | gap |
 | `clippy::mixed_attributes_style` | preview | gap |
 | `clippy::mixed_case_hex_literals` | preview | gap |
+| `clippy::mixed_read_write_in_expression` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::mod_module_files` | preview | a corpus compared without it; gap |
 | `clippy::module_inception` | preview | gap |
 | `clippy::modulo_arithmetic` | preview | a corpus compared without it; gap |
@@ -596,6 +597,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `path_statements` | preview | a corpus compared without it; gap |
 | `clippy::pathbuf_init_then_push` | preview | a corpus compared without it; gap |
 | `clippy::permissions_set_readonly_false` | preview | gap |
+| `clippy::pointer_format` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::pointers_in_nomem_asm_block` | preview | gap; nothing generated |
 | `clippy::possible_missing_comma` | preview | gap |
 | `clippy::possible_missing_else` | preview | gap |
@@ -632,6 +634,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::return_and_then` | preview | a corpus compared without it; gap |
 | `clippy::reversed_empty_ranges` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::same_functions_in_if_condition` | preview | gap |
+| `clippy::same_name_method` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::search_is_some` | preview | a corpus compared without it; gap |
 | `clippy::self_assignment` | preview | a difference on a corpus; gap |
 | `clippy::self_named_constructors` | preview | gap |
@@ -690,6 +693,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::unicode_not_nfc` | preview | gap; nothing generated |
 | `clippy::unimplemented` | preview | gap |
 | `clippy::unnecessary_literal_bound` | preview | gap; nothing generated |
+| `clippy::unnecessary_safety_comment` | preview | a corpus compared without it; gap |
 | `clippy::unnecessary_safety_doc` | preview | a corpus compared without it; gap |
 | `clippy::unnecessary_self_imports` | preview | gap; nothing generated |
 | `clippy::unnecessary_struct_initialization` | preview | a corpus compared without it; gap |
@@ -728,6 +732,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::verbose_file_reads` | preview | a corpus compared without it; gap |
 | `clippy::while_float` | preview | a corpus compared without it; gap |
 | `while_true` | preview | a corpus compared without it; gap |
+| `clippy::wildcard_enum_match_arm` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::wildcard_imports` | preview | a difference in the fixtures; a difference on a corpus; gap; known: import; nothing generated |
 | `clippy::write_literal` | preview | gap |
 | `clippy::write_with_newline` | preview | gap |
@@ -862,7 +867,7 @@ kind of machine):
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 352 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 357 lints,
 nearly all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -1493,7 +1498,7 @@ targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
 nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 196
-(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 303 of the 352 have a finding in 1,000 generated crates,
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 308 of the 357 have a finding in 1,000 generated crates,
 at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
@@ -2687,6 +2692,61 @@ are of a function of another file or crate. `needless_type_cast` and `unused_pee
 
 **Time**, against main at b32bad9 with the lints off (2026-12-31, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 2a511d1 takes 5,053 M instructions before and 5,058 M after (+0.09%,
 `valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`).
+
+### Sixteenth batch of #112: 5 lints on comments, reads, pointers, names and enums
+
+`mixed_read_write_in_expression`, `pointer_format`, `same_name_method`, `unnecessary_safety_comment` and `wildcard_enum_match_arm` of clippy's `restriction` group.
+Each has a file in `src/syntax/` (`mixed_reads.rs`, `pointers.rs`, `same_names.rs`, `safe_comments.rs`, `wild_enums.rs`), ported from clippy's source at 1.100.0. They are off, as clippy's are, until something turns one on, and in preview.
+
+- `unnecessary_safety_comment` reads comments as `undocumented_unsafe_blocks` does, and does what clippy does by accident too: a `for` that ends a block has a finding in the root file of a crate alone, and a range that ends one has none.
+  The first item of a file has one only where the file is the root of a crate.
+- `mixed_read_write_in_expression` goes up from an assignment through what evaluates all of its parts. A `let a = b.next() else { b = c; .. }` counts, as in clippy.
+- `pointer_format` finds every `{:p}`, but in `todo!`, `unimplemented!` and `unreachable!`, which clippy leaves out. For `{:?}` it needs the type, and looks into a struct or an enum of the file that derives `Debug`.
+- `same_name_method` knows the traits of the file, those that rustc derives, and the functions of std's traits that have a parameter (`params-of-std.txt`).
+- `wildcard_enum_match_arm` knows the enums of the file and a few of std's. Where the `_` is for one variant alone clippy has `match_wildcard_for_single_variants`, which isn't ported.
+
+**`undocumented_unsafe_blocks` has one false finding less**: a `/** SAFETY: a */` above a block counts as a comment, as it does for clippy.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-31, Linux, 4 vCPU, toolchain 1.100.1; with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::mixed_read_write_in_expression` | 40 | 0 | 3 |
+| `clippy::pointer_format` | 55 | 0 | 3 |
+| `clippy::same_name_method` | 31 | 0 | 1 |
+| `clippy::unnecessary_safety_comment` | 66 | 0 | 0 |
+| `clippy::wildcard_enum_match_arm` | 38 | 0 | 2 |
+
+What is missed is in the fixtures without a mark: an assignment in the arguments of `vec!` or `println!`, the error of a `Result` and a parameter that is given a pointer, an `impl` that a macro writes, and an alias of an enum by a path through a module.
+
+**On this repository and on waaagh** at 2a511d1 (`cargo clippy --all-targets` with the five on, 2026-12-31), by line and column:
+
+| lint | both | nagz only: behind the feature `types`, which that run doesn't build | nagz only: the rest | clippy only |
+|---|--:|--:|--:|--:|
+| `unnecessary_safety_comment`, here | 4 | 0 | 0 | 0 |
+| `wildcard_enum_match_arm`, here | 57 | 11 | 0 | 710 |
+| `wildcard_enum_match_arm`, waaagh | 8 | 0 | 0 | 9 |
+
+**`wildcard_enum_match_arm` misses most of what clippy finds**: 710 of 767 here, where nearly every `match` is on an enum of rust-analyzer's, and 301 of 436 on crates.io. The variants of an enum of another file or crate aren't known.
+The other three have no finding in either.
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints <the 5> --work DIR --target DIR --out result.json`, then `table`, on 384 crates of a local cargo registry, without those of rust-analyzer and Windows
+(2026-12-31, Linux, 4 vCPU, clippy 1.100.1); 194 of them build offline.
+
+| lint | both | nagz only: `cfg` off | nagz only: test code | nagz only: file not read | nagz only: unexplained | clippy only |
+|---|--:|--:|--:|--:|--:|--:|
+| `mixed_read_write_in_expression` | 1 | 0 | 0 | 0 | 0 | 0 |
+| `pointer_format` | 38 | 0 | 0 | 0 | 0 | 1 |
+| `same_name_method` | 44 | 3 | 1 | 7 | 0 | 53 |
+| `unnecessary_safety_comment` | 230 | 23 | 0 | 62 | 4 | 8 |
+| `wildcard_enum_match_arm` | 135 | 3 | 7 | 11 | 0 | 301 |
+
+- **The 4 that the script can't explain** are in two versions of mio, in modules that a macro puts under a feature: with `--features net,os-poll` clippy has those of 1.2.6 too.
+- Three things that this showed are fixed, and are in the tests or the fixtures: the false finding on a `for` in hashbrown, the `else` of a `let` in proc-macro2, and `assert_eq!("0x0", format!("{a:p}"))` in either.
+- `same_name_method` misses a trait or an `impl` of another file: 53 of 97.
+
+**Time**, against main after #362 with the lints off (2026-12-31, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 2a511d1 takes 5,168.8 M instructions before and 5,168.9 M after (+0.001%,
+`valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`). The findings are the same.
 
 ### First batch of #113: 8 of rustc's own lints
 

@@ -185,6 +185,7 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::MissingErrorsDoc, include_str!("../fixtures/seeded/missing_errors_doc.rs.txt")),
     (Lint::MissingInlineInPublicItems, include_str!("../fixtures/seeded/missing_inline_in_public_items.rs.txt")),
     (Lint::MixedAttributesStyle, include_str!("../fixtures/seeded/mixed_attributes_style.rs.txt")),
+    (Lint::MixedReadWriteInExpression, include_str!("../fixtures/seeded/mixed_read_write_in_expression.rs.txt")),
     (Lint::ModuloArithmetic, include_str!("../fixtures/seeded/modulo_arithmetic.rs.txt")),
     (Lint::MutexAtomic, include_str!("../fixtures/seeded/mutex_atomic.rs.txt")),
     (Lint::MutexInteger, include_str!("../fixtures/seeded/mutex_integer.rs.txt")),
@@ -197,6 +198,7 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::PartialPubFields, include_str!("../fixtures/seeded/partial_pub_fields.rs.txt")),
     (Lint::PathBufPushOverwrite, include_str!("../fixtures/seeded/path_buf_push_overwrite.rs.txt")),
     (Lint::PathbufInitThenPush, include_str!("../fixtures/seeded/pathbuf_init_then_push.rs.txt")),
+    (Lint::PointerFormat, include_str!("../fixtures/seeded/pointer_format.rs.txt")),
     (Lint::PrecedenceBits, include_str!("../fixtures/seeded/precedence_bits.rs.txt")),
     (Lint::PubUse, include_str!("../fixtures/seeded/pub_use.rs.txt")),
     (Lint::PubWithShorthand, include_str!("../fixtures/seeded/pub_with_shorthand.rs.txt")),
@@ -212,6 +214,7 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::ReprPackedWithoutAbi, include_str!("../fixtures/seeded/repr_packed_without_abi.rs.txt")),
     (Lint::RestPatInFullyBoundStructs, include_str!("../fixtures/seeded/rest_pat_in_fully_bound_structs.rs.txt")),
     (Lint::ReturnAndThen, include_str!("../fixtures/seeded/return_and_then.rs.txt")),
+    (Lint::SameNameMethod, include_str!("../fixtures/seeded/same_name_method.rs.txt")),
     (Lint::SearchIsSome, include_str!("../fixtures/seeded/search_is_some.rs.txt")),
     (Lint::SemicolonInsideBlock, include_str!("../fixtures/seeded/semicolon_inside_block.rs.txt")),
     (Lint::SemicolonOutsideBlock, include_str!("../fixtures/seeded/semicolon_outside_block.rs.txt")),
@@ -241,6 +244,7 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::TypeRepetitionInBounds, include_str!("../fixtures/seeded/type_repetition_in_bounds.rs.txt")),
     (Lint::Unimplemented, include_str!("../fixtures/seeded/unimplemented.rs.txt")),
     (Lint::UnnecessaryClippyCfg, include_str!("../fixtures/seeded/unnecessary_clippy_cfg.rs.txt")),
+    (Lint::UnnecessarySafetyComment, include_str!("../fixtures/seeded/unnecessary_safety_comment.rs.txt")),
     (Lint::UnnecessarySafetyDoc, include_str!("../fixtures/seeded/unnecessary_safety_doc.rs.txt")),
     (Lint::UnnecessarySelfImports, include_str!("../fixtures/seeded/unnecessary_self_imports.rs.txt")),
     (Lint::UnnecessaryStructInitialization, include_str!("../fixtures/seeded/unnecessary_struct_initialization.rs.txt")),
@@ -272,6 +276,7 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::VerboseFileReads, include_str!("../fixtures/seeded/verbose_file_reads.rs.txt")),
     (Lint::WhileFloat, include_str!("../fixtures/seeded/while_float.rs.txt")),
     (Lint::WhileTrue, include_str!("../fixtures/seeded/while_true.rs.txt")),
+    (Lint::WildcardEnumMatchArm, include_str!("../fixtures/seeded/wildcard_enum_match_arm.rs.txt")),
 ];
 
 #[test]

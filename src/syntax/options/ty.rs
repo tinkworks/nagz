@@ -68,6 +68,9 @@ pub(in crate::syntax) enum Ty {
     NonZero,
     /// The generic parameter of this name.
     Param(String),
+    /// A `*const T` or a `*mut T`: a [`Ty::Unknown`] but for [`Cx::with_pointers`], as is the next.
+    Raw,
+    Tuple(Vec<Ty>),
 }
 
 /// Can an integer be negative?
@@ -183,6 +186,8 @@ pub(in crate::syntax) struct Cx<'a> {
     guesses_file_types: bool,
     /// Set for [`Cx::exact`]: which macros are the file's own.
     exact: Option<&'a OwnMacros<'a>>,
+    /// Is a raw pointer told, and a tuple ([`Cx::with_pointers`])?
+    pointers: bool,
 }
 
 /// What a name written as a local is.
@@ -194,7 +199,15 @@ enum Local {
 
 impl<'a> Cx<'a> {
     pub(in crate::syntax) fn new(at: &SyntaxNode, outside: Option<&'a Place<'a>>) -> Cx<'a> {
-        Cx { facts: facts(at, outside), outside, at: at.clone(), fuel: Rc::new(Cell::new(FUEL)), guesses_file_types: false, exact: None }
+        Cx {
+            facts: facts(at, outside),
+            outside,
+            at: at.clone(),
+            fuel: Rc::new(Cell::new(FUEL)),
+            guesses_file_types: false,
+            exact: None,
+            pointers: false,
+        }
     }
 
     /// The same place, where what a `file_type()` of an unknown type gives is taken for the `Result<FileType, _>` of std's `DirEntry`. Only for a question about
@@ -209,8 +222,13 @@ impl<'a> Cx<'a> {
         Cx { exact: Some(own), ..self }
     }
 
+    /// The same place, where raw pointers and what a tuple holds are told too.
+    pub(in crate::syntax) fn with_pointers(self) -> Cx<'a> {
+        Cx { pointers: true, ..self }
+    }
+
     /// The same place, for a question about the node `at`.
-    fn about(&self, at: &SyntaxNode) -> Cx<'a> {
+    pub(in crate::syntax) fn about(&self, at: &SyntaxNode) -> Cx<'a> {
         // The nodes of the file's own tree are looked up as they are; those of a macro's arguments from where they are.
         let same_tree = at.ancestors().last() == self.at.ancestors().last();
         Cx {
@@ -220,6 +238,7 @@ impl<'a> Cx<'a> {
             fuel: Rc::clone(&self.fuel),
             guesses_file_types: self.guesses_file_types,
             exact: self.exact,
+            pointers: self.pointers,
         }
     }
 
@@ -239,6 +258,7 @@ impl<'a> Cx<'a> {
             ast::Expr::ParenExpr(p) => p.expr().map_or(Ty::Unknown, |i| self.expr(&i)),
             ast::Expr::RefExpr(r) => match r.expr() {
                 Some(inner) if r.raw_token().is_none() => Ty::Ref(Box::new(self.expr(&inner)), r.mut_token().is_some()),
+                Some(_) if self.pointers => Ty::Raw,
                 _ => Ty::Unknown,
             },
             ast::Expr::PrefixExpr(p) => match (p.op_kind(), p.expr()) {
@@ -274,6 +294,7 @@ impl<'a> Cx<'a> {
                 Some(ast::Type::PathType(t)) if t.path().is_some_and(|p| p.qualifier().is_none() && is_prim(&p)) => {
                     t.path().and_then(|p| path_names(&p)).map_or(Ty::Prim, |n| self.plain(&n[0]))
                 }
+                Some(t) if self.pointers => self.ty(&t),
                 _ => Ty::Unknown,
             },
             ast::Expr::PathExpr(p) => self.path_value(p),
@@ -298,6 +319,7 @@ impl<'a> Cx<'a> {
             }
             ast::Expr::MatchExpr(m) => self.branches(m.match_arm_list().into_iter().flat_map(|l| l.arms()).filter_map(|arm| arm.expr())),
             ast::Expr::ArrayExpr(a) if self.exact.is_some() => self.array(a),
+            ast::Expr::TupleExpr(t) if self.pointers => Ty::Tuple(t.fields().map(|e| self.expr(&e)).collect()),
             ast::Expr::RangeExpr(r) if self.exact.is_some() && ast::RangeItem::start(r).is_some() => Ty::Iter(false),
             ast::Expr::MacroExpr(m) => self.exact.zip(m.macro_call()).map_or(Ty::Unknown, |(own, call)| written_by(&call, own)),
             _ => Ty::Unknown,
@@ -397,6 +419,14 @@ impl<'a> Cx<'a> {
     pub(in crate::syntax) fn is_local(&self, p: &ast::PathExpr) -> bool {
         let name = p.path().filter(|p| p.qualifier().is_none()).and_then(|p| p.segment()).and_then(|s| s.name_ref());
         name.is_some_and(|n| matches!(self.local(bare(n.text()), p.syntax()), Local::Is(_)))
+    }
+
+    /// The type of the variable `name` at the node that this is about.
+    pub(in crate::syntax) fn variable(&self, name: &str) -> Ty {
+        match self.local(name, &self.at) {
+            Local::Is(ty) => ty,
+            Local::Not => Ty::Unknown,
+        }
     }
 
     fn path_value(&self, p: &ast::PathExpr) -> Ty {
@@ -578,8 +608,10 @@ impl<'a> Cx<'a> {
         {
             return made;
         }
-        let wanted = |p: &[String]| std_function(p).is_some();
+        let is_null = |p: &[String]| matches!(p, [_, of, name] if of == "ptr" && matches!(name.as_str(), "null" | "null_mut"));
+        let wanted = |p: &[String]| std_function(p).is_some() || (self.pointers && is_null(p));
         match std_path(path, Ns::Type, at, self.outside, &wanted) {
+            Some(full) if self.pointers && is_null(&full) => Ty::Raw,
             Some(full) => std_function(&full).unwrap_or(Ty::Unknown),
             None => Ty::Unknown,
         }
@@ -708,6 +740,12 @@ impl<'a> Cx<'a> {
         let given = self.expr(&receiver);
         let is_lent = matches!(given, Ty::Ref(..));
         let mut on = given.peeled();
+        if self.pointers
+            && matches!(on, Ty::Str | Ty::String | Ty::Slice(_) | Ty::Array(..) | Ty::Vec(_))
+            && matches!(name.as_str(), "as_ptr" | "as_mut_ptr")
+        {
+            return Ty::Raw;
+        }
         if self.exact.is_some()
             && let Some(found) = self.exact_method(&on, &name, m).or_else(|| self.iterated(&on, is_lent, &name, m))
         {
@@ -824,6 +862,8 @@ impl<'a> Cx<'a> {
             }
             ast::Type::NeverType(_) => Ty::Never,
             ast::Type::FnPtrType(_) if self.exact.is_some() => Ty::Fn,
+            ast::Type::PtrType(_) if self.pointers => Ty::Raw,
+            ast::Type::TupleType(t) if self.pointers => Ty::Tuple(t.fields().map(|t| self.ty(&t)).collect()),
             ast::Type::DynTraitType(_) | ast::Type::FnPtrType(_) | ast::Type::ImplTraitType(_) | ast::Type::TupleType(_) => Ty::Named,
             _ => Ty::Unknown,
         }

@@ -1,0 +1,202 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::pointer_format)]
+
+use std::fmt::Write;
+
+#[derive(Debug)]
+struct Holds {
+    p: *const u8,
+}
+
+#[derive(Debug)]
+struct HoldsHolds {
+    h: Holds,
+}
+
+#[derive(Debug)]
+struct Plain {
+    p: u8,
+}
+
+struct Manual {
+    p: *const u8,
+}
+
+impl std::fmt::Debug for Manual {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "a")
+    }
+}
+
+#[derive(Debug)]
+enum Either {
+    A(fn(u8) -> u8),
+    B { b: u8 },
+}
+
+#[derive(Debug)]
+struct Recursive {
+    next: Option<Box<Recursive>>,
+}
+
+#[derive(Debug)]
+struct Generic<T> {
+    t: T,
+}
+
+fn function(a: u8) -> u8 {
+    a
+}
+
+fn placeholders(a: &u8, p: *const u8, w: usize) {
+    println!("{:p}", a); //~ clippy::pointer_format
+    println!("{a:p}"); //~ clippy::pointer_format
+    println!("{0:p} {0:p}", a); //~ clippy::pointer_format
+    println!("\t{:p}", a); //~ clippy::pointer_format
+    println!("é{:p}", a); //~ clippy::pointer_format
+    println!(r#"{:p}"#, a); //~ clippy::pointer_format
+    println!("{:#p}", a); //~ clippy::pointer_format
+    println!("{:>20p}", a); //~ clippy::pointer_format
+    println!("{:w$p}", a); //~ clippy::pointer_format
+    println!("{b:p}", b = a); //~ clippy::pointer_format
+    println!("{:?}", p); //~ clippy::pointer_format
+    println!("{p:?}"); //~ clippy::pointer_format
+    println!("{:#?}", p); //~ clippy::pointer_format
+    println!("{}", 1);
+    println!("{{:p}}");
+    println!("{:?}", a);
+    print!("{:p}", a); //~ clippy::pointer_format
+    eprint!("{:p}", a); //~ clippy::pointer_format
+    eprintln!("{:p}", a); //~ clippy::pointer_format
+    let s = format!("{:p}", a); //~ clippy::pointer_format
+    let mut s = String::new();
+    write!(s, "{:p}", a); //~ clippy::pointer_format
+    writeln!(s, "{:p}", a); //~ clippy::pointer_format
+    assert!(w == 1, "{:p}", a); //~ clippy::pointer_format
+    assert_eq!(w, 1, "{:p}", a); //~ clippy::pointer_format
+    assert_ne!(w, 1, "{:p}", a); //~ clippy::pointer_format
+    debug_assert!(w == 1, "{:p}", a); //~ clippy::pointer_format
+    let s = format_args!("{:p}", a).to_string(); //~ clippy::pointer_format
+    println!("{}", format!("{:p}", a));
+    println!("{}", format_args!("{:p}", a));
+    println!("{}", {
+        println!("{:p}", a); //~ clippy::pointer_format
+        1
+    });
+    if w == 1 {
+        panic!("{:p}", a); //~ clippy::pointer_format
+    }
+    if w == 1 {
+        todo!("{:p}", a);
+    }
+    if w == 1 {
+        unimplemented!("{:p}", a);
+    }
+    if w == 1 {
+        unreachable!("{:p}", a);
+    }
+}
+
+fn types(
+    p: *mut u8,
+    f: fn(u8) -> u8,
+    s: &[*const u8],
+    v: Vec<*const u8>,
+    o: Option<*const u8>,
+    r: Result<*const u8, u8>,
+    e: Result<u8, *const u8>,
+    b: Box<*const u8>,
+    t: (u8, *const u8),
+    a: [*const u8; 2],
+    n: Option<u8>,
+) {
+    println!("{:?}", p); //~ clippy::pointer_format
+    println!("{:?}", &p); //~ clippy::pointer_format
+    println!("{:?}", f); //~ clippy::pointer_format
+    println!("{:?}", s); //~ clippy::pointer_format
+    println!("{:?}", v);
+    println!("{:?}", o); //~ clippy::pointer_format
+    println!("{:?}", r); //~ clippy::pointer_format
+    println!("{:?}", e);
+    println!("{:?}", b);
+    println!("{:?}", t); //~ clippy::pointer_format
+    println!("{:?}", a); //~ clippy::pointer_format
+    println!("{:?}", n);
+    println!("{:?}", function as fn(u8) -> u8); //~ clippy::pointer_format
+    let q = &raw const n;
+    println!("{:?}", q); //~ clippy::pointer_format
+    let q = &n as *const Option<u8>;
+    println!("{:?}", q); //~ clippy::pointer_format
+    let q = "a".as_ptr();
+    println!("{:?}", q); //~ clippy::pointer_format
+    let q = std::ptr::null::<u8>();
+    println!("{:?}", q); //~ clippy::pointer_format
+    let q: *const u8 = std::ptr::null();
+    println!("{:?}", q); //~ clippy::pointer_format
+    println!("{:x?}", p); //~ clippy::pointer_format
+}
+
+fn own(h: Holds, hh: &HoldsHolds, p: Plain, m: Manual, e: Either, r: Recursive, g: Generic<u8>, gp: Generic<*const u8>) {
+    println!("{:?}", h); //~ clippy::pointer_format
+    println!("{:?}", hh); //~ clippy::pointer_format
+    println!("{:?}", p);
+    println!("{:?}", m);
+    println!("{:?}", e); //~ clippy::pointer_format
+    println!("{:?}", r);
+    println!("{:?}", g);
+    println!("{:?}", gp);
+    println!("{:?}", h.p); //~ clippy::pointer_format
+    dbg!(h.p);
+}
+
+#[allow(clippy::pointer_format)]
+fn allowed(a: &u8) {
+    println!("{:p}", a);
+}
+
+macro_rules! prints {
+    ($e:expr) => {
+        println!("{:p}", $e)
+    };
+}
+
+fn by_a_macro(a: &u8) {
+    prints!(a);
+}
+
+fn nested(a: &u8, c: bool) {
+    assert_eq!("", format!("{:p}", a)); //~ clippy::pointer_format
+    assert_eq!(1, 1, "{}", format!("{:p}", a));
+    assert!(format!("{:p}", a).is_empty()); //~ clippy::pointer_format
+    assert!(c, "{}", format!("{:p}", a)); //~ clippy::pointer_format
+    let b = vec![format!("{:p}", a)];
+    let b = matches!(format!("{:p}", a), _);
+    dbg!(format!("{:p}", a));
+    println!("{}", format!("{:p}", a).len()); //~ clippy::pointer_format
+    println!("{}", (format!("{:p}", a)));
+    println!("{b}", b = format!("{:p}", a));
+    writeln!(format!("{:p}", a), "{}", 1); //~ clippy::pointer_format
+    if c {
+        panic!("{}", format!("{:p}", a)); //~ clippy::pointer_format
+    }
+}
+
+#[derive(Debug)]
+struct Elsewhere {
+    #[cfg(any())]
+    p: *const u8,
+    n: u8,
+}
+
+#[derive(Debug)]
+enum OneElsewhere {
+    #[cfg(any())]
+    X(*const u8),
+    Y(u8),
+}
+
+fn left_out(a: Elsewhere, b: OneElsewhere) {
+    println!("{:?}", a);
+    println!("{:?}", b);
+}
