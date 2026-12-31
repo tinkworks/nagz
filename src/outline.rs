@@ -143,6 +143,9 @@ pub(crate) enum Item {
         /// Whether its tokens may give a module's file by its path (`path = ".."`).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         paths: bool,
+        /// The predicates of its `#[cfg(..)]`s; none where another of its attributes may be a macro, which may keep it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cfg: Vec<String>,
     },
     /// A `macro_rules!` whose body writes a `use` or a `mod`, or calls a macro: a call of it may export what its arguments name.
     MacroDef {
@@ -712,7 +715,8 @@ impl Reader<'_> {
             self.block(node, attrs, out);
         }
         if paths.any(|path| gives_a_file(&path, walked)) || (!keys.is_empty() && by_key()) {
-            let anywhere = Item::Macro { name: String::new(), in_use: Vec::new(), words: Vec::new(), mods: Vec::new(), paths: true };
+            let anywhere =
+                Item::Macro { name: String::new(), in_use: Vec::new(), words: Vec::new(), mods: Vec::new(), paths: true, cfg: Vec::new() };
             out.push(Item::Block { attrs: attrs.clone(), items: vec![anywhere] });
         }
     }
@@ -1029,7 +1033,8 @@ impl Reader<'_> {
                 let (in_use, words) = macro_words(call.syntax());
                 let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map_or_else(String::new, |n| bare(n.text()));
                 let (mods, paths) = (out_of_line_mods(call.syntax()), names_a_path(call.syntax()));
-                out.push(Item::Macro { name, in_use, words, mods, paths });
+                let cfg = if attrs.cfg.is_empty() || crate::syntax::impls::has_a_macro(node) { Vec::new() } else { attrs.cfg };
+                out.push(Item::Macro { name, in_use, words, mods, paths, cfg });
             }),
             ast::Item::MacroRules(rules) => crate::work::metered("exports", || {
                 out.extend(macro_def(rules));

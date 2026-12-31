@@ -1140,6 +1140,72 @@ fn what_only_code_under_a_cfg_that_is_off_names_is_unused() {
     assert_eq!(lines("dead_code"), [27, 30]);
 }
 
+/// Each line has what its own code under a `cfg` about tests names.
+const NAMED_UNDER_TEST: &str = "#![allow(clippy::all)]
+pub mod a1 { macro_rules! m1 { () => {}; } #[cfg(not(test))] pub fn g() { m1!(); } }
+pub mod a2 { macro_rules! m2 { () => {}; } #[cfg(test)] pub fn g() { m2!(); } }
+pub mod a3 { macro_rules! m3 { () => {}; } #[cfg(any(test, not(test)))] pub fn g() { m3!(); } }
+pub mod a4 { macro_rules! m4 { () => {}; } #[cfg(not(test))] pub fn g() { m4!(); } #[cfg(test)] pub fn g() { m4!(); } }
+#[cfg(not(test))] pub mod a5 { macro_rules! m5 { () => {}; } }
+#[cfg(test)] pub mod a6 { macro_rules! m6 { () => {}; } }
+pub mod b1 { use std::fmt; #[cfg(not(test))] pub fn g(_: fmt::Error) {} }
+pub mod b2 { use std::fmt; #[cfg(test)] pub fn g(_: fmt::Error) {} }
+pub mod b3 { #[cfg(not(test))] use std::fmt; #[cfg(not(test))] pub fn g(_: fmt::Error) {} }
+pub mod c1 { fn f() {} #[cfg(not(test))] pub fn g() { f() } }
+pub mod c2 { fn f() {} #[cfg(test)] pub fn g() { f() } }
+";
+
+/// #42: seed 9104. An integration test has no build without `cfg(test)`, an example none with it, and a library both.
+#[test]
+fn what_only_a_build_that_a_target_lacks_names_is_unused() {
+    let main = format!("{NAMED_UNDER_TEST}fn main() {{}}\n");
+    let files = [
+        ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
+        ("src/lib.rs", NAMED_UNDER_TEST.to_string()),
+        ("tests/it.rs", NAMED_UNDER_TEST.to_string()),
+        ("examples/ex.rs", main),
+    ];
+    let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let lines = |file: &str, lint: &str| -> Vec<u32> { theirs.iter().filter(|f| f.0 == file && f.2 == lint).map(|f| f.1).collect() };
+    let of = |file: &str| ["unused_macros", "unused_imports", "dead_code"].map(|lint| lines(file, lint));
+    assert_eq!(of("src/lib.rs"), [vec![2, 3, 6, 7], vec![8, 9], vec![11, 12]]);
+    assert_eq!(of("tests/it.rs"), [vec![2, 7], vec![8], vec![11]]);
+    assert_eq!(of("examples/ex.rs"), [vec![3, 6], vec![9], vec![12]]);
+}
+
+/// #42: seed 9105. A macro's call that no build here has loads no file, so one beside the crate with a `#[path]` leaves nothing open.
+#[test]
+fn a_call_under_a_cfg_that_is_off_may_load_no_file() {
+    let of = |calls: &str| {
+        let a = format!("macro_rules! m {{ () => {{ pub fn g() {{}} }}; }}\n{calls}\n");
+        let files = [
+            ("Cargo.toml", format!("{MANIFEST_2021}[features]\ndefault = [\"on\"]\non = []\noff = []\n[workspace]\n")),
+            ("src/lib.rs", "pub mod a;\n".to_string()),
+            ("src/a.rs", a),
+            ("src/bin/tool/main.rs", "#[path = \"b.rs\"]\npub mod a;\nfn main() {}\n".to_string()),
+            ("src/bin/tool/b.rs", "pub fn h() {}\n".to_string()),
+        ];
+        let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+        let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+        assert_eq!(ours, theirs, "{calls}");
+        theirs.iter().filter(|f| f.2 == "unused_macros").count()
+    };
+    for (calls, found) in [
+        ("#[cfg(feature = \"off\")]\nm!();", 1),
+        ("#[cfg_attr(all(), cfg(feature = \"off\"))]\nm!();", 1),
+        ("#[cfg(any())]\nm!();", 1),
+        ("#[cfg(feature = \"on\")]\nm!();", 0),
+        ("#[cfg(test)]\nm!();", 1),
+        ("#[cfg(not(test))]\nm!();", 1),
+        ("#[cfg(test)]\nm!();\n#[cfg(not(test))]\nm!();", 0),
+        ("#[cfg(feature = \"off\")]\nm!();\n#[cfg(feature = \"on\")]\nm!();", 0),
+    ] {
+        assert_eq!(of(calls), found, "{calls}");
+    }
+}
+
 /// #42: a file that no known build has, and that a macro may load in another, is looked at with all that it has.
 #[test]
 fn what_a_file_outside_of_the_build_names_under_a_cfg_is_used() {

@@ -102,7 +102,18 @@ impl<'a> Tree<'a> {
     /// The files that the macros of `krate` may load, or `None` when they may be anywhere: a macro has an `include!`, a
     /// `path = ..` or the `mod` of a file that isn't there, or the tree has directories that it doesn't list. `tests` says whether
     /// code that only tests have counts, and `called` that a macro which writes a `mod` is called, whatever the crate's text says.
-    pub(crate) fn hidden(&self, krate: &Crate<'_>, tests: bool, mut called: bool) -> Option<Hidden> {
+    pub(crate) fn hidden(&self, krate: &Crate<'_>, tests: bool, called: bool) -> Option<Hidden> {
+        self.hidden_but(krate, tests, called, &|_| false)
+    }
+
+    /// [`Tree::hidden`], without the calls whose own `cfg`s `is_off` says yes to: those that no build has load nothing.
+    pub(crate) fn hidden_but(
+        &self,
+        krate: &Crate<'_>,
+        tests: bool,
+        mut called: bool,
+        is_off: &dyn Fn(&[String]) -> bool,
+    ) -> Option<Hidden> {
         let files = self.files;
         let mut writes = false;
         let modules = || krate.modules.iter().filter(|m| tests || !m.attrs.test);
@@ -113,6 +124,7 @@ impl<'a> Tree<'a> {
             for item in m.items {
                 // With a `path`, one that is called in a body may load a file too.
                 let anywhere = match item {
+                    Item::Macro { cfg, .. } if !cfg.is_empty() && is_off(cfg) => false,
                     Item::Macro { name, words, mods, paths, .. } => {
                         called |= !LOAD_NONE.contains(&name.as_str()) || !mods.is_empty() || own.contains(name.as_str());
                         let there =
