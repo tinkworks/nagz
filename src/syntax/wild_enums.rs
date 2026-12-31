@@ -142,13 +142,9 @@ impl Look<'_> {
     /// The enum that `path`, with the name of a variant after it, names.
     fn named(&self, path: &ast::Path) -> Option<Enum> {
         let names = path_names(path)?;
-        let (name, before) = names.split_last()?;
+        let name = names.last()?;
         let facts = &self.cx.facts;
-        let is_a_module = |name: &String| {
-            matches!(name.as_str(), "crate" | "self" | "super")
-                || facts.defs.get(name).is_some_and(|all| all.iter().any(|n| n.kind() == SyntaxKind::MODULE))
-        };
-        if !before.is_empty() && facts.adt(name).is_some() && before.iter().all(is_a_module) {
+        if names.len() > 1 && facts.adt_at(&names, self.outside.map_or(self.node, Place::outermost)).is_some() {
             return self.of_the_file(name);
         }
         if let Some(Ty::Adt(name)) = self.cx.named(path) {
@@ -321,7 +317,7 @@ fn path_of(pattern: &ast::Pat) -> Option<ast::Path> {
 }
 
 /// What the lint gets wrong ([`Lint::gap`]).
-pub(crate) const GAP: &str = "the enum is one of the file, or std's `Ordering`s, `ErrorKind`, `FpCategory`, `Bound` or `Component`: any other is missed, and so is one with a variant under a `cfg` or an attribute that may be a macro, a `match` whose patterns name variants that a `use` \
+pub(crate) const GAP: &str = "the enum is one of the file, or std's `Ordering`s, `ErrorKind`, `FpCategory`, `Bound` or `Component`: any other is missed, and so is one by a path that this file doesn't have all the modules of (`crate::E` outside of the root), one with a variant under a `cfg` or an attribute that may be a macro, a `match` whose patterns name variants that a `use` \
      of another file gives, one where a pattern in a variant is of a type of another file and decides it, one that a macro writes or that is in the arguments of one that isn't std's, and code under a `cfg` that nagz can't tell to be on here";
 
 #[cfg(test)]
@@ -392,6 +388,40 @@ mod tests {
         }
         assert_eq!(count("e", "E::A => {} _ => {}"), 1);
         assert_eq!(places(LINT, &format!("{ITEMS}fn f(e: E) -> bool {{ matches!(e, E::A) }}")), []);
+    }
+
+    #[test]
+    fn a_path_is_followed_to_the_enum() {
+        let of = |around: &str, path: &str| {
+            let text = format!("mod m {{ pub enum E {{ A, B, C }} pub mod n {{ {around} }} }}\n").replace("PATH", path);
+            places(LINT, &text).len()
+        };
+        for around in
+            ["fn f(e: PATH) { match e { PATH::A => {} _ => {} } }", "fn f(e: PATH) { println!(\"{}\", match e { PATH::A => 1, _ => 2 }); }"]
+        {
+            assert_eq!(of(around, "super::E"), 1);
+            assert_eq!(of(around, "super::super::m::E"), 1);
+            assert_eq!(of(around, "crate::m::E"), 1);
+            // Another enum of the name, which this file doesn't have.
+            for path in ["super::super::E", "self::E", "crate::E", "other::E"] {
+                assert_eq!(of(around, path), 0, "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_path_from_the_crate_is_followed_in_its_root_alone() {
+        use crate::{Cache, Config, Memory, lint_files};
+        use std::path::PathBuf;
+        let text = "pub enum E { A, B, C }\npub fn f(e: crate::E) {\n    match e {\n        crate::E::A => {}\n        _ => {}\n    }\n}\n";
+        let files = Memory::new([
+            (PathBuf::from("Cargo.toml"), b"[package]\nname = \"x\"\nedition = \"2024\"\n".to_vec()),
+            (PathBuf::from("src/lib.rs"), format!("#![warn(clippy::wildcard_enum_match_arm)]\n{text}mod other;\n").into_bytes()),
+            (PathBuf::from("src/other.rs"), text.into()),
+        ]);
+        let run = lint_files(&files, &Config::with_every_preview(), &mut Cache::default(), 1);
+        let found = run.findings.iter().filter(|(_, f)| f.lint == LINT).map(|(path, f)| (path.as_str(), f.line));
+        assert_eq!(found.collect::<Vec<_>>(), [("src/lib.rs", 6)]);
     }
 
     #[test]

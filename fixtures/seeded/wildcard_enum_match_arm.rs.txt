@@ -301,3 +301,27 @@ fn by_a_path(s: shapes::Shape) {
         _ => {}
     }
 }
+
+mod near {
+    pub enum Near {
+        A,
+        B,
+        C,
+    }
+
+    pub mod below {
+        pub fn by_super(n: super::Near) {
+            match n {
+                super::Near::A => {}
+                _ => {} //~ clippy::wildcard_enum_match_arm
+            }
+        }
+
+        pub fn by_the_whole_path(n: super::super::near::Near) {
+            match n {
+                super::super::near::Near::A => {}
+                _ => {} //~ clippy::wildcard_enum_match_arm
+            }
+        }
+    }
+}

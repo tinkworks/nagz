@@ -238,3 +238,29 @@ macro_rules! methods {
 struct P;
 
 methods!(P);
+
+trait ForAll {
+    fn of_all() {}
+}
+
+struct Q;
+
+impl Q {
+    fn of_all() {}
+}
+
+impl<Q> ForAll for Q {}
+
+mod outer {
+    pub struct R;
+
+    impl R {
+        fn required(&self) {} //~ clippy::same_name_method
+    }
+
+    pub mod inner {
+        impl super::super::T1 for super::R {
+            fn required(&self) {}
+        }
+    }
+}

@@ -255,6 +255,12 @@ pub(crate) fn names() -> Names {
     CURRENT.with(Cell::get)
 }
 
+/// Is the file that is being linted the root of a crate, and no module of one?
+pub(crate) fn is_the_root() -> bool {
+    let names = names();
+    names.is_module && !names.has_a_mod
+}
+
 fn read(root: &SyntaxNode) -> Names {
     let mut names = Names {
         exit: false,

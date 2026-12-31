@@ -7,7 +7,7 @@ use super::arguments::{OwnMacros, is_known_std};
 use super::blocks::unsafe_comments::{Floor, Text, is_attribute, previous_item};
 use super::constructs::is_checked;
 use super::idioms::peel_parens;
-use super::scan::{file_number, names, wanted};
+use super::scan::{file_number, is_the_root, wanted};
 use super::{Place, Sink, bare};
 use crate::source::head_start;
 use crate::work::{counted, step};
@@ -94,12 +94,6 @@ fn is_seen_as_a_tail(tail: &ast::Expr) -> bool {
         Some(ast::Expr::ForExpr(_)) => is_the_root(),
         Some(_) => true,
     }
-}
-
-/// Is the file that is being linted the root of a crate, and no module of one?
-fn is_the_root() -> bool {
-    let names = names();
-    names.is_module && !names.has_a_mod
 }
 
 /// The lines of a file that a safety comment may be right above, in their order: where each starts and ends.

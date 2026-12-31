@@ -6,13 +6,15 @@ use super::arguments::OwnMacros;
 use super::constructs::is_checked;
 use super::options::facts::{Facts, facts};
 use super::options::ty::path_names;
+use super::restrictions::is_built;
 use super::scan::wanted;
+use super::scope::declares_parameter;
 use super::trait_names::{functions_of, functions_of_std};
-use super::{Place, Sink, bare};
+use super::{Place, Sink, bare, leading};
 use crate::source::{head_start, own_attrs};
 use crate::work::counted;
 use crate::{Config, Lint};
-use ra_ap_syntax::ast::{self, AstNode, HasName};
+use ra_ap_syntax::ast::{self, AstNode, HasGenericParams, HasName};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -61,7 +63,7 @@ fn functions(imp: &ast::Impl) -> impl Iterator<Item = (String, ast::Fn)> {
 /// A type that `impl`s are for: one of the file by its name, and any other by its path and the module that has the path.
 type Type = (Option<SyntaxNode>, String);
 
-/// The type that `imp` is for, if it is written as a path. An alias is a type of its own to clippy.
+/// The type that `imp` is for, if it is written as a path and is no parameter of `imp`. An alias is a type of its own to clippy.
 fn type_of(imp: &ast::Impl, facts: &Facts) -> Option<Type> {
     let mut ty = imp.self_ty()?;
     while let ast::Type::ParenType(inner) = ty {
@@ -69,13 +71,10 @@ fn type_of(imp: &ast::Impl, facts: &Facts) -> Option<Type> {
     }
     let ast::Type::PathType(path) = ty else { return None };
     let names = path_names(&path.path()?)?;
-    let (name, before) = names.split_last()?;
-    let is_a_module = |name: &String| {
-        matches!(name.as_str(), "crate" | "self" | "super")
-            || facts.defs.get(name).is_some_and(|all| all.iter().any(|n| n.kind() == SyntaxKind::MODULE))
-    };
-    if facts.adt(name).is_some() && before.iter().all(is_a_module) {
-        return Some((None, name.clone()));
+    if facts.adt_at(&names, imp.syntax()).is_some() {
+        // `impl<T> Trait for T` is for no type of the file by the name `T`.
+        let is_a_parameter = names.len() == 1 && imp.generic_param_list().is_some() && declares_parameter(imp.syntax(), &names[0]);
+        return (!is_a_parameter).then(|| (None, names[names.len() - 1].clone()));
     }
     let is_a_scope = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE);
     let module = counted(imp.syntax().ancestors()).find(is_a_scope);
@@ -113,8 +112,10 @@ fn of_traits(node: &SyntaxNode, ty: Type, facts: &Facts, config: &Config) -> Rc<
         let name = ty.1.rsplit("::").next().unwrap_or_default();
         for imp in counted(facts.impls.get(name).into_iter().flatten()).filter(|i| i.for_token().is_some()) {
             if type_of(imp, facts).as_ref() == Some(&ty) && is_checked(imp.syntax(), config, None) {
-                names.extend(functions(imp).map(|(name, _)| name));
-                names.extend(functions_of(imp));
+                // What is around the function was asked of the `impl`.
+                let is_there = |f: &ast::Fn| leading(f.syntax()).next().is_none() || is_built(f.syntax(), config, None);
+                names.extend(functions(imp).filter(|(_, f)| is_there(f)).map(|(name, _)| name));
+                names.extend(functions_of(imp, is_there));
             }
         }
         // One of another file has none that is seen here.
@@ -133,7 +134,7 @@ fn of_traits(node: &SyntaxNode, ty: Type, facts: &Facts, config: &Config) -> Rc<
 }
 
 /// What the lint gets wrong ([`Lint::gap`]).
-pub(crate) const GAP: &str = "an `impl` in another file is missed, and so is a trait of another file or crate, but for the functions that the `impl` has: of std's public stable traits those with a parameter are known; \
+pub(crate) const GAP: &str = "an `impl` in another file is missed, and so is one for a type by a path that this file doesn't have all the modules of (`crate::A` outside of the root), a trait of another file or crate, but for the functions that the `impl` has: of std's public stable traits those with a parameter are known; \
      an `impl` that a macro or a `derive` that isn't rustc's writes, and code under a `cfg` that nagz can't tell to be on here";
 
 #[cfg(test)]
@@ -165,6 +166,51 @@ mod tests {
         assert_eq!(lines("struct A;\nimpl A {\n fn bar() {}\n}\nimpl T for &A {}"), Vec::<u32>::new());
         assert_eq!(lines("struct A;\ntype B = A;\nimpl A {\n fn bar() {}\n}\nimpl T for B {}"), Vec::<u32>::new());
         assert_eq!(lines("struct A;\nimpl A {\n const bar: u8 = 1;\n}\nimpl T for A {}"), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn a_parameter_is_no_type_of_the_file() {
+        assert_eq!(lines("struct A;\nimpl A {\n fn bar() {}\n}\nimpl<A> T for A {}"), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn a_function_that_a_cfg_leaves_out_is_none_of_the_trait_s() {
+        let of = |cfg: &str| lines(&format!("struct A;\nimpl A {{\n fn w() {{}}\n}}\ntrait W {{ {cfg} fn w() {{}} }}\nimpl W for A {{}}"));
+        assert_eq!(of("#[cfg(all())]"), [3]);
+        assert_eq!(of("#[cfg(any())]"), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn a_path_is_followed_to_the_type() {
+        let of = |path: &str| {
+            lines(&format!(
+                "mod m {{\n pub struct A;\n impl A {{\n  fn bar() {{}}\n }}\n pub mod n {{ impl crate::T for {path} {{ fn bar() {{}} }} }}\n}}"
+            ))
+        };
+        for path in ["super::A", "self::super::A", "super::super::m::A", "crate::m::A"] {
+            assert_eq!(of(path), [4], "{path}");
+        }
+        // Another type of the name, which this file doesn't have.
+        for path in ["super::super::A", "self::A", "super::n::A", "crate::A", "other::A"] {
+            assert_eq!(of(path), Vec::<u32>::new(), "{path}");
+        }
+        assert_eq!(lines("mod m {\n pub struct A;\n impl A {\n  fn bar() {}\n }\n}\nimpl T for m::A {}"), [4]);
+        assert_eq!(lines("mod m;\nstruct A;\nimpl A {\n fn bar() {}\n}\nimpl T for m::A {}"), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn a_path_from_the_crate_is_followed_in_its_root_alone() {
+        use crate::{Cache, Config, Memory, lint_files};
+        use std::path::PathBuf;
+        let text = "pub trait T { fn bar() {} }\npub struct A;\nimpl A {\n    pub fn bar() {}\n}\nimpl T for crate::A { fn bar() {} }\n";
+        let files = Memory::new([
+            (PathBuf::from("Cargo.toml"), b"[package]\nname = \"x\"\nedition = \"2024\"\n".to_vec()),
+            (PathBuf::from("src/lib.rs"), format!("#![warn(clippy::same_name_method)]\n{text}mod other;\n").into_bytes()),
+            (PathBuf::from("src/other.rs"), text.into()),
+        ]);
+        let run = lint_files(&files, &Config::with_every_preview(), &mut Cache::default(), 1);
+        let found = run.findings.iter().filter(|(_, f)| f.lint == Lint::SameNameMethod).map(|(path, f)| (path.as_str(), f.line));
+        assert_eq!(found.collect::<Vec<_>>(), [("src/lib.rs", 5)]);
     }
 
     #[test]

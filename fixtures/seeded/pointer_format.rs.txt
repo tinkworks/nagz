@@ -181,3 +181,22 @@ fn nested(a: &u8, c: bool) {
         panic!("{}", format!("{:p}", a)); //~ clippy::pointer_format
     }
 }
+
+#[derive(Debug)]
+struct Elsewhere {
+    #[cfg(any())]
+    p: *const u8,
+    n: u8,
+}
+
+#[derive(Debug)]
+enum OneElsewhere {
+    #[cfg(any())]
+    X(*const u8),
+    Y(u8),
+}
+
+fn left_out(a: Elsewhere, b: OneElsewhere) {
+    println!("{:?}", a);
+    println!("{:?}", b);
+}

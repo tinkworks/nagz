@@ -2,6 +2,7 @@
 //! it imports from outside std, the impls of each type, and the methods that take `&mut self`. Read once for a file, when a
 //! lint of this module first asks.
 
+use super::super::scan::is_the_root;
 use super::super::{Place, bare};
 use crate::syntax::walk::nodes;
 use ra_ap_syntax::ast::{self, AstNode, HasName};
@@ -51,14 +52,19 @@ impl Near {
 
     /// Is `item`, of the same name, what the path leads to?
     fn is(&self, item: &SyntaxNode) -> bool {
-        let mut at = item.parent();
-        for name in self.through.iter().rev() {
-            let module = at.filter(is_module).and_then(|list| list.parent()).and_then(ast::Module::cast);
-            let Some(module) = module.filter(|m| m.name().is_some_and(|n| bare(n.text()) == name)) else { return false };
-            at = module.syntax().parent();
-        }
-        at.as_ref() == Some(&self.from)
+        is_below(item, &self.from, &self.through)
     }
+}
+
+/// Is `item` in the module that `through` leads to from the module `from`?
+fn is_below(item: &SyntaxNode, from: &SyntaxNode, through: &[String]) -> bool {
+    let mut at = item.parent();
+    for name in through.iter().rev() {
+        let module = at.filter(is_module).and_then(|list| list.parent()).and_then(ast::Module::cast);
+        let Some(module) = module.filter(|m| m.name().is_some_and(|n| bare(n.text()) == name)) else { return false };
+        at = module.syntax().parent();
+    }
+    at.as_ref() == Some(from)
 }
 
 /// Is `node` what holds the items of a module: the file, or the braces of a `mod`?
@@ -181,6 +187,26 @@ impl Facts {
             }
             _ => None,
         }
+    }
+}
+
+impl Facts {
+    /// The [`Facts::adt`] that the path `names`, written at `at`, leads to. A path of more than one name is followed through the modules that this file writes
+    /// out; `crate` is this file only where it is a crate's root. `None` where the path leads elsewhere or can't be followed: the file may have another type of
+    /// the same last name.
+    pub(in crate::syntax) fn adt_at(&self, names: &[String], at: &SyntaxNode) -> Option<&SyntaxNode> {
+        let (name, modules) = names.split_last()?;
+        let item = self.adt(name)?;
+        let Some(first) = modules.first() else { return Some(item) };
+        let ups = modules.iter().take_while(|m| matches!(m.as_str(), "self" | "super")).count();
+        let from = if first == "crate" {
+            at.ancestors().last().filter(|_| is_the_root())?
+        } else {
+            let supers = modules[..ups].iter().filter(|m| *m == "super").count();
+            at.ancestors().filter(is_module).nth(supers)?
+        };
+        let through = &modules[if first == "crate" { 1 } else { ups }..];
+        is_below(item, &from, through).then_some(item)
     }
 }
 

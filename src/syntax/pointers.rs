@@ -7,6 +7,7 @@ use super::arguments::{OwnMacros, name_and_tree};
 use super::constructs::is_checked;
 use super::idioms::print::{Shown, is_argument, shown};
 use super::options::ty::{Cx, Ty};
+use super::restrictions::is_built;
 use super::scan::wanted;
 use super::{Place, bare};
 use crate::source::own_attrs;
@@ -89,7 +90,7 @@ pub(super) fn found(
     if own.is_within() || is_hidden(call, place.outside) {
         return Vec::new();
     }
-    let is_a_pointer = |ty: Ty, cx: &Cx<'_>| writes_a_pointer(&ty, cx, &mut Vec::new());
+    let is_a_pointer = |ty: Ty, cx: &Cx<'_>| writes_a_pointer(&ty, cx, config, &mut Vec::new());
     let shows_one = |what: Shown| match what {
         Shown::Pointer => true,
         Shown::Value(value) => {
@@ -124,14 +125,14 @@ fn is_hidden(call: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
 
 /// Does the `Debug` of a `ty` write a pointer: is it one, or something made of one whose `Debug` is derived? `seen` has the types of the file that are being looked
 /// into.
-fn writes_a_pointer(ty: &Ty, cx: &Cx<'_>, seen: &mut Vec<String>) -> bool {
+fn writes_a_pointer(ty: &Ty, cx: &Cx<'_>, config: &Config, seen: &mut Vec<String>) -> bool {
     match ty {
         Ty::Raw | Ty::Fn => true,
         // The `Debug` of a `Vec`, a `Box` or an `Rc` is written by hand.
         Ty::Ref(of, _) | Ty::Slice(of) | Ty::Array(of, _) | Ty::Option(of) | Ty::Result(of) | Ty::Sure(of) => {
-            writes_a_pointer(of, cx, seen)
+            writes_a_pointer(of, cx, config, seen)
         }
-        Ty::Tuple(all) => all.iter().any(|ty| writes_a_pointer(ty, cx, seen)),
+        Ty::Tuple(all) => all.iter().any(|ty| writes_a_pointer(ty, cx, config, seen)),
         Ty::Adt(name) => {
             if seen.contains(name) {
                 return false;
@@ -145,7 +146,8 @@ fn writes_a_pointer(ty: &Ty, cx: &Cx<'_>, seen: &mut Vec<String>) -> bool {
             });
             fields.into_iter().any(|field| {
                 let inner = cx.about(field.syntax());
-                writes_a_pointer(&inner.ty(&field), &inner, seen)
+                // One that a `cfg` leaves out, or its variant, isn't there to clippy.
+                is_built(field.syntax(), config, None) && writes_a_pointer(&inner.ty(&field), &inner, config, seen)
             })
         }
         _ => false,
@@ -244,5 +246,15 @@ mod tests {
         assert_eq!(of("struct A { p: *const u8 }\nimpl Debug for A {}"), 0);
         assert_eq!(of("#[derive(Debug)] struct A { a: Option<Box<A>> }"), 0);
         assert_eq!(of("#[derive(Debug)] struct A { a: Option<&'static A> }"), 0);
+    }
+
+    #[test]
+    fn a_field_that_a_cfg_leaves_out_writes_none() {
+        let of = |items: &str| columns(items, "a: A", "println!(\"{:?}\", a);").len();
+        assert_eq!(of("#[derive(Debug)] struct A { #[cfg(all())] p: *const u8 }"), 1);
+        assert_eq!(of("#[derive(Debug)] struct A { #[cfg(any())] p: *const u8, n: u8 }"), 0);
+        assert_eq!(of("#[derive(Debug)] struct A(#[cfg(any())] *const u8, u8);"), 0);
+        assert_eq!(of("#[derive(Debug)] enum A { #[cfg(any())] X(*const u8), Y { n: u8 } }"), 0);
+        assert_eq!(of("#[derive(Debug)] enum A { #[cfg(any())] X(*const u8), Y { p: *const u8 } }"), 1);
     }
 }

@@ -248,14 +248,15 @@ fn trait_of(path: &ast::Path, imp: &ast::Impl) -> Option<Trait> {
     }
 }
 
-/// The names of the functions of the trait that `imp` is of, as far as they are known: those of a trait of std's that have a parameter beside `self`.
-pub(super) fn functions_of(imp: &ast::Impl) -> Vec<String> {
+/// The names of the functions of the trait that `imp` is of, as far as they are known: those of a trait of std's that have a parameter beside `self`,
+/// and those of one of the file that `is_there` says are there.
+pub(super) fn functions_of(imp: &ast::Impl, is_there: impl Fn(&ast::Fn) -> bool) -> Vec<String> {
     let Some(ast::Type::PathType(of)) = imp.trait_() else { return Vec::new() };
     match of.path().and_then(|p| trait_of(&p, imp)) {
         Some(Trait::OfStd(line)) => functions_in(line).map(String::from).collect(),
         Some(Trait::OfTheFile(of)) => {
             let functions = of.assoc_item_list().into_iter().flat_map(|l| counted(l.syntax().children())).filter_map(ast::Fn::cast);
-            functions.filter_map(|f| Some(bare(f.name()?.text()).to_string())).collect()
+            functions.filter(is_there).filter_map(|f| Some(bare(f.name()?.text()).to_string())).collect()
         }
         None => Vec::new(),
     }

@@ -2713,9 +2713,9 @@ Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-31, Linux
 |---|--:|--:|--:|
 | `clippy::mixed_read_write_in_expression` | 40 | 0 | 3 |
 | `clippy::pointer_format` | 55 | 0 | 3 |
-| `clippy::same_name_method` | 30 | 0 | 1 |
+| `clippy::same_name_method` | 31 | 0 | 1 |
 | `clippy::unnecessary_safety_comment` | 66 | 0 | 0 |
-| `clippy::wildcard_enum_match_arm` | 36 | 0 | 2 |
+| `clippy::wildcard_enum_match_arm` | 38 | 0 | 2 |
 
 What is missed is in the fixtures without a mark: an assignment in the arguments of `vec!` or `println!`, the error of a `Result` and a parameter that is given a pointer, an `impl` that a macro writes, and an alias of an enum by a path through a module.
 
