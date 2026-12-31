@@ -87,6 +87,15 @@ struct Piece {
     by: usize,
     /// Whether it is an argument for a name, a type or the like.
     is_name: bool,
+    /// Whether it is, or has, a `$b:block`.
+    is_block: bool,
+}
+
+impl Piece {
+    /// What the definition `by` in `text` has itself.
+    fn of_rule(segment: &rules::Segment, text: Source, by: usize) -> Piece {
+        Piece { at: segment.at.clone(), file: segment.of.start, text, by, is_name: false, is_block: false }
+    }
 }
 
 /// What one call writes.
@@ -165,6 +174,50 @@ impl Expanded {
         let inside = |n: &SyntaxNode| if n.kind() == SyntaxKind::PAREN_EXPR { n.first_child() } else { None };
         let peeled = std::iter::successors(Some(node.clone()), inside).last().unwrap_or_else(|| node.clone());
         if !self.is_given(node) && self.is_given(&peeled) { peeled } else { node.clone() }
+    }
+
+    /// The value that the call gives, where it is an expression.
+    pub(crate) fn value(&self) -> Option<ast::Expr> {
+        if self.of.parent()?.kind() != SyntaxKind::MACRO_EXPR {
+            return None;
+        }
+        let function = self.root.children().find_map(ast::Fn::cast)?;
+        let list = function.body()?.stmt_list()?;
+        if let Some(tail) = list.tail_expr() {
+            return Some(tail).filter(|tail| self.writes(tail.syntax()));
+        }
+        let Some(ast::Stmt::LetStmt(put)) = list.statements().next() else { return None };
+        put.initializer().filter(|value| !self.writes(put.syntax()) && self.writes(value.syntax()))
+    }
+
+    /// Whether the call is given all of `value`, so that rustc has it where that is written, or its definition has a part in it, as it has in a name and in a
+    /// `$b:block`. `None` where this can't tell.
+    pub(crate) fn is_given_whole(&self, value: &SyntaxNode) -> Option<bool> {
+        if self.writers(value).any(|by| by != 0) {
+            return Some(false);
+        }
+        let first = self.piece(value.text_range().start().into())?;
+        let is_one = usize::from(value.text_range().end()) <= first.at.end;
+        if first.is_name || first.is_block { is_one.then_some(false) } else { Some(true) }
+    }
+
+    /// `value` without the parentheses around it that aren't of an argument: rustc has what is in them where that is written.
+    pub(crate) fn without_put_parentheses(&self, value: ast::Expr) -> ast::Expr {
+        let mut value = value;
+        while let ast::Expr::ParenExpr(p) = &value
+            && self.in_file(p.syntax().text_range().start()).is_none()
+            && let Some(inner) = p.expr()
+        {
+            value = inner;
+        }
+        value
+    }
+
+    /// Where the file has what is at `at`, when that is of an argument.
+    pub(crate) fn in_file(&self, at: TextSize) -> Option<TextSize> {
+        let at = usize::from(at);
+        let piece = self.piece(at).filter(|p| p.by == 0)?;
+        TextSize::try_from(piece.file + at - piece.at.start).ok()
     }
 
     /// Whether `node` is of the part `within` of what the call writes.
@@ -462,15 +515,16 @@ impl<'a> Expander<'a> {
         let mut unseen = expansion.unseen;
         for segment in &expansion.segments {
             if segment.from == rules::From::Rule {
-                pieces.push(Piece { at: segment.at.clone(), file: segment.of.start, text: source, by: self.count, is_name: false });
+                pieces.push(Piece::of_rule(segment, source, self.count));
                 continue;
             }
             // Without the parentheses that are put around an expression, which nobody wrote.
             let put = (segment.at.len() - segment.of.len()) / 2;
             let start = segment.at.start + put;
             let is_name = segment.from == rules::From::Other;
+            let is_block = segment.from == rules::From::Block;
             let Some(outer) = call.pieces else {
-                pieces.push(Piece { at: start..segment.at.end - put, file: segment.of.start, text: 0, by: 0, is_name });
+                pieces.push(Piece { at: start..segment.at.end - put, file: segment.of.start, text: 0, by: 0, is_name, is_block });
                 continue;
             };
             let inside = call.unseen.iter().filter(|at| segment.of.contains(at));
@@ -484,6 +538,7 @@ impl<'a> Expander<'a> {
                     text: piece.text,
                     by: piece.by,
                     is_name: is_name || piece.is_name,
+                    is_block: is_block || piece.is_block,
                 });
             }
         }

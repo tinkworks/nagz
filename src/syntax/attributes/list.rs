@@ -9,6 +9,7 @@
 //! ([`in_build`]).
 
 use super::meta::{Args, Attr, Inner, Meta};
+use crate::Config;
 use crate::builds::Features;
 use crate::source;
 use crate::syntax::empty_lines::{self, Kind};
@@ -90,12 +91,44 @@ pub(in crate::syntax) fn in_build(node: &SyntaxNode, test: bool, on: &Features) 
     list(node, Some(test), on)
 }
 
-/// Whether the predicate holds: in the build with `cfg(test)` or without it, or when nothing says which, in both.
-fn holds(predicate: &str, test: Option<bool>, on: &Features) -> Option<bool> {
-    test.map_or_else(|| crate::cfg::known_in(predicate, on), |test| crate::cfg::holds_in(predicate, test, on))
+/// [`in_build`], where what a `cfg_attr` for a feature or a target gives is there when the run here is known to have it.
+pub(in crate::syntax) fn here(node: &SyntaxNode, test: bool, config: &Config) -> List {
+    let known = |when: &str| config.surely_here(when, test);
+    list_with(node, Build { test: Some(test), on: &config.features, known: Some(&known) })
+}
+
+/// Whether a predicate holds, where that is known.
+type Known<'a> = &'a dyn Fn(&str) -> Option<bool>;
+
+/// The build that a list is of.
+#[derive(Clone, Copy)]
+struct Build<'a> {
+    /// Whether it has `cfg(test)`, where that is said.
+    test: Option<bool>,
+    /// The package's features.
+    on: &'a Features,
+    /// What the run here says of a predicate that every other leaves open.
+    known: Option<Known<'a>>,
+}
+
+impl Build<'_> {
+    /// Whether the predicate holds: in the build with `cfg(test)` or without it, or when nothing says which, in both.
+    fn holds(&self, predicate: &str) -> Option<bool> {
+        let Build { test, on, .. } = *self;
+        test.map_or_else(|| crate::cfg::known_in(predicate, on), |test| crate::cfg::holds_in(predicate, test, on))
+    }
+
+    /// The same of the predicate of a `cfg_attr`, or of a `cfg` in one.
+    fn gives(&self, predicate: &str) -> Option<bool> {
+        self.holds(predicate).or_else(|| self.known?(predicate))
+    }
 }
 
 fn list(node: &SyntaxNode, test: Option<bool>, on: &Features) -> List {
+    list_with(node, Build { test, on, known: None })
+}
+
+fn list_with(node: &SyntaxNode, build: Build<'_>) -> List {
     let mut list = List::default();
     for child in written(node) {
         let at = child.text_range().start();
@@ -103,7 +136,7 @@ fn list(node: &SyntaxNode, test: Option<bool>, on: &Features) -> List {
             let parsed = Attr::of(&attr);
             // A `doc` that is no string, such as `include_str!`, says something this can't read.
             list.docs_unknown |= parsed.meta.is_none() && crate::modtree::attr_text(&attr).starts_with("doc");
-            expand(&parsed, (test, on), &mut list);
+            expand(&parsed, build, &mut list);
         } else if let Some(token) = child.first_token() {
             let inner = token.kind() == SyntaxKind::INNER_DOC_COMMENT;
             let text = token.text().trim_end_matches('\r').to_string();
@@ -165,16 +198,14 @@ pub(in crate::syntax) fn render(meta: &Meta) -> String {
     out
 }
 
-/// The build that a list is of, by whether it has `cfg(test)`, and the package's features.
-type Build<'a> = (Option<bool>, &'a Features);
-
 fn expand(attr: &Attr, build: Build<'_>, list: &mut List) {
     if let Some(meta) = &attr.meta {
-        add(meta, attr.inner, attr.range.start(), build, list);
+        add(meta, attr.inner, (attr.range.start(), false), build, list);
     }
 }
 
-fn add(meta: &Meta, inner: bool, start: TextSize, (test, on): Build<'_>, list: &mut List) {
+/// Adds what `meta` gives. It is at `start`, and `given` says whether a `cfg_attr` gives it.
+fn add(meta: &Meta, inner: bool, (start, given): (TextSize, bool), build: Build<'_>, list: &mut List) {
     // `unsafe(a)` that a `cfg_attr` gives is the attribute `a` too.
     let meta = match meta.list() {
         Some([Inner::Meta(of)]) if meta.has_name("unsafe") => of,
@@ -185,17 +216,17 @@ fn add(meta: &Meta, inner: bool, start: TextSize, (test, on): Build<'_>, list: &
         let Some([predicate, attrs @ ..]) = meta.list() else { return };
         let Inner::Meta(predicate) = predicate else { return };
         let predicate = render(predicate);
-        match holds(&predicate, test, on) {
+        match build.gives(&predicate) {
             Some(true) => {
                 for item in attrs.iter().filter_map(Inner::meta) {
-                    add(item, inner, item.range.start(), (test, on), list);
+                    add(item, inner, (item.range.start(), true), build, list);
                 }
             }
             Some(false) => {}
             None => {
                 list.docs_unknown |= attrs.iter().filter_map(Inner::meta).any(mentions_doc);
-                list.by_build |= [false, true].iter().any(|&test| crate::cfg::holds_in(&predicate, test, on).is_some());
-                attrs.iter().filter_map(Inner::meta).for_each(|item| add_undecided(item, (test, on), list));
+                list.by_build |= [false, true].iter().any(|&test| crate::cfg::holds_in(&predicate, test, build.on).is_some());
+                attrs.iter().filter_map(Inner::meta).for_each(|item| add_undecided(item, build, list));
             }
         }
     } else if meta.has_name("cfg") {
@@ -203,7 +234,7 @@ fn add(meta: &Meta, inner: bool, start: TextSize, (test, on): Build<'_>, list: &
             [Inner::Meta(predicate)] => Some(render(predicate)),
             _ => None,
         });
-        if predicate.is_some_and(|p| holds(&p, test, on) == Some(false)) {
+        if predicate.is_some_and(|p| (if given { build.gives(&p) } else { build.holds(&p) }) == Some(false)) {
             list.removed = true;
         } else {
             list.entries.push(Entry::CfgTrace { inner, start });
@@ -219,13 +250,13 @@ fn add(meta: &Meta, inner: bool, start: TextSize, (test, on): Build<'_>, list: &
 }
 
 /// Keeps what `meta` may give, under a predicate that isn't settled: itself, or for a `cfg_attr` what is in it.
-fn add_undecided(meta: &Meta, (test, on): Build<'_>, list: &mut List) {
+fn add_undecided(meta: &Meta, build: Build<'_>, list: &mut List) {
     if !meta.has_name("cfg_attr") {
         list.undecided.push((list.entries.len(), meta.clone()));
     } else if let Some([Inner::Meta(predicate), attrs @ ..]) = meta.list()
-        && holds(&render(predicate), test, on) != Some(false)
+        && build.gives(&render(predicate)) != Some(false)
     {
-        attrs.iter().filter_map(Inner::meta).for_each(|item| add_undecided(item, (test, on), list));
+        attrs.iter().filter_map(Inner::meta).for_each(|item| add_undecided(item, build, list));
     }
 }
 

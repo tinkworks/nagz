@@ -315,6 +315,11 @@ impl<'a> OwnMacros<'a> {
         self.around.is_some()
     }
 
+    /// The names as the file itself has them.
+    pub(crate) fn of_the_file(&self) -> &OwnMacros<'a> {
+        self.around.map_or(self, |around| around)
+    }
+
     /// These names, for `text`, which a macro of the file writes.
     pub(crate) fn within(&'a self, text: &'a str, root: &SyntaxNode, given: &'a dyn Fn(&SyntaxNode) -> bool) -> OwnMacros<'a> {
         OwnMacros { around: Some(self), given: Some(given), ..OwnMacros::new(text, root, self.package, self.year) }

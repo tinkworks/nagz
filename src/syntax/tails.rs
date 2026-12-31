@@ -11,18 +11,21 @@ use super::idioms::peel_parens;
 use super::options::facts::facts;
 use super::options::ty::{Cx, Ty};
 use super::scan::{Demand, wanted};
-use super::usages::late_start;
+use super::usages::{late_start, with_parentheses};
 use super::values::{called, never_returns, path_of};
 use super::{Place, Sink, bare};
+use crate::expansion::Expanded;
 use crate::returns::is_a_body;
-use crate::source::{is_builtin, own_attrs};
+use crate::source::{head_start, is_builtin, own_attrs};
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasLoopBody};
-use ra_ap_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
+use ra_ap_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 
 /// The lint of this module.
 pub(super) const LINTS: &[Lint] = &[Lint::ImplicitReturn];
+
+pub(crate) const MESSAGE: &str = "missing `return` statement";
 
 const ANY: Demand = Demand::of(LINTS);
 
@@ -53,44 +56,8 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, out
     if !wanted(Lint::ImplicitReturn) || !(node.kind() == SyntaxKind::FN || is_a_body(node)) {
         return;
     }
-    // Clippy leaves a body alone that a macro is given and puts into a function or a closure of its own.
-    let is_from_elsewhere = |body: &SyntaxNode| own.is_written(node) != own.is_written(body);
-    let mut tails = Tails { own, outside, found: Vec::new() };
-    let is_known = if let Some(function) = ast::Fn::cast(node.clone()) {
-        let Some(body) = function.body().filter(|_| function.gen_token().is_none()) else { return };
-        // What an `async` one gives is a future to clippy, also where it says nothing of what comes of that.
-        let gives_something = || function.ret_type().and_then(|r| r.ty()).is_some_and(|ty| !gives_nothing(&ty));
-        if function.async_token().is_none() && !gives_something() {
-            return;
-        }
-        if is_from_elsewhere(body.syntax()) {
-            return;
-        }
-        tails.of(&ast::Expr::BlockExpr(body));
-        true
-    } else if let Some(closure) = ast::ClosureExpr::cast(node.clone()) {
-        let Some(body) = closure.body().filter(|_| closure.gen_token().is_none()) else { return };
-        let ty = closure.ret_type().and_then(|r| r.ty());
-        let is_async = closure.async_token().is_some();
-        // What a macro writes isn't of the closure around its call, for clippy, and it takes a range for something that is written so.
-        if !is_async && ty.as_ref().is_some_and(gives_nothing)
-            || matches!(peel_parens(body.clone()), Some(ast::Expr::MacroExpr(_) | ast::Expr::RangeExpr(_)))
-        {
-            return;
-        }
-        if is_from_elsewhere(body.syntax()) {
-            return;
-        }
-        tails.of(&body);
-        let gives_nothing = || tails.found.iter().any(|tail| tails.kind(&tail.value) == Some(Kind::Nothing));
-        is_async || ty.is_some_and(|ty| !matches!(ty, ast::Type::InferType(_))) || (is_asked_for_a_value(&closure) && !gives_nothing())
-    } else {
-        let Some(list) = ast::BlockExpr::cast(node.clone()).and_then(|b| b.stmt_list()) else { return };
-        tails.list(&list);
-        false
-    };
-    // A macro may write it anew, and then clippy says something else of it, or somewhere else.
-    if tails.found.is_empty() || own_attrs(node).any(|a| !is_builtin(&a) && !a.starts_with("cfg") && a != "test") {
+    let Some((tails, is_known)) = of_a_body(node, own, outside, false) else { return };
+    if tails.found.is_empty() || is_rewritten_by_a_macro(node) {
         return;
     }
     // They have one type, so one of them says it for all.
@@ -104,9 +71,207 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, out
         // Hardly any has an attribute of its own around it, and what is around the body is the same for all.
         let mut within = tail.ancestors().take_while(|n| n != node);
         if !within.any(|n| has_a(&n, SyntaxKind::ATTR)) || is_checked(tail, config, outside) {
-            sink(Lint::ImplicitReturn, tail, late_start(tail), "missing `return` statement".into());
+            sink(Lint::ImplicitReturn, tail, late_start(tail), MESSAGE.into());
         }
     }
+}
+
+/// What gives the value of the body of `node`, a function, a closure or an `async` block, and whether it is known to be something. `None` for one that clippy
+/// leaves alone. `is_given` says that the body of a closure is a call that gives what it is given: clippy has that where it is written.
+fn of_a_body<'a, 'o>(
+    node: &SyntaxNode,
+    own: &'a OwnMacros<'o>,
+    outside: Option<&'a Place<'a>>,
+    is_given: bool,
+) -> Option<(Tails<'a, 'o>, bool)> {
+    // Clippy leaves a body alone that a macro is given and puts into a function or a closure of its own.
+    let is_from_elsewhere = |body: &SyntaxNode| own.is_written(node) != own.is_written(body);
+    let mut tails = Tails { own, outside, found: Vec::new() };
+    let is_known = if let Some(function) = ast::Fn::cast(node.clone()) {
+        let body = function.body().filter(|_| function.gen_token().is_none())?;
+        // What an `async` one gives is a future to clippy, also where it says nothing of what comes of that.
+        let gives_something = || function.ret_type().and_then(|r| r.ty()).is_some_and(|ty| !gives_nothing(&ty));
+        if function.async_token().is_none() && !gives_something() {
+            return None;
+        }
+        if is_from_elsewhere(body.syntax()) {
+            return None;
+        }
+        tails.of(&ast::Expr::BlockExpr(body));
+        true
+    } else if let Some(closure) = ast::ClosureExpr::cast(node.clone()) {
+        let body = closure.body().filter(|_| closure.gen_token().is_none())?;
+        let ty = closure.ret_type().and_then(|r| r.ty());
+        let is_async = closure.async_token().is_some();
+        // What a macro writes isn't of the closure around its call, for clippy, and it takes a range for something that is written so.
+        let is_a_macro_s = match &body {
+            ast::Expr::MacroExpr(_) => !is_given,
+            body => matches!(peel_parens(body.clone()), Some(ast::Expr::MacroExpr(_) | ast::Expr::RangeExpr(_))),
+        };
+        if !is_async && ty.as_ref().is_some_and(gives_nothing) || is_a_macro_s {
+            return None;
+        }
+        if is_from_elsewhere(body.syntax()) {
+            return None;
+        }
+        tails.of(&body);
+        let gives_nothing = || tails.found.iter().any(|tail| tails.kind(&tail.value) == Some(Kind::Nothing));
+        is_async || ty.is_some_and(|ty| !matches!(ty, ast::Type::InferType(_))) || (is_asked_for_a_value(&closure) && !gives_nothing())
+    } else {
+        let list = ast::BlockExpr::cast(node.clone()).and_then(|b| b.stmt_list())?;
+        tails.list(&list);
+        false
+    };
+    Some((tails, is_known))
+}
+
+/// Run the lint on `made`, what a call of a `macro_rules!` of the crate writes, where that gives the value of a body in the file. `all` is what the calls
+/// of the file write, and `own` the macros as the code there has them. `sink` gets the node that the finding is on, and where the file has it.
+pub(crate) fn in_a_call(
+    made: &Expanded,
+    all: &[Expanded],
+    config: &Config,
+    own: &OwnMacros<'_>,
+    sink: &mut dyn FnMut(&SyntaxNode, TextSize),
+) {
+    if !wanted(Lint::ImplicitReturn) {
+        return;
+    }
+    let Some(value) = made.value().map(|value| made.without_put_parentheses(value)) else { return };
+    let Some(is_given) = made.is_given_whole(value.syntax()) else { return };
+    let Some(At { call, is_whole, body }) = place_of(made, all, 0) else { return };
+    let is_given = is_given && !is_whole;
+    let place = Place { call: &made.call, outside: None, format: None, depth: 0 };
+    let mut tails = Tails { own, outside: Some(&place), found: Vec::new() };
+    tails.of(&value);
+    if tails.found.is_empty() {
+        return;
+    }
+    // The body in the file is asked as if no macro were around it.
+    let of_file = own.of_the_file();
+    let Some((others, is_known)) = of_a_body(&body, of_file, None, is_given) else { return };
+    if is_rewritten_by_a_macro(&body) {
+        return;
+    }
+    if !is_known {
+        let of_these = tails.found.iter().map(|tail| tails.kind(&tail.value));
+        let kinds: Vec<Kind> = of_these.chain(others.found.iter().map(|tail| others.kind(&tail.value))).flatten().collect();
+        if kinds.contains(&Kind::Nothing) || !kinds.contains(&Kind::Value) {
+            return;
+        }
+    }
+    if !is_checked(&made.call, config, None) {
+        return;
+    }
+    for Tail { node: tail, .. } in &tails.found {
+        if !is_given {
+            sink(tail, call);
+            continue;
+        }
+        // The parentheses around it are a part of it where the call has them, and those around the call where the file does.
+        let whole = with_parentheses(tail);
+        let is_all = whole == with_parentheses(value.syntax());
+        let start = start_of_given(made, whole);
+        if let Some(start) = start {
+            sink(tail, if is_all { around_calls(made, all, 0).unwrap_or(start) } else { start });
+        }
+    }
+}
+
+/// How deep calls are followed out of what others write.
+const DEEPEST: usize = 16;
+
+/// The expansion that has the call which `made` is of, when that isn't in the file.
+fn around<'a>(made: &Expanded, all: &'a [Expanded]) -> Option<&'a Expanded> {
+    let root = made.of.ancestors().last()?;
+    all.iter().find(|outer| outer.root == root)
+}
+
+/// What a call gives a value to.
+struct At {
+    /// Where the file has the call, or the one that writes it.
+    call: TextSize,
+    /// Whether all that it gives is there: a definition has something of its own around it, such as a block.
+    is_whole: bool,
+    /// The body in the file whose value it is.
+    body: SyntaxNode,
+}
+
+/// What the call that `made` is of gives a value to, if it is a body in the file.
+fn place_of(made: &Expanded, all: &[Expanded], depth: usize) -> Option<At> {
+    if made.of == made.call {
+        return Some(At { call: made.call.text_range().start(), is_whole: false, body: body_ended_by(&made.of, None)? });
+    }
+    let outer = around(made, all).filter(|_| depth < DEEPEST)?;
+    let value = outer.without_put_parentheses(outer.value()?);
+    body_ended_by(&made.of, Some(value.syntax()))?;
+    let at = place_of(outer, all, depth + 1)?;
+    if at.is_whole {
+        return Some(at);
+    }
+    if outer.is_given_whole(value.syntax())? {
+        return Some(At { call: outer.in_file(made.of.text_range().start())?, ..at });
+    }
+    Some(At { is_whole: made.of.parent().as_ref() != Some(value.syntax()), ..at })
+}
+
+/// Where the file has the start of `node`, in `made`, or of what is in the parentheses there that the file doesn't have.
+fn start_of_given(made: &Expanded, node: SyntaxNode) -> Option<TextSize> {
+    let inside = |n: &SyntaxNode| n.first_child().filter(|_| n.kind() == SyntaxKind::PAREN_EXPR);
+    std::iter::successors(Some(node), inside).find_map(|n| made.in_file(head_start(&n)))
+}
+
+/// Where the outermost parentheses start that the file has around the call that `made` is of.
+fn around_calls(made: &Expanded, all: &[Expanded], depth: usize) -> Option<TextSize> {
+    let call = made.of.parent()?;
+    let whole = with_parentheses(&call);
+    let has_some = whole != call;
+    if made.of == made.call {
+        return has_some.then(|| head_start(&whole));
+    }
+    let outer = around(made, all).filter(|_| depth < DEEPEST)?;
+    let is_all = outer.value().is_some_and(|value| with_parentheses(value.syntax()) == whole);
+    let further = if is_all { around_calls(outer, all, depth + 1) } else { None };
+    further.or_else(|| start_of_given(outer, whole).filter(|_| has_some))
+}
+
+/// The function, the closure or the `async` block whose value `call` gives: it is in the last place there. With a `value`, that, when `call` is
+/// in the last place of it.
+fn body_ended_by(call: &SyntaxNode, value: Option<&SyntaxNode>) -> Option<SyntaxNode> {
+    use SyntaxKind as K;
+    let mut at = call.clone();
+    loop {
+        crate::work::step(1);
+        if value == Some(&at) {
+            return Some(at);
+        }
+        let parent = at.parent()?;
+        let is = |part: Option<ast::Expr>| part.is_some_and(|part| *part.syntax() == at);
+        let goes_on = match parent.kind() {
+            K::MACRO_EXPR | K::PAREN_EXPR | K::MATCH_ARM_LIST => true,
+            K::STMT_LIST => is(ast::StmtList::cast(parent.clone())?.tail_expr()),
+            K::BLOCK_EXPR if is_a_body(&parent) => return Some(parent),
+            K::BLOCK_EXPR => is_run_here(&ast::BlockExpr::cast(parent.clone())?),
+            K::FN => return Some(parent),
+            K::CLOSURE_EXPR => return is(ast::ClosureExpr::cast(parent.clone())?.body()).then_some(parent),
+            K::IF_EXPR => {
+                let of = ast::IfExpr::cast(parent.clone())?;
+                of.else_branch().is_some() && !is(of.condition())
+            }
+            K::MATCH_ARM => is(ast::MatchArm::cast(parent.clone())?.expr()),
+            K::MATCH_EXPR => at.kind() == K::MATCH_ARM_LIST,
+            _ => false,
+        };
+        if !goes_on {
+            return None;
+        }
+        at = parent;
+    }
+}
+
+/// Is an attribute on `node` one that may be a macro? That may write it anew, and then clippy says something else of it, or somewhere else.
+fn is_rewritten_by_a_macro(node: &SyntaxNode) -> bool {
+    own_attrs(node).any(|a| !is_builtin(&a) && !a.starts_with("cfg") && a != "test")
 }
 
 /// Is `ty` written as `()` or `!`?
@@ -387,8 +552,8 @@ fn is_run_here(block: &ast::BlockExpr) -> bool {
 /// What the lint gets wrong ([`Lint::gap`]).
 pub(crate) const GAP: &str = "a closure or an `async` block whose value is a call that says nothing of its type, or a variable of a type of another file, is missed, unless a method such as `map` or `filter` is given \
      the closure: one of those that gives a `()` is reported, and so is a parameter that is a `()` and doesn't say so; a function that gives a `()` by an alias or an associated type is \
-     reported, and a call of one of another file that never returns; a macro that isn't std's is missed where it ends a body, with a `break` in the arguments of any and a body in those of one \
-     that isn't std's, or that a macro writes; a function with an attribute that is a macro (`#[instrument]`), which clippy may report at that; the value of a body that ends in statements under `cfg`s that exclude each other is that of the last; code under a `cfg` that nagz can't tell to \
+     reported, and a call of one of another file that never returns; a macro that is neither std's nor a `macro_rules!` of the crate which nagz can expand is missed where it ends a body, and so \
+     is one that a macro writes at the end of a body of its own, with a `break` in the arguments of any and a body in those of one that isn't std's, or that a macro writes; a function with an attribute that is a macro (`#[instrument]`), which clippy may report at that; the value of a body that ends in statements under `cfg`s that exclude each other is that of the last; code under a `cfg` that nagz can't tell to \
      be on here";
 
 #[cfg(test)]
@@ -523,6 +688,44 @@ mod tests {
             let text = format!("macro_rules! m {{ {rule} }}\nfn f() {{\n    let _: () = m!({call});\n}}");
             assert_eq!(places(Lint::ImplicitReturn, &text), want, "{rule}");
         }
+    }
+
+    /// #42: seeds 1002 and 1005 at 60 cases. What clippy says of more of them is in `fixtures/seeded/implicit_return_in_macros.rs.txt`.
+    #[test]
+    fn a_body_that_ends_in_a_call_of_the_file_s_own_macro_has_a_finding() {
+        for (rule, body, want) in [
+            ("($e:expr) => { $e }", "m!(1)", vec![19]),
+            ("($e:expr) => { ($e) }", "m!( 1 + 1)", vec![20]),
+            ("($e:expr) => { { $e } }", "m!(1)", vec![16]),
+            ("($e:expr) => { $e + 1 }", "m!(1)", vec![16]),
+            ("($b:block) => { $b }", "m!({ 1 })", vec![16]),
+            ("($e:expr) => { $e }", "m!({ 1 })", vec![21]),
+            ("($e:expr) => { $e }", "(m!(1))", vec![16]),
+            ("() => { 1 }", "(m!())", vec![17]),
+            ("($e:expr) => { return $e }", "m!(1)", vec![]),
+            ("($e:expr) => { $e }", "m!(die())", vec![]),
+            ("($e:expr) => { $e }", "m!(return 1)", vec![]),
+            ("($e:expr) => { $e }", "if a { m!(1) } else { m!(2) }", vec![26, 41]),
+            ("($e:expr) => { $e }", "if m!(a) { return 1 } else { return 2 }", vec![]),
+            ("($e:expr) => { $e }", "let a = m!(1); return a;", vec![]),
+            ("($e:expr) => { $e }", "m!(1); return 1;", vec![]),
+            ("($e:expr) => { $e }; () => { m!(1) }", "m!()", vec![16]),
+            ("(@ $e:expr) => { $e }; ($e:expr) => { m!(@ $e) }", "m!(1)", vec![19]),
+            ("(@ $e:expr) => { $e }; ($e:expr) => { { m!(@ $e) } }", "m!(1)", vec![16]),
+        ] {
+            let text = format!("fn f() -> u8 {{ {body} }}\nfn die() -> ! {{ loop {{}} }}");
+            // The definition is on a line before it.
+            let found = places(Lint::ImplicitReturn, &format!("macro_rules! m {{ {rule} }}\n{text}"));
+            assert_eq!(found, want.iter().map(|&column| (2, column)).collect::<Vec<_>>(), "{rule}: {body}");
+        }
+    }
+
+    #[test]
+    fn a_fixture_s_marks_are_what_nagz_finds() {
+        let text = include_str!("../../fixtures/seeded/implicit_return_in_macros.rs.txt");
+        let found: Vec<u32> = places(Lint::ImplicitReturn, text).into_iter().map(|(line, _)| line).collect();
+        let marked = text.lines().zip(1..).filter(|(line, _)| line.contains("//~")).map(|(_, at)| at);
+        assert_eq!(found, marked.collect::<Vec<u32>>());
     }
 
     #[test]

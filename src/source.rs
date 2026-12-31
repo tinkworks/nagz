@@ -958,6 +958,18 @@ fn lint_expansions(
                 found(lint, level, start, &message);
             }
         });
+        // What it gives may be the value of a body of the file.
+        metered("implicit_return", || {
+            crate::syntax::tails::in_a_call(made, written, config, &own, &mut |node, start| {
+                let lint = Lint::ImplicitReturn;
+                crate::work::found(lint);
+                let around = made.attrs.iter().cloned().chain(attrs_within(node));
+                let scope = tokens::Scope { attrs: Rc::new(around.collect()), constant: made.constant, ..tokens::Scope::default() };
+                for level in levels(lint, &made.call, &attrs.of(&made.call), &scope, (crates, at), &macros) {
+                    found(lint, level, (0, start), crate::syntax::tails::MESSAGE);
+                }
+            });
+        });
     }
 }
 

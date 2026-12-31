@@ -18,7 +18,7 @@ use std::ops::Deref;
 
 pub(crate) const GAP: &str = "an attribute that a macro writes or that is in a macro's arguments; one of the file itself that is only of use at a crate's root, or only on a \
      module, and one that repeats another on the `mod` that loads the file; one on an item, or on what is directly in one, that has an attribute which may be a macro; \
-     one that a `cfg_attr` gives in some builds, but for `test`; a `cfg_attr` that gives nothing before a `cfg` that is off; \
+     one that a `cfg_attr` gives for a feature or a target of which nagz can't tell whether the run here has it; a `cfg_attr` that gives nothing before a `cfg` that is off; \
      `linker_messages`, `linker_info` and `dead_code_pub_in_binary` at the root of a library";
 
 /// What a finding is: where, what it says, and whether the crate alone sets its level.
@@ -55,8 +55,9 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, report: &mut Report<'_>)
     if list.entries.is_empty() {
         return;
     }
-    if list.by_build {
-        let [plain, test] = [false, true].map(|test| of_list(&list::in_build(node, test, on), node, config.edition));
+    // What a `cfg_attr` for a feature or a target gives counts where the run here has it.
+    if list.by_build || !list.undecided.is_empty() {
+        let [plain, test] = [false, true].map(|test| of_list(&list::here(node, test, config), node, config.edition));
         found.extend(plain.iter().map(|f| (f.clone(), (!test.contains(f)).then_some("cfg(not(test))"))));
         found.extend(test.into_iter().filter(|f| !plain.contains(f)).map(|f| (f, Some("cfg(test)"))));
     } else {
@@ -759,5 +760,31 @@ mod tests {
         let text = "#[inline]\n#[cfg_attr(test, inline)]\nfn f() {}\n#[cfg_attr(not(test), cold)]\nstruct S;";
         assert_eq!(places_with(Lint::UnusedAttributes, text, Config::default()), [(2, 18), (4, 23)]);
         assert_eq!(of("#[inline]\n#[cfg_attr(feature = \"a\", inline)]\nfn f() {}"), []);
+    }
+
+    /// #42: seed 1004 at 60 cases.
+    #[test]
+    fn one_for_a_target_is_found_where_the_run_here_has_it() {
+        let here = "not(target_os = \"none\")";
+        let on = |cfg: &str, given: &str, item: &str| of(&format!("#[cfg_attr({cfg}, {given})]\n{item}")).len();
+        assert_eq!(on(here, "allow(a)", "m!();"), 1);
+        assert_eq!(on(&format!("all(test, {here})"), "allow(a)", "m!();"), 1);
+        assert_eq!(on("target_os = \"none\"", "allow(a)", "m!();"), 0);
+        assert_eq!(on("feature = \"a\"", "allow(a)", "m!();"), 0);
+        assert_eq!(on("not(feature = \"a\")", "allow(a)", "m!();"), 1);
+        assert_eq!(on(here, "cold", "struct S;"), 1);
+        assert_eq!(on(here, &format!("cfg_attr({here}, cold)"), "struct S;"), 1);
+        assert_eq!(on(here, "cfg(target_os = \"none\"), cold", "struct S;"), 0);
+        // Docs after it have the finding.
+        assert_eq!(on(here, "allow(a), doc = \"b\"", "m!();"), 0);
+        // No build here has what is around it.
+        let mut built = Config::default();
+        built.only_built = true;
+        let off = "#[cfg(target_os = \"none\")]\nmod m {\n#[cfg_attr(not(target_os = \"none\"), cold)]\nstruct S;\n}";
+        assert_eq!(places_with(Lint::UnusedAttributes, off, built), []);
+        // A build script may set any name.
+        let mut config = Config::default();
+        config.features.insert(crate::cfg::ANY_NAME.to_string());
+        assert_eq!(places_with(Lint::UnusedAttributes, "#[cfg_attr(not(a), cold)]\nstruct S;", config), []);
     }
 }
