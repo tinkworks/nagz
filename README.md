@@ -631,7 +631,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::single_element_loop` | preview | gap |
 | `clippy::some_filter` | preview | gap; nothing generated |
 | `clippy::str_to_string` | preview | a corpus compared without it; gap; known: cfg-target |
-| `clippy::string_add` | preview | a corpus compared without it; a difference in the fixtures; gap; known: cfg-target |
+| `clippy::string_add` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::string_add_assign` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::string_lit_as_bytes` | preview | a corpus compared without it; gap; known: cfg-target |
 | `clippy::string_lit_chars_any` | preview | a corpus compared without it; gap; known: cfg-target |
@@ -2377,7 +2377,7 @@ and `string_add_assign` of `pedantic`, which is of #61 and decides what `string_
   That of another item, as in a field of a generic struct or in what a generic function gives, is not known, and has no finding.
 - `str_to_string` also finds the closure's parameter in `a.lines().map(|l| l.to_string())`, and `ToString::to_string` there.
 - `while_float` takes what is compared with a float for one, where its type isn't known.
-- `a = a + "b"` is one of `string_add_assign` where the file or its configuration turns that on, and else of `string_add`. clippy asks for the level at the sum itself, so an `allow` around one of them makes a difference.
+- `a = a + "b"` is one of `string_add_assign` where that is on at the sum, and else of `string_add`, as in clippy. In a macro's arguments it is the first wherever the file or its configuration turns that on.
 
 Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-31, Linux, 4 vCPU, toolchain 1.100.1; with every lint on in each):
 
@@ -2389,11 +2389,9 @@ Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-31, Linux
 | `clippy::mem_forget` | 26 | 0 | 0 |
 | `clippy::rest_pat_in_fully_bound_structs` | 12 | 0 | 0 |
 | `clippy::str_to_string` | 41 | 0 | 0 |
-| `clippy::string_add` | 19 | 0 | 1 |
+| `clippy::string_add` | 20 | 0 | 0 |
 | `clippy::string_add_assign` | 9 | 0 | 0 |
 | `clippy::while_float` | 18 | 0 | 0 |
-
-The one of `string_add` is an `a = a + "b"` under an `allow` of `string_add_assign`.
 
 **crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints <the 9> --work DIR --target DIR --out result.json`, then `table`, on the 531 crates of a local cargo registry
 (2026-12-31, Linux, 4 vCPU, clippy 1.100.1); 267 of them build offline.
