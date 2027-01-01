@@ -1863,8 +1863,8 @@ struct Known {
     uses: OnceCell<Uses>,
     /// Read for a file with a name that is told but for the word `test` before it.
     covered: OnceCell<Covered>,
-    /// See [`Known::first_off`].
-    first_off: OnceCell<Option<usize>>,
+    /// See [`Known::may_be_off`].
+    off: OnceCell<Vec<Range<usize>>>,
     /// Its parse, once one of them is asked for; none for one that nests too deep.
     code: OnceCell<Option<Code>>,
 }
@@ -1875,10 +1875,10 @@ impl Known {
         self.uses.get_or_init(|| Uses::new(text))
     }
 
-    /// Where its text first has a `cfg` that one of the two builds here is known to lack, but for `cfg(test)`, which is told by the word.
-    fn first_off(&self, text: &str, config: &Config) -> Option<usize> {
-        let is_off = |at: usize| {
-            let Some(of) = in_parentheses(&text[at + "cfg".len()..]) else { return false };
+    /// Whether what its text has at `at` may be under a `cfg` that one of the two builds here is known to lack, but for `cfg(test)`, which is
+    /// told by the word.
+    fn may_be_off(&self, text: &str, config: &Config, at: usize) -> bool {
+        let is_off = |of: &str| {
             // One with a comment in it is left to the parse.
             if of.contains('/') {
                 return true;
@@ -1886,8 +1886,43 @@ impl Known {
             let cfg: String = "cfg".chars().chain(of.chars().filter(|c| !c.is_whitespace())).collect();
             cfg != "cfg(test)" && [false, true].iter().any(|test| config.leaves_out(*test, std::iter::once(cfg.as_str())))
         };
-        *self.first_off.get_or_init(|| text.match_indices("cfg").map(|(at, _)| at).find(|at| is_off(*at)))
+        let is_off = |at: &usize| in_parentheses(&text[at + "cfg".len()..]).is_some_and(is_off);
+        let read = || {
+            // Most files have none, and aren't read for where one ends.
+            let mut found = text.match_indices("cfg").map(|(at, _)| at).filter(is_off).peekable();
+            let Some(_) = found.peek() else { return Vec::new() };
+            let lexed = LexedStr::new(nesting::edition(config.edition), text);
+            found.map(|at| at..end_of_what_it_is_on(&lexed, at)).collect()
+        };
+        self.off.get_or_init(read).iter().any(|off| off.contains(&at))
     }
+}
+
+/// No less than what the attribute with the `cfg` at `at` is on, by its end: the first `;` that is in no bracket after it, or the end of what
+/// the attribute is in. The end of the file for one that isn't plainly `#[cfg(..)]`, as `#![cfg(..)]` is about all that it is in.
+fn end_of_what_it_is_on(lexed: &LexedStr<'_>, at: usize) -> usize {
+    use SyntaxKind as K;
+    let (mut from, mut to) = (0, lexed.len());
+    while from < to {
+        let middle = usize::midpoint(from, to);
+        if lexed.text_start(middle) < at { from = middle + 1 } else { to = middle }
+    }
+    let end = lexed.text_start(lexed.len());
+    let is_plain = from >= 2 && from < lexed.len() && lexed.text_start(from) == at;
+    if !is_plain || lexed.kind(from - 1) != K::L_BRACK || lexed.kind(from - 2) != K::POUND {
+        return end;
+    }
+    // In the brackets of the attribute.
+    let mut depth = 1_usize;
+    for i in from..lexed.len() {
+        match lexed.kind(i) {
+            K::L_PAREN | K::L_BRACK | K::L_CURLY => depth += 1,
+            K::R_PAREN | K::R_BRACK | K::R_CURLY | K::SEMICOLON if depth == 0 => return lexed.text_start(i),
+            K::R_PAREN | K::R_BRACK | K::R_CURLY => depth -= 1,
+            _ => {}
+        }
+    }
+    end
 }
 
 /// What `text` starts with, after any space, from a `(` to its `)`.
@@ -1897,7 +1932,8 @@ fn in_parentheses(text: &str) -> Option<&str> {
     for (at, c) in text.char_indices() {
         match c {
             '(' => depth += 1,
-            ')' => depth -= 1,
+            // None is open where the text starts with it: `f(cfg)`.
+            ')' => depth = depth.checked_sub(1)?,
             _ => {}
         }
         if depth == 0 {
@@ -2593,7 +2629,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
                 places,
                 uses: OnceCell::new(),
                 covered: OnceCell::new(),
-                first_off: OnceCell::new(),
+                off: OnceCell::new(),
                 code: OnceCell::new(),
             })
         });
@@ -2630,7 +2666,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         // A call in a file of tests is told by its text, as nothing is left to ask of where it is.
         let may_be_called = is_for_tests && import.spaces & VALUES != 0;
         // A `cfg` that a build here lacks may be about what is after it.
-        let is_told = |at: usize| known.first_off(&text, self.config).is_none_or(|off| at < off);
+        let is_told = |at: usize| !known.may_be_off(&text, self.config, at);
         // One that stands alone is what a glob gives, in a file that is one module and has nothing of that name itself.
         let is_of_a_glob = OnceCell::new();
         let is_from_a_glob = || {
@@ -2689,9 +2725,10 @@ impl<'k> Asker<'_, 'k, '_, '_> {
             }
         }
         // What isn't in tests, although the word is before it. An import takes its name in every space, so that the path is all there is to ask.
+        given.retain(|at| is_told(*at));
         if import.spaces == ALL && known.code.get().is_none() && !given.is_empty() {
             let covered = known.covered.get_or_init(|| Covered::new(&text, nesting::edition(self.config.edition)));
-            if given.iter().any(|at| !covered.has(*at) && is_told(*at)) {
+            if given.iter().any(|at| !covered.has(*at)) {
                 return Told::Named(Named::Yes);
             }
         }
@@ -3035,13 +3072,23 @@ mod tests {
                 ("#[cfg(feature = \"on\")]", "", [0, 0]),
                 ("", "#[cfg(feature = \"off\")] pub fn z() {}", [0, 0]),
                 ("", "#[cfg(other)]", [0, 1]),
+                // A `cfg` that is a name, with a `)` right after it, is no attribute, and the one after it still counts.
+                ("", "pub fn z(cfg: u8) -> u8 { (cfg) } #[cfg(feature = \"off\")]", [0, 1]),
                 ("", "#[cfg(feature = \"off\")] #[cfg(test)]", [1, 1]),
+                // One ends with what it is on, or with what that is in.
+                ("", "pub fn z() { #[cfg(feature = \"off\")] { let _ = \"}\"; } }", [0, 0]),
+                ("", "pub fn z() { #[cfg(feature = \"off\")] return; } #[cfg(feature = \"off\")]", [0, 1]),
+                ("", "#[cfg(feature = \"off\")] #[doc = \";\"]", [0, 1]),
+                ("", "#[cfg(feature = \"off\")] pub(crate) mod z;", [0, 0]),
+                ("", "#[cfg(feature = \"off\")] use std::{mem, ptr};", [0, 0]),
+                ("", "#[cfg(feature = \"off\")] mod z; #[cfg(feature = \"off\")]", [0, 1]),
+                ("", "#![cfg(feature = \"off\")] mod z;", [0, 1]),
                 // What may be a macro may keep what it is on.
                 ("", "#[other::attribute] #[cfg(feature = \"off\")]", [0, 0]),
             ] {
                 let lib = format!("{of}\n{on_mod}\npub mod b;\n");
                 let b = format!("{in_file}\n{by}\n");
-                let files = [WITH_FEATURES, ("src/lib.rs", lib.as_str()), ("src/b.rs", b.as_str())];
+                let files = [WITH_FEATURES, ("src/lib.rs", lib.as_str()), ("src/b.rs", b.as_str()), ("src/b/z.rs", "")];
                 let found = [found, found_here].map(|found| found(&files, lint).iter().filter(|at| at.contains("lib.rs")).count());
                 assert_eq!(found, counts, "{lib}{b}");
             }
