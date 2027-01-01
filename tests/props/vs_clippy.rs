@@ -94,6 +94,18 @@ const KNOWN: &[Known] = &[
         way: Way::NagzSilent,
         note: "Lint::gap: a glob that nothing uses, as what it gives isn't looked at, wherever its module is",
     },
+    Known {
+        tag: "std-path:level",
+        lints: &["clippy::alloc_instead_of_core", "clippy::std_instead_of_alloc", "clippy::std_instead_of_core"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: clippy gives a path into std the level of the code that has the next one",
+    },
+    Known {
+        tag: "std-path:level",
+        lints: &["clippy::alloc_instead_of_core", "clippy::std_instead_of_alloc", "clippy::std_instead_of_core"],
+        way: Way::NagzExtra,
+        note: "Lint::gap: clippy gives a path into std the level of the code that has the next one",
+    },
 ];
 
 /// The lints that say nothing of code under a `cfg` that nagz can't tell to be on, such as one that a build script may set.
@@ -398,6 +410,11 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
                 ("src/lib.rs", "mod a;\nuse self::a::*;\n".into()),
                 ("src/a.rs", "pub fn g() -> u8 {\n    1\n}\n".into()),
             ],
+        ),
+        // Both ways: the `warn` holds for the path before its item, and not for the one in it.
+        (
+            "std-path:level",
+            lib("#![allow(clippy::useless_attribute)]\npub use std::rc::Rc as A;\n#[warn(clippy::std_instead_of_alloc)]\npub use std::rc::Rc as B;\npub fn f<T: Clone>(_: T) {}\n"),
         ),
     ]
 }
@@ -1778,6 +1795,45 @@ fn what_only_a_build_that_a_target_lacks_names_is_unused() {
     assert_eq!(of("examples/ex.rs"), [vec![3, 6], vec![9], vec![12]]);
 }
 
+/// Each line has what only tests name, under another `cfg` too.
+const NAMED_BY_TESTS_UNDER_A_CFG: &str = "#![allow(clippy::all)]
+pub mod a1 { macro_rules! m1 { () => {}; } #[cfg(feature = \"off\")] #[cfg(test)] pub fn g() { m1!(); } }
+pub mod a2 { macro_rules! m2 { () => {}; } #[cfg(feature = \"on\")] #[cfg(test)] pub fn g() { m2!(); } }
+pub mod a3 { macro_rules! m3 { () => {}; } #[cfg(feature = \"off\")] #[test] fn g() { m3!(); } }
+pub mod a4 { macro_rules! m4 { () => {}; } #[cfg(feature = \"on\")] #[test] fn g() { m4!(); } }
+pub mod a5 { macro_rules! m5 { () => {}; } #[cfg(all(test, feature = \"off\"))] pub fn g() { m5!(); } }
+pub mod a6 { macro_rules! m6 { () => {}; } #[cfg(all(test, feature = \"on\"))] pub fn g() { m6!(); } }
+pub mod a7 { macro_rules! m7 { () => {}; } #[cfg(feature = \"off\")] mod n { #[test] fn g() { m7!(); } } }
+pub mod a8 { macro_rules! m8 { () => {}; } #[cfg(feature = \"off\")] #[cfg(test)] pub fn g() { m8!(); } #[cfg(test)] pub fn h() { m8!(); } }
+#[cfg(test)] pub mod a9 { macro_rules! m9 { () => {}; } #[cfg(feature = \"off\")] pub fn g() { m9!(); } }
+#[cfg(test)] pub mod a10 { macro_rules! m10 { () => {}; } #[test] fn g() { m10!(); } }
+#[cfg(test)] pub mod a11 { #[cfg(feature = \"on\")] macro_rules! m11 { () => {}; } #[cfg(feature = \"on\")] #[test] fn g() { m11!(); } }
+pub mod b1 { use std::fmt; #[cfg(feature = \"off\")] #[cfg(test)] pub fn g(_: fmt::Error) {} }
+pub mod b2 { use std::fmt; #[cfg(feature = \"on\")] #[cfg(test)] pub fn g(_: fmt::Error) {} }
+pub mod b3 { use crate::c1::f as u8; #[cfg(feature = \"off\")] #[cfg(test)] pub fn g(_: u8) {} }
+pub mod c1 { pub fn f() {} }
+pub mod c2 { fn f() {} #[cfg(feature = \"off\")] #[test] fn g() { f() } }
+pub mod c3 { fn f() {} #[cfg(feature = \"on\")] #[test] fn g() { f() } }
+";
+
+/// #42: seed 990101. A name that only tests have is none either where another `cfg` around it is off, which shows in a target that has no
+/// build without `cfg(test)`.
+#[test]
+fn what_only_tests_under_a_cfg_that_is_off_name_is_unused() {
+    let files = [
+        ("Cargo.toml", format!("{MANIFEST_2021}[features]\ndefault = [\"on\"]\non = []\noff = []\n[workspace]\n")),
+        ("src/lib.rs", NAMED_BY_TESTS_UNDER_A_CFG.to_string()),
+        ("tests/it.rs", NAMED_BY_TESTS_UNDER_A_CFG.to_string()),
+    ];
+    let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let lines = |file: &str, lint: &str| -> Vec<u32> { theirs.iter().filter(|f| f.0 == file && f.2 == lint).map(|f| f.1).collect() };
+    let of = |file: &str| ["unused_macros", "unused_imports", "dead_code"].map(|lint| lines(file, lint));
+    assert_eq!(of("src/lib.rs"), [vec![2, 3, 4, 5, 6, 7, 8, 9, 10], vec![13, 14, 15], vec![17, 18]]);
+    assert_eq!(of("tests/it.rs"), [vec![2, 4, 6, 8, 10], vec![13, 15], vec![17]]);
+}
+
 /// #42: seed 9105. A macro's call that no build here has loads no file, so one beside the crate with a `#[path]` leaves nothing open.
 #[test]
 fn a_call_under_a_cfg_that_is_off_may_load_no_file() {
@@ -2558,6 +2614,7 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
     ("import", &[("src/lib.rs", 2, "clippy::wildcard_imports")], &[]),
     ("import:glob", &[("src/lib.rs", 2, "unused_imports")], &[]),
+    ("std-path:level", &[("src/lib.rs", 2, "clippy::std_instead_of_alloc")], &[("src/lib.rs", 4, "clippy::std_instead_of_alloc")]),
 ];
 
 fn found(of: Expected) -> BTreeSet<Found> {
