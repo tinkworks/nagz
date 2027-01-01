@@ -1009,31 +1009,74 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
   clippy::map_unwrap_or`), it finds the line in all five, and the version before found it in none. In ci-setup the receiver is a local
   that a `match` gave its value, with an `Err(..)` in one arm: a fixture has that shape, as the commit that failed isn't on its
   main. The failed runs themselves weren't read again, so the table above still has what 43eecec found.
-- That nagz checked every lint by default. Now a repository that switches needs `preview` in its `Cargo.toml`, with `["all"]` or the
-  lints it wants ("Proven and preview").
+- That nagz checked every lint by default. Since 0.2.0 a repository needs `preview` in its `Cargo.toml`, with `["all"]` or the
+  lints it wants ("Proven and preview"). Without it three lints are checked, and a repository that denies others by name gets exit 4 (seen on tot).
 - "Nothing found" is only as good as the logs: a lint that a hook caught before the push, or a run that passed when tried again,
-  isn't in them.
-- **On today's mains nothing is in the way in nagz.** On 2026-12-25 (UTC), on a Linux x86_64 VM with 4 cores, nagz at 0bd198e with `skip` in its table ran with `nagz . -D warnings` on
-  the main of each repository in the table above but nagz, with the table that the repository would need added to its root's `Cargo.toml`. All 26 listed here exit 0 with
-  no finding. So do nagz itself and the nested workspaces `desktop/` of spectra and rust-build, with `--preview all` and no table.
-  Beside `preview = ["all"]` the table needs:
+  isn't in them. The logs after 2026-12-23 haven't been read.
+
+**Where nagz runs today.** Read on 2027-01-01 (UTC) from the files and the history of each repository's main. Only nagz's own build fails on a finding; elsewhere clippy still
+decides. Each `ci.yml` below has an advisory step for pull requests, `nagz . -D warnings --base HEAD^1` with a pinned release, which warns and never fails the job:
+
+| repository | the pull request that added it | release | table in `Cargo.toml` |
+|---|---|---|---|
+| brrrlift | #89 | 0.1.0 | none |
+| ci-setup | #131 | 0.1.0 | none |
+| ci-verdict | #153 | 0.1.0 | none |
+| erk | #200 | 0.1.0 | none |
+| kae-spectra-host | #32 | 0.1.0 | none |
+| kae-spectra-proc | #31 | 0.1.0 | none |
+| kae-spectra-sys | #18 | 0.1.0 | none |
+| lock-rules | #102 | 0.1.0 | none |
+| mek | #513, `nagz()` in its `mek/pull-request.js`; #595, its pre-push hook; no step in `ci.yml` | 06c7d635; 0.1.0 | none |
+| nagz | #127, its own build, and a finding fails the job; #217, `nagz()`, advisory | its own; mek's | none |
+| one-unit | #137 | 0.1.0 | none |
+| perf-report | #33 | 0.1.0 | none |
+| pgmem | #668 | 0.1.0 | none |
+| pgmig | #317 | 0.1.0 | none |
+| release-plan | #159 | 0.1.0 | none |
+| repo-rules | #120 | 0.1.0 | none |
+| repo-upkeep | #52 | 0.1.0 | none |
+| reseetz | #169 | 0.1.0 | none |
+| rok | **runs no nagz** | | none |
+| rune-a11y-lint | #45 | 0.1.0 | none |
+| rune-goldens | #36 | 0.1.0 | none |
+| rune-i18n-lint | #49 | 0.1.0 | none |
+| rune-render-lint | #44 | 0.1.0 | none |
+| rune-web-build | #37 | 0.1.0 | none |
+| rust-build | #401 | 0.2.0 | yes |
+| spectra | #1457; #1458, `nagz()`, advisory | 0.1.0; mek's | none |
+| tlala | #138 | 0.2.0 | yes |
+| tot | #236 | 0.1.0 | none |
+
+- 0.1.0 has no preview and doesn't read the table; 0.2.0 does both. So the pull request that moves a repository to 0.2.0 or later has to add its table.
+- **What the table needs.** On 2027-01-01 (UTC), on a Linux x86_64 VM with 4 cores, nagz at 20496bf ran as `nagz . -D warnings` on the main of each
+  repository above, with the table below added to its root's `Cargo.toml` (rust-build and tlala have theirs; nagz ran as it is). All exit 0 with no finding, mek and
+  spectra after `cargo fetch --locked`. So do the nested workspaces `desktop/` of spectra and rust-build, with `--preview all`. Beside `preview = ["all"]`:
 
   | repositories | in the table |
   |---|---|
   | mek, pgmem, pgmig, spectra, erk, tot, reseetz | `off = ["clippy::await_holding_lock"]`, which they deny and only `--types` checks |
   | rust-build | the same and `clippy::multiple_unsafe_ops_per_block` |
   | rok | `skip = ["bench"]` |
-  | rune-a11y-lint | `skip = ["tests/fixtures"]` |
-  | the other 16 | nothing |
+  | brrrlift | `skip = ["patches/checks"]` |
+  | rune-a11y-lint | `skip = ["tests/fixtures", "scripts/scoreboard"]` |
+  | rune-i18n-lint, rune-render-lint | `skip = ["tests/fixtures"]` |
+  | the others | nothing |
 
+  Since the same run on 2026-12-25, three needed more in `skip`: nagz has more lints, and they have files that no crate loads, such as fixtures that are wrong on purpose.
   That is one run on a clean main: it shows no false finding there, not that a failure would be found. pgmem and pgmig pass
   `cognitive_complexity` as a flag, which a run without options doesn't have (#105). What `off` names stays with the clippy step.
-- Only mek and nagz call `nagz()` in their `mek/pull-request.js`. nagz's call (#81) is `advisory`, so
-  it fails nothing: the nagz that mek pins (06c7d635, next point) gives `needless_range_loop` once on nagz's main at ad1f85a, in
+- **mek and spectra exit 4 where cargo's sources aren't there**, as in mek's `nagz()`, which gives nagz the files in memory and no cargo directory. Both
+  disallow methods of std's, and nagz can't tell whether `tokio::time::sleep` is `std::thread::sleep` handed on (the last but one of what exits 4, in "Use"): 16 files in mek and
+  2 in spectra, in the same runs with an empty `CARGO_HOME`. The other repositories exit 0 there too. With `clippy::disallowed_methods` in `off` both exit 0,
+  and the lint stays with clippy.
+- **mek's `nagz()` is still 06c7d635** (its main at a131eec), which has none of the above. At 20496bf, in a copy of mek, `cargo check -p mek-github` passes with no
+  change to its source. Of the 36 tests that `cargo test -p mek-github --lib nagz` runs, 14 fail, 13 of them because they expect lints that are in preview now: with
+  `nagz::Config::with_every_preview()` for `Config::default()` in `crates/mek-github/src/nagz.rs` they pass. The last one compares the commit in `Cargo.lock`, which a copy
+  with a path has not. So mek has to choose: turn every lint on for all, or leave it to each repository's table.
+- nagz's own `nagz()` stays `advisory` until mek's pin moves: 06c7d635 gives `needless_range_loop` once on nagz's main at ad1f85a, in
   `spike/hir/patched/`, and nagz at ad1f85a gives nothing there (`nagz . -D warnings` with each, 2026-12-25, on a Linux x86_64 VM with 4 cores).
   mek also counts one file as not checked, for an `include!` of a computed path: `tests/doc-links-workspace/links/src/lib.rs` (its check on #217).
-- mek runs the nagz that its `Cargo.toml` names. On 2026-12-23 and on its main at 80cf35d (read 2026-12-25) that was 06c7d635, which has 85 of the 276 lints, and of the 8 above only
-  `type_complexity` and `useless_concat`. So mek has to move to a newer one before any repository switches.
 
 ### A change against its base
 
