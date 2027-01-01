@@ -31,6 +31,7 @@ pub enum Lint {
     BoxCollection,
     BuiltinTypeShadow,
     ByteCharSlices,
+    CargoCommonMetadata,
     CfgNotTest,
     CharsLastCmp,
     CharsNextCmp,
@@ -226,6 +227,7 @@ pub enum Lint {
     NeedlessRawStrings,
     NeedlessReturn,
     NeedlessTypeCast,
+    NegativeFeatureNames,
     NewRetNoSelf,
     NoMangleWithRustAbi,
     NonAsciiLiteral,
@@ -270,6 +272,7 @@ pub enum Lint {
     ReadZeroByteVec,
     RedundantAtRestPattern,
     RedundantComparisons,
+    RedundantFeatureNames,
     RedundantFieldNames,
     RedundantPattern,
     RedundantPubCrate,
@@ -392,6 +395,7 @@ pub enum Lint {
     VerboseFileReads,
     WhileFloat,
     WhileTrue,
+    WildcardDependencies,
     WildcardEnumMatchArm,
     WildcardImports,
     WriteLiteral,
@@ -469,6 +473,7 @@ impl Lint {
         Lint::BoxCollection,
         Lint::BuiltinTypeShadow,
         Lint::ByteCharSlices,
+        Lint::CargoCommonMetadata,
         Lint::CfgNotTest,
         Lint::CharsLastCmp,
         Lint::CharsNextCmp,
@@ -664,6 +669,7 @@ impl Lint {
         Lint::NeedlessRawStrings,
         Lint::NeedlessReturn,
         Lint::NeedlessTypeCast,
+        Lint::NegativeFeatureNames,
         Lint::NewRetNoSelf,
         Lint::NoMangleWithRustAbi,
         Lint::NonAsciiLiteral,
@@ -708,6 +714,7 @@ impl Lint {
         Lint::ReadZeroByteVec,
         Lint::RedundantAtRestPattern,
         Lint::RedundantComparisons,
+        Lint::RedundantFeatureNames,
         Lint::RedundantFieldNames,
         Lint::RedundantPattern,
         Lint::RedundantPubCrate,
@@ -830,6 +837,7 @@ impl Lint {
         Lint::VerboseFileReads,
         Lint::WhileFloat,
         Lint::WhileTrue,
+        Lint::WildcardDependencies,
         Lint::WildcardEnumMatchArm,
         Lint::WildcardImports,
         Lint::WriteLiteral,
@@ -870,6 +878,7 @@ impl Lint {
             Lint::BoxCollection => "clippy::box_collection",
             Lint::BuiltinTypeShadow => "clippy::builtin_type_shadow",
             Lint::ByteCharSlices => "clippy::byte_char_slices",
+            Lint::CargoCommonMetadata => "clippy::cargo_common_metadata",
             Lint::CfgNotTest => "clippy::cfg_not_test",
             Lint::CharsLastCmp => "clippy::chars_last_cmp",
             Lint::CharsNextCmp => "clippy::chars_next_cmp",
@@ -1065,6 +1074,7 @@ impl Lint {
             Lint::NeedlessRawStrings => "clippy::needless_raw_strings",
             Lint::NeedlessReturn => "clippy::needless_return",
             Lint::NeedlessTypeCast => "clippy::needless_type_cast",
+            Lint::NegativeFeatureNames => "clippy::negative_feature_names",
             Lint::NewRetNoSelf => "clippy::new_ret_no_self",
             Lint::NoMangleWithRustAbi => "clippy::no_mangle_with_rust_abi",
             Lint::NonAsciiLiteral => "clippy::non_ascii_literal",
@@ -1109,6 +1119,7 @@ impl Lint {
             Lint::ReadZeroByteVec => "clippy::read_zero_byte_vec",
             Lint::RedundantAtRestPattern => "clippy::redundant_at_rest_pattern",
             Lint::RedundantComparisons => "clippy::redundant_comparisons",
+            Lint::RedundantFeatureNames => "clippy::redundant_feature_names",
             Lint::RedundantFieldNames => "clippy::redundant_field_names",
             Lint::RedundantPattern => "clippy::redundant_pattern",
             Lint::RedundantPubCrate => "clippy::redundant_pub_crate",
@@ -1232,6 +1243,7 @@ impl Lint {
             Lint::VerboseFileReads => "clippy::verbose_file_reads",
             Lint::WhileFloat => "clippy::while_float",
             Lint::WhileTrue => "while_true",
+            Lint::WildcardDependencies => "clippy::wildcard_dependencies",
             Lint::WildcardEnumMatchArm => "clippy::wildcard_enum_match_arm",
             Lint::WildcardImports => "clippy::wildcard_imports",
             Lint::WriteLiteral => "clippy::write_literal",
@@ -1297,6 +1309,7 @@ impl Lint {
             | Lint::AsUnderscore
             | Lint::AssertionsOnResultStates
             | Lint::BigEndianBytes
+            | Lint::CargoCommonMetadata
             | Lint::CfgNotTest
             | Lint::CheckedConversions
             | Lint::ClearWithDrain
@@ -1392,6 +1405,7 @@ impl Lint {
             | Lint::NeedlessRawStringHashes
             | Lint::NeedlessRawStrings
             | Lint::NeedlessTypeCast
+            | Lint::NegativeFeatureNames
             | Lint::NoMangleWithRustAbi
             | Lint::NonAsciiLiteral
             | Lint::NonZeroSuggestions
@@ -1413,6 +1427,7 @@ impl Lint {
             | Lint::RcBuffer
             | Lint::RcMutex
             | Lint::ReadZeroByteVec
+            | Lint::RedundantFeatureNames
             | Lint::RedundantPubCrate
             | Lint::RedundantTestPrefix
             | Lint::RedundantTypeAnnotations
@@ -1489,6 +1504,7 @@ impl Lint {
             | Lint::VerboseBitMask
             | Lint::VerboseFileReads
             | Lint::WhileFloat
+            | Lint::WildcardDependencies
             | Lint::WildcardEnumMatchArm
             | Lint::WildcardImports => Level::Allow,
             Lint::AbsurdExtremeComparisons
@@ -2063,6 +2079,9 @@ impl Lint {
             | Lint::UnusedSelf
             | Lint::VerboseBitMask
             | Lint::WildcardImports => &["clippy::pedantic"],
+            Lint::CargoCommonMetadata | Lint::NegativeFeatureNames | Lint::RedundantFeatureNames | Lint::WildcardDependencies => {
+                &["clippy::cargo"]
+            }
             Lint::Deprecated | Lint::UnexpectedCfgs | Lint::UnsafeCode | Lint::WhileTrue => &[],
             Lint::EllipsisInclusiveRangePatterns => &["rust_2018_idioms", "rust_2021_compatibility"],
             Lint::NonCamelCaseTypes | Lint::NonSnakeCase | Lint::NonUpperCaseGlobals => &["bad_style", "nonstandard_style"],
@@ -2662,6 +2681,11 @@ impl Lint {
             Lint::InvisibleCharacters => {
                 "a literal in a `macro_rules!` body, which clippy reports where it is written when the macro is called, and in the \
                  arguments of a macro other than std's, in the arguments of `thread_local!` and inside `file!()`, where nagz and clippy differ"
+            }
+            // `tests/props` compares the rest: the members, the levels and `cargo-ignore-publish`.
+            Lint::CargoCommonMetadata | Lint::NegativeFeatureNames | Lint::RedundantFeatureNames | Lint::WildcardDependencies => {
+                "a package of a workspace whose root is above what nagz is asked to lint: clippy looks at all members of that one; a crate's root with \
+                 an attribute that may allow or raise the lint under a predicate that nagz can't know, of which it says nothing"
             }
             // clippy too says nothing of a member's manifest, and `tests/props` compares the levels of the command line.
             Lint::LintGroupsPriority => {

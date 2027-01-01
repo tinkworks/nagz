@@ -171,7 +171,7 @@ mod tests {
     fn every_lint() -> Config {
         let mut config = Config::with_every_preview();
         // At allow, these look at nothing.
-        for lint in crate::syntax::scan::ON_DEMAND {
+        for lint in crate::syntax::scan::ON_DEMAND.iter().chain(&crate::cargo_metadata::LINTS) {
             config.set_on_command_line(lint.name(), crate::Level::Warn);
         }
         config

@@ -175,6 +175,21 @@ impl Members {
         self.any || self.dirs.contains(dir)
     }
 
+    /// The directories of the packages that are known, and the root's.
+    pub(crate) fn dirs(&self) -> &BTreeSet<PathBuf> {
+        &self.dirs
+    }
+
+    /// The directory of the package that `cargo metadata` has first: that of the first entry of `members` with one, or the root's.
+    pub(crate) fn first(&self, files: &dyn Files) -> Option<PathBuf> {
+        let root = files.root();
+        let named = self.patterns.iter().find_map(|pattern| {
+            let dirs = if pattern.components().any(is_pattern) { expand(pattern, root, files) } else { vec![pattern.clone()] };
+            dirs.into_iter().find(|dir| self.dirs.contains(dir))
+        });
+        named.or_else(|| self.dirs.contains(root).then(|| root.to_path_buf()))
+    }
+
     /// Whether `dir`, which couldn't be listed, may be a member or hold one.
     pub(crate) fn may_be_in(&self, dir: &Path) -> bool {
         let fits = |pattern: &Path| {

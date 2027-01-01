@@ -100,7 +100,7 @@ fn check_table(table: &DeTable<'_>, groups: &[&str], text: &str, out: &mut Vec<F
 }
 
 /// 1-based line and column, in characters, of the byte offset `at`.
-fn position(text: &str, at: usize) -> (u32, u32) {
+pub(crate) fn position(text: &str, at: usize) -> (u32, u32) {
     let before = text.get(..at).unwrap_or(text);
     let line = before.matches('\n').count() + 1;
     let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;

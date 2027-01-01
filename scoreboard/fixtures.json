@@ -124,6 +124,11 @@
     "nagz_only": 0,
     "clippy_only": 0
   },
+  "clippy::cargo_common_metadata": {
+    "both": 4,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
   "clippy::cfg_not_test": {
     "both": 42,
     "nagz_only": 0,
@@ -1089,6 +1094,11 @@
     "nagz_only": 0,
     "clippy_only": 3
   },
+  "clippy::negative_feature_names": {
+    "both": 5,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
   "clippy::new_ret_no_self": {
     "both": 7,
     "nagz_only": 0,
@@ -1288,6 +1298,11 @@
     "both": 0,
     "nagz_only": 0,
     "clippy_only": 15
+  },
+  "clippy::redundant_feature_names": {
+    "both": 6,
+    "nagz_only": 0,
+    "clippy_only": 0
   },
   "clippy::redundant_field_names": {
     "both": 1,
@@ -1841,6 +1856,11 @@
   },
   "clippy::while_float": {
     "both": 19,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
+  "clippy::wildcard_dependencies": {
+    "both": 4,
     "nagz_only": 0,
     "clippy_only": 0
   },

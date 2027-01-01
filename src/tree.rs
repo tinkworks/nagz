@@ -1967,13 +1967,15 @@ fn add_crate_wide(
         findings.sort_by(|(a, f), (b, g)| (Path::new(a), f.line, f.column).cmp(&(Path::new(b), g.line, g.column)));
     }
     crate::module_paths::settle(findings, tree, summaries, source);
-    crate::cargo_lints::add(source, findings, || crate_levels(source, packages));
+    crate::cargo_lints::add(source, findings, || crate_levels(Lint::LintGroupsPriority, source, packages));
+    let attrs: Vec<&String> = summaries.values().flat_map(|summary| &summary.inner.attrs).collect();
+    crate::cargo_metadata::add(source, findings, packages, &attrs, |lint| crate_levels(lint, source, packages));
 }
 
-/// The levels of each crate that clippy compiles, for what is a finding of each: with the attributes of that crate's own
+/// The levels of `lint` in each crate that clippy compiles, for what is a finding of each: with the attributes of that crate's own
 /// root, which are those of an example's or a test's too. A target that needs a feature that is off isn't built, and clippy
 /// reads nothing of it. Each once for each build that clippy makes of it, with whether that has `cfg(test)`.
-fn crate_levels(source: &dyn Files, packages: &[crate_lints::Package<'_>]) -> Vec<(Config, bool)> {
+fn crate_levels(lint: Lint, source: &dyn Files, packages: &[crate_lints::Package<'_>]) -> Vec<(Config, bool)> {
     packages
         .iter()
         .flat_map(|(dir, config)| {
@@ -1986,10 +1988,7 @@ fn crate_levels(source: &dyn Files, packages: &[crate_lints::Package<'_>]) -> Ve
             if roots.is_empty() {
                 return vec![((*config).clone(), false), ((*config).clone(), true)];
             }
-            roots
-                .iter()
-                .flat_map(|(text, builds, host)| config.for_crate(*host).of_crate(Lint::LintGroupsPriority, text, builds.all()))
-                .collect()
+            roots.iter().flat_map(|(text, builds, host)| config.for_crate(*host).of_crate(lint, text, builds.all())).collect()
         })
         .collect()
 }

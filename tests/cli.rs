@@ -933,7 +933,7 @@ fn deny_warnings_fails_on_a_finding_at_warn() {
     assert_eq!(d.nagz(&["-D", "warnings", "--base", "main"]).status.code(), Some(0));
     // A lint or a group by name, as rustc takes it, and no name at all.
     // A name that is no ported lint and no group is refused, as `--force-warn` does: a typo, a lint nagz doesn't port.
-    for name in ["clippy::unread_literal", "clippy::or_fun_call", "clippy::cargo"] {
+    for name in ["clippy::unread_literal", "clippy::or_fun_call", "clippy::groups"] {
         for args in [&["-D", name][..], &["-W", name], &["-A", name], &["-F", name]] {
             assert_eq!(d.nagz(args).status.code(), Some(2), "{args:?}");
         }
@@ -943,6 +943,7 @@ fn deny_warnings_fails_on_a_finding_at_warn() {
     // `unused_rounding` is in `nursery`, and `box_collection` in `perf`.
     assert_eq!(d.nagz(&["-D", "clippy::nursery"]).status.code(), Some(0));
     assert_eq!(d.nagz(&["-D", "clippy::perf"]).status.code(), Some(0));
+    assert_eq!(d.nagz(&["-D", "clippy::cargo"]).status.code(), Some(0));
     assert_eq!(d.nagz(&["-Wclippy::restriction"]).status.code(), Some(0));
     assert_eq!(d.nagz(&["-Aclippy::all"]).status.code(), Some(0));
     // `-é` has a character across its second byte.

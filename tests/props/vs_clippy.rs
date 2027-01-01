@@ -250,7 +250,13 @@ const NEED_A_BUILD: &[&str] = &[
 ];
 
 /// The lints whose findings are in `Cargo.toml`, where no code is: an entry for any lint is about code, and excuses none of these.
-const OF_THE_MANIFEST: &[&str] = &["clippy::lint_groups_priority"];
+const OF_THE_MANIFEST: &[&str] = &[
+    "clippy::cargo_common_metadata",
+    "clippy::lint_groups_priority",
+    "clippy::negative_feature_names",
+    "clippy::redundant_feature_names",
+    "clippy::wildcard_dependencies",
+];
 
 /// Writes `files` as a crate, and what clippy and nagz report for it.
 pub(crate) fn compare(files: &std::collections::BTreeMap<String, String>) -> Result<(BTreeSet<Found>, BTreeSet<Found>), String> {
@@ -3052,6 +3058,94 @@ fn each_snippet_breaks_its_lint_for_both() {
         assert!(more.is_empty() && less.is_empty(), "edition {edition}: nagz only:\n{more}clippy only:\n{less}");
     }
     assert!(missing.is_empty(), "snippets without a finding of their lint: {missing:?}");
+}
+
+/// The lints on what `cargo metadata` says.
+const OF_THE_PACKAGES: [&str; 4] =
+    ["clippy::cargo_common_metadata", "clippy::negative_feature_names", "clippy::redundant_feature_names", "clippy::wildcard_dependencies"];
+
+/// What clippy says of packages in the workspace at `root`, by its message: it gives no place.
+fn said_of_packages(root: &Path) -> BTreeSet<(String, String)> {
+    let out = std::process::Command::new("cargo")
+        .args(["clippy", "--message-format=json", "--quiet", "--offline", "--workspace", "--all-targets"])
+        .current_dir(root)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env_remove("CLIPPY_CONF_DIR")
+        .env("CARGO_INCREMENTAL", "0")
+        .output()
+        .expect("cargo clippy");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let messages = String::from_utf8_lossy(&out.stdout).into_owned();
+    let messages = messages.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok());
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    let found = messages.map(|m| (text(&m["message"]["code"]["code"]), text(&m["message"]["message"])));
+    found.filter(|(lint, _)| OF_THE_PACKAGES.contains(&lint.as_str())).collect()
+}
+
+/// The lints on what `cargo metadata` says are about every member, whichever crate clippy compiles; `wildcard_dependencies` is about the
+/// first alone, and a test that cargo resolves offline has none of a registry's: the fixture `cargo_metadata.toml.txt` has those.
+#[test]
+fn what_clippy_says_of_packages_is_about_all_members() {
+    let package = |name: &str, more: &str| format!("[package]\nname = \"{name}\"\nedition = \"2021\"\n{more}");
+    let whole =
+        "version = \"0.1.0\"\ndescription = \"d\"\nlicense = \"MIT\"\nrepository = \"r\"\nkeywords = [\"k\"]\ncategories = [\"c\"]\n";
+    let on = "#![warn(clippy::cargo)]\n";
+    let workspace = "[workspace]\nmembers = [\"m*\", \"z\"]\nexclude = [\"out\"]\n[workspace.package]\nversion = \"0.1.0\"\npublish = false\nkeywords = [\"\"]\ncategories = [\"c\"]\n";
+    // `out` is no member, `by-path` is one by the dependency on it.
+    let members = || {
+        vec![
+            ("m1/Cargo.toml", package("m1", "version.workspace = true\nkeywords.workspace = true\n[features]\nno-std = []\n")),
+            (
+                "m2/Cargo.toml",
+                package("m2", "version = \"0.1.0\"\npublish.workspace = true\ncategories.workspace = true\n[features]\nno-std = []\n"),
+            ),
+            (
+                "z/Cargo.toml",
+                package(
+                    "z",
+                    "[features]\nuse-z-support = []\n[dependencies]\nwith-path = { path = \"../by-path\", package = \"by-path\", version = \"*\", optional = true }\n",
+                ),
+            ),
+            ("by-path/Cargo.toml", package("by-path", whole).replace("\"MIT\"", "\"\"")),
+            ("out/Cargo.toml", package("out", "version = \"0.1.0\"\n[features]\nno-out = []\n")),
+        ]
+    };
+    for (name, root, lib, options, found) in [
+        ("virtual", String::new(), on, "", 10),
+        ("unpublished too", String::new(), on, "cargo-ignore-publish = true\n", 19),
+        ("a root with a package", package("root", "version = \"0.1.0\"\n"), on, "", 15),
+        ("off", String::new(), "", "", 0),
+        ("one on", String::new(), "#![warn(clippy::negative_feature_names)]\n", "", 1),
+        ("one off", String::new(), "#![warn(clippy::cargo)]\n#![allow(clippy::cargo_common_metadata)]\n", "", 4),
+    ] {
+        let mut files: std::collections::BTreeMap<String, String> =
+            members().into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+        for dir in ["m2", "z", "by-path", "out"] {
+            files.insert(format!("{dir}/src/lib.rs"), String::new());
+        }
+        // One crate alone turns them on.
+        files.insert("m1/src/lib.rs".into(), lib.into());
+        if !root.is_empty() {
+            files.insert("src/lib.rs".into(), String::new());
+        }
+        files.insert("Cargo.toml".into(), root + workspace);
+        files.insert("clippy.toml".into(), options.into());
+        let toolchain = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("rust-toolchain.toml")).expect("a file");
+        files.insert("rust-toolchain.toml".into(), toolchain);
+        let dir = Scratch::new("packages");
+        dir.write(&files);
+        let ours: BTreeSet<(String, String)> = lint_tree(&dir.0, &Config::with_every_preview(), &mut Cache::default(), 2)
+            .findings
+            .into_iter()
+            .map(|(_, f)| (f.lint.name().to_string(), f.message))
+            .filter(|(lint, _)| OF_THE_PACKAGES.contains(&lint.as_str()))
+            .collect();
+        let theirs = said_of_packages(&dir.0);
+        assert_eq!(ours, theirs, "{name}");
+        assert_eq!(theirs.len(), found, "{name}: {theirs:#?}");
+    }
 }
 
 /// `lint_groups_priority` has the level that the attributes of each crate's root give it, or the command line.
