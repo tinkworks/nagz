@@ -26,6 +26,8 @@ pub(super) struct Facts {
     /// The ranges of the modules' items (and the file) that have a module of a file of their own inside, or a macro call that
     /// may write one.
     pub(super) out_of_line_scopes: HashSet<TextRange>,
+    /// Where each of those modules and calls is.
+    pub(super) out_of_line: Vec<TextRange>,
     /// Is there a module of a file of its own anywhere?
     pub(super) any_out_of_line: bool,
     /// The `enum`s with no variants.
@@ -153,6 +155,7 @@ fn read(root: &SyntaxNode) -> Facts {
     let mut plain: HashSet<String> = HashSet::new();
     let out_of_line = |facts: &mut Facts, n: &SyntaxNode| {
         facts.any_out_of_line = true;
+        facts.out_of_line.push(n.text_range());
         facts.out_of_line_scopes.extend(n.ancestors().skip(1).map(|a| a.text_range()));
     };
     for element in crate::work::counted(root.descendants_with_tokens()) {
@@ -171,6 +174,7 @@ fn read(root: &SyntaxNode) -> Facts {
                 // Another macro in the place of an item may be one of another file that writes a `mod $name;`.
                 SyntaxKind::MACRO_CALL if may_write_a_mod(&n, &plain) => {
                     facts.out_of_line_scopes.extend(n.ancestors().skip(1).map(|a| a.text_range()));
+                    facts.out_of_line.push(n.text_range());
                 }
                 SyntaxKind::MACRO_RULES => {
                     rules_write_mods |= !crate::outline::out_of_line_mods(&n).is_empty();

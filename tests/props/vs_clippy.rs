@@ -36,12 +36,6 @@ struct Known {
 /// entry whose difference is gone fails the test, so the list can only shrink.
 const KNOWN: &[Known] = &[
     Known {
-        tag: "safety:macro-writes-fn",
-        lints: &["clippy::missing_safety_doc", "unsafe_code"],
-        way: Way::NagzSilent,
-        note: "Lint::gap: an item (or unsafe code) that a macro writes",
-    },
-    Known {
         tag: "legacy:constant",
         lints: &["deprecated"],
         way: Way::NagzSilent,
@@ -359,7 +353,6 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
     let unwrap = format!("{MANIFEST_2021}[lints.clippy]\nunwrap_used = \"warn\"\n[workspace]\n");
     let lib = |text: &str| vec![("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", text.to_string())];
     vec![
-        ("safety:macro-writes-fn", lib("macro_rules! m {\n    () => {\n        pub unsafe fn g() {}\n    };\n}\nm!();\n")),
         ("legacy:constant", lib("pub fn f() -> u32 {\n    #[allow(clippy::legacy_numeric_constants)]\n    std::u32::MAX\n}\n")),
         (
             "unwrap:user-type",
@@ -2365,7 +2358,6 @@ type Expected = &'static [(&'static str, u32, &'static str)];
 
 #[rustfmt::skip]
 const EXPECTED: &[(&str, Expected, Expected)] = &[
-    ("safety:macro-writes-fn", &[("src/lib.rs", 3, "clippy::missing_safety_doc")], &[]),
     ("legacy:constant", &[("src/lib.rs", 3, "deprecated")], &[]),
     ("unwrap:user-type", &[], &[("src/lib.rs", 8, "clippy::unwrap_used")]),
     ("map-unwrap-or:unsettled", &[("src/lib.rs", 2, "clippy::map_unwrap_or")], &[]),

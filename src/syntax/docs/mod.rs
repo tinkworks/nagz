@@ -103,7 +103,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::TooLongFirstDocParagraph => {
             "docs that have an `include_str!` or another macro, or a `cfg_attr` that a feature or the target decides, and those of an item with an \
              attribute macro that nagz doesn't know, which are left alone; a module with docs on its `mod` and in its file, which clippy reads as one; \
-             an item that a macro writes"
+             an item that a macro of another file or crate writes, or one that starts with a `$vis` or a `$name` that the call gives"
         }
         _ => {
             "docs that have an `include_str!` or another macro, or a `cfg_attr` that a feature or the target decides, and those of an item with an \
