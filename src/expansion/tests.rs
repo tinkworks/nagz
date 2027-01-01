@@ -725,6 +725,7 @@ fn a_safety_comment_counts_in_a_definition_and_in_a_call() {
         "let b = S { c: 1 }.d(unsafe { g() });",
         "let b = c(|| { d(); 1 }, unsafe { g() });",
         "let b: [u8; 4] =\nunsafe { g() };",
+        "let S { c }: S =\nunsafe { g() };",
         "let b = [\nunsafe { g() },\nunsafe { g() },\n];",
         "let b = S { c: 1 }\n.d(unsafe { g() });",
         "let b = c(\n|| { d(); 1 },\nunsafe { g() },\n);",

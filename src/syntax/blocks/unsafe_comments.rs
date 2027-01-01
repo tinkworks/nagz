@@ -102,6 +102,7 @@ fn ends_a_statement(token: &SyntaxToken) -> bool {
                         | K::AS_KW
                         | K::BANG
                         | K::CARET
+                        | K::COLON
                         | K::COMMA
                         | K::DOT
                         | K::ELSE_KW
