@@ -567,7 +567,8 @@ struct Import<'a> {
     path: &'a [String],
     /// More of the crate than its module sees it.
     shared: bool,
-    /// Its module is called as the one that it comes from: `use std::path::Path;` in a `mod path`.
+    /// Its module is called as the one that it comes from, `use std::path::Path;` in a `mod path`, or a `use` of the crate may call it
+    /// so ([`Asker::is_renamed`]).
     is_alike: bool,
     /// The names of std's crates ([`std_crate`]) that its module has, or one around it: `alloc::name` may be it in a `mod alloc`.
     std_around: u8,
@@ -753,6 +754,41 @@ fn written_in_a_use(text: &str) -> Option<Written> {
     } else {
         Written::After(names)
     })
+}
+
+/// A `use` of `from` as `to`.
+#[derive(Debug, PartialEq, Eq)]
+struct Rename {
+    /// The last name of its path; `None` where the text doesn't say what that is: `super as to`, or a macro's `$from as to`.
+    from: Option<String>,
+    to: String,
+}
+
+/// What the `use`s in `text` call by another name, those in bodies and macros too.
+fn renames(text: &str) -> Vec<Rename> {
+    // Most files have none, and their `use`s aren't looked for.
+    if words(text, |word| word == "as").next().is_none() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (start, end) in Uses::new(text).all {
+        let of = &text[start + "use".len()..end];
+        for (at, _) in words(of, |word| word == "as") {
+            let after = of[at + "as".len()..].trim_start();
+            let after = after.strip_prefix("r#").unwrap_or(after);
+            let Some((_, to)) = words(after, |_| true).next() else { continue };
+            let before = of[..at].trim_end();
+            let is_a_macros = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').ends_with('$');
+            let from = match written_in_a_use(before) {
+                // `a::{self as to}` is of `a`.
+                Some(Written::After(names)) if !is_a_macros => names.into_iter().rfind(|name| name != "self"),
+                _ => None,
+            };
+            let from = from.filter(|from| !matches!(from.as_str(), "super" | "crate"));
+            out.push(Rename { from, to: to.to_string() });
+        }
+    }
+    out
 }
 
 /// How the name after `text` is written, by the path before it; `None` where that has more than names. It may be in a string or a comment.
@@ -1964,6 +2000,8 @@ struct Asker<'c, 'k, 't, 'f> {
     of_files: OnceCell<HashMap<&'k Path, Vec<usize>>>,
     /// What the globs of a file's modules give the names of ([`Names::given_from`]).
     given: RefCell<HashMap<PathBuf, Option<BTreeSet<usize>>>>,
+    /// What the `use`s of the crate's files call by another name ([`renames`]), once an import is about to be unused.
+    renames: OnceCell<Vec<Rename>>,
 }
 
 /// The builds that a call of a macro may load a file in, by whether they have `cfg(test)`; `None` is any, known here or not.
@@ -2105,6 +2143,7 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree:
         files: RefCell::default(),
         of_files: OnceCell::new(),
         given: RefCell::default(),
+        renames: OnceCell::new(),
     };
     for (m, found, only_tests) in asked {
         let (module, lint) = (&krate.modules[m], found.kind.lint());
@@ -2176,6 +2215,40 @@ impl<'k> Asker<'_, 'k, '_, '_> {
 
     /// Whether something names `leaf`, of a `use` in the module `m`, or may, as far as the crate says.
     fn named(&self, m: usize, found: &Unused, leaf: &Leaf, only_tests: bool) -> Named {
+        let from = leaf.path.iter().nth_back(1);
+        let is_alike = from.is_some_and(|from| from == self.krate.modules[m].name);
+        let named = self.named_as(m, found, leaf, only_tests, is_alike);
+        // Few imports come this far, and the other files are read for a new name of the module for those alone.
+        if named == Named::Yes || is_alike || !from.is_some_and(|from| self.is_renamed(m, from)) {
+            return named;
+        }
+        self.named_as(m, found, leaf, only_tests, true)
+    }
+
+    /// Whether a `use` of the crate may call the module `m` `name`, by itself or through another: `use a as b; use b as name;`.
+    fn is_renamed(&self, m: usize, name: &str) -> bool {
+        let read = || self.own.iter().filter_map(|file| self.texts.read(file)).flat_map(|text| renames(&text)).collect();
+        let all = self.renames.get_or_init(read);
+        // From `name` back to what it may be.
+        let (mut seen, mut next) = (HashSet::from([name]), vec![name]);
+        while let Some(name) = next.pop() {
+            for Rename { from, .. } in all.iter().filter(|rename| rename.to == name) {
+                match from.as_deref() {
+                    None => return true,
+                    Some(from) if from == self.krate.modules[m].name => return true,
+                    Some(from) => {
+                        if seen.insert(from) {
+                            next.push(from);
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// [`Asker::named`], where `is_alike` is [`Import::is_alike`].
+    fn named_as(&self, m: usize, found: &Unused, leaf: &Leaf, only_tests: bool, is_alike: bool) -> Named {
         // In edition 2015 a path starts at the crate's root, and the glob's module was looked for beside it.
         if leaf.glob && self.krate.edition_2015 && m != 0 && leaf.path[0] != "self" {
             return Named::Yes;
@@ -2198,7 +2271,6 @@ impl<'k> Asker<'_, 'k, '_, '_> {
             return Named::Yes;
         }
         let own = self.krate.modules[m].file;
-        let is_alike = leaf.path.iter().nth_back(1).is_some_and(|from| from == self.krate.modules[m].name);
         let is_root = m == 0 && !found.block && self.krate.edition_2015;
         let around = std::iter::successors(Some(m), |m| self.krate.modules[*m].parent);
         let std_around = around.fold(0, |all, m| all | std_crate(self.krate.modules[m].name));
@@ -2584,7 +2656,7 @@ fn loads_more(module: &crate::krate::Module<'_>, is_off: &dyn Fn(&[String]) -> b
 
 #[cfg(test)]
 mod tests {
-    use super::{Code, Covered, Written, is_a_type_of_std, words, written_after, written_in_a_use};
+    use super::{Code, Covered, Rename, Written, is_a_type_of_std, renames, words, written_after, written_in_a_use};
     use crate::crate_lints::tests::found;
     use crate::{Config, Level, Lint, lint_source};
 
@@ -2853,6 +2925,49 @@ mod tests {
         let parser = [("src/parser/mod.rs", "mod parser;\npub use parser::Parser;\n"), ("src/parser/parser.rs", "pub struct Parser;\n")];
         let root = "mod parser;\nuse parser::Parser;\nfn main() { drop(Parser); }\n";
         assert_eq!(unused(&[("src/main.rs", root), parser[0], parser[1]]).len(), 0);
+    }
+
+    #[test]
+    fn a_module_may_be_reached_by_another_name() {
+        // The counts are rustc's, 1.100.1 (2027-01-01).
+        let call = "drop(parser::Parser);";
+        for (vis, root, count) in [
+            ("pub", format!("use a as parser; fn main() {{ {call} }}"), 0),
+            ("pub(crate)", format!("use a as parser; fn main() {{ {call} }}"), 0),
+            ("pub", format!("use crate::a as parser; fn main() {{ {call} }}"), 0),
+            ("pub", format!("use crate::{{a as parser}}; fn main() {{ {call} }}"), 0),
+            ("pub", format!("use crate::a::{{self as parser}}; fn main() {{ {call} }}"), 0),
+            ("pub", format!("use a as r#parser; fn main() {{ {call} }}"), 0),
+            ("pub", format!("use a as b; use b as parser; fn main() {{ {call} }}"), 0),
+            // In a body, which the outline of a file leaves out.
+            ("pub", format!("fn main() {{ use a as parser; {call} }}"), 0),
+            ("pub", format!("mod c {{ pub(crate) use crate::a as parser; }} use c::*; fn main() {{ {call} }}"), 0),
+            ("pub", "use a as parser; fn main() { drop(self::parser::Parser); }".to_string(), 0),
+            ("pub", "use a as parser; fn main() { parser::other(); }".to_string(), 1),
+            // Another module has the name.
+            ("pub", format!("mod b {{ pub struct Parser; }} use b as parser; fn main() {{ {call} }}"), 1),
+            ("pub", format!("use a as other; mod parser {{ pub struct Parser; }} fn main() {{ {call} }}"), 1),
+            ("pub", format!("use std::fmt as parser; fn main() {{ {call} }}"), 1),
+        ] {
+            let inner = format!("mod parser {{ pub struct Parser; }}\n{vis} use parser::Parser;\n");
+            let of = |found: Vec<String>| found.iter().filter(|at| !at.contains("main.rs:1")).count();
+            let in_files = of(unused(&[("src/main.rs", &format!("mod a; {root}\n")), ("src/a.rs", &inner)]));
+            let in_braces = of(unused(&[("src/main.rs", &format!("{root}\nmod a {{\n{inner}}}\n"))]));
+            assert_eq!((in_files, in_braces), (count, count), "{vis} {root}");
+        }
+    }
+
+    #[test]
+    fn a_rename_has_the_last_name_of_its_path() {
+        let of = |text: &str| renames(text).into_iter().map(|Rename { from, to }| (from, to)).collect::<Vec<_>>();
+        let some = |from: &str, to: &str| (Some(from.to_string()), to.to_string());
+        assert_eq!(
+            of("use a::{b as c, d::{self as e, f}}; fn f() { use g as r#h; 1 as u8; }"),
+            [some("b", "c"), some("d", "e"), some("g", "h")]
+        );
+        let unseen = || (None, "b".to_string());
+        assert_eq!(of("use super as b; use crate as b; use self as b; use x::$a as b;"), [unseen(), unseen(), unseen(), unseen()]);
+        assert_eq!(of("use a; fn f() { 1 as u8; }"), []);
     }
 
     #[test]
