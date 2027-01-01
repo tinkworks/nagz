@@ -2642,6 +2642,48 @@ fn a_cfg_not_test_is_found_beside_what_a_cfg_attr_gives() {
     assert_eq!(of(&ours), of(&theirs));
 }
 
+/// #42: seed 920003. Clippy looks for a safety comment above the first item of a crate, and above what rustc writes anew for a loop or an `.await`,
+/// in the first file that it has loaded, which is the `clippy.toml` where there is one. The fixture `safety_comments_of_a_root` is a crate without.
+#[test]
+fn a_safety_comment_is_looked_for_in_the_first_file_that_clippy_loads() {
+    let lints = ["undocumented_unsafe_blocks", "unnecessary_safety_comment"];
+    let rest = "pub const unsafe fn h() -> u8 {\n    0\n}\npub struct S(pub *const u8);\npub fn k() {} // SAFETY: a\npub const B: u8 = unsafe { h() };\n\
+                pub fn l() {\n    // SAFETY: a\n    while unsafe { h() } > 0 {}\n    // SAFETY: a\n    for _ in 0..1 {}\n}\n";
+    let firsts = [
+        "// SAFETY: a\npub fn f() {}\n",
+        "/// Safety: a\npub unsafe fn f() {}\n",
+        "unsafe impl Send for S {}\n",
+        "// SAFETY: a\nunsafe impl Send for S {}\n",
+        "pub const A: u8 = unsafe { h() };\n",
+        "// SAFETY: a\npub const A: u8 = unsafe { h() };\n",
+        "#[cfg(any())]\npub fn f() {}\nunsafe impl Send for S {}\n",
+    ];
+    let warned = lints.map(|l| format!("{l} = \"warn\"\n")).concat();
+    let mut counts = BTreeSet::new();
+    for (name, toml) in [("clippy.toml", ""), (".clippy.toml", ""), ("clippy.toml", "# a\n"), ("clippy.toml", "\u{feff}")] {
+        let mut files = vec![
+            ("Cargo.toml".to_string(), format!("{MANIFEST_2021}[lints.clippy]\n{warned}[workspace]\n")),
+            (name.to_string(), toml.to_string()),
+        ];
+        let mut lib = String::new();
+        for (n, first) in firsts.iter().enumerate() {
+            lib += &format!("pub mod m{n};\n");
+            files.push((format!("src/m{n}.rs"), format!("{first}{rest}")));
+            for (kind, top) in [("plain", ""), ("attribute", "#![allow(unused)]\n"), ("comment", "// A.\n\n")] {
+                files.push((format!("examples/{kind}{n}.rs"), format!("{top}{first}{rest}fn main() {{}}\n")));
+            }
+        }
+        files.push(("src/lib.rs".to_string(), lib));
+        let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+        let of =
+            |all: &BTreeSet<Found>| all.iter().filter(|f| lints.iter().any(|l| f.2 == format!("clippy::{l}"))).cloned().collect::<Vec<_>>();
+        assert_eq!(of(&ours), of(&theirs), "{name} {toml:?}");
+        counts.insert(of(&theirs).len());
+    }
+    // An empty one, and one with text.
+    assert_eq!(counts.len(), 2, "{counts:?}");
+}
+
 /// #331: a binding that is there with `cfg(test)` alone and one that is there without it are in no build together.
 #[test]
 fn bindings_of_two_builds_shadow_nothing_for_both() {

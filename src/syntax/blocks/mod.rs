@@ -87,9 +87,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::UndocumentedUnsafeBlocks => {
             "an `unsafe` block or `unsafe impl` that a macro writes, which clippy checks against the text of the macro's definition (a \
              `macro_rules!` body, and the arguments of a macro that isn't std's); an `unsafe` block in the arguments of std's macros; \
-             the first item of a file, whose comment above clippy takes by whether the file is a crate's root or a module's, which this \
-             can't tell (nothing is said of it); an item that `#[cfg]` removes before an `unsafe impl` or a `const`, which moves where \
-             clippy looks; a macro call before an `unsafe impl` that writes no item; in what a macro writes, one with a `SAFETY:` comment anywhere \
+             the first item of a file that nagz doesn't see loaded (nothing is said of it); an item before an `unsafe impl` or a \
+             `const` that one build alone has, as under `#[cfg(test)]`, which moves where clippy looks in the other; a macro call before an `unsafe impl` that writes no item; in what a macro writes, one with a `SAFETY:` comment anywhere \
              between it and the statement or the item before"
         }
         _ => "",
@@ -106,7 +105,9 @@ mod tests {
     #[test]
     fn the_steps_grow_with_the_size() {
         type Input = fn(usize) -> String;
-        let inputs: [(&str, Input); 9] = [
+        let inputs: [(&str, Input); 11] = [
+            ("unsafe impls that no build has", |n| "#[cfg(any())]\nunsafe impl Send for S {}\n".repeat(n)),
+            ("unsafe impls after items that no build has", |n| "#[cfg(any())]\nfn f() {}\nunsafe impl Send for S {}\n".repeat(n)),
             ("unsafe blocks with nothing above", |n| format!("fn f() {{\n{}}}\n", "    g();\n    unsafe { g(); }\n".repeat(n))),
             ("unsafe blocks after a block comment", |n| {
                 format!("fn f() {{\n    /* a */\n{}}}\n", "    g();\n    unsafe { g(); }\n".repeat(n))

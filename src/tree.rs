@@ -3,6 +3,7 @@
 use crate::builds::{Features, enabled, names_a_target};
 use crate::check_cfg::CheckCfg;
 use crate::conf::Place;
+use crate::config::Loaded;
 use crate::expansion::paths::ByPath;
 use crate::expansion::{Given, HandedOn};
 use crate::files::{Dir, Files};
@@ -179,7 +180,7 @@ struct Packages<'f> {
     /// Where cargo looks for their targets.
     places: BTreeSet<PathBuf>,
     /// Each `clippy.toml` that was read, as it was judged.
-    clippy: HashMap<PathBuf, toml::Table>,
+    clippy: HashMap<PathBuf, (toml::Table, Loaded)>,
     /// See [`Report::refused`] and [`Report::warnings`].
     refused: BTreeSet<(PathBuf, String)>,
     warnings: BTreeSet<(PathBuf, String)>,
@@ -343,6 +344,7 @@ impl<'f> Packages<'f> {
                 self.warnings.insert((other, "clippy reads the `.clippy.toml` beside it, and not this one".into()));
             }
             let text = self.files.clippy_text(&path).ok_or_else(|| "it can't be read as UTF-8 text".to_string());
+            let loaded = text.as_ref().map_or(Loaded::Lines, |text| Loaded::of(text));
             let doc = match text.and_then(|text| manifest::clippy_toml(&text)) {
                 Ok((doc, warnings)) => {
                     self.warnings.extend(warnings.into_iter().map(|w| (path.clone(), w)));
@@ -353,9 +355,10 @@ impl<'f> Packages<'f> {
                     toml::Table::new()
                 }
             };
-            self.clippy.insert(path.clone(), doc);
+            self.clippy.insert(path.clone(), (doc, loaded));
         }
-        config.take_clippy_toml(&self.clippy[&path]);
+        let (doc, loaded) = &self.clippy[&path];
+        config.take_clippy_toml(doc, *loaded);
     }
 
     /// Refuse the `clippy.toml` of the package in `dir` when it sorts a group of items that there isn't: clippy takes that where the lint

@@ -4,7 +4,10 @@
 //! the line before the block. This does the same, from the tokens, going up from the block only as far as it needs.
 
 use super::{Place, Sink};
+use crate::config::Loaded;
 use crate::source::head_start;
+use crate::syntax::impls::built_in;
+use crate::syntax::scan::is_the_root;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, BinaryOp};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
@@ -21,7 +24,7 @@ pub(super) fn block(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     }
     let Some(root) = node.ancestors().last() else { return };
     let text = Text { root, accept_attributes: config.accept_comment_above_attributes };
-    let floor = body_floor(node);
+    let floor = body_floor(node, config);
     let at = head_start(node);
     if text.has_comment(at, &floor) || has_inner_comment(&this) {
         return;
@@ -41,9 +44,7 @@ pub(super) fn unsafe_impl(node: &SyntaxNode, config: &Config, outside: Option<&P
     if this.unsafe_token().is_none() || this.for_token().is_none() {
         return;
     }
-    // Where the first item of a file is looked for depends on whether the file is a crate's root or a module, which isn't
-    // known here.
-    let Some(floor) = item_floor(node) else { return };
+    let Some(floor) = item_floor(node, config) else { return };
     let Some(root) = node.ancestors().last() else { return };
     let text = Text { root, accept_attributes: config.accept_comment_above_attributes };
     let at = head_start(node);
@@ -153,16 +154,17 @@ pub(in crate::syntax) enum Floor {
 }
 
 /// Where clippy's `get_body_search_span` starts for the block `node`: the item that it is in, or for a `const` or a
-/// `static` of a module, after the item before it.
-fn body_floor(node: &SyntaxNode) -> Floor {
+/// `static` of a module, after the item before it. For one right in the root of a crate that is the first token of the file.
+fn body_floor(node: &SyntaxNode, config: &Config) -> Floor {
     use SyntaxKind as K;
     for a in crate::work::counted(node.ancestors().skip(1)) {
         match a.kind() {
             K::CONST | K::STATIC => match a.parent() {
+                Some(p) if p.kind() == K::SOURCE_FILE && is_the_root() => return first_token(&p).map_or(Floor::Found, Floor::At),
                 Some(p) if p.kind() == K::SOURCE_FILE => {
-                    return previous_item(&a).map_or(Floor::Found, |p| Floor::At(p.text_range().end()));
+                    return kept_before(&a, config).map_or(Floor::Found, |p| Floor::At(p.text_range().end()));
                 }
-                Some(p) if p.kind() == K::ITEM_LIST => return after_previous_item(&a, &p),
+                Some(p) if p.kind() == K::ITEM_LIST => return after_previous_item(&a, &p, config),
                 _ => {}
             },
             kind if ast::Item::can_cast(kind) => return Floor::At(head_start(&a)),
@@ -172,27 +174,56 @@ fn body_floor(node: &SyntaxNode) -> Floor {
     Floor::Never
 }
 
+/// Where the first token of the file `root` is that rustc keeps: a doc comment is one, and another comment isn't.
+fn first_token(root: &SyntaxNode) -> Option<TextSize> {
+    let mut tokens = crate::work::counted(std::iter::successors(root.first_token(), SyntaxToken::next_token));
+    // A doc comment is of another kind.
+    let is_kept = |t: &SyntaxToken| !matches!(t.kind(), SyntaxKind::COMMENT | SyntaxKind::SHEBANG | SyntaxKind::WHITESPACE);
+    tokens.find(is_kept).map(|t| t.text_range().start())
+}
+
+/// Where clippy looks for a comment above the item `item`, which is right in a file. `None` where it can't tell, and so says nothing: for the first item of
+/// a file that a `mod` loads, or that isn't seen loaded. Before the first item of a crate rustc puts one of its own, with no place in the file, for which clippy
+/// takes the start of the first file that it has loaded. An empty `clippy.toml` has no line there.
+pub(in crate::syntax) fn floor_in_a_file(item: &SyntaxNode, config: &Config) -> Option<Floor> {
+    match kept_before(item, config) {
+        Some(before) => Some(Floor::At(before.text_range().end())),
+        None => (is_the_root() && config.loaded != Loaded::Empty).then_some(Floor::Start),
+    }
+}
+
+/// The item before `item` that no `cfg` is known to leave out here of both builds. Where `item` itself is left out it is the one before, whatever that is: each of
+/// many such would look past all the others.
+fn kept_before(item: &SyntaxNode, config: &Config) -> Option<SyntaxNode> {
+    let is_kept = |i: &SyntaxNode| built_in(i, config) != [Some(false); 2];
+    let before = previous_item(item)?;
+    if is_kept(&before) || !is_kept(item) {
+        return Some(before);
+    }
+    std::iter::successors(previous_item(&before), previous_item).find(is_kept)
+}
+
 /// Where clippy looks for a comment above the item `node`, from the item before it, or from where the module starts.
-fn item_floor(node: &SyntaxNode) -> Option<Floor> {
+fn item_floor(node: &SyntaxNode, config: &Config) -> Option<Floor> {
     use SyntaxKind as K;
     let parent = node.parent()?;
     match parent.kind() {
-        K::SOURCE_FILE => previous_item(node).map(|p| Floor::At(p.text_range().end())),
-        K::ITEM_LIST => Some(after_previous_item(node, &parent)),
+        K::SOURCE_FILE => floor_in_a_file(node, config),
+        K::ITEM_LIST => Some(after_previous_item(node, &parent, config)),
         K::STMT_LIST => parent.parent().map(|block| Floor::At(head_start(&block))),
         _ => None,
     }
 }
 
 /// After the item before `item`, or at the start of the module whose items `list` is.
-fn after_previous_item(item: &SyntaxNode, list: &SyntaxNode) -> Floor {
-    match previous_item(item) {
+pub(in crate::syntax) fn after_previous_item(item: &SyntaxNode, list: &SyntaxNode, config: &Config) -> Floor {
+    match kept_before(item, config) {
         Some(p) => Floor::At(p.text_range().end()),
         None => list.parent().map_or(Floor::Never, |module| Floor::At(head_start(&module))),
     }
 }
 
-pub(in crate::syntax) fn previous_item(node: &SyntaxNode) -> Option<SyntaxNode> {
+fn previous_item(node: &SyntaxNode) -> Option<SyntaxNode> {
     crate::work::counted(std::iter::successors(node.prev_sibling(), SyntaxNode::prev_sibling)).find(|n| ast::Item::can_cast(n.kind()))
 }
 
@@ -605,13 +636,9 @@ mod tests {
         assert_eq!(found("fn g() {}\n// SAFETY: a\nstatic A: u8 = unsafe { h() };\n"), []);
         assert_eq!(found("fn g() {}\nstatic A: u8 = unsafe { h() };\n"), [(2, 16)]);
         assert_eq!(found("fn g() {}\n// SAFETY: a\n\nconst A: u8 = unsafe {\n    h()\n};\n"), []);
-        assert_eq!(found("fn g() {} // SAFETY: a\nconst A: u8 = unsafe { h() };\n"), [(2, 15)]);
         assert_eq!(found("mod m {\n    // SAFETY: a\n    const A: u8 = unsafe { h() };\n}\n"), []);
         assert_eq!(found("mod m {\n    const A: u8 = unsafe { h() };\n}\n"), [(2, 19)]);
         assert_eq!(found("mod m {\n    fn g() {}\n    // SAFETY: a\n    const A: u8 = unsafe { h() };\n}\n"), []);
-        // The first item of a file may be a module's, and then clippy takes it that there is a comment.
-        assert_eq!(found("static A: u8 = unsafe { h() };\n"), []);
-        assert_eq!(found("// SAFETY: a\nstatic A: u8 = unsafe { h() };\nstatic B: u8 = unsafe { h() };\n"), [(3, 16)]);
         assert_eq!(
             found("struct S;\nimpl S {\n    // SAFETY: a\n    const A: u8 = unsafe { h() };\n    const B: u8 = unsafe { h() };\n}\n"),
             [(5, 19)]
@@ -633,12 +660,71 @@ mod tests {
         assert_eq!(found("mod m {\n    /* SAFETY: a */ unsafe impl Send for S {}\n}\n"), [(2, 21)]);
         assert_eq!(found("fn f() {\n    // SAFETY: a\n    unsafe impl Send for S {}\n}\n"), []);
         assert_eq!(found("fn f() {\n    unsafe impl Send for S {}\n}\n"), [(2, 5)]);
-        // The first item of a file may be a module's: nothing is said.
-        assert_eq!(found("unsafe impl Send for S {}\n"), []);
-        assert_eq!(found("// SAFETY: a\nunsafe impl Send for S {}\n"), []);
         assert_eq!(found("struct S; unsafe impl Send for S {}\n"), [(1, 11)]);
         assert_eq!(found("struct S;\n// a\nunsafe impl Send for S {}\n"), [(3, 1)]);
         assert_eq!(found("struct S; // SAFETY: a\nunsafe impl Send for S {}\n"), [(2, 1)]);
+    }
+
+    // The answers in the next three are clippy 1.100.1's (2027-01-01).
+
+    #[test]
+    fn a_const_right_in_a_root_looks_from_the_first_token_of_the_file() {
+        let at = |above: &str| found(&format!("{above}const A: u8 = unsafe {{ h() }};\n")).len();
+        for above in [
+            "#![allow(unused)]\n// SAFETY: a\n",
+            "#![allow(unused)]\n/// SAFETY: a\n",
+            "//! A.\n//! SAFETY: a\n",
+            // On the line of the item before, above it or after it.
+            "#![allow(unused)]\nfn g() {} // SAFETY: a\n",
+            "#![allow(unused)]\n// SAFETY: a\nfn g() {} ",
+        ] {
+            assert_eq!(at(above), 0, "{above}");
+        }
+        for above in [
+            "",
+            "#![allow(unused)]\n",
+            "// SAFETY: a\n",
+            "\n\n// SAFETY: a\n",
+            "#!/bin/a\n// SAFETY: a\n",
+            "/// SAFETY: a\n",
+            "//! SAFETY: a\n",
+            "// SAFETY: a\n#[allow(unused)]\n",
+            "fn g() {} // SAFETY: a\n",
+        ] {
+            assert_eq!(at(above), 1, "{above}");
+        }
+    }
+
+    #[test]
+    fn the_first_unsafe_impl_of_a_root_looks_from_the_first_line_unless_clippy_toml_is_empty() {
+        let first = |toml: Option<&str>, above: &str| {
+            let text = format!("{above}unsafe impl Send for S {{}}\nstruct S;\n");
+            with(|c| toml.into_iter().for_each(|toml| c.apply_clippy_toml(toml).expect("a valid file")), &text).len()
+        };
+        for (above, want) in [("", 1), ("// a\n", 1), ("// SAFETY: a\n", 0), ("//! SAFETY: a\n", 0), ("// SAFETY: a\n/* b */\n", 1)] {
+            assert_eq!([None, Some("# a\n"), Some("\n")].map(|toml| first(toml, above)), [want; 3], "{above}");
+            assert_eq!([Some(""), Some("\u{feff}")].map(|toml| first(toml, above)), [0; 2], "{above}");
+        }
+        // What no build here has is not before it.
+        for (above, want) in [("fn f() {}\n", 1), ("#[cfg(test)]\nfn f() {}\n", 1), ("#[cfg(any())]\nfn f() {}\n", 0), ("m!();\n", 1)] {
+            assert_eq!([first(None, above), first(Some(""), above)], [1, want], "{above}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_a_mod_loads_has_no_finding_on_its_first_item() {
+        use crate::{Cache, Memory, lint_files};
+        let text = "unsafe impl Send for S {}\nstruct S;\nfn g() {} // SAFETY: a\nconst A: u8 = unsafe { h() };\n";
+        let first = "const A: u8 = unsafe { h() };\nconst B: u8 = unsafe { h() };\n";
+        let root = format!("#![warn(clippy::undocumented_unsafe_blocks)]\n{text}mod m;\nmod n;\n");
+        let files = [("Cargo.toml", "[package]\nname = \"x\"\n"), ("src/lib.rs", &root), ("src/m.rs", text), ("src/n.rs", first)];
+        let files = Memory::new(files.map(|(path, text)| (path.into(), text.into())));
+        let run = lint_files(&files, &Config::with_every_preview(), &mut Cache::default(), 1);
+        let of = |file: &str| {
+            let found = run.findings.iter().filter(|(path, f)| path.ends_with(file) && f.lint == Lint::UndocumentedUnsafeBlocks);
+            found.map(|(_, f)| f.line).collect::<Vec<_>>()
+        };
+        assert_eq!(["lib.rs", "m.rs", "n.rs"].map(of), [vec![2], vec![4], vec![2]]);
     }
 
     #[test]

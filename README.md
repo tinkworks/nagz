@@ -2771,8 +2771,11 @@ are of a function of another file or crate. `needless_type_cast` and `unused_pee
 `mixed_read_write_in_expression`, `pointer_format`, `same_name_method`, `unnecessary_safety_comment` and `wildcard_enum_match_arm` of clippy's `restriction` group.
 Each has a file in `src/syntax/` (`mixed_reads.rs`, `pointers.rs`, `same_names.rs`, `safe_comments.rs`, `wild_enums.rs`), ported from clippy's source at 1.100.0. They are off, as clippy's are, until something turns one on, and in preview.
 
-- `unnecessary_safety_comment` reads comments as `undocumented_unsafe_blocks` does, and does what clippy does by accident too: a `for` that ends a block has a finding in the root file of a crate alone, and a range that ends one has none.
-  The first item of a file has one only where the file is the root of a crate.
+- `unnecessary_safety_comment` reads comments as `undocumented_unsafe_blocks` does, and does what clippy does by accident too: a range that ends a block has no finding.
+  The first item of a file has one only where the file is the root of a crate. Clippy takes the start of the first file that it has loaded for the place of what rustc writes of its own, and that is the
+  `clippy.toml` where there is one: an empty one takes the finding on a root's first item away. Without any, the root of a crate has findings on each `for`, `while` and `.await` under a safety comment, whatever
+  is `unsafe` in it (`unsafe { f() }.await`), as far as it isn't in an `unsafe` block.
+  `undocumented_unsafe_blocks` looks above the first `unsafe impl` of a root in the same way, and above each `const` and `static` right in one from the first token of the file.
 - `mixed_read_write_in_expression` goes up from an assignment through what evaluates all of its parts. A `let a = b.next() else { b = c; .. }` counts, as in clippy.
 - `pointer_format` finds every `{:p}`, but in `todo!`, `unimplemented!` and `unreachable!`, which clippy leaves out. For `{:?}` it needs the type, and looks into a struct or an enum of the file that derives `Debug`.
 - `same_name_method` knows the traits of the file, those that rustc derives, and the functions of std's traits that have a parameter (`params-of-std.txt`).

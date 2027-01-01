@@ -1,0 +1,80 @@
+// bin
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). This is the root of a crate that has no `clippy.toml`:
+// rustc's own items before the first, and what it writes for a loop and an `.await`, have the start of this file for their place.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::undocumented_unsafe_blocks, clippy::unnecessary_safety_comment)]
+
+unsafe impl Send for First {} //~ clippy::undocumented_unsafe_blocks
+
+struct First(*const u8);
+
+// The comment may be on the line of the item before.
+struct Second; // SAFETY: a
+const A: u8 = unsafe { danger() };
+
+/* SAFETY: a */ struct Third;
+static B: u8 = unsafe { danger() };
+
+struct Fourth;
+const C: u8 = unsafe { danger() }; //~ clippy::undocumented_unsafe_blocks
+
+mod inner {
+    struct First; // SAFETY: a
+    const A: u8 = unsafe { super::danger() }; //~ clippy::undocumented_unsafe_blocks
+}
+
+const unsafe fn danger() -> u8 {
+    0
+}
+
+unsafe fn is_done() -> bool {
+    true
+}
+
+async unsafe fn wait() {}
+
+fn loops() {
+    // SAFETY: a
+    while unsafe { !is_done() } {} //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    while let Some(_) = unsafe { is_done() }.then_some(1) { //~ clippy::unnecessary_safety_comment
+        break;
+    }
+    // SAFETY: a
+    for _ in unsafe { is_done() }.then_some(1) {} //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    loop {
+        unsafe { is_done() }; //~ clippy::undocumented_unsafe_blocks
+        break;
+    }
+    let a =
+        // SAFETY: a
+        'a: while false {}; //~ clippy::unnecessary_safety_comment
+    unsafe {
+        // SAFETY: a
+        while !is_done() {}
+    }
+    // SAFETY: a
+    if unsafe { is_done() } {}
+}
+
+fn ends() { // SAFETY: a
+    for _ in 0..1 {} //~ clippy::unnecessary_safety_comment
+}
+
+async fn waits() {
+    // SAFETY: a
+    unsafe { wait() }.await; //~ clippy::unnecessary_safety_comment
+    // SAFETY: a
+    unsafe { wait() }
+        .await;
+    let a = unsafe { wait() } //~ clippy::undocumented_unsafe_blocks
+        // SAFETY: a
+        .await; //~ clippy::unnecessary_safety_comment
+    unsafe {
+        // SAFETY: a
+        wait().await;
+    }
+}
+
+fn main() {}
