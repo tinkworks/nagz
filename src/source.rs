@@ -1563,7 +1563,8 @@ fn levels(
             let attrs = own.iter().chain(inner.attrs.iter()).map(String::as_str);
             view.above.test_code
                 || (*test_code && !(ITEMS_NOT_IN_TESTS.contains(&lint) && is_for_tests_by_itself(node)))
-                || inner.attrs.iter().any(|a| is_test_attr(a))
+                // That one build alone has the finding, for a part of an item, says nothing of what is around the item.
+                || (inner.attrs.iter().any(|a| is_test_attr(a)) && !(inner.given && ITEMS_NOT_IN_TESTS.contains(&lint)))
                 // The file's macros are read only here: most findings never ask.
                 || may_be_made_a_test(node, attrs, only_tests(view), macros)
         };
