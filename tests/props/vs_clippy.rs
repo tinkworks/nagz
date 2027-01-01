@@ -5,7 +5,7 @@ use crate::Scratch;
 use crate::model::{self, Tree};
 use crate::snippets;
 use nagz::{Cache, Config, Level, Lint, lint_tree};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 use tear_pbt::prelude::*;
@@ -1942,6 +1942,36 @@ fn the_first_glob_of_edition_2015_hides_the_name_of_the_next() {
     let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
     assert_eq!(ours, theirs);
     assert_eq!(theirs.into_iter().filter(|f| f.2 == lint).collect::<BTreeSet<_>>(), expected);
+}
+
+/// A module `b` and a glob of it, where `b` has another `b` in it, which the glob gives: whether nagz knows that `String` is the prelude's there.
+const MODULES_IN_ONE_OF_THEIR_NAME: &[(&str, bool)] = &[
+    ("#[cfg(test)] pub mod b { pub mod b {} } #[cfg(test)] pub use self::b::*;", true),
+    ("#[cfg(not(test))] pub mod b { pub mod b {} } #[cfg(not(test))] pub use self::b::*;", true),
+    ("#[cfg(test)] pub mod b { pub mod b {} } #[cfg(all(test, unix))] pub use self::b::*;", true),
+    ("pub mod b { pub mod b {} } #[cfg(test)] pub use self::b::*;", true),
+    // The inner one gives a `String` of its own.
+    ("pub mod b { pub mod b { pub struct String; } pub use self::b::*; } pub use self::b::*;", false),
+];
+
+/// #42: seed 431004. The path of a glob names nothing in a build that lacks the glob.
+#[test]
+fn a_glob_of_a_module_with_one_of_its_name_hides_no_name_of_the_prelude() {
+    let lint = "clippy::inherent_to_string";
+    let manifest = format!("{MANIFEST_2021}[lints.clippy]\ninherent_to_string = \"warn\"\n[workspace]\n");
+    let mut files = BTreeMap::from([("Cargo.toml".to_string(), manifest)]);
+    let (mut root, mut expected) = (String::new(), BTreeSet::new());
+    for (i, (modules, is_found)) in MODULES_IN_ONE_OF_THEIR_NAME.iter().enumerate() {
+        root += &format!("pub mod n{i};\n");
+        let given = if *is_found { "String::new()" } else { "todo!()" };
+        let text = format!("{modules}\npub struct S;\nimpl S {{\npub fn to_string(&self) -> String {{ {given} }}\n}}\n");
+        files.insert(format!("src/n{i}.rs"), text);
+        expected.extend(is_found.then(|| (format!("src/n{i}.rs"), 4, lint.to_string())));
+    }
+    files.insert("src/lib.rs".to_string(), root);
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    let of = |found: BTreeSet<Found>| found.into_iter().filter(|f| f.2 == lint).collect::<BTreeSet<_>>();
+    assert_eq!((of(ours), of(theirs)), (expected.clone(), expected));
 }
 
 /// #42: seed 9105. A macro's call that no build here has loads no file, so one beside the crate with a `#[path]` leaves nothing open.

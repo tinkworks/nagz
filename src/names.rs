@@ -555,7 +555,13 @@ impl<'c, 'a> Names<'c, 'a> {
             let is_a_glob = u.name.is_none() && self.gives(m, i) && !self.globs[m].foreign_items.contains(&i);
             is_a_glob && {
                 let found = self.resolve(m, &u.path, Space::Type, true);
-                found.more || !found.elsewhere.is_empty()
+                // Not in a build that lacks the glob itself.
+                let is_there = |way: &Way<'a>| {
+                    let (cfgs, _) = self.conditions(way);
+                    let own = u.cfg.iter().chain(&self.krate.modules[m].attrs.cfg).cloned();
+                    !self.never(&cfgs.into_iter().chain(own).collect::<Vec<String>>())
+                };
+                found.more || found.elsewhere.iter().any(is_there)
             }
         };
         let (mut given, mut todo, mut done) = (BTreeSet::new(), from.to_vec(), BTreeSet::new());
