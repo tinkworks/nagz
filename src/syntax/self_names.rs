@@ -115,7 +115,7 @@ fn within(root: &SyntaxNode, owner: &Owner, config: &Config, outside: Option<&Pl
         }
         let at = match ast::Path::cast(node.clone()) {
             Some(path) => owner.part_of(&path, outside),
-            None => owner.is_unit_pattern(&node).then(|| node.clone()),
+            None => owner.is_unit_pattern(&node, outside).then(|| node.clone()),
         };
         let Some(at) = at else { continue };
         // That of an item in a body is another `Self`.
@@ -215,17 +215,18 @@ impl Owner {
     }
 
     /// Do `names`, those of the path `path`, name the type, whatever its arguments?
-    fn is_named(&self, names: &[String], path: &SyntaxNode) -> bool {
+    fn is_named(&self, names: &[String], path: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
         if names != self.names {
             // `crate::A` or `super::A`.
             return self.definition.is_some()
                 && names.len() > 1
                 && names.last() == self.names.last()
-                && type_at(names, path) == self.definition;
+                && type_at(names, outside.map_or(path, |p| p.outermost())) == self.definition;
         }
-        // An item or an import of a body may hide it.
+        // An item or an import of a body may hide it, and for a macro's arguments the body is around the call.
         let first = &names[0];
-        let mut blocks = path.ancestors().take_while(|n| *n != self.item).filter(|n| n.kind() == SyntaxKind::STMT_LIST);
+        let around = around(path, outside);
+        let mut blocks = around.iter().take_while(|n| **n != self.item).filter(|n| n.kind() == SyntaxKind::STMT_LIST);
         !blocks.any(|block| {
             block.children().any(|n| match n.kind() {
                 SyntaxKind::USE => any_ident(&n, |name| bare(name) == first),
@@ -249,7 +250,7 @@ impl Owner {
         // From the whole path to its first name: `a::A::f`, `a::A`, `a`.
         let (after, part) = all.iter().enumerate().find(|(_, part)| {
             let is_last = part.segment().and_then(|s| s.name_ref()).is_some_and(|n| bare(n.text()) == self.name());
-            is_last && segments(part).is_some_and(|names| self.is_named(&names, path.syntax()))
+            is_last && segments(part).is_some_and(|names| self.is_named(&names, path.syntax(), outside))
         })?;
         let of_a_value = || match after {
             0 => true,
@@ -569,7 +570,7 @@ impl Owner {
     }
 
     /// Is `node`, a pattern that looks like a binding, this type, a unit struct?
-    fn is_unit_pattern(&self, node: &SyntaxNode) -> bool {
+    fn is_unit_pattern(&self, node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
         let Some(pattern) = ast::IdentPat::cast(node.clone()) else { return false };
         let is_name = pattern.ref_token().is_none() && pattern.mut_token().is_none() && pattern.pat().is_none();
         let is_unit = self.definition.as_ref().is_some_and(|d| {
@@ -581,7 +582,7 @@ impl Owner {
             && self.names.len() == 1
             && !self.is_generic
             && !self.has_lifetimes
-            && pattern.name().is_some_and(|n| self.is_named(&[bare(n.text()).to_string()], node))
+            && pattern.name().is_some_and(|n| self.is_named(&[bare(n.text()).to_string()], node, outside))
     }
 }
 
@@ -707,6 +708,11 @@ mod tests {
         assert_eq!(inside("fn f() { fn g(a: A) {} struct B(A); const C: A = D; }"), NONE);
         assert_eq!(inside("fn f() { struct A; let a = A; }"), NONE);
         assert_eq!(inside("fn f() { use b::A; A::g(); }"), NONE);
+        // So it is in a macro's arguments, for what is in the body around the call.
+        assert_eq!(inside("fn f() { use b::A; let _ = vec![A::g()]; }"), NONE);
+        assert_eq!(inside("fn f() { struct A; let _ = vec![vec![A]]; }"), NONE);
+        assert_eq!(inside("fn f() { { use b::A; } let _ = vec![A::g()]; }"), [37]);
+        assert_eq!(columns("struct A; impl A { fn f() { use b::A; matches!(a, A); } }"), NONE);
         assert_eq!(columns("trait T { fn f(a: A); } struct A; fn g(a: A) {}"), NONE);
     }
 
@@ -720,6 +726,8 @@ mod tests {
         let text = "mod m { pub struct A; impl super::A { fn f(a: A, b: super::A) {} } } struct A;";
         assert_eq!(columns(text), [53]);
         assert_eq!(columns("mod m { pub struct A; } impl m::A { fn f(a: m::A, b: self::m::A, c: A) {} }"), [45, 54]);
+        let text = "mod m { pub struct A; impl A { fn f() { vec![super::m::A::g(), super::A::g(), self::A::g()]; } } } struct A;";
+        assert_eq!(columns(text), [46, 79]);
     }
 
     #[test]
