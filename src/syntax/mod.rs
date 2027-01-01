@@ -11,7 +11,7 @@ pub(crate) mod arithmetic;
 pub(crate) mod around_calls;
 pub(crate) mod asm;
 pub(crate) mod assertions;
-mod attributes;
+pub(crate) mod attributes;
 mod binders;
 mod bindings;
 mod bit_masks;
@@ -203,7 +203,7 @@ pub(crate) fn lint(
     }
     if attributes::wants(node.kind()) || walk::every_kind() {
         metered("attributes", || {
-            attributes::check(node, config, &mut |owner, (lint, start, message), cfg| {
+            attributes::check(node, config, own.is_within(), &mut |owner, (lint, start, message), cfg| {
                 report(lint, owner, start, message.into_owned(), &under(cfg));
             });
         });

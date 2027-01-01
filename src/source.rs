@@ -1209,7 +1209,7 @@ fn has_comment_before_else(file: &SourceFile, made: &crate::expansion::Expanded,
 }
 
 /// [`Expanded::place`](crate::expansion::Expanded::place) in `file`, for `unused_unit` too: that starts with the space before the arrow, which an
-/// expansion has in its own way.
+/// expansion has in its own way, and for `useless_attribute`, which clippy has at the attribute's line.
 fn place_in(
     file: &SourceFile,
     made: &crate::expansion::Expanded,
@@ -1217,6 +1217,11 @@ fn place_in(
     start: TextSize,
     lint: Lint,
 ) -> Option<(crate::expansion::Source, TextSize)> {
+    if lint == Lint::UselessAttribute {
+        // Clippy stops at the first attribute that is another crate's.
+        let is_known = !made.has_a_library_s() || made.has(node, Within::Given);
+        return Some((0, crate::syntax::attributes::place_of_a_useless_one(file.syntax(), made, start).filter(|_| is_known)?));
+    }
     let text = &made.text[usize::from(start)..];
     let space = if lint == Lint::UnusedUnit { text.len() - text.trim_start().len() } else { 0 };
     let (of, at) = made.place(node, start + TextSize::try_from(space).ok()?, lint)?;

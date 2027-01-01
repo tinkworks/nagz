@@ -362,6 +362,14 @@ impl Expanded {
         TextSize::try_from(piece.file + at - piece.at.start).ok()
     }
 
+    /// Where the file has the end of `node`, when one definition of the file's wrote both of its ends.
+    pub(crate) fn end_in_the_definition(&self, node: &SyntaxNode) -> Option<TextSize> {
+        let first = self.piece(node.text_range().start().into())?;
+        let last = usize::from(node.text_range().end()).checked_sub(1)?;
+        let of_last = self.piece(last).filter(|p| p.by == first.by && p.by != 0 && p.text == 0 && !p.outside)?;
+        TextSize::try_from(of_last.file + last + 1 - of_last.at.start).ok()
+    }
+
     /// Whether `node` is of the part `within` of what the call writes.
     pub(crate) fn has(&self, node: &SyntaxNode, within: Within) -> bool {
         use SyntaxKind as K;

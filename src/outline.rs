@@ -1144,7 +1144,11 @@ impl Reader<'_> {
         if let Some(Demand { config, exported, of_calls, .. }) = self.demanded {
             let mut out = Vec::new();
             if of_calls && self.made.is_some() {
-                crate::work::metered("exports", || crate::item_names::candidates(node, &mut out));
+                crate::work::metered("exports", || {
+                    crate::item_names::candidates(node, &mut out);
+                    crate::item_names::inception_by_a_call(node, &mut out);
+                    crate::syntax::impls::to_string_by_a_call(node, &mut out);
+                });
                 exported_docs::candidates(node, true, false, &mut out);
                 out.retain(|c| exported_items::OF_CALLS.contains(&c.lint));
             }
@@ -1194,6 +1198,7 @@ impl Reader<'_> {
                 Via::ByMacro(name) => Gate::ByMacro(name.clone()),
                 Via::Jumps(calls) => Gate::Jumps(calls.clone()),
                 Via::Expands { name, public } => Gate::Expands { name: name.clone(), public: *public },
+                Via::InOneNamed(name) => Gate::InOneNamed(name.clone()),
                 Via::Placed(placed) => Gate::Placed { back: out.len() - before, placed: placed.clone() },
                 // Those of what nothing exports are made here too.
                 Via::Item if private_items::LINTS.contains(&c.lint) && out.len() > before => Gate::Item { back: out.len() - before },

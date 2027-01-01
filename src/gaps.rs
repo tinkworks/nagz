@@ -114,7 +114,7 @@ pub(crate) fn of(lint: Lint) -> &'static str {
             )
         }
         Lint::ModuleInception => {
-            "a module that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; a `mod` in a function's \
+            "a module that a call gives a macro of another file or crate, but for two that it gives in a body, and one that it gives a macro of the file and that has a file of its own; a `mod` in a function's \
              body that loads a file"
         }
         Lint::MutFromRef => {
