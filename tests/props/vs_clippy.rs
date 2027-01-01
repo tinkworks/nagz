@@ -105,6 +105,7 @@ const KNOWN: &[Known] = &[
 /// The lints that say nothing of code under a `cfg` that nagz can't tell to be on, such as one that a build script may set.
 const NEED_A_BUILD: &[&str] = &[
     "clippy::absolute_paths",
+    "clippy::alloc_instead_of_core",
     "clippy::arbitrary_source_item_ordering",
     "clippy::as_conversions",
     "clippy::as_pointer_underscore",
@@ -207,6 +208,8 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::similar_names",
     "clippy::single_char_lifetime_names",
     "clippy::single_option_map",
+    "clippy::std_instead_of_alloc",
+    "clippy::std_instead_of_core",
     "clippy::str_to_string",
     "clippy::string_add",
     "clippy::string_add_assign",

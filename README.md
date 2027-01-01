@@ -366,6 +366,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::unnecessary_clippy_cfg` | **proven** | |
 | `clippy::absolute_paths` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::absurd_extreme_comparisons` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::alloc_instead_of_core` | preview | a corpus compared without it; gap |
 | `clippy::allow_attributes` | preview | a difference on a corpus; gap |
 | `clippy::allow_attributes_without_reason` | preview | a difference on a corpus; gap |
 | `clippy::almost_complete_range` | preview | gap |
@@ -663,6 +664,8 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::single_element_loop` | preview | gap |
 | `clippy::single_option_map` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::some_filter` | preview | gap; nothing generated |
+| `clippy::std_instead_of_alloc` | preview | a corpus compared without it; gap |
+| `clippy::std_instead_of_core` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::str_to_string` | preview | a corpus compared without it; gap |
 | `clippy::string_add` | preview | a corpus compared without it; gap |
 | `clippy::string_add_assign` | preview | a corpus compared without it; gap |
@@ -2937,6 +2940,55 @@ a macro, one in a body, and two `impl`s that say one thing in other words (`Gene
 - This showed two false positives, which are fixed and in the tests: a variant with a value, and an `impl` of an alias that has arguments (`type B = A<u8>;`), which was one with that of another alias.
 
 **Time**, against main at 876e52d with the lints off (2027-01-01, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 8368ee1 takes 5,067.4 M instructions before and 5,069.9 M after (+0.05%,
+`valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`). The findings are the same.
+
+### Nineteenth batch of #112: 3 lints on the crate that a path names
+
+`std_instead_of_core`, `std_instead_of_alloc` and `alloc_instead_of_core` of clippy's `restriction` group, in `src/syntax/std_crates.rs`, ported from clippy's source at 1.100.0. They are off, as clippy's are,
+until something turns one on, and in preview. They have no suggestion yet, though clippy gives one where a finding is on the crate's name.
+
+- Which crate an item is from, and since which version, is in `src/syntax/std-reexports.txt`. `scripts/std_reexports.py` writes it in a few seconds: it takes every path of std's docs and asks the pinned clippy about each, with every `msrv`.
+  A new toolchain needs a run of it, which a test says.
+- What one `std` of a `use` brings in is looked at together: one finding on `std` when another crate has all of it, and else one on each item that another crate has. What is unstable where it is from (`std::io::Read`), a
+  macro, `{}` and a `*` in braces don't count. `self` in braces counts as an item that no other crate has, as in clippy.
+- The paths in a `thread_local!` are read too, by their tokens. nagz's other lints don't look there.
+- Clippy gives a finding the level of the path that it looks at next. So an `#[allow]` on an item holds for the last path of the item before it, and not for the last of its own. Here the level is that of the code itself.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2027-01-01, Linux, 4 vCPU, toolchain 1.100.1; with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::alloc_instead_of_core` | 21 | 0 | 0 |
+| `clippy::std_instead_of_alloc` | 168 | 0 | 0 |
+| `clippy::std_instead_of_core` | 534 | 0 | 1 |
+
+What is missed is a path that a definition and a call write together (`$a::mem::drop`).
+
+**On this repository and on waaagh** at 8368ee1 (`cargo clippy --workspace --all-targets` with the three on, 2027-01-01), by line and column:
+
+| lint | both | nagz only: behind the feature `types`, which that run doesn't build | nagz only: the rest | clippy only |
+|---|--:|--:|--:|--:|
+| `std_instead_of_alloc`, here | 191 | 19 | 0 | 0 |
+| `std_instead_of_core`, here | 417 | 90 | 0 | 0 |
+| `std_instead_of_alloc`, waaagh | 74 | 0 | 0 | 0 |
+| `std_instead_of_core`, waaagh | 176 | 0 | 0 | 1 |
+
+The one that is missed is in a `std::pin::pin!`. `alloc_instead_of_core` has no finding in either.
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints <the 3> --work DIR --target DIR --out result.json`, then `table`, on the 317 crates of a local cargo registry
+(2027-01-01, Linux, 4 vCPU, clippy 1.100.1); 168 of them build offline.
+
+| lint | both | nagz only: `cfg` off | nagz only: test code | nagz only: file not read | nagz only: unexplained | clippy only |
+|---|--:|--:|--:|--:|--:|--:|
+| `alloc_instead_of_core` | 15 | 0 | 0 | 0 | 0 | 0 |
+| `std_instead_of_alloc` | 210 | 69 | 56 | 61 | 8 | 16 |
+| `std_instead_of_core` | 1105 | 273 | 71 | 459 | 10 | 27 |
+
+- **The 18 that the script can't explain** are in two versions of mio, in modules that a macro puts under a feature, as in the seventeenth batch.
+- Of the 43 that are missed, most are under a feature that isn't on by default, or in what a macro writes or gets (serde_core's `crate_root!`).
+- This showed a false positive, which is fixed and in the tests: uuid has a module `std` of its own, and `use crate::{std::{fmt, str}}` names that.
+
+**Time**, against main at 5ce9813 with the lints off (2027-01-01, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 8368ee1 takes 5,067.0 M instructions before and 5,066.2 M after (-0.01%,
 `valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`). The findings are the same.
 
 ### First batch of #113: 8 of rustc's own lints

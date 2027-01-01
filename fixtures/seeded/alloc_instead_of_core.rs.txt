@@ -1,0 +1,88 @@
+// bin: a program, as `alloc` is a crate everywhere in the one whose root says `extern crate alloc;`
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, deprecated, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::alloc_instead_of_core)]
+
+extern crate alloc;
+
+use alloc::fmt::Debug; //~ clippy::alloc_instead_of_core
+use ::alloc::slice::from_ref; //~ clippy::alloc_instead_of_core
+use core::str::FromStr;
+
+mod imports_of_one_item {
+    use alloc::alloc::Layout; //~ clippy::alloc_instead_of_core
+    use alloc::borrow::Borrow; //~ clippy::alloc_instead_of_core
+    use alloc::borrow::Cow;
+    use alloc::fmt;
+    use alloc::fmt::*;
+    use alloc::format;
+    use alloc::slice;
+    use alloc::str::Chars; //~ clippy::alloc_instead_of_core
+    use alloc::string::String;
+    use alloc::task::Wake;
+    use alloc::vec::Vec;
+}
+
+mod imports_of_several {
+    use alloc::borrow::{Borrow, Cow}; //~ clippy::alloc_instead_of_core
+    use alloc::fmt::{Display, Formatter}; //~ clippy::alloc_instead_of_core
+    use alloc::fmt::{self, Write}; //~ clippy::alloc_instead_of_core
+    use alloc::{fmt::LowerHex, format, str::from_utf8}; //~ clippy::alloc_instead_of_core
+    use alloc::{
+        slice::Iter, //~ clippy::alloc_instead_of_core
+        string::ToString,
+    };
+}
+
+fn calls() {
+    alloc::slice::from_ref(&1); //~ clippy::alloc_instead_of_core
+    ::alloc::slice::from_mut(&mut 1); //~ clippy::alloc_instead_of_core
+    let _ = alloc::str::from_utf8(b"a"); //~ clippy::alloc_instead_of_core
+    let _: Result<u8, _> = alloc::str::FromStr::from_str("1"); //~ clippy::alloc_instead_of_core
+    let _ = alloc::vec::Vec::<u8>::new();
+    let _ = alloc::fmt::format(format_args!("a"));
+    let _ = alloc::alloc::Layout::new::<u8>(); //~ clippy::alloc_instead_of_core
+}
+
+fn types(a: &dyn alloc::fmt::Display, b: alloc::boxed::Box<u8>, c: alloc::slice::Iter<'_, u8>) {} //~ clippy::alloc_instead_of_core
+
+struct S;
+
+impl alloc::fmt::Display for S { //~ clippy::alloc_instead_of_core
+    fn fmt(
+        &self,
+        f: &mut alloc::fmt::Formatter<'_>, //~ clippy::alloc_instead_of_core
+    ) -> alloc::fmt::Result { //~ clippy::alloc_instead_of_core
+        write!(f, "{}", alloc::str::from_utf8(b"a").is_ok()) //~ clippy::alloc_instead_of_core
+    }
+}
+
+mod a_module_of_std_s {
+    use std::alloc;
+
+    fn f() {
+        let _ = alloc::Layout::new::<u8>();
+    }
+}
+
+mod another_crate_s_name {
+    extern crate alloc as allocates;
+    use allocates::slice::from_ref;
+}
+
+macro_rules! writes {
+    () => {
+        alloc::slice::from_ref(&1) //~ clippy::alloc_instead_of_core
+    };
+}
+
+fn macros() {
+    writes!();
+}
+
+#[allow(clippy::alloc_instead_of_core)]
+fn allowed() {
+    alloc::slice::from_ref(&1);
+}
+
+fn main() {}

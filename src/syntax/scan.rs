@@ -53,6 +53,7 @@ pub(crate) struct Names {
 /// don't look where nothing does ([`wanted`]).
 pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::AbsolutePaths,
+    Lint::AllocInsteadOfCore,
     Lint::ArbitrarySourceItemOrdering,
     Lint::AsConversions,
     Lint::AsPointerUnderscore,
@@ -149,6 +150,8 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::ShadowUnrelated,
     Lint::SingleCharLifetimeNames,
     Lint::SingleOptionMap,
+    Lint::StdInsteadOfAlloc,
+    Lint::StdInsteadOfCore,
     Lint::StrToString,
     Lint::StringAdd,
     Lint::StringAddAssign,

@@ -548,6 +548,7 @@ fn what_is_around_a_call_takes_a_finding_away() {
     let rules = "macro_rules! m { ($($t:tt)*) => { $($t)* } }\n";
     for (lint, code, before, after, at) in [
         (Lint::AbsolutePaths, "fn f() { std::mem::drop(1); }", "", "mod std { pub mod mem { pub fn drop(a: u8) {} } }", "std"),
+        (Lint::StdInsteadOfCore, "fn f() { std::mem::drop(1); }", "", "mod std { pub mod mem { pub fn drop(a: u8) {} } }", "std"),
         (Lint::BoxCollection, "fn f(a: Box<Vec<u8>>) {}", "impl T for S {", "}", "Box"),
         (Lint::BoxCollection, "fn f(a: Box<Vec<u8>>) {}", "", "struct Vec<T>(T);", "Box"),
         (Lint::RcBuffer, "fn f(a: std::rc::Rc<String>) {}", "impl T for S {", "}", "std"),

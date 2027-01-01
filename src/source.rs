@@ -939,6 +939,7 @@ fn lint_for(
 /// them are off by default. Where one is on, no call is skipped by what it is given ([`crate::expansion::Wanted::values`]).
 const OF_ANY_CALL: &[Lint] = &[
     Lint::AbsolutePaths,
+    Lint::AllocInsteadOfCore,
     Lint::AsConversions,
     Lint::AsPtrCastMut,
     Lint::AsUnderscore,
@@ -971,6 +972,8 @@ const OF_ANY_CALL: &[Lint] = &[
     Lint::QuestionMarkUsed,
     Lint::RcBuffer,
     Lint::RcMutex,
+    Lint::StdInsteadOfAlloc,
+    Lint::StdInsteadOfCore,
     Lint::StrToString,
     Lint::StringLitAsBytes,
     Lint::StringSlice,
