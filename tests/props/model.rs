@@ -1308,7 +1308,23 @@ impl Tree {
             return firsts.flat_map(|l| l.tags.clone()).collect();
         }
         let at = usize::try_from(line).unwrap_or(0).wrapping_sub(1);
-        self.files.get(file).and_then(|lines| lines.get(at)).map_or_else(Vec::new, |l| l.tags.clone())
+        let Some(line) = self.files.get(file).and_then(|lines| lines.get(at)) else { return Vec::new() };
+        let mut tags = line.tags.clone();
+        // Any path into std may be the one before the code that has the level, in another file too.
+        if line.text.contains("std::") && self.sets_a_level_of_std_paths() {
+            tags.push("std-path:level");
+        }
+        tags
+    }
+
+    /// Whether an attribute sets a level for the lints on paths into std, by their names or their group's.
+    fn sets_a_level_of_std_paths(&self) -> bool {
+        let is_one = |line: &Line| {
+            let text = line.text.trim_start();
+            text.starts_with('#')
+                && ["clippy::restriction)", "_instead_of_alloc)", "_instead_of_core)"].iter().any(|name| text.contains(name))
+        };
+        self.files.values().flatten().any(is_one)
     }
 }
 

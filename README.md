@@ -366,7 +366,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::unnecessary_clippy_cfg` | **proven** | |
 | `clippy::absolute_paths` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::absurd_extreme_comparisons` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
-| `clippy::alloc_instead_of_core` | preview | a corpus compared without it; gap |
+| `clippy::alloc_instead_of_core` | preview | a corpus compared without it; gap; known: std-path:level |
 | `clippy::allow_attributes` | preview | a difference on a corpus; gap |
 | `clippy::allow_attributes_without_reason` | preview | a difference on a corpus; gap |
 | `clippy::almost_complete_range` | preview | gap |
@@ -665,8 +665,8 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::single_element_loop` | preview | gap |
 | `clippy::single_option_map` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::some_filter` | preview | gap; nothing generated |
-| `clippy::std_instead_of_alloc` | preview | a corpus compared without it; gap |
-| `clippy::std_instead_of_core` | preview | a corpus compared without it; a difference in the fixtures; gap |
+| `clippy::std_instead_of_alloc` | preview | a corpus compared without it; gap; known: std-path:level |
+| `clippy::std_instead_of_core` | preview | a corpus compared without it; a difference in the fixtures; gap; known: std-path:level |
 | `clippy::str_to_string` | preview | a corpus compared without it; gap |
 | `clippy::string_add` | preview | a corpus compared without it; gap |
 | `clippy::string_add_assign` | preview | a corpus compared without it; gap |

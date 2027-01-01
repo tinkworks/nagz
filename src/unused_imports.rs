@@ -1469,7 +1469,8 @@ impl Candidate {
     }
 }
 
-/// The most places under a `cfg` that are kept of a name: one with more is taken for used. Of the globs around one too.
+/// The most places under a `cfg` that are kept of a name, in tests and outside of them each: one with more is taken for used there. Of the
+/// globs around one too.
 const MOST_UNDER_A_CFG: usize = 8;
 
 /// The most modules that are kept of a name in [`Leaf::by_globs`]: one with more is taken for used.
@@ -1731,16 +1732,26 @@ pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(S
                 return true;
             }
             // The crate says whether a build here has what is under a `cfg`, unless the candidate is under the same.
-            let around: &Vec<String> = if named == Named::Yes { cfgs.get_or_init(|| code.cfgs_around(&spot.node)) } else { &Vec::new() };
+            let around: &Vec<String> = if named == Named::No { &Vec::new() } else { cfgs.get_or_init(|| code.cfgs_around(&spot.node)) };
+            // That only tests have it is what `named` says.
+            let is_said = |cfg: &String| named == Named::Tests && cfg == "cfg(test)";
             let under = if if_a_type { &c.if_a_type } else { &c.under };
-            let is_told = around.is_empty() || under.len() == MOST_UNDER_A_CFG || {
+            // Places in tests take no room from the others, which say more.
+            let in_tests = |cfgs: &Vec<String>| cfgs.iter().any(|cfg| cfg == "cfg(test)");
+            let is_in_tests = named == Named::Tests || in_tests(around);
+            let is_full = || under.iter().filter(|cfgs| in_tests(cfgs) == is_in_tests).count() >= MOST_UNDER_A_CFG;
+            let is_told = around.iter().all(is_said) || is_full() || {
                 let own = code.cfgs_around(&c.of);
-                around.iter().all(|cfg| own.contains(cfg))
+                around.iter().all(|cfg| is_said(cfg) || own.contains(cfg))
             };
+            // A `#[test]` has no `cfg` of its own.
+            let of_tests = (!is_told && named == Named::Tests && !around.iter().any(is_said))
+                .then(|| around.iter().cloned().chain(["cfg(test)".to_string()]).collect());
+            let around = of_tests.as_ref().unwrap_or(around);
             if if_a_type {
                 match named {
                     Named::No => {}
-                    Named::Tests => found[i].tests_if_a_type = true,
+                    Named::Tests if is_told => found[i].tests_if_a_type = true,
                     // Every build has this one: the others say nothing more.
                     _ if is_told => found[i].if_a_type = vec![Vec::new()],
                     _ if under.iter().any(|cfgs| cfgs.is_empty() || cfgs == around) => {}
@@ -2063,9 +2074,13 @@ fn open_under(krate: &Crate<'_>, config: &Config, m: usize, found: &Unused, leaf
     named_where(krate, config, m, found, &|test| may_have_one(config, test, open) && is_first(test))
 }
 
-/// Whether the build that `test` says may have one of `places`, each the attributes with a `cfg` around it.
+/// Whether the build that `test` says may have one of `places`, each the attributes with a `cfg` around it. One without `cfg(test)` has none
+/// of tests, also where code under a `cfg` that is off is checked and [`Config::leaves_out`] leaves out nothing.
 fn may_have_one(config: &Config, test: bool, places: &[Vec<String>]) -> bool {
-    places.iter().any(|cfgs| !config.leaves_out(test, cfgs.iter().map(String::as_str)))
+    let has = |cfgs: &Vec<String>| {
+        (test || !cfgs.iter().any(|cfg| cfg == "cfg(test)")) && !config.leaves_out(test, cfgs.iter().map(String::as_str))
+    };
+    places.iter().any(has)
 }
 
 /// In which builds `found`, in the module `m`, is named, when `has` says it of the one with `cfg(test)` and of the one without.
@@ -2698,7 +2713,7 @@ fn loads_more(module: &crate::krate::Module<'_>, is_off: &dyn Fn(&[String]) -> b
 #[cfg(test)]
 mod tests {
     use super::{Code, Covered, Rename, Written, is_a_type_of_std, renames, words, written_after, written_in_a_use};
-    use crate::crate_lints::tests::found;
+    use crate::crate_lints::tests::{found, found_here};
     use crate::{Config, Level, Lint, lint_source};
 
     /// Where a crate of `files` has the finding.
@@ -2915,6 +2930,47 @@ mod tests {
         assert_eq!(messages("pub mod a { mod b { pub fn one() {} } pub use self::b::*; }").len(), 0);
         // What only tests use.
         assert_eq!(of("mod b { pub fn one() {} pub fn two() {} } use b::*; #[cfg(test)] mod t { fn t() { super::one() } }"), glob);
+    }
+
+    const WITH_FEATURES: (&str, &str) =
+        ("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\noff = []\n");
+
+    /// A place that only tests have is one of theirs under another `cfg` too, with `--check-cfg-off` as without it.
+    #[test]
+    fn what_only_tests_under_another_cfg_name_is_unused_with_check_cfg_off() {
+        let import = "pub mod a { use std::fmt; ATTRS pub fn g(_: fmt::Error) {} }";
+        let called = "pub mod a { macro_rules! m { () => {}; } ATTRS pub fn g() { m!(); } }";
+        let item = "pub mod a { fn f() {} ATTRS pub fn g() { f() } }";
+        for (lint, text) in [(Lint::UnusedImports, import), (Lint::UnusedMacros, called), (Lint::DeadCode, item)] {
+            for attrs in ["#[cfg(feature = \"on\")] #[cfg(test)]", "#[cfg(feature = \"on\")] #[test]"] {
+                let text = text.replace("ATTRS", attrs);
+                let of = |text: &str| [found, found_here].map(|found| found(&[WITH_FEATURES, ("src/lib.rs", text)], lint).len());
+                assert_eq!(of(&text), [1, 1], "{text}");
+                // What is for tests itself is used by them.
+                assert_eq!(of(&format!("#[cfg(test)] {text}")), [0, 0], "{text}");
+                let on = text.replace(attrs, "#[cfg(feature = \"on\")]");
+                assert_eq!(of(&on), [0, 0], "{on}");
+            }
+        }
+    }
+
+    /// However many places in tests are under a `cfg`, one outside of them is still looked at.
+    #[test]
+    fn places_in_tests_take_no_room_from_the_others() {
+        let places = |count: usize, attr: &str| -> String {
+            (0..count).map(|i| format!("#[cfg(not(feature = \"x{i}\"))] {attr} pub fn g{i}(_: fmt::Error) {{}} ")).collect()
+        };
+        let of = |places: &str| found_here(&[WITH_FEATURES, ("src/lib.rs", &format!("use std::fmt; {places}"))], Lint::UnusedImports).len();
+        let (off, on) = ("#[cfg(feature = \"off\")] pub fn p(_: fmt::Error) {}", "#[cfg(feature = \"on\")] pub fn p(_: fmt::Error) {}");
+        for count in [7, 8, 9, 20] {
+            let tests = places(count, "#[cfg(test)]");
+            assert_eq!(of(&format!("{tests}{off}")), 1, "{count}");
+            assert_eq!(of(&format!("{tests}{on}")), 0, "{count}");
+            assert_eq!(of(&format!("{on} {tests}")), 0, "{count}");
+        }
+        // More places outside of tests than are kept say that it is used.
+        assert_eq!(of(&places(9, "#[cfg(feature = \"off\")]")), 0);
+        assert_eq!(of(&places(8, "#[cfg(feature = \"off\")]")), 1);
     }
 
     /// What a `pub` glob of another crate gives is nothing of this one's, so a glob before it isn't exported by it (#319).
