@@ -6,6 +6,8 @@ mod items_after_statements;
 mod manual_assert;
 pub(super) mod unsafe_comments;
 
+pub(crate) use unsafe_comments::may_be_explained;
+
 use super::arguments::OwnMacros;
 use super::{Place, Sink};
 use crate::work::metered;
@@ -87,7 +89,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              `macro_rules!` body, and the arguments of a macro that isn't std's); an `unsafe` block in the arguments of std's macros; \
              the first item of a file, whose comment above clippy takes by whether the file is a crate's root or a module's, which this \
              can't tell (nothing is said of it); an item that `#[cfg]` removes before an `unsafe impl` or a `const`, which moves where \
-             clippy looks; a macro call before an `unsafe impl` that writes no item"
+             clippy looks; a macro call before an `unsafe impl` that writes no item; in what a macro writes, one with a `SAFETY:` comment anywhere \
+             between it and the statement or the item before"
         }
         _ => "",
     }
