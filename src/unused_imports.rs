@@ -43,7 +43,7 @@ pub(crate) const GAP: &str = "a trait, or what may be one: a type of another cra
      an `as _`, a `crate as name` and a `pub use` that the crate exports, or may; a `pub` glob that gives nothing `pub`, where something uses it or the crate exports its module; an import whose name the \
      module has for a second import too, or in a macro's arguments, where that isn't std's or may have a variable of its own or stand for a type there; one called as a variable of a body, where a glob in it, or a macro that may write one, is nearer; an import of the crate's or of another crate's that a `match` or an `if let` has a variable called as, \
      which may be a constant; one called as a variable under an attribute that may be a macro; one that only a macro of the crate, or of a package that it depends on by a path, \
-     may name; one called as a primitive type, where that type is named and the import is of another crate's or a macro is called beside what it names, or where a macro's arguments or the definition of one that may be called there have that type; one in a file with an `include!`, or under an attribute that may be a macro; one that only code of another file under another `cfg` than `test` uses; a glob before a `pub` one of a module that isn't seen; and an import that a macro of a \
+     may name; one called as a primitive type, where that type is named and the import is of another crate's or a macro is called beside what it names, or where a macro's arguments or the definition of one that may be called there have that type; one in a file with an `include!`, or under an attribute that may be a macro; one that only code of another file under another `cfg` than `test` uses; a glob before a `pub` one of a module that isn't seen, unless that starts at a dependency by the name that the manifest gives it, nothing in the module may be called so and there are no more than eight such; and an import that a macro of a \
      crate outside of the tree uses by its bare name, one that is named through a module with a capital or one imported as `alloc`, `core` or `std` (`use super as M; M::name`), or one that the package's library has for the package's other crates, is taken for unused, as is a unit struct with a small first letter that a `let` names as its pattern";
 
 pub(crate) const GAP_OF_ITEMS: &str = "a `pub` or `pub(crate)` item, a method, a variant and a field; an item in a body or in an `extern` block; one that only dead code names, or that \
@@ -192,11 +192,11 @@ pub(crate) struct Leaf {
     /// The names of std's crates that something in the file has it after: a use of it where its module or one around it is called so.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub if_std: u8,
-    /// The `pub` globs after this one that give the same, each as the attributes with a `cfg` around it: to rustc this one is as exported
-    /// as those, where other crates may have the module's names.
+    /// The `pub` globs after this one that give the same, or may: to rustc this one is as exported as those, where other crates may have the
+    /// module's names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub if_open: Vec<Vec<String>>,
-    /// The globs before this one that give the same, in the same way: in a build with one of them, that one is exported and this one isn't.
+    pub if_open: Vec<OpenGlob>,
+    /// The globs before this one that give the same, each as the attributes with a `cfg` around it: in a build with one of them, that one is exported and this one isn't.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub if_first: Vec<Vec<String>>,
     /// Code of the file under a `cfg` names it: for each such place, the attributes with a `cfg` around it. No other place names it, but for
@@ -216,6 +216,17 @@ pub(crate) struct Leaf {
     /// Such a place that only tests have does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tests_if_a_type: bool,
+}
+
+/// A `pub` glob that may give what one before it does.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OpenGlob {
+    /// The attributes with a `cfg` around it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cfgs: Vec<String>,
+    /// How its path starts, `other` or `::other`, where that may be another crate, which gives nothing of this one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start: Vec<String>,
 }
 
 /// A module in braces, with a glob, that has the name of an import or an item of another module of its file.
@@ -1431,7 +1442,7 @@ struct Candidate {
     if_std: u8,
     /// [`Leaf::if_open`], [`Leaf::if_first`], [`Leaf::under`], [`Leaf::by_globs`], [`Leaf::by_a_macro`], [`Leaf::if_a_type`]
     /// and [`Leaf::tests_if_a_type`].
-    if_open: Vec<Vec<String>>,
+    if_open: Vec<OpenGlob>,
     if_first: Vec<Vec<String>>,
     under: Vec<Vec<String>>,
     by_globs: Vec<ByGlob>,
@@ -1589,7 +1600,7 @@ fn hand_on(found: &mut [Candidate], code: &Code) {
             }
             // What std gives is nothing of this crate.
             let at = tree.syntax().text_range().start();
-            (!is_std(&path)).then(|| PubGlob { at, path: of(&path), cfgs: cfgs.clone() })
+            (!is_std(&path)).then(|| PubGlob { at, path: of(&path), start: start_of(&path), cfgs: cfgs.clone() })
         }));
     }
     if open.is_empty() {
@@ -1607,7 +1618,17 @@ fn hand_on(found: &mut [Candidate], code: &Code) {
         let (at, path) = (c.tree.text_range().start(), from(c));
         // One of a module that isn't seen may give the same item under another path.
         let gives = |other: &&PubGlob| other.at > at && (other.path == path || !known.contains_key(&other.at));
-        let mut after: Vec<Vec<String>> = open.iter().filter(gives).map(|other| other.cfgs.to_vec()).collect();
+        let mut after: Vec<OpenGlob> = Vec::new();
+        for other in open.iter().filter(gives) {
+            let other = OpenGlob { cfgs: other.cfgs.to_vec(), start: other.start.clone() };
+            if !after.contains(&other) {
+                after.push(other);
+            }
+            // More say nothing more: a module may have thousands.
+            if after.len() > MOST_UNDER_A_CFG {
+                break;
+            }
+        }
         let before = before.entry((c.scope.list.clone(), path)).or_default();
         // A glob is here once for each name that it gives.
         if before.last().is_none_or(|(last, _)| *last != at) {
@@ -1618,8 +1639,8 @@ fn hand_on(found: &mut [Candidate], code: &Code) {
         if after.is_empty() || before.iter().any(|(_, cfgs)| cfgs.iter().all(|cfg| own.contains(cfg))) {
             continue;
         }
-        if after.len() > MOST_UNDER_A_CFG || after.iter().any(Vec::is_empty) {
-            after = vec![Vec::new()];
+        if after.len() > MOST_UNDER_A_CFG || after.contains(&OpenGlob::default()) {
+            after = vec![OpenGlob::default()];
         }
         c.if_open = after;
         c.if_first = before.iter().take(MOST_UNDER_A_CFG).map(|(_, cfgs)| cfgs.clone()).collect();
@@ -1629,10 +1650,18 @@ fn hand_on(found: &mut [Candidate], code: &Code) {
 /// Where a glob is, and the attributes with a `cfg` around it.
 type GlobAt = (TextSize, Vec<String>);
 
-/// A `pub` glob that may give items of the crate: where it is, the path of its module, and the attributes with a `cfg` around it.
+/// [`OpenGlob::start`] of a `path`: none where that starts in the crate.
+fn start_of(path: &[String]) -> Vec<String> {
+    let until = path.iter().position(|name| !name.is_empty()).filter(|_| !is_relative(path));
+    until.map_or_else(Vec::new, |first| path[..=first].to_vec())
+}
+
+/// A `pub` glob that may give items of the crate: where it is, the path of its module, [`OpenGlob::start`], and the attributes with a `cfg`
+/// around it.
 struct PubGlob {
     at: TextSize,
     path: Vec<String>,
+    start: Vec<String>,
     cfgs: Rc<Vec<String>>,
 }
 
@@ -2008,6 +2037,8 @@ struct Asker<'c, 'k, 't, 'f> {
     given: RefCell<HashMap<PathBuf, Option<BTreeSet<usize>>>>,
     /// What the `use`s of the crate's files call by another name ([`renames`]), once an import is about to be unused.
     renames: OnceCell<Vec<Rename>>,
+    /// The names that the package's manifest gives its dependencies, once a glob may be of one.
+    dependencies: OnceCell<BTreeSet<String>>,
 }
 
 /// The builds that a call of a macro may load a file in, by whether they have `cfg(test)`; `None` is any, known here or not.
@@ -2028,13 +2059,14 @@ fn named_under(krate: &Crate<'_>, config: &Config, m: usize, found: &Unused, pla
     named_where(krate, config, m, found, &|test| may_have_one(config, test, places))
 }
 
-/// Which builds here may have a `pub` glob that exports what the glob `leaf` gives, if other crates may have the names of the module `m`.
-fn open_under(krate: &Crate<'_>, config: &Config, m: usize, found: &Unused, leaf: &Leaf) -> Named {
-    if leaf.if_open.is_empty() {
+/// Which builds here may have one of `open`, those of [`Leaf::if_open`] that may give what the glob `leaf` does, if other crates may have the
+/// names of the module `m`.
+fn open_under(krate: &Crate<'_>, config: &Config, m: usize, found: &Unused, leaf: &Leaf, open: &[Vec<String>]) -> Named {
+    if open.is_empty() {
         return Named::No;
     }
     let is_first = |test: bool| !leaf.if_first.iter().any(|cfgs| config.surely_has(test, cfgs.iter().map(String::as_str)));
-    named_where(krate, config, m, found, &|test| may_have_one(config, test, &leaf.if_open) && is_first(test))
+    named_where(krate, config, m, found, &|test| may_have_one(config, test, open) && is_first(test))
 }
 
 /// Whether the build that `test` says may have one of `places`, each the attributes with a `cfg` around it.
@@ -2150,6 +2182,7 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree:
         of_files: OnceCell::new(),
         given: RefCell::default(),
         renames: OnceCell::new(),
+        dependencies: OnceCell::new(),
     };
     for (m, found, only_tests) in asked {
         let (module, lint) = (&krate.modules[m], found.kind.lint());
@@ -2283,8 +2316,10 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         if (leaf.if_alike && is_alike) || (leaf.if_root && is_root) || leaf.if_std & std_around != 0 {
             return Named::Yes;
         }
-        let open = open_under(self.krate, self.config, m, found, leaf);
-        let open = if open != Named::No && self.may_be_exported(m) { open } else { Named::No };
+        let is_exported = !leaf.if_open.is_empty() && self.may_be_exported(m);
+        let may_give = |other: &&OpenGlob| is_exported && !self.is_of_a_dependency(m, &other.start);
+        let open: Vec<Vec<String>> = leaf.if_open.iter().filter(may_give).map(|other| other.cfgs.clone()).collect();
+        let open = open_under(self.krate, self.config, m, found, leaf, &open);
         if open == Named::Yes || (only_tests && open == Named::Tests) {
             return Named::Yes;
         }
@@ -2390,6 +2425,12 @@ impl<'k> Asker<'_, 'k, '_, '_> {
     /// Whether other crates may have the `pub` names of the module `m`.
     fn may_be_exported(&self, m: usize) -> bool {
         self.open.get_or_init(|| self.names().open_modules())[m]
+    }
+
+    /// Whether a path of a `use` in the module `m` that starts as `start` says is seen to lead to a dependency of the package.
+    fn is_of_a_dependency(&self, m: usize, start: &[String]) -> bool {
+        let Some(name) = start.last() else { return false };
+        self.dependencies.get_or_init(|| self.tree.dependency_names(self.krate)).contains(name) && self.names().is_a_crate(m, start)
     }
 
     /// Whether `path`, of a `use` in the module `m`, is seen to name an item of the crate that isn't a trait.
@@ -2880,6 +2921,56 @@ mod tests {
         assert_eq!(messages("pub mod a { mod b { pub fn one() {} } pub use self::b::*; }").len(), 0);
         // What only tests use.
         assert_eq!(of("mod b { pub fn one() {} pub fn two() {} } use b::*; #[cfg(test)] mod t { fn t() { super::one() } }"), glob);
+    }
+
+    /// What a `pub` glob of another crate gives is nothing of this one's, so a glob before it isn't exported by it (#319).
+    #[test]
+    fn a_pub_glob_of_a_dependency_hands_on_no_glob_before_it() {
+        let with = |manifest: &str, text: &str| {
+            let manifest = format!("[package]\nname = \"a\"\nedition = \"2024\"\n{manifest}");
+            unused(&[("Cargo.toml", &manifest), ("src/lib.rs", text)]).len()
+        };
+        let on = "[dependencies]\nother-crate = \"1\"\n";
+        let of = |more: &str| format!("pub mod p {{ use self::a::*; {more} mod a {{ pub fn f() {{}} }} }}");
+        let later = of("pub use other_crate::*;");
+        assert_eq!(with(on, &later), 1);
+        assert_eq!(with("[target.'cfg(unix)'.dependencies]\nother_crate.path = \"../o\"\n", &later), 1);
+        for more in [
+            "pub use ::other_crate::*;",
+            "pub use other_crate::{inner::*, deep::er::*};",
+            "#[cfg(a)] pub use other_crate::*;",
+            "use other_crate; pub use other_crate::*;",
+            "pub use other_crate::*; pub use std::fmt::*;",
+        ] {
+            assert_eq!(with(on, &of(more)), 1, "{more}");
+        }
+        assert_eq!(with(on, "extern crate other_crate; use self::a::*; pub use other_crate::*; mod a { pub fn f() {} }"), 1);
+        // No dependency is called so.
+        assert_eq!(with("", &later), 0);
+        assert_eq!(with("[dependencies]\nother = \"1\"\n", &later), 0);
+        // It may be a module of the crate, or one beside it may give the same.
+        for more in [
+            "pub use self::other_crate::*; mod other_crate { pub use super::a::*; }",
+            "pub use other_crate::*; mod other_crate { pub use super::a::*; }",
+            "pub use other_crate::*; mod b { pub use super::a::*; } use self::b as other_crate;",
+            "pub use other_crate::*; other::items!();",
+            "pub use other_crate::*; pub use self::a::*;",
+            "pub use other_crate::*; pub use unknown::*;",
+            // No more than are kept.
+            "pub use other_crate::{a::*, b::*}; #[cfg(a)] pub use other_crate::*; #[cfg(b)] pub use other_crate::*; \
+             #[cfg(c)] pub use other_crate::*; #[cfg(d)] pub use other_crate::*; #[cfg(e)] pub use other_crate::*; \
+             #[cfg(f)] pub use other_crate::*; #[cfg(g)] pub use other_crate::*; #[cfg(h)] pub use other_crate::*;",
+        ] {
+            assert_eq!(with(on, &of(more)), 0, "{more}");
+        }
+        assert_eq!(with(on, &format!("extern crate self as other_crate; {}", of("pub use ::other_crate::p::a::*;"))), 0);
+        // Edition 2015 has a path start at the root, where the crate is named.
+        let old = |root: &str| {
+            let manifest = format!("[package]\nname = \"a\"\nedition = \"2015\"\n{on}");
+            unused(&[("Cargo.toml", &manifest), ("src/lib.rs", &format!("{root} {later}"))]).iter().filter(|at| at.ends_with(":1")).count()
+        };
+        assert_eq!(old("extern crate other_crate;"), 1);
+        assert_eq!(old("mod other_crate { pub use p::a::*; }"), 0);
     }
 
     /// In edition 2015 `use b::*;` is of the root's `b`, whatever the module has.
