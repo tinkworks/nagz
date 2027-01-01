@@ -289,6 +289,10 @@ pub(crate) struct Outline {
     /// The names of the macros that it may call, but for std's ([`crate::library_macros::names_called`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<String>,
+    /// Whether its own macros write what may be a finding of [`exported_items::OF_CALLS`], read in edition 2024: another outline has those
+    /// ([`demanded`]), and is made for this file only then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub writes_findings: bool,
     pub items: Vec<Item>,
 }
 
@@ -448,7 +452,23 @@ pub(crate) fn outline(text: &str, year: u16) -> Outline {
 pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
     let calls = crate::library_macros::names_called(text).into_iter().map(String::from).collect();
     let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline { calls, ..Outline::default() } };
-    Outline { calls, ..outline_with(text, file, attrs, None) }
+    let writes_findings = writes_findings(text, file, &attrs);
+    Outline { calls, writes_findings, ..outline_with(text, file, attrs, None, &[]) }
+}
+
+/// [`Outline::writes_findings`] of a file. Few files have a macro that writes items, and the others cost a scan.
+fn writes_findings(text: &str, file: &SourceFile, attrs: &Attrs) -> bool {
+    if !exported_items::may_write_one(text, exported_items::OF_CALLS) {
+        return false;
+    }
+    // The default is edition 2024. What a macro writes may nest too deep to be read: that is for the lints to say, not for this.
+    let (found, too_deep) = nesting::watch(|| {
+        let (config, others) = (Config::default(), BTreeSet::new());
+        let written = exported_items::written(text, file.syntax(), &config, &others);
+        let demand = Demand { config: &config, others: &others, exported: false, of_calls: true };
+        !written.is_empty() && outline_with(text, file, attrs.clone(), Some(demand), &written).has_findings()
+    });
+    found || too_deep
 }
 
 /// What an outline that the cache doesn't keep is made for.
@@ -466,11 +486,15 @@ pub(crate) struct Demand<'a> {
 /// The [`Outline`] of a file's text with the candidates that `demand` asks for in the place of the others.
 #[must_use]
 pub(crate) fn demanded(text: &str, demand: Demand<'_>) -> Outline {
-    let with = |file: SourceFile| Some(outline_with(text, &file, attrs_of(metas(file.syntax()))?, Some(demand)));
+    let with = |file: SourceFile| {
+        let written = exported_items::written(text, file.syntax(), demand.config, demand.others);
+        Some(outline_with(text, &file, attrs_of(metas(file.syntax()))?, Some(demand), &written))
+    };
     nesting::tree_in(text, demand.config.edition).and_then(with).unwrap_or_default()
 }
 
-fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<Demand<'_>>) -> Outline {
+/// `written` is what the file's own macros write, for an outline that is `demanded`.
+fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<Demand<'_>>, written: &[Expanded]) -> Outline {
     // Only an `impl` or a trait in a function's body can be a finding, so other files' bodies aren't read.
     let calls_main = text.contains("main(") || text.contains("main (") || text.contains("main as ");
     let lines = LineIndex::new(text);
@@ -482,7 +506,6 @@ fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<De
             (unused_imports::unused(text, file.syntax(), &lines), unused_imports::writes_a_glob(text, file.syntax()))
         })
     };
-    let written = demanded.map_or_default(|d| exported_items::written(text, file.syntax(), d.config, d.others));
     let reader = Reader {
         text,
         lines,
@@ -507,7 +530,16 @@ fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<De
     let long_docs = crate::work::metered("exported_docs", || exported_docs::too_long(file.syntax()));
     let (deprecates, own_macros) =
         crate::work::metered("deprecated", || (crate::deprecated::deprecates(text, file.syntax()), crate::deprecated::own_macros(text)));
-    Outline { attrs, long_docs: long_docs.map(|at| reader.at(at)), deprecates, own_macros, writes_globs, calls: Vec::new(), items }
+    Outline {
+        attrs,
+        long_docs: long_docs.map(|at| reader.at(at)),
+        deprecates,
+        own_macros,
+        writes_globs,
+        calls: Vec::new(),
+        writes_findings: false,
+        items,
+    }
 }
 
 /// An attribute that applies to `node`, with the predicate of the `cfg_attr` around it when a clippy run doesn't

@@ -75,12 +75,19 @@ pub(crate) fn outlines(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, pl
     let is_named = || files.iter().any(|file| texts.read(file).is_some_and(|text| names_one(&text, config)));
     let exported = !on.is_empty() && (is_reported(&on) || is_named());
     let on: Vec<Lint> = OF_CALLS.iter().copied().filter(is_on).collect();
-    // Few files have such a macro, and the levels are asked only then: an item may have its own.
-    let writing: BTreeSet<&Path> = if on.is_empty() {
-        BTreeSet::new()
-    } else {
-        files.iter().copied().filter(|file| texts.read(file).is_some_and(|text| may_write_one(&text, &on))).collect()
+    // Few files have such a macro, and the levels are asked only then: an item may have its own. What `plain` says of a file is of edition
+    // 2024, and 2021 reads a macro's rules as that does where it reads the text so. What other files hand on only keeps a call from being read.
+    let writes = |file: &Path| {
+        let has_none = plain.get(file).is_some_and(|outline| !outline.writes_findings);
+        // Most files end here, without a look at their text.
+        if has_none && config.edition >= 2024 {
+            return false;
+        }
+        let is_known = |text: &str| has_none && config.edition >= 2021 && nesting::parses_as_2024(text, config.edition);
+        texts.read(file).is_some_and(|text| may_write_one(&text, &on) && !is_known(&text))
     };
+    let writing: BTreeSet<&Path> =
+        if on.is_empty() { BTreeSet::new() } else { files.iter().copied().filter(|file| writes(file)).collect() };
     if !exported && writing.is_empty() {
         return None;
     }
@@ -402,6 +409,36 @@ mod tests {
         let text = "#![warn(clippy::missing_errors_doc)]\nmacro_rules! m { () => {\n pub fn a() -> Result<u8, u8> { Ok(1) }\n} }\nm!();\n";
         let all = crate::lint_source(text, &crate::Config::default());
         assert_eq!(all.iter().filter(|f| f.lint == Lint::MissingErrorsDoc).map(|f| f.line).collect::<Vec<_>>(), [3]);
+    }
+
+    #[test]
+    fn an_outline_says_whether_the_macros_of_its_file_write_findings() {
+        let of = |text: &str| crate::outline::outline(text, 2024).writes_findings;
+        let rule = "macro_rules! m { ($a:ident) => { pub unsafe fn $a() {} } }\n";
+        assert!(of(&format!("{rule}m!(a);\n")));
+        assert!(of(&format!("{rule}pub struct A;\nimpl A {{ m!(a); }}\n")));
+        assert!(of(&format!("{rule}mod b {{ m!(a); }}\n")));
+        // Nothing calls it in the place of an item, what it writes has no finding, or the file writes that itself.
+        assert!(!of(rule));
+        assert!(!of(&format!("{rule}fn b() {{ m!(a); }}\n")));
+        assert!(!of("macro_rules! m { ($a:ident) => { fn $a() {} } }\nm!(a);\n"));
+        assert!(!of("macro_rules! m { ($a:ident) => { fn $a() {} } }\nm!(a);\npub unsafe fn b() {}\n"));
+    }
+
+    #[test]
+    fn a_file_with_findings_by_its_macros_has_them_beside_one_without_in_every_edition() {
+        let writes = "macro_rules! m { ($a:pat) => { pub unsafe fn a() {} } }\nm!(1 | 2);\n";
+        let none = "macro_rules! m { () => { fn a() {} } }\nm!();\n";
+        let of = |edition: &str| {
+            let manifest = format!("[package]\nname = \"a\"\nedition = \"{edition}\"\n");
+            let files =
+                [("Cargo.toml", manifest.as_str()), ("src/lib.rs", "pub mod a;\npub mod b;\n"), ("src/a.rs", writes), ("src/b.rs", none)];
+            crate::crate_lints::tests::found(&files, Lint::MissingSafetyDoc)
+        };
+        assert_eq!(of("2021"), ["src/a.rs:1"]);
+        assert_eq!(of("2024"), ["src/a.rs:1"]);
+        // `1 | 2` is no `pat` there, so the call writes nothing.
+        assert_eq!(of("2018"), [""; 0]);
     }
 
     #[test]
