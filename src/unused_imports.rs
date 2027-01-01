@@ -43,15 +43,15 @@ pub(crate) const GAP: &str = "a trait, or what may be one: a type of another cra
      an `as _`, a `crate as name` and a `pub use` that the crate exports, or may; a `pub` glob that gives nothing `pub`, where something uses it or the crate exports its module; an import whose name the \
      module has for a second import too, or in a macro's arguments, where that isn't std's or may have a variable of its own or stand for a type there; one called as a variable of a body, where a glob in it, or a macro that may write one, is nearer; an import of the crate's or of another crate's that a `match` or an `if let` has a variable called as, \
      which may be a constant; one called as a variable under an attribute that may be a macro; one that only a macro of the crate, or of a package that it depends on by a path, \
-     may name; one called as a primitive type, where that type is named and the import is of another crate's or a macro is called beside what it names, or where a macro's arguments or the definition of one that may be called there have that type; one in a file with an `include!`, or under an attribute that may be a macro; one that only code of another file under another `cfg` than `test` uses; a glob before a `pub` one of a module that isn't seen, unless that starts at a dependency by the name that the manifest gives it, nothing in the module may be called so and there are no more than eight such; and an import that a macro of a \
+     may name; one called as a primitive type, where that type is named and the import is of another crate's or a macro is called beside what it names, or where a macro's arguments or the definition of one that may be called there have that type; one in a file with an `include!`, or under an attribute that may be a macro; one that only code under a `cfg` that nagz can't tell to be off here uses, or a macro that only such code calls, or code that has it by a glob under one; a glob before a `pub` one of a module that isn't seen, unless that starts at a dependency by the name that the manifest gives it, nothing in the module may be called so and there are no more than eight such; and an import that a macro of a \
      crate outside of the tree uses by its bare name, one that is named through a module with a capital or one imported as `alloc`, `core` or `std` (`use super as M; M::name`), or one that the package's library has for the package's other crates, is taken for unused, as is a unit struct with a small first letter that a `let` names as its pattern";
 
 pub(crate) const GAP_OF_ITEMS: &str = "a `pub` or `pub(crate)` item, a method, a variant and a field; an item in a body or in an `extern` block; one that only dead code names, or that \
      something else shares its name with, such as what another module has (`other::name`) or a variable of a `match` or an `if let`; one under an attribute that may be a macro or ask for it, or a derive that isn't std's; one with an `allow` or an `expect` of `dead_code` inside it or on an `impl` of it; a function `main`; one in a file with an `include!`; \
-     one that only code of another file under another `cfg` than `test` uses; and an item that is named through a module with a capital or one imported as `alloc`, `core` or `std` (`use super as M; M::f()`), or that a macro of a crate outside of the tree uses by its bare name, is taken for dead";
+     one that only code under a `cfg` that nagz can't tell to be off here uses, or a macro that only such code calls, or code that has it by a glob under one; and an item that is named through a module with a capital or one imported as `alloc`, `core` or `std` (`use super as M; M::f()`), or that a macro of a crate outside of the tree uses by its bare name, is taken for dead";
 
 pub(crate) const GAP_OF_MACROS: &str = "a macro that only another unused macro calls, or that an import nothing uses names; one in a body, or under an attribute that may be a macro; one in a file with an \
-     `include!`; one that only code of another file under another `cfg` than `test` calls; and a macro that one of a crate outside of the tree calls by its bare name is taken for unused";
+     `include!`; one that only code under a `cfg` that nagz can't tell to be off here calls, or a macro that only such code calls; and a macro that one of a crate outside of the tree calls by its bare name is taken for unused";
 
 /// The public types of std that share their name with no trait of its, made by `scripts/std-types.sh`.
 const OF_STD: &str = include_str!("std-types.txt");
@@ -377,6 +377,16 @@ enum Named {
 }
 
 impl Named {
+    /// By whether the builds without `cfg(test)` have it, and those with it.
+    fn of(plain: bool, tests: bool) -> Named {
+        match (plain, tests) {
+            (true, true) => Named::Yes,
+            (true, false) => Named::Plain,
+            (false, true) => Named::Tests,
+            (false, false) => Named::No,
+        }
+    }
+
     /// In the builds of either.
     fn or(self, other: Named) -> Named {
         match (self, other) {
@@ -1853,6 +1863,8 @@ struct Known {
     uses: OnceCell<Uses>,
     /// Read for a file with a name that is told but for the word `test` before it.
     covered: OnceCell<Covered>,
+    /// See [`Known::may_be_off`].
+    off: OnceCell<Vec<Range<usize>>>,
     /// Its parse, once one of them is asked for; none for one that nests too deep.
     code: OnceCell<Option<Code>>,
 }
@@ -1862,6 +1874,73 @@ impl Known {
     fn uses(&self, text: &str) -> &Uses {
         self.uses.get_or_init(|| Uses::new(text))
     }
+
+    /// Whether what its text has at `at` may be under a `cfg` that one of the two builds here is known to lack, but for `cfg(test)`, which is
+    /// told by the word.
+    fn may_be_off(&self, text: &str, config: &Config, at: usize) -> bool {
+        let is_off = |of: &str| {
+            // One with a comment in it is left to the parse.
+            if of.contains('/') {
+                return true;
+            }
+            let cfg: String = "cfg".chars().chain(of.chars().filter(|c| !c.is_whitespace())).collect();
+            cfg != "cfg(test)" && [false, true].iter().any(|test| config.leaves_out(*test, std::iter::once(cfg.as_str())))
+        };
+        let is_off = |at: &usize| in_parentheses(&text[at + "cfg".len()..]).is_some_and(is_off);
+        let read = || {
+            // Most files have none, and aren't read for where one ends.
+            let mut found = text.match_indices("cfg").map(|(at, _)| at).filter(is_off).peekable();
+            let Some(_) = found.peek() else { return Vec::new() };
+            let lexed = LexedStr::new(nesting::edition(config.edition), text);
+            found.map(|at| at..end_of_what_it_is_on(&lexed, at)).collect()
+        };
+        self.off.get_or_init(read).iter().any(|off| off.contains(&at))
+    }
+}
+
+/// No less than what the attribute with the `cfg` at `at` is on, by its end: the first `;` that is in no bracket after it, or the end of what
+/// the attribute is in. The end of the file for one that isn't plainly `#[cfg(..)]`, as `#![cfg(..)]` is about all that it is in.
+fn end_of_what_it_is_on(lexed: &LexedStr<'_>, at: usize) -> usize {
+    use SyntaxKind as K;
+    let (mut from, mut to) = (0, lexed.len());
+    while from < to {
+        let middle = usize::midpoint(from, to);
+        if lexed.text_start(middle) < at { from = middle + 1 } else { to = middle }
+    }
+    let end = lexed.text_start(lexed.len());
+    let is_plain = from >= 2 && from < lexed.len() && lexed.text_start(from) == at;
+    if !is_plain || lexed.kind(from - 1) != K::L_BRACK || lexed.kind(from - 2) != K::POUND {
+        return end;
+    }
+    // In the brackets of the attribute.
+    let mut depth = 1_usize;
+    for i in from..lexed.len() {
+        match lexed.kind(i) {
+            K::L_PAREN | K::L_BRACK | K::L_CURLY => depth += 1,
+            K::R_PAREN | K::R_BRACK | K::R_CURLY | K::SEMICOLON if depth == 0 => return lexed.text_start(i),
+            K::R_PAREN | K::R_BRACK | K::R_CURLY => depth -= 1,
+            _ => {}
+        }
+    }
+    end
+}
+
+/// What `text` starts with, after any space, from a `(` to its `)`.
+fn in_parentheses(text: &str) -> Option<&str> {
+    let text = text.trim_start();
+    let mut depth = 0_usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            // None is open where the text starts with it: `f(cfg)`.
+            ')' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+        if depth == 0 {
+            return (at > 0).then(|| &text[..=at]);
+        }
+    }
+    None
 }
 
 /// What the text of a file says of what brings names into it.
@@ -2011,7 +2090,7 @@ struct Asks {
 }
 
 /// See [`Asker::files_of`].
-type SeenBy<'k> = Rc<BTreeMap<&'k Path, bool>>;
+type SeenBy<'k> = Rc<BTreeMap<&'k Path, [Named; 2]>>;
 
 struct Asker<'c, 'k, 't, 'f> {
     krate: &'c Crate<'k>,
@@ -2092,12 +2171,7 @@ fn named_where(krate: &Crate<'_>, config: &Config, m: usize, found: &Unused, has
     // An integration test has no build without `cfg(test)`, and an example none with it.
     let (builds, _) = krate.may_have(&krate.modules[m]);
     let has = |test: bool| (!config.only_built || builds.all().contains(&test)) && has(test);
-    match (has(false), has(true)) {
-        (true, true) => Named::Yes,
-        (true, false) => Named::Plain,
-        (false, true) => Named::Tests,
-        (false, false) => Named::No,
-    }
+    Named::of(has(false), has(true))
 }
 
 /// Whether every build here is known to lack `found`, in the module `m`.
@@ -2249,12 +2323,17 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         self.definers.get_or_init(find)
     }
 
-    /// The files of the modules `of`, each with whether all of those that it is have `cfg(test)`: once for all that these see.
+    /// The files of the modules `of`, each with the builds that may have one of those that it is: here, and where no other `cfg` than
+    /// `cfg(test)` is known. Once for all that these see.
     fn files_of(&self, of: Range<usize>) -> SeenBy<'k> {
         let read = |of: &Range<usize>| {
-            let mut files = BTreeMap::new();
+            let mut files: BTreeMap<&'k Path, [Named; 2]> = BTreeMap::new();
             for module in &self.krate.modules[of.clone()] {
-                files.entry(module.file).and_modify(|test| *test &= module.attrs.test).or_insert(module.attrs.test);
+                let (_, unsure) = self.krate.may_have(module);
+                let has = |test: bool| (test || !module.attrs.test) && !lacks(self.config, Some(test), &module.attrs.cfg[unsure..]);
+                let any = if module.attrs.test { Named::Tests } else { Named::Yes };
+                let builds = files.entry(module.file).or_insert([Named::No; 2]);
+                *builds = [builds[0].or(Named::of(has(false), has(true))), builds[1].or(any)];
             }
             Rc::new(files)
         };
@@ -2365,22 +2444,27 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         let mut all = under.or(open).or(by_globs).or(if leaf.tests { Named::Tests } else { Named::No });
         // The answer is the same in any order, and a parse costs the most: every file's text is asked first, then the files that are
         // parsed already.
-        let most = |test: bool| if test { Named::Tests } else { Named::Yes };
+        // Where no build here has the import, neither do those have the files below it.
+        let unknown = usize::from(is_in_no_build(self.krate, self.config, m, found));
         let mut asks = Vec::new();
-        for (&file, &test) in below.iter().filter(|(file, _)| **file != own) {
-            match self.by_text(file, &below_it, test) {
-                Told::Named(named) => all = all.or(named.and(most(test))),
-                Told::Asks(of) => asks.push((file, test, of)),
+        for (&file, builds) in below.iter().filter(|(file, _)| **file != own) {
+            let builds = builds[unknown];
+            if builds == Named::No {
+                continue;
+            }
+            match self.by_text(file, &below_it, builds == Named::Tests) {
+                Told::Named(named) => all = all.or(named.and(builds)),
+                Told::Asks(of) => asks.push((file, builds, of)),
             }
             if is_told(all) {
                 return Named::Yes;
             }
         }
         asks.sort_by_key(|(_, _, of)| of.known.code.get().is_none());
-        for (file, test, of) in asks {
+        for (file, builds, of) in asks {
             // One that can't say more isn't parsed.
-            if all.or(most(test)) != all {
-                all = all.or(self.by_parse(file, m, &below_it, of).and(most(test)));
+            if all.or(builds) != all {
+                all = all.or(self.by_parse(file, m, found, &below_it, of).and(builds));
             }
             if is_told(all) {
                 return Named::Yes;
@@ -2412,7 +2496,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         let mut all = Named::No;
         for i in in_builds.filter(|i| loads.iter().any(|loads| loads[*i])) {
             let named = match self.hidden(i) {
-                Some(hidden) => hidden.iter().map(|file| self.in_file(file, m, import)).fold(Named::No, Named::or),
+                Some(hidden) => hidden.iter().map(|file| self.in_file(file, m, found, import)).fold(Named::No, Named::or),
                 None => Named::Yes,
             };
             all = all.or(named.and([Named::Yes, Named::Plain, Named::Tests][i]));
@@ -2540,7 +2624,14 @@ impl<'k> Asker<'_, 'k, '_, '_> {
             for (at, word) in words(&text, |word| self.wanted.has(word)) {
                 places.entry(word.to_string()).or_default().push(at);
             }
-            Rc::new(Known { includes: includes(&text), places, uses: OnceCell::new(), covered: OnceCell::new(), code: OnceCell::new() })
+            Rc::new(Known {
+                includes: includes(&text),
+                places,
+                uses: OnceCell::new(),
+                covered: OnceCell::new(),
+                off: OnceCell::new(),
+                code: OnceCell::new(),
+            })
         });
         self.files.borrow_mut().insert(file.to_path_buf(), known.clone());
         known
@@ -2556,10 +2647,10 @@ impl<'k> Asker<'_, 'k, '_, '_> {
 
     /// Whether something in `file` may name `import`: yes too where that can't be told. Of a file that `is_for_tests`, which only they have,
     /// whether that is in tests alone isn't asked.
-    fn in_file(&self, file: &Path, m: usize, import: &Import<'_>) -> Named {
+    fn in_file(&self, file: &Path, m: usize, found: &Unused, import: &Import<'_>) -> Named {
         match self.by_text(file, import, false) {
             Told::Named(named) => named,
-            Told::Asks(of) => self.by_parse(file, m, import, of),
+            Told::Asks(of) => self.by_parse(file, m, found, import, of),
         }
     }
 
@@ -2574,6 +2665,8 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         let uses = known.uses(&text);
         // A call in a file of tests is told by its text, as nothing is left to ask of where it is.
         let may_be_called = is_for_tests && import.spaces & VALUES != 0;
+        // A `cfg` that a build here lacks may be about what is after it.
+        let is_told = |at: usize| !known.may_be_off(&text, self.config, at);
         // One that stands alone is what a glob gives, in a file that is one module and has nothing of that name itself.
         let is_of_a_glob = OnceCell::new();
         let is_from_a_glob = || {
@@ -2598,10 +2691,14 @@ impl<'k> Asker<'_, 'k, '_, '_> {
                     let line = text[..at].rsplit('\n').next().unwrap_or_default();
                     let is_called = import.is_a_macro && text[at + import.name.len()..].starts_with('!');
                     // The word `test` is before what only tests have.
-                    if is_called && !line.contains("//") && !text[..at].contains("test") {
+                    if is_called && !line.contains("//") && !text[..at].contains("test") && is_told(at) {
                         return Told::Named(Named::Yes);
                     }
-                    if may_be_called && is_plainly_a_call(&text, at, import.name) && *is_of_a_glob.get_or_init(is_from_a_glob) {
+                    if may_be_called
+                        && is_plainly_a_call(&text, at, import.name)
+                        && *is_of_a_glob.get_or_init(is_from_a_glob)
+                        && is_told(at)
+                    {
                         return Told::Named(Named::Yes);
                     }
                     // Without a glob a name that stands alone is the file's own, but for one that a macro has.
@@ -2611,11 +2708,11 @@ impl<'k> Asker<'_, 'k, '_, '_> {
                 }
                 Some(Written::After(names)) if !uses.defines && !import.is_given_by(&names, false) => {}
                 // The word `test` is before what only tests have.
-                Some(Written::After(names)) if import.is_given_by(&names, false) && !text[..at].contains("test") => {
+                Some(Written::After(names)) if import.is_given_by(&names, false) && !text[..at].contains("test") && is_told(at) => {
                     return Told::Named(Named::Yes);
                 }
                 Some(Written::After(names))
-                    if may_be_called && import.is_given_by(&names, false) && is_plainly_a_call(&text, at, import.name) =>
+                    if may_be_called && import.is_given_by(&names, false) && is_plainly_a_call(&text, at, import.name) && is_told(at) =>
                 {
                     return Told::Named(Named::Yes);
                 }
@@ -2628,6 +2725,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
             }
         }
         // What isn't in tests, although the word is before it. An import takes its name in every space, so that the path is all there is to ask.
+        given.retain(|at| is_told(*at));
         if import.spaces == ALL && known.code.get().is_none() && !given.is_empty() {
             let covered = known.covered.get_or_init(|| Covered::new(&text, nesting::edition(self.config.edition)));
             if given.iter().any(|at| !covered.has(*at)) {
@@ -2675,8 +2773,8 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         may_be
     }
 
-    /// [`Asker::in_file`], of the places that its text doesn't tell of, for an import of the module `m`.
-    fn by_parse(&self, file: &Path, m: usize, import: &Import<'_>, Asks { known, places }: Asks) -> Named {
+    /// [`Asker::in_file`], of the places that its text doesn't tell of, for the import `found` of the module `m`.
+    fn by_parse(&self, file: &Path, m: usize, found: &Unused, import: &Import<'_>, Asks { known, places }: Asks) -> Named {
         let Some(code) = self.code(file, &known) else { return Named::Yes };
         let mut all = Named::No;
         for spot in places.into_iter().filter_map(|at| code.spot(at, import.name)) {
@@ -2690,6 +2788,10 @@ impl<'k> Asker<'_, 'k, '_, '_> {
             }
             if named == Named::No && self.krate.writes_globs && code.may_be_by_a_macro(&spot, import) {
                 named = if code.is_for_tests(&spot.node) { Named::Tests } else { Named::Yes };
+            }
+            if named != Named::No {
+                let cfgs = code.cfgs_around(&spot.node);
+                named = named.and(named_under(self.krate, self.config, m, found, &[cfgs]));
             }
             all = all.or(named);
             if all == Named::Yes {
@@ -2950,6 +3052,45 @@ mod tests {
                 assert_eq!(of(&format!("#[cfg(test)] {text}")), [0, 0], "{text}");
                 let on = text.replace(attrs, "#[cfg(feature = \"on\")]");
                 assert_eq!(of(&on), [0, 0], "{on}");
+            }
+        }
+    }
+
+    /// Code of another file that no build here has is no use, unless all code is checked.
+    #[test]
+    fn what_only_code_of_another_file_that_is_off_names_is_unused() {
+        let import = ("use std::fmt;", "pub fn g(_: super::fmt::Error) {}");
+        let called = ("macro_rules! m { () => {}; }", "pub fn g() { m!(); }");
+        let item = ("fn f() {}", "pub fn g() { super::f() }");
+        for (lint, (of, by)) in [(Lint::UnusedImports, import), (Lint::UnusedMacros, called), (Lint::DeadCode, item)] {
+            for (on_mod, in_file, counts) in [
+                ("", "#[cfg(feature = \"off\")]", [0, 1]),
+                ("", "#![cfg(feature = \"off\")]", [0, 1]),
+                ("", "#[cfg(/* ) */ feature = \"off\")]", [0, 1]),
+                ("#[cfg(feature = \"off\")]", "", [0, 1]),
+                ("", "#[cfg(feature = \"on\")]", [0, 0]),
+                ("#[cfg(feature = \"on\")]", "", [0, 0]),
+                ("", "#[cfg(feature = \"off\")] pub fn z() {}", [0, 0]),
+                ("", "#[cfg(other)]", [0, 1]),
+                // A `cfg` that is a name, with a `)` right after it, is no attribute, and the one after it still counts.
+                ("", "pub fn z(cfg: u8) -> u8 { (cfg) } #[cfg(feature = \"off\")]", [0, 1]),
+                ("", "#[cfg(feature = \"off\")] #[cfg(test)]", [1, 1]),
+                // One ends with what it is on, or with what that is in.
+                ("", "pub fn z() { #[cfg(feature = \"off\")] { let _ = \"}\"; } }", [0, 0]),
+                ("", "pub fn z() { #[cfg(feature = \"off\")] return; } #[cfg(feature = \"off\")]", [0, 1]),
+                ("", "#[cfg(feature = \"off\")] #[doc = \";\"]", [0, 1]),
+                ("", "#[cfg(feature = \"off\")] pub(crate) mod z;", [0, 0]),
+                ("", "#[cfg(feature = \"off\")] use std::{mem, ptr};", [0, 0]),
+                ("", "#[cfg(feature = \"off\")] mod z; #[cfg(feature = \"off\")]", [0, 1]),
+                ("", "#![cfg(feature = \"off\")] mod z;", [0, 1]),
+                // What may be a macro may keep what it is on.
+                ("", "#[other::attribute] #[cfg(feature = \"off\")]", [0, 0]),
+            ] {
+                let lib = format!("{of}\n{on_mod}\npub mod b;\n");
+                let b = format!("{in_file}\n{by}\n");
+                let files = [WITH_FEATURES, ("src/lib.rs", lib.as_str()), ("src/b.rs", b.as_str()), ("src/b/z.rs", "")];
+                let found = [found, found_here].map(|found| found(&files, lint).iter().filter(|at| at.contains("lib.rs")).count());
+                assert_eq!(found, counts, "{lib}{b}");
             }
         }
     }
