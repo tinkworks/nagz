@@ -412,6 +412,14 @@ fn a_whole_value_in_arguments_is_found_before_an_operator() {
         (Lint::IntPlusOne, "a + 1 <= b", "&& x"),
         (Lint::AlmostCompleteRange, "'a'..'z'", "== x"),
         (Lint::OptionEnvUnwrap, "option_env!(\"A\").unwrap()", "== x"),
+        (Lint::DbgMacro, "dbg!(a)", "== 1"),
+        (Lint::DoubleComparisons, "a == b || a < b", "|| x"),
+        (Lint::DoubleComparisons, "a <= b && a >= b", "&& x"),
+        (Lint::DoubleComparisons, "a == b || a < b", ", \"{x}\""),
+        (Lint::DoubleComparisons, "(a == b || a < b)", "|| x"),
+        (Lint::VerboseBitMask, "a & 15 == 0", "&& x"),
+        (Lint::VerboseBitMask, "(a & 15) == 0", "&& x"),
+        (Lint::VerboseBitMask, "(a & 15 == 0)", "&& x"),
     ] {
         let text = format!("macro_rules! m {{ ($e:expr) => {{ assert!($e {after}) }}; }}\nfn f() {{\n    m!({value});\n}}\n");
         assert_eq!(found(&[lint], &text), [(lint, 3, 8)], "{value} {after}");
@@ -421,6 +429,25 @@ fn a_whole_value_in_arguments_is_found_before_an_operator() {
         let text = format!("macro_rules! m {{ ($e:expr) => {{ assert!($e {after}) }}; }}\nfn f() {{\n    m!({value});\n}}\n");
         assert_eq!(found(&[Lint::IntPlusOne], &text), [], "{value} {after}");
     }
+    // Each call that hands the value on puts parentheses around it.
+    let rules = "macro_rules! a { ($e:expr) => { b!($e) }; }\nmacro_rules! b { ($e:expr) => { assert!($e && x) }; }\n";
+    let handed = format!("{rules}fn f() {{\n    a!(a <= b && a >= b);\n}}\n");
+    assert_eq!(found(&[Lint::DoubleComparisons], &handed), [(Lint::DoubleComparisons, 4, 8)]);
+    // Nor is one that the definition has: clippy has nothing of the first ones, and the others at the `$e`.
+    for (lint, value, after) in [
+        (Lint::DoubleComparisons, "a == b", "|| a < b"),
+        (Lint::DoubleComparisons, "(a == b)", "|| a < b"),
+        (Lint::DoubleComparisons, "a == b || a", "< b"),
+        (Lint::VerboseBitMask, "a & 15", "== 0"),
+        (Lint::VerboseBitMask, "(a & 15)", "== 0"),
+        (Lint::VerboseBitMask, "b & a", "& 15 == 0"),
+    ] {
+        let text = format!("macro_rules! m {{ ($e:expr) => {{ assert!($e {after}) }}; }}\nfn f() {{\n    m!({value});\n}}\n");
+        assert_eq!(found(&[lint], &text), [], "{value} {after}");
+    }
+    // The definition has the call of `dbg!` here, whatever gives it the name.
+    let named = "macro_rules! m { ($n:ident) => { assert!($n!(a) == 1) }; }\nfn f() {\n    m!(dbg);\n}\n";
+    assert_eq!(found(&[Lint::DbgMacro], named), []);
     let pattern = "macro_rules! m { ($p:pat) => { assert!(matches!(x, $p | (2, _))) }; }\nfn f() {\n    m!((1, _));\n}\n";
     assert_eq!(found(&[Lint::UnnestedOrPatterns], pattern), []);
 }
