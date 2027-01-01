@@ -344,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wildcard_is_a_registrys_dependency_at_any_version() {
+    fn a_wildcard_is_any_version_from_a_registry() {
         let text = "[package]\nname = \"a\"\n[workspace.dependencies]\ng = \"*\"\nh = { version = \"*\", path = \"h\" }\n\
                     [dependencies]\na = \"*\"\nb = { version = \" x \", package = \"bb\" }\nc = { version = \"*\", path = \"c\" }\nd = { version = \"*\", git = \"d\" }\ne = \">=0\"\nf = \"1.*\"\ng.workspace = true\nh.workspace = true\n\
                     [dev-dependencies]\na = \"*\"\n[target.'cfg(unix)'.build-dependencies]\ni = \"X\"\n";
