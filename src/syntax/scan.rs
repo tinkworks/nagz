@@ -366,6 +366,32 @@ pub(crate) fn any_ident(node: &SyntaxNode, wanted: impl Fn(&str) -> bool) -> boo
     false
 }
 
+/// Is there an `as` right after an identifier in `node` that `wanted` is true of, as in a `use` that gives it another name?
+pub(crate) fn renames(node: &SyntaxNode, wanted: impl Fn(&str) -> bool) -> bool {
+    let green = node.green();
+    let mut stack = vec![green.children()];
+    let mut last = None;
+    while let Some(children) = stack.last_mut() {
+        let Some(child) = children.next() else {
+            stack.pop();
+            continue;
+        };
+        match child {
+            NodeOrToken::Node(n) => stack.push(n.children()),
+            NodeOrToken::Token(t) => {
+                let kind = SyntaxKind::from(t.kind().0);
+                if kind == SyntaxKind::AS_KW && last.is_some_and(&wanted) {
+                    return true;
+                }
+                if !kind.is_trivia() {
+                    last = (kind == SyntaxKind::IDENT).then(|| t.text());
+                }
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ALL_ON_DEMAND, Bits, ON_DEMAND, named_on_demand};

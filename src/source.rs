@@ -1125,6 +1125,7 @@ fn lint_expansions(
                     || lint == Lint::MissingTraitMethods
                         && crate::syntax::provided_methods::may_be_of_another_trait(node, &made.calls, &|name| declares(name), &|| *has_a_glob)
                     || is_beside_a_definition_s(lint, node, made, written)
+                    || lint == Lint::InfiniteLoop && made.ends_in_a_block_put_there(node)
                     // Among the tokens that a definition gives a macro of std's, the `+` may be the call's: clippy has nothing there.
                     || lint == Lint::StringAdd && node.kind() == SyntaxKind::MACRO_CALL && !given(node)
                     || crate::syntax::around_calls::hides(lint, node, start, &made.calls, config)

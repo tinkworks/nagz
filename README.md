@@ -1417,11 +1417,11 @@ file's own `macro_rules!` (`src/expansion.rs`) and of those of the crate's other
   `suboptimal_flops`, nothing that the two write together: clippy has nothing for `<$t>::min_value()`, or nagz can't tell. For `mixed_read_write_in_expression` that is the statement with the read and the write: a definition's `x` isn't the call's. For `enum_variant_names` and `struct_field_names` it is the whole type, and for `path_statements` the whole statement.
 - **`OfFunction`** (`collection_is_never_read`, `exit`, `float_cmp_const` and `tuple_array_conversions`): the same, where the call writes the function around it too: what comes after the call may read what it makes, and `main` may call `exit`.
 - **`InBlock`** (`items_after_statements`): the same, where the item and the block around it are both the definition's or both the call's. clippy stops at the first item of a block that isn't.
-- **`Given`** (123 lints, `collapsible_if`, `unreadable_literal` and `unwrap_used` among them): only in what the call gives and the macro keeps in one piece. Of the type of a field, where the call gives the whole field.
+- **`Given`** (124 lints, `collapsible_if`, `infinite_loop`, `unreadable_literal` and `unwrap_used` among them): only in what the call gives and the macro keeps in one piece. Of the type of a field, where the call gives the whole field.
 - **`AtBothEnds`** (`too_long_first_doc_paragraph`): the same as `Written`, where the definition wrote both ends of the item or the call did. clippy takes a definition's `$vis struct A;` for a proc macro's.
 - **`InFunction`** (`needless_return`) and `GivenWhole` (`too_many_arguments`, `unused_async_trait_impl` with its `impl`, and `as_pointer_underscore` with its cast): the same, where the call gives the function (or the closure or `async` block) too. What comes after a call isn't in what it writes,
   so a `return` at the end of that may be needed.
-- **`InGivenFunction`** (14 lints, `infinite_loop`, the three `shadow_*`, `only_used_in_recursion`, `needless_range_loop`, `assertions_on_result_states`, `missing_asserts_for_indexing` and `unused_unit` among them): the same, on an `fn` or in one that the call gives. A closure isn't enough: the names around it
+- **`InGivenFunction`** (13 lints, the three `shadow_*`, `only_used_in_recursion`, `needless_range_loop`, `assertions_on_result_states`, `missing_asserts_for_indexing` and `unused_unit` among them): the same, on an `fn` or in one that the call gives. A closure isn't enough: the names around it
   aren't in what the call writes.
 - **`Kept`** (18 lints, most on the calls of std's macros, `missing_assert_message`, `print_stdout` and `panic` among them): the same, where the definition doesn't put it right in an
   expression or a block of its own, such as `drop($e)`.
@@ -1465,7 +1465,7 @@ findings where it had 196,066, and 18 that clippy doesn't have where it had 24. 
 a `missing_safety_doc` on a function that two globs of a module give, where a macro writes one of the two.
 What is outside of a call isn't in what it writes, so three things are asked of most lints where the call is, and where each call around it is: whether that is in a constant, for the lints that say nothing there; whether the file has a name that a lint takes for
 std's, such as an `Option` of its own (`Lint::names_of_std`); and whether it has the function or the constant that `let_underscore_untyped` and `non_snake_case` find named there. Some ask one thing more there (`src/syntax/around_calls.rs`): what a path starts at
-(`absolute_paths`), whether a call in a loop returns (`infinite_loop`), whether a pattern is a constant's name (`shadow_*`), whether a type of the file may have no value (`unused_async_trait_impl`), whether an `impl Debug` is around it (`use_debug`),
+(`absolute_paths`), whether a call in a loop returns and whether the function around the loop does (`infinite_loop`), whether a pattern is a constant's name (`shadow_*`), whether a type of the file may have no value (`unused_async_trait_impl`), whether an `impl Debug` is around it (`use_debug`),
 which items are beside it (`items_after_test_module`), whether its module is `pub` or needs the import (`single_component_path_imports`), whether the file may have another trait of the name (`missing_trait_methods`), whether a `;` comes after it (`unused_parens`, `unused_braces`), and
 whether what looks like a function is a method (`exit`, `only_used_in_recursion`, and the lints on a `Box`, an `Rc` or an `Arc` of a collection). The doc lints
 look at no docs that a call gives, though some agree on the fixtures: on real crates clippy reads docs of several lines that a macro is given in another way. The script takes each `clippy::msrv` out
@@ -2416,6 +2416,7 @@ for most of them on this noisy machine; the most memory held rises by 0.5 to 1.1
 
 - `infinite_loop` (`src/syntax/values.rs`) is clippy's walk over a loop's body: a `break` of an outer loop from a loop in this one doesn't end it, and a `continue` of an outer loop does. A function that returns `!`
   is known when it is in the file or has the name of one of std's. Where a `cfg` leaves what ends the loop out of one of the two builds, with `cfg(test)` or without it, the loop is found in that one. A loop, or the block of an `if_then_some_else_none`, that calls a macro which is neither std's nor one that logs is left alone.
+  A loop that a macro's call gives whole goes by the function, the closure or the `async` block around the call, or around what the call is given to in the definition. One that a definition has a part in, a `$b:block` among them, is none to clippy.
 - `if_then_some_else_none` says `then` or `then_some` as clippy does by what is written. Where only a type decides that, the message may have the other word.
 - `iter_on_*` leave an iterator alone whose type is set by what is around it: an argument of a function, a branch, what is returned.
 - `renamed_function_params` (`src/syntax/trait_names.rs`) knows the traits of the file and std's stable ones (`src/syntax/params-of-std.txt`, read off the source of std 1.100.1). `allow-renamed-params-for` is read.

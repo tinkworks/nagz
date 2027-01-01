@@ -580,13 +580,50 @@ fn a_lint_on_a_whole_function_says_nothing_of_a_part() {
         (Lint::ShadowUnrelated, "let a = 1;", "let a = 2;"),
         (Lint::ShadowSame, "let a = 1;", "let a = a;"),
         (Lint::ShadowReuse, "let a = 1;", "let a = a + 1;"),
-        (Lint::InfiniteLoop, "g();", "loop { g(); }"),
     ] {
         let rules = "macro_rules! m { ($($t:tt)*) => { $($t)* } }\nmacro_rules! f { ($($t:tt)*) => { fn f() { $($t)* } } }\n";
         let of = |code: &str| found(&[lint], &format!("{rules}{code}\n")).len();
         assert_eq!(of(&format!("m! {{ fn f() {{ {start} {rest} }} }}")), 1, "{rest}");
         assert_eq!(of(&format!("f! {{ {start} {rest} }}")), 0, "{rest}");
         assert_eq!(of(&format!("fn f() {{ m! {{ {start} {rest} }} }}")), 0, "{rest}");
+    }
+}
+
+/// #42: whether a loop may go on for good is said by the function or the closure around it, which may be around the call, or the definition's. Clippy 1.100.1
+/// says the same of each (2027-01-01).
+#[test]
+fn a_loop_that_a_call_gives_goes_by_the_function_around_the_call() {
+    let lint = Lint::InfiniteLoop;
+    let rules = "macro_rules! id { ($e:expr) => { $e } } macro_rules! tt { ($($t:tt)*) => { $($t)* } } \
+                 macro_rules! closes { ($e:expr) => { || $e } } macro_rules! never { ($e:expr) => { || -> ! { $e } } } \
+                 macro_rules! own { ($e:expr) => { loop { $e } } } macro_rules! body { ($b:block) => { loop $b } } \
+                 macro_rules! block { ($l:tt $b:block) => { $l $b } } macro_rules! spawns { ($e:expr) => { async { $e } } }\n";
+    for (code, is_found) in [
+        ("fn f() { id!(loop { g(); }) }", true),
+        ("fn f() -> ! { id!(loop { g(); }) }", false),
+        ("fn f() { id!(id!(loop { g(); })) }", true),
+        ("fn f() -> ! { id!(id!(loop { g(); })) }", false),
+        ("fn f() -> ! { let a = || { id!(loop { g(); }) }; b() }", true),
+        ("fn f() -> ! { id!(|| id!(loop { g(); })); b() }", true),
+        ("fn f() { let a = || -> ! { id!(loop { g(); }) }; }", false),
+        ("fn f() -> ! { closes!(loop { g(); }); b() }", true),
+        ("fn f() { never!(loop { g(); }); }", false),
+        ("fn f() { let a = async { id!(loop { g(); }) }; }", false),
+        ("async fn f() { async { id!(loop { g(); }) }.await; }", true),
+        ("fn f() { spawns!(loop { g(); }); }", false),
+        ("fn f() { tt! { println!(\"{:?}\", loop { g(); }); } }", true),
+        ("fn f() -> ! { tt! { println!(\"{:?}\", loop { g(); }); } b() }", false),
+        ("impl S { fn f(&self) { tt! { loop { g(); } } } }", true),
+        ("const C: u8 = id!(loop { g(); });", false),
+        ("fn f() { id!(loop { return; }) }", false),
+        ("fn f() { id!(loop { ends(); }) } fn ends() -> ! { b() }", false),
+        // Clippy says nothing of a loop that a definition has a part in.
+        ("fn f() { own!(g()) }", false),
+        ("fn f() { body!({ g(); }) }", false),
+        ("fn f() { block!(loop { g(); }) }", false),
+    ] {
+        let want = is_found.then(|| (lint, 2, 1 + u32::try_from(code.find("loop").expect("a loop")).expect("a short text")));
+        assert_eq!(found(&[lint], &format!("{rules}{code}\n")), want.into_iter().collect::<Vec<_>>(), "{code}");
     }
 }
 

@@ -846,6 +846,103 @@ fn what_a_body_has_is_no_use_of_an_import_called_so() {
     }
 }
 
+/// #42: clippy has a loop that a macro's call gives whole by the function or the closure around it, which may be around the call, or written by the
+/// definition. The macros are the file's own, and those of another file.
+#[test]
+fn a_loop_that_a_call_gives_is_found_by_what_is_around_the_call() {
+    // The code, and how many of its loops are found.
+    let cases = [
+        ("pub fn f() { id!(loop {}) }", 1),
+        ("pub fn f() -> ! { id!(loop {}) }", 0),
+        ("pub fn f() { tt! { let _a = 1; loop { g(); } } }", 1),
+        ("pub fn f() { id!(loop { return; }) }", 0),
+        ("pub fn f() { id!(loop { break; }) }", 0),
+        ("pub fn f() { id!(loop { h(); }) }", 0),
+        // A function of std's that returns `!`, by an import in the body.
+        ("pub fn f() { use std::process::abort as quit; loop { quit(); } }", 0),
+        ("pub fn f() { use std::process::abort as quit; id!(loop { quit(); }) }", 0),
+        ("pub fn f() { fn quit() {} tt! { { use std::process::abort as quit; loop { quit(); } } } }", 0),
+        ("pub fn f() { fn quit() {} tt! { loop { quit(); } } }", 1),
+        ("pub fn f() { { use std::process::abort as quit; } fn quit() {} loop { quit(); } }", 1),
+        ("pub fn f() { let _c = || id!(loop {}); }", 1),
+        ("pub fn f() { let _c = || -> ! { id!(loop {}) }; }", 0),
+        ("pub fn f() -> ! { let c = || { id!(loop {}) }; c(); h() }", 1),
+        ("pub fn f() { let _c = async { id!(loop {}) }; }", 0),
+        ("pub async fn f() { async { id!(loop {}) }.await; }", 1),
+        ("pub async fn f() { id!(loop {}) }", 1),
+        ("pub fn f() { let _c = async || { id!(loop {}) }; }", 0),
+        ("pub fn f() { let _c = id!(async { loop {} }); }", 0),
+        ("pub fn f() { let _ = clos!(loop {}); }", 1),
+        ("pub fn f() -> ! { let _ = clos!(loop {}); h() }", 1),
+        ("pub fn f() { let _ = closn!(loop {}); }", 0),
+        ("pub fn f() { let _ = asy!(loop {}); }", 0),
+        ("func!(loop {});", 1),
+        ("funcn!(loop {});", 0),
+        ("pub fn f() { id!(id!(loop {})) }", 1),
+        ("pub fn f() -> ! { id!(id!(loop {})) }", 0),
+        ("pub fn f() -> ! { let _ = id!(|| id!(loop {})); h() }", 1),
+        ("pub fn f() { letv!(loop { g(); }); }", 1),
+        ("pub fn f() { twice!(loop { g(); }) }", 1),
+        ("pub fn f() { outer!(loop { g(); }) }", 1),
+        ("pub struct S; impl S { pub fn f(&self) { id!(loop {}) } pub fn i(&self) -> ! { id!(loop {}) } }", 1),
+        ("pub trait T { fn f() { tt!(loop {}) } }", 1),
+        ("pub const C: fn() = { fn q() { id!(loop {}) } q };", 1),
+        ("pub fn f() { tt! { 'a: loop { 'b: loop { continue 'a; } } } }", 1),
+        ("pub fn f() { 'a: loop { id!(loop { break 'a; }) } }", 0),
+        ("pub fn f() { tt! { println!(\"{:?}\", loop { g(); }) } }", 1),
+        ("pub fn f() -> ! { tt! { println!(\"{:?}\", loop { g(); }); } h() }", 0),
+        ("pub fn f() { tt!(loop { #[cfg(test)] return; }) }", 1),
+        ("pub fn f() { tt!(loop { #[cfg(unix)] return; }) }", 0),
+        ("#[cfg(any())] pub fn f() { id!(loop {}) }", 0),
+        ("pub fn f() { #[allow(clippy::infinite_loop)] { id!(loop {}) } }", 0),
+        // A loop that the definition has a part in.
+        ("pub fn f() { own!(g()) }", 0),
+        ("pub fn f() { body!({ g(); }) }", 0),
+        ("pub fn f() { kw!(loop { g(); }) }", 0),
+        ("pub fn f() { two!(loop { g(); }) }", 1),
+        ("pub fn f() { blk!({ loop { g(); } }) }", 1),
+    ];
+    let allowed = "#![allow(unused, clippy::all)]\n#![warn(clippy::infinite_loop)]\n";
+    let macros = [
+        "id { ($e:expr) => { $e }; }",
+        "tt { ($($t:tt)*) => { $($t)* }; }",
+        "two { ($l:tt $b:tt) => { $l $b }; }",
+        "kw { ($l:tt $b:block) => { $l $b }; }",
+        "blk { ($b:block) => { $b }; }",
+        "own { ($e:expr) => { loop { $e; } }; }",
+        "body { ($b:block) => { loop $b }; }",
+        "clos { ($e:expr) => { || $e }; }",
+        "closn { ($e:expr) => { || -> ! { $e } }; }",
+        "asy { ($e:expr) => { async { $e } }; }",
+        "func { ($e:expr) => { pub fn f() { $e } }; }",
+        "funcn { ($e:expr) => { pub fn f() -> ! { $e } }; }",
+        "letv { ($e:expr) => { let _v = $e; }; }",
+        "twice { ($e:expr) => { if g() { $e } else { $e } }; }",
+        "outer { ($e:expr) => { id!($e) }; }",
+    ];
+    let macros: String = macros.iter().map(|m| format!("macro_rules! {m}\n")).collect();
+    let functions = "fn g() -> bool { true }\nfn h() -> ! { panic!() }";
+    let mut files = vec![
+        ("Cargo.toml".to_string(), format!("{MANIFEST_2021}[workspace]\n")),
+        (
+            "src/lib.rs".to_string(),
+            format!("{allowed}#[macro_use]\nmod macros;\n{}", (0..cases.len()).map(|n| format!("mod m{n};\n")).collect::<String>()),
+        ),
+        ("src/macros.rs".to_string(), macros.clone()),
+    ];
+    for (n, (code, _)) in cases.iter().enumerate() {
+        files.push((format!("src/m{n}.rs"), format!("{code}\n{functions}\n")));
+        files.push((format!("examples/e{n}.rs"), format!("{allowed}{macros}{code}\n{functions}\nfn main() {{}}\n")));
+    }
+    let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    for (n, (code, want)) in cases.iter().enumerate() {
+        for file in [format!("src/m{n}.rs"), format!("examples/e{n}.rs")] {
+            let count = |all: &BTreeSet<Found>| all.iter().filter(|f| f.0 == file && f.2 == "clippy::infinite_loop").count();
+            assert_eq!((count(&theirs), count(&ours)), (*want, *want), "{file}: {code}");
+        }
+    }
+}
+
 /// #42: seed 610001 at 100 cases. A glob gives no other `String` where the macros that its module calls are seen to write no type and no `use`.
 #[test]
 fn a_macro_that_writes_no_type_leaves_what_a_glob_gives() {
