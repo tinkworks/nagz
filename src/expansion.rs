@@ -299,7 +299,7 @@ impl Expanded {
     }
 
     /// Whether the call gives all of `node`, the parentheses that it is in too: those that are written around a `$e` to keep it in one are nobody's.
-    fn gives(&self, node: &SyntaxNode) -> bool {
+    pub(crate) fn gives(&self, node: &SyntaxNode) -> bool {
         self.piece(node.text_range().start().into()).is_some() && self.is_given(node)
     }
 

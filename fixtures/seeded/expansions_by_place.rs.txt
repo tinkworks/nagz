@@ -1,0 +1,191 @@
+// What a file's own macros write, for the lints whose own fixtures have a macro: `Lint::within` got them after `expansions_of_docs.rs.txt`.
+#![allow(dead_code, unused, deprecated, clippy::all, clippy::pedantic, clippy::restriction, unsafe_code)]
+#![warn(clippy::assertions_on_result_states, clippy::blanket_clippy_restriction_lints, clippy::chars_last_cmp, clippy::chars_next_cmp, clippy::double_parens, clippy::duplicated_attributes, clippy::enum_variant_names, clippy::error_impl_error, clippy::extra_unused_lifetimes, clippy::extra_unused_type_parameters, clippy::float_cmp_const, clippy::fn_params_excessive_bools, clippy::if_same_then_else, clippy::ineffective_open_options, clippy::let_with_type_underscore, clippy::map_unwrap_or, clippy::mixed_attributes_style, clippy::must_use_unit, clippy::needless_else, clippy::needless_range_loop, clippy::nonsensical_open_options, clippy::permissions_set_readonly_false, clippy::precedence, clippy::precedence_bits, clippy::print_literal, clippy::redundant_static_lifetimes, clippy::ref_option_ref, clippy::single_element_loop, clippy::struct_excessive_bools, clippy::struct_field_names, clippy::suspicious_open_options, clippy::tabs_in_doc_comments, clippy::tuple_array_conversions, clippy::unnecessary_literal_bound, clippy::unnecessary_safety_doc, clippy::unused_unit, clippy::useless_concat, clippy::write_literal, path_statements, redundant_semicolons, unused_attributes, unused_doc_comments, unused_labels)]
+
+// In the definition, once for its calls, and in what a call gives.
+macro_rules! items {
+    ($name:ident, $t:ty) => {
+        struct $name {
+            entry_one: u8,
+            entry_two: u8,
+            entry_three: $t,
+        }
+        #[warn(clippy::restriction)] //~ clippy::blanket_clippy_restriction_lints
+        #[allow(clippy::absolute_paths, clippy::missing_docs_in_private_items, clippy::min_ident_chars)]
+        struct Blanket;
+        fn takes<T>(a: u8) -> u8 { //~ clippy::extra_unused_type_parameters
+            a
+        }
+        fn lent(a: &Option<&$t>) {} //~ clippy::ref_option_ref
+        /// Takes all.
+        ///
+        /// # Safety
+        ///
+        /// None is needed.
+        trait Safe {} //~ clippy::unnecessary_safety_doc
+        /// One	two. //~ clippy::tabs_in_doc_comments
+        fn tabs() {}
+        fn leaves(a: u8, mut p: std::fs::Permissions) {
+            a; //~ path_statements
+            'outer: loop { //~ unused_labels
+                break;
+            }
+            p.set_readonly(false); //~ clippy::permissions_set_readonly_false
+        }
+    };
+}
+items!(Entry, u8);
+
+macro_rules! named {
+    ($t:ty) => {
+        struct Named { //~ clippy::struct_field_names
+            entry_one: u8,
+            entry_two: u8,
+            entry_three: u16,
+        }
+    };
+}
+named!(u8);
+
+// Nothing that the definition and the call write together.
+macro_rules! both {
+    ($text:literal, $t:tt) => {
+        enum Colors { //~ clippy::enum_variant_names
+            RedColor,
+            BlueColor,
+            GreenColor,
+        }
+        fn both() {
+            let a: _ = 1; //~ clippy::let_with_type_underscore
+            let b: $t = 1;
+            let c = concat!("a"); //~ clippy::useless_concat
+            let d = concat!($text);
+            /// Of nothing. //~ unused_doc_comments
+            drop(1);
+        }
+        #[cold] //~ unused_attributes
+        struct Inlined;
+    };
+}
+both!("a", _);
+
+// In the function that what is written has around it: a name may be used after the call.
+macro_rules! in_a_function {
+    ($name:ident, $limit:expr) => {
+        const LIMIT: f32 = 1.5;
+        fn $name(t: (u8, u8), a: f32) -> bool {
+            let both = [t.0, t.1]; //~ clippy::tuple_array_conversions
+            a == LIMIT //~ clippy::float_cmp_const
+        }
+    };
+}
+in_a_function!(compares, 1.0);
+
+// Only in what a call gives.
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+same! {
+    fn given(a: u8, b: u8, s: &str, o: Option<u8>, v: Vec<u8>, c: bool) -> u8 {
+        let first = "ab".chars().next() == Some('a'); //~ clippy::chars_next_cmp
+        let last = "ab".chars().last() == Some('a'); //~ clippy::chars_last_cmp
+        let twice = ((a)); //~ clippy::double_parens
+        let mixed = a << 1 + b; //~ clippy::precedence
+        let bits = a & 1 | b << 2; //~ clippy::precedence_bits
+        if c { leave(a) } else { leave(a) } //~ clippy::if_same_then_else
+        if c { leave(b) } else { } //~ clippy::needless_else
+        let or = o.map(|a| a + 1).unwrap_or(0); //~ clippy::map_unwrap_or
+        for one in [a] { leave(one); } //~ clippy::single_element_loop
+        for i in 0..v.len() { leave(v[i]); } //~ clippy::needless_range_loop
+        println!("{}", "a"); //~ clippy::print_literal
+        std::fs::OpenOptions::new().read(true).truncate(true).open("a"); //~ clippy::nonsensical_open_options
+        std::fs::OpenOptions::new().write(true).create(true).open("a"); //~ clippy::suspicious_open_options
+        or
+    }
+    fn leave(a: u8) {
+        drop(a);; //~ redundant_semicolons
+    }
+    fn nothing() -> () {} //~ clippy::unused_unit
+    fn flags(a: bool, b: bool, c: bool, d: bool) {} //~ clippy::fn_params_excessive_bools
+    struct Flags { a: bool, b: bool, c: bool, d: bool } //~ clippy::struct_excessive_bools
+    const TEXT: &'static str = "a"; //~ clippy::redundant_static_lifetimes
+    struct Given { part_one: u8, part_two: u8, part_three: u8 } //~ clippy::struct_field_names
+    fn lives<'a>(a: u8) {} //~ clippy::extra_unused_lifetimes
+    #[must_use]
+    fn useless() {} //~ clippy::must_use_unit
+    #[allow(dead_code)]
+    #[allow(dead_code)] //~ clippy::duplicated_attributes
+    struct Twice;
+    #[allow(dead_code)] //~ clippy::mixed_attributes_style
+    mod mixed { #![allow(unused)] }
+    mod errors {
+        pub struct Error; //~ clippy::error_impl_error
+        impl std::fmt::Debug for Error {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a")
+            }
+        }
+        impl std::fmt::Display for Error {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a")
+            }
+        }
+        impl std::error::Error for Error {}
+    }
+    struct Called;
+    impl Called {
+        fn name(&self) -> &str { "a" } //~ clippy::unnecessary_literal_bound
+    }
+    fn states(r: Result<u8, u8>) {
+        assert!(r.is_ok()); //~ clippy::assertions_on_result_states
+    }
+    fn writes(w: &mut String) {
+        use std::fmt::Write;
+        write!(w, "{}", "a"); //~ clippy::write_literal
+    }
+    fn appends(mut f: std::fs::OpenOptions) {
+        std::fs::OpenOptions::new().append(true).write(true).open("a"); //~ clippy::ineffective_open_options
+    }
+}
+
+// What the call gives, where what takes the finding away isn't in what it writes: a macro's jump, and a comment.
+macro_rules! stop {
+    () => { break };
+}
+same! {
+    fn stops(a: u8) {
+        for one in [a] { if one > 1 { stop!(); } }
+        for one in [a] { println!("{one}"); } //~ clippy::single_element_loop
+    }
+}
+fn explained(a: bool) {
+    same! { if a { drop(1) } /* why */ else {} }
+    same! { if a { drop(1) } else {} } //~ clippy::needless_else
+}
+
+macro_rules! written {
+    ($name:ident) => {
+        fn $name(a: u8, b: u8, s: &str, o: Option<u8>, v: Vec<u8>, c: bool) -> u8 {
+            let first = "ab".chars().next() == Some('a');
+            let mixed = a << 1 + b;
+            if c { leave(a) } else { leave(a) }
+            if c { leave(b) } else { }
+            for one in [a] { leave(one); }
+            for i in 0..v.len() { leave(v[i]); }
+            println!("{}", "a");
+            o.map(|a| a + 1).unwrap_or(0)
+        }
+        mod written {
+            fn nothing() -> () {}
+            fn flags(a: bool, b: bool, c: bool, d: bool) {}
+            struct Flags { a: bool, b: bool, c: bool, d: bool }
+            const TEXT: &'static str = "a";
+            #[must_use]
+            fn useless() {}
+            fn states(r: Result<u8, u8>) {
+                assert!(r.is_ok());
+            }
+        }
+    };
+}
+written!(by_definition);
