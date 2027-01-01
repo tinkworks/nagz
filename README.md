@@ -1014,8 +1014,8 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
 - "Nothing found" is only as good as the logs: a lint that a hook caught before the push, or a run that passed when tried again,
   isn't in them. The logs after 2026-12-23 haven't been read.
 
-**Where nagz runs today.** Read on 2027-01-01 (UTC) from the files and the history of each repository's main. Only nagz's own build fails on a finding; elsewhere clippy still
-decides. Each `ci.yml` below has an advisory step for pull requests, `nagz . -D warnings --base HEAD^1` with a pinned release, which warns and never fails the job:
+**Where nagz runs today.** Read on 2027-01-01 (UTC) from the files and the history of each repository's main. A finding fails nagz's own build and mek's
+`nagz()` job; the calls of nagz and spectra are `advisory`, and elsewhere clippy still decides. Each `ci.yml` below has an advisory step for pull requests, `nagz . -D warnings --base HEAD^1` with a pinned release, which warns and never fails the job:
 
 | repository | the pull request that added it | release | table in `Cargo.toml` |
 |---|---|---|---|
@@ -1028,7 +1028,7 @@ decides. Each `ci.yml` below has an advisory step for pull requests, `nagz . -D 
 | kae-spectra-sys | #18 | 0.1.0 | none |
 | lock-rules | #102 | 0.1.0 | none |
 | mek | #513, `nagz()` in its `mek/pull-request.js`; #595, its pre-push hook; no step in `ci.yml` | 06c7d635; 0.1.0 | none |
-| nagz | #127, its own build, and a finding fails the job; #217, `nagz()`, advisory | its own; mek's | none |
+| nagz | #127, its own build, and a finding fails the job; #217, `nagz()`, advisory | its own; mek's | yes |
 | one-unit | #137 | 0.1.0 | none |
 | perf-report | #33 | 0.1.0 | none |
 | pgmem | #668 | 0.1.0 | none |
@@ -1050,8 +1050,10 @@ decides. Each `ci.yml` below has an advisory step for pull requests, `nagz . -D 
 
 - 0.1.0 has no preview and doesn't read the table; 0.2.0 does both. So the pull request that moves a repository to 0.2.0 or later has to add its table.
 - **What the table needs.** On 2027-01-01 (UTC), on a Linux x86_64 VM with 4 cores, nagz at 20496bf ran as `nagz . -D warnings` on the main of each
-  repository above, with the table below added to its root's `Cargo.toml` (rust-build and tlala have theirs; nagz ran as it is). All exit 0 with no finding, mek and
-  spectra after `cargo fetch --locked`. So do the nested workspaces `desktop/` of spectra and rust-build, with `--preview all`. Beside `preview = ["all"]`:
+  repository above, with the table below added to its root's `Cargo.toml` (rust-build, tlala and nagz have theirs). All exit 0 with no finding, mek and
+  spectra after `cargo fetch --locked`. So do the nested workspaces `desktop/` of spectra and rust-build and
+  `fuzz/` of tot and reseetz, with `--preview all`. A nested workspace needs a table of its own: the steps of spectra (`desktop/`), tot and reseetz (`fuzz/`) run nagz
+  there too, and none of the three has one. Beside `preview = ["all"]`:
 
   | repositories | in the table |
   |---|---|
@@ -1069,7 +1071,7 @@ decides. Each `ci.yml` below has an advisory step for pull requests, `nagz . -D 
 - **mek and spectra exit 4 where cargo's sources aren't there**, as in mek's `nagz()`, which gives nagz the files in memory and no cargo directory. Both
   disallow methods of std's, and nagz can't tell whether `tokio::time::sleep` is `std::thread::sleep` handed on (the last but one of what exits 4, in "Use"): 16 files in mek and
   2 in spectra, in the same runs with an empty `CARGO_HOME`. The other repositories exit 0 there too. With `clippy::disallowed_methods` in `off` both exit 0,
-  and the lint stays with clippy.
+  and the lint stays with clippy. Until then the exit 4 would fail mek's own `nagz()` job once its pin moves; spectra's is advisory.
 - **mek's `nagz()` is still 06c7d635** (its main at a131eec), which has none of the above. At 20496bf, in a copy of mek, `cargo check -p mek-github` passes with no
   change to its source. Of the 36 tests that `cargo test -p mek-github --lib nagz` runs, 14 fail, 13 of them because they expect lints that are in preview now: with
   `nagz::Config::with_every_preview()` for `Config::default()` in `crates/mek-github/src/nagz.rs` they pass. The last one compares the commit in `Cargo.lock`, which a copy
