@@ -355,3 +355,53 @@ pub mod globs_in_bodies {
         }
     }
 }
+
+pub mod locals {
+    pub mod holders {
+        pub fn tenth_item() -> u8 {
+            10
+        }
+        pub fn eleventh_item() -> u8 {
+            11
+        }
+    }
+    pub mod of_a_variable {
+        use super::holders::tenth_item; //~ unused_imports
+        pub fn f() -> u8 {
+            let tenth_item = 1;
+            tenth_item
+        }
+    }
+    pub mod of_a_parameter {
+        use std::fs::read; //~ unused_imports
+        pub fn f(read: u8) -> u8 {
+            println!("{read} {}", read);
+            read
+        }
+    }
+    pub mod of_a_pattern {
+        use std::fs::write; //~ unused_imports
+        pub fn f(a: Option<u8>) -> u8 {
+            match a {
+                Some(write) if write > 1 => write,
+                _ => 0,
+            }
+        }
+    }
+    pub mod of_an_item {
+        use super::holders::tenth_item; //~ unused_imports
+        pub fn f() -> u8 {
+            fn tenth_item() -> u8 {
+                1
+            }
+            tenth_item()
+        }
+    }
+    pub mod before_it {
+        use super::holders::eleventh_item;
+        pub fn f() -> u8 {
+            let eleventh_item = eleventh_item();
+            eleventh_item
+        }
+    }
+}

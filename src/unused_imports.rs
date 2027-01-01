@@ -11,6 +11,8 @@
 //! `dead_code` and `unused_macros` ask the same of an item that only its module sees, and of a `macro_rules!` that isn't exported
 //! ([`items_of`]): one with a name that nothing has but itself is dead, whatever types say.
 
+mod locals;
+
 use crate::gated::{levels_in, levels_of, macros_of};
 use crate::hidden::Tree;
 use crate::krate::Crate;
@@ -27,6 +29,7 @@ use crate::{Config, Finding, Lint, nesting};
 use ra_ap_parser::LexedStr;
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, Edition, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
+use rowan::GreenNodeData;
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -36,13 +39,14 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 pub(crate) const GAP: &str = "a trait, or what may be one: a type of another crate or one that is named by an import, a name of std's that isn't one of its types; a glob, but for one of a module in braces in the same file with nothing in it that may have a name that isn't seen (a trait, a macro's call, a `use` that isn't private, an attribute that may be a macro) and no more than 64 names; \
-     a name that a body with a glob has for something else too, such as a variable; an `as _`, a `crate as name` and a `pub use` that the crate exports, or may; a `pub` glob that gives nothing `pub`, where something uses it or the crate exports its module; an import whose name the \
-     module has for something else too, such as a variable or a second import, or in a macro's arguments; one that only a macro of the crate, or of a package that it depends on by a path, \
+     an `as _`, a `crate as name` and a `pub use` that the crate exports, or may; a `pub` glob that gives nothing `pub`, where something uses it or the crate exports its module; an import whose name the \
+     module has for a second import too, or in a macro's arguments, where that isn't std's or may have a variable of its own; an import of the crate's or of another crate's that a `match` or an `if let` has a variable called as, \
+     which may be a constant; one called as a variable under an attribute that may be a macro; one that only a macro of the crate, or of a package that it depends on by a path, \
      may name; one called as a primitive type, where that type is named and the import is of another crate's or a macro is called beside what it names, or where a macro's arguments or the definition of one that may be called there have that type; one in a file with an `include!`, or under an attribute that may be a macro; one that only code of another file under another `cfg` than `test` uses; a glob before a `pub` one of a module that isn't seen; and an import that a macro of a \
-     crate outside of the tree uses by its bare name, one that is named through a module with a capital or one imported as `alloc`, `core` or `std` (`use super as M; M::name`), or one that the package's library has for the package's other crates, is taken for unused";
+     crate outside of the tree uses by its bare name, one that is named through a module with a capital or one imported as `alloc`, `core` or `std` (`use super as M; M::name`), or one that the package's library has for the package's other crates, is taken for unused, as is a unit struct with a small first letter that a `let` names as its pattern";
 
 pub(crate) const GAP_OF_ITEMS: &str = "a `pub` or `pub(crate)` item, a method, a variant and a field; an item in a body or in an `extern` block; one that only dead code names, or that \
-     something else shares its name with, such as a variable or what another module has (`other::name`); one under an attribute that may be a macro or ask for it, or a derive that isn't std's; one with an `allow` or an `expect` of `dead_code` inside it or on an `impl` of it; a function `main`; one in a file with an `include!`; \
+     something else shares its name with, such as what another module has (`other::name`) or a variable of a `match` or an `if let`; one under an attribute that may be a macro or ask for it, or a derive that isn't std's; one with an `allow` or an `expect` of `dead_code` inside it or on an `impl` of it; a function `main`; one in a file with an `include!`; \
      one that only code of another file under another `cfg` than `test` uses; and an item that is named through a module with a capital or one imported as `alloc`, `core` or `std` (`use super as M; M::f()`), or that a macro of a crate outside of the tree uses by its bare name, is taken for dead";
 
 pub(crate) const GAP_OF_MACROS: &str = "a macro that only another unused macro calls, or that an import nothing uses names; one in a body, or under an attribute that may be a macro; one in a file with an \
@@ -415,6 +419,7 @@ struct Code {
     names: RefCell<HashMap<SyntaxNode, Rc<HashMap<String, Own>>>>,
     /// Whether a macro is called in the place of a statement or an item of a list.
     calls: RefCell<HashMap<SyntaxNode, bool>>,
+    bodies: locals::Bodies,
 }
 
 /// What a module's own items have a name for, which hides what a glob gives for the same.
@@ -434,8 +439,14 @@ const ALL: u8 = TYPES | VALUES | MACROS;
 
 /// The namespaces that `item` has its name in. A `macro_rules!` is left out: it is there only for what comes after it.
 fn spaces_of(item: &SyntaxNode) -> u8 {
-    match item.kind() {
-        SyntaxKind::STRUCT if item.children().any(|c| c.kind() == SyntaxKind::RECORD_FIELD_LIST) => TYPES,
+    spaces_of_green(&item.green())
+}
+
+/// [`spaces_of`], with no node made.
+fn spaces_of_green(item: &GreenNodeData) -> u8 {
+    let has_fields = || item.children().any(|c| SyntaxKind::from(c.kind().0) == SyntaxKind::RECORD_FIELD_LIST);
+    match SyntaxKind::from(item.kind().0) {
+        SyntaxKind::STRUCT if has_fields() => TYPES,
         SyntaxKind::STRUCT => TYPES | VALUES,
         SyntaxKind::ENUM | SyntaxKind::UNION | SyntaxKind::TRAIT | SyntaxKind::TYPE_ALIAS | SyntaxKind::MODULE => TYPES,
         SyntaxKind::FN | SyntaxKind::CONST | SyntaxKind::STATIC => VALUES,
@@ -850,6 +861,7 @@ impl Code {
             cfgs: RefCell::default(),
             names: RefCell::default(),
             calls: RefCell::default(),
+            bodies: locals::Bodies::default(),
         }
     }
 
@@ -1610,6 +1622,10 @@ pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(S
                 gives_no_type: false,
                 seen,
             };
+            // Nothing that the crate says makes a variable the import.
+            if code.is_a_local(&spot, &import) {
+                return true;
+            }
             let named = code.names(&spot, &import);
             // The crate says where the globs of another module that has the word lead.
             let of_globs = if named == Named::No { None } else { code.asks_the_globs(&spot, &import, &c.scope) };
@@ -2520,6 +2536,9 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         let Some(code) = self.code(file, &known) else { return Named::Yes };
         let mut all = Named::No;
         for spot in places.into_iter().filter_map(|at| code.spot(at, import.name)) {
+            if code.is_a_local(&spot, import) {
+                continue;
+            }
             let mut named = code.names(&spot, import);
             if named != Named::No && code.is_by_a_glob(&spot, import) && !self.may_be_given(file, m) {
                 named = Named::No;

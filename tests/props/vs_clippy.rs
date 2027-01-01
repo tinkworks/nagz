@@ -764,6 +764,69 @@ fn a_glob_in_a_body_is_for_that_body_alone() {
     }
 }
 
+/// #42: rustc looks for a name from the inside out, so that an import is unused where only variables, parameters and items of a body are called as
+/// it. In its own module, and in one in another file that has it by a glob.
+#[test]
+fn what_a_body_has_is_no_use_of_an_import_called_so() {
+    // The import, what is beside it, and whether it is unused.
+    let cases = [
+        ("std::fs::read", "pub fn g() -> u8 { let read = 1; read }", true),
+        ("std::fs::read", "pub fn g(read: u8) -> u8 { read }", true),
+        ("std::fs::read", "pub fn g((read, _): (u8, u8)) -> u8 { let &(ref read, _) = &(read, 1); *read }", true),
+        ("std::fs::read", "pub fn g() -> u8 { (|read: u8| read)(1) }", true),
+        ("std::fs::read", "pub fn g(a: Option<u8>) -> u8 { match a { Some(read) if read > 1 => read, _ => 0 } }", true),
+        ("std::fs::read", "pub fn g(a: Option<u8>) -> u8 { if let Some(read) = a { read } else { 0 } }", true),
+        ("std::fs::read", "pub fn g(mut a: Option<u8>) { while let Some(read) = a { a = None; let _ = read; } }", true),
+        ("std::fs::read", "pub fn g() { for read in 0..3 { let _ = read; } }", true),
+        ("std::fs::read", "pub fn g(read: u8) { let _ = async move { read }; }", true),
+        ("std::fs::read", "pub struct S { read: u8 } pub fn g(s: S) -> S { let S { read } = s; S { read } }", true),
+        ("std::fs::read", "pub trait T { fn g(read: u8); fn h(read: u8) -> u8 { read } } pub type F = fn(read: u8) -> u8;", true),
+        ("std::fs::read", "pub fn g(read: u8) { println!(\"{read} {}\", read); assert_eq!(read, 1, \"{read:?}\"); }", true),
+        ("std::fs::read", "pub fn g(read: usize) -> Vec<usize> { println!(\"{:read$}\", vec![read; 2].len()); vec![read] }", true),
+        ("std::fmt", "pub fn g(fmt: u8) -> u8 { fmt }", true),
+        ("std::fmt", "pub fn g(fmt: u8) -> u8 { let _: Option<fmt::Error> = None; fmt }", false),
+        ("self::x::read", "pub fn g(read: fn() -> u8) -> u8 { read() }", true),
+        ("self::x::read", "pub fn g(a: u8) -> u8 { match a { read @ 1..=3 => read, _ => 0 } }", true),
+        ("self::x::read", "pub fn g() -> u8 { use super::x::E::*; let _ = A; let read = 1; read }", true),
+        ("self::x::read", "pub fn g() -> u8 { fn read() -> u8 { 1 } fn h() -> u8 { read() } h() }", true),
+        ("self::x::read", "pub fn g() -> u8 { const read: u8 = 1; read }", true),
+        ("self::x::E", "pub fn g() { struct E; let _: Option<E> = None; }", true),
+        ("self::x::E", "pub fn g(_: E) { struct E; let _: Option<E> = None; }", false),
+        ("self::x::read", "pub fn g() -> u8 { struct read { _a: u8 } read() }", false),
+        ("self::x::read", "pub fn g() -> u8 { let read = read(); read }", false),
+        ("self::x::read", "pub fn g() -> u8 { let a = read(); let read = a; read }", false),
+        ("self::x::read", "pub fn g() -> u8 { { let read = 1; let _ = read; } read() }", false),
+        ("self::x::read", "pub fn g(a: Option<u8>) -> u8 { match a { Some(read) => read, None => read() } }", false),
+        ("self::x::read", "pub fn g(a: Option<u8>) -> u8 { if let Some(read) = a { read } else { read() } }", false),
+        ("self::x::read", "pub fn g(a: Option<u8>) -> u8 { if let Some(read) = a.or(Some(read())) { read } else { 0 } }", false),
+        ("self::x::read", "pub fn g(a: Option<u8>) -> u8 { let Some(read) = a else { return read() }; read }", false),
+        ("self::x::read", "pub fn g(mut a: Option<u8>) -> u8 { while let Some(read) = a { a = None; let _ = read; } read() }", false),
+        ("self::x::read", "pub fn g() -> u8 { for read in 0..read() { let _ = read; } 1 }", false),
+        ("self::x::read", "pub fn g() -> u8 { let f = |read: u8| read; f(read()) }", false),
+        ("self::x::read", "pub fn g(a: u8) -> u8 { println!(\"{a} {}\", { let read = read(); read }); a }", false),
+        ("self::x::read", "macro_rules! m { () => { read() } } pub fn g() -> u8 { let read = 1; m!() + read }", false),
+        ("self::x::cap", "pub fn g(a: u8) -> u8 { match a { cap => 1, _ => 0 } }", false),
+        ("self::x::cap", "pub fn g(r: u8) -> u8 { const K: u8 = cap; K + r }", false),
+    ];
+    let top = "#![allow(clippy::all, dead_code, unused_variables, non_camel_case_types, non_upper_case_globals)]\n#![warn(unused_imports)]\n\
+               pub mod x { pub fn read() -> u8 { 1 } pub const cap: u8 = 1; pub enum E { A } }\n";
+    let mut files = vec![("Cargo.toml".to_string(), format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs".to_string(), String::new())];
+    for (n, (import, code, _)) in cases.iter().enumerate() {
+        // The same path from the root of the crate, which the module `c` isn't.
+        let own = code.replace("super::x", "self::x");
+        files.push((format!("examples/e{n}.rs"), format!("{top}use {import};\n{own}\nfn main() {{}}\n")));
+        files.push((format!("examples/d{n}/main.rs"), format!("{top}use {import};\npub mod b;\nfn main() {{}}\n")));
+        files.push((format!("examples/d{n}/b.rs"), format!("pub use super::*;\n{code}\n")));
+    }
+    let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    for (n, (import, code, is_unused)) in cases.iter().enumerate() {
+        for file in [format!("examples/e{n}.rs"), format!("examples/d{n}/main.rs")] {
+            let is_found = |all: &BTreeSet<Found>| all.iter().any(|f| f.0 == file && f.1 == 4 && f.2 == "unused_imports");
+            assert_eq!((is_found(&theirs), is_found(&ours)), (*is_unused, *is_unused), "{file}: use {import}; {code}");
+        }
+    }
+}
+
 /// #42: seed 610001 at 100 cases. A glob gives no other `String` where the macros that its module calls are seen to write no type and no `use`.
 #[test]
 fn a_macro_that_writes_no_type_leaves_what_a_glob_gives() {
