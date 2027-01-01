@@ -1087,6 +1087,7 @@ fn lint_expansions(
             if !made.has(whole.as_ref().unwrap_or(node), lint.within()) || hidden() {
                 return;
             }
+            let inside = start;
             let Some(start) = made.place(node, start, lint) else { return };
             if lint == Lint::UndocumentedUnsafeBlocks && is_explained(start) {
                 return;
@@ -1098,8 +1099,9 @@ fn lint_expansions(
             let sure = inner.sure || start.0 != 0;
             // Which macro prints is asked of the call that does, not of the one that writes it.
             let by = (lint == Lint::UseDebug).then(|| node.clone());
+            let unexpanded = unexpanded(made, node, inside);
             let (attrs_there, in_tests) = (Rc::new(around.collect()), Some(in_tests));
-            let scope = tokens::Scope { attrs: attrs_there, in_tests, constant, sure, shadow, by, ..inner.clone() };
+            let scope = tokens::Scope { attrs: attrs_there, in_tests, unexpanded, constant, sure, shadow, by, ..inner.clone() };
             let levels = levels(lint, &made.call, &attrs.of(&made.call), &scope, (crates, at), &macros);
             // There is no suggestion: the node's places are the expansion's, and an edit of a definition is one of all its calls.
             for level in levels {
@@ -1460,10 +1462,29 @@ fn may_be_rewritten_as_a_test<'a>(mut attrs: impl Iterator<Item = &'a str>, test
     test && attrs.any(|a| !is_builtin(a))
 }
 
-/// May the macro that `node` is a call of make a `#[test]` of what it is given? One of the file's shows what it
-/// does, and `test`, which says that only a test build has the file, decides for the others.
-fn may_be_made_a_test(node: &SyntaxNode, test: bool, macros: &HashMap<String, bool>) -> bool {
-    item_macro(node).is_some_and(|name| macros.get(&name).copied().unwrap_or(test))
+/// May a macro make a `#[test]` of what is at `inner` in the arguments of `node`? One of the file's shows what it
+/// does, and `test`, which says that only a test build has the file, decides for the others. What a macro writes shows what it makes a test of, but for
+/// the arguments of a call in there that isn't expanded.
+fn may_be_made_a_test(node: &SyntaxNode, inner: &tokens::Scope, test: bool, macros: &HashMap<String, bool>) -> bool {
+    let makes_one = |name: &String| macros.get(name).copied().unwrap_or(test);
+    inner.unexpanded.iter().any(makes_one) || inner.in_tests.is_none() && item_macro(node).is_some_and(|name| makes_one(&name))
+}
+
+/// [`tokens::Scope::unexpanded`] of what is at `start` in `call`, which `made` has where items are: that one's macro, if it isn't expanded, and those of
+/// the calls in its arguments.
+fn unexpanded(made: &crate::expansion::Expanded, call: &SyntaxNode, start: TextSize) -> Vec<String> {
+    let Some(name) = item_macro(call) else { return Vec::new() };
+    // The arguments of a call among tokens: `name ! ( .. )`.
+    let named = |tree: SyntaxNode| {
+        let mut before = std::iter::successors(tree.prev_sibling_or_token(), ra_ap_syntax::SyntaxElement::prev_sibling_or_token);
+        let mut next = || before.find(|e| !e.kind().is_trivia());
+        next().filter(|e| e.kind() == SyntaxKind::BANG)?;
+        next()?.into_token().filter(|t| t.kind() == SyntaxKind::IDENT).map(|t| t.text().to_string())
+    };
+    let at = call.token_at_offset(start).right_biased();
+    let trees = at.into_iter().flat_map(|t| t.parent_ancestors()).take_while(|n| n != call);
+    let within = trees.filter(|n| n.kind() == SyntaxKind::TOKEN_TREE).filter_map(named);
+    within.chain((!made.expands(call)).then_some(name)).collect()
 }
 
 /// The lints that clippy runs on a file as it is written, before a `cfg` takes anything out of it.
@@ -1585,8 +1606,8 @@ fn levels(
                 || (*test_code && !is_for_tests_by_its_own(lint, node))
                 || inner.in_tests.unwrap_or_else(|| is_made_a_test_by(inner, lint))
                 || may_be_rewritten_as_a_test(attrs, only_tests(view))
-                // The file's macros are read only here: most findings never ask. What one writes shows what it makes a test of.
-                || (inner.in_tests.is_none() && may_be_made_a_test(node, only_tests(view), macros))
+                // The file's macros are read only here: most findings never ask.
+                || may_be_made_a_test(node, inner, only_tests(view), macros)
         };
         if in_tests_allowed && is_test() {
             continue;

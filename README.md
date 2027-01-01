@@ -1412,7 +1412,7 @@ of the fixtures, as nagz expands nothing in a file that has one.
 `fixtures/seeded/expansions.rs.txt`, `expansions_of_functions.rs.txt`, `expansions_of_values.rs.txt`, `expansions_of_docs.rs.txt` and `more_expansions.rs.txt` have the cases where a definition and a call write something together, `shared_macros.rs.txt` those of several files, `macros_by_path.rs.txt` those by a path.
 
 A call is expanded when it is by the macro's name alone, after the definition and in its scope, and nothing else in the file has the name, or when a path names the macro (below).
-The levels are those at the call and in what the macro writes, and it is test code (`allow-unwrap-in-tests` and its kin) by what is around it in both: a `#[cfg(test)]` on the call itself is gone with the call, as clippy has it (#42). What nagz isn't sure of it leaves alone, without a word: a rule with
+The levels are those at the call and in what the macro writes, and it is test code (`allow-unwrap-in-tests` and its kin) by what is around it in both: a `#[cfg(test)]` on the call itself is gone with the call, as clippy has it (#42). What a call in there that isn't expanded makes of its arguments isn't known, so those may be a test where only a test build has the call. What nagz isn't sure of it leaves alone, without a word: a rule with
 `${..}`, a definition under a `cfg`, a call in the place of a type or a pattern, a fragment that it can't tell the end of. A file's calls may write four times
 its length and 16 KiB, at most 256 KiB, and what comes after that isn't looked at. Of calls that differ only in the types of integers (`imp!(u8); imp!(u16);`), one is, unless a rule in the file asks for such a type by its name.
 

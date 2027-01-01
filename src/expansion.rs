@@ -216,11 +216,19 @@ pub(crate) struct Expanded {
     unseen: Vec<usize>,
     /// What of the text the call writes, which the rest is around.
     written: Range<usize>,
+    /// Where the calls in it are that are expanded too, in order.
+    passed: Vec<Range<usize>>,
     /// Whether it is written by a call that another writes: where rustc has what is of more than one definition isn't worked out.
     nested: bool,
 }
 
 impl Expanded {
+    /// Whether what `call`, which this wrote, writes is known.
+    pub(crate) fn expands(&self, call: &SyntaxNode) -> bool {
+        let at = usize::from(call.text_range().start());
+        self.passed.binary_search_by_key(&at, |range| range.start).is_ok()
+    }
+
     fn piece(&self, at: usize) -> Option<&Piece> {
         let i = self.pieces.partition_point(|p| p.at.end <= at);
         self.pieces.get(i).filter(|p| p.at.contains(&at))
@@ -657,8 +665,9 @@ fn around(call: &SyntaxNode) -> Option<(String, &'static str)> {
     })
 }
 
-/// A macro by its text and its place there, what is around a call of it, the attributes there and what it is given but for types of numbers.
-type ButForTypes = (Source, TextSize, Option<SyntaxNode>, Vec<String>, String);
+/// A macro by its text and its place there, what is around a call of it, the attributes there, whether they make it test code ([`Expanded::in_tests`]),
+/// and what it is given but for types of numbers.
+type ButForTypes = (Source, TextSize, Option<SyntaxNode>, Vec<String>, bool, String);
 
 /// Which calls are expanded, and what of that is given.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -886,7 +895,7 @@ impl<'a> Expander<'a> {
             let is_call = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR | SyntaxKind::EXPR_STMT);
             let around = call.root.ancestors().find(|n| !is_call(n));
             let attrs = own_attrs(call.root).chain(call.attrs.iter().cloned()).chain(own_attrs(call.node)).collect();
-            if !self.of_types.insert((source, definition.at(), around, attrs, key)) {
+            if !self.of_types.insert((source, definition.at(), around, attrs, call.in_tests, key)) {
                 return None;
             }
         }
@@ -906,7 +915,7 @@ impl<'a> Expander<'a> {
         let text = format!("{before}{}{after}", expansion.text);
         let parse = nesting::parse(&text, nesting::edition(self.year)).filter(|p| p.errors().is_empty())?;
         let (pieces, unseen) = pieces(&expansion, call, (source, self.count, known_as.library.is_some()), before.len());
-        let made = Expanded {
+        let mut made = Expanded {
             root: parse.tree().syntax().clone(),
             text,
             call: call.root.clone(),
@@ -918,6 +927,7 @@ impl<'a> Expander<'a> {
             pieces,
             unseen,
             written: before.len()..before.len() + expansion.text.len(),
+            passed: Vec::new(),
             nested: call.depth > 0,
         };
         // The calls in it that are expanded, which have what they are given again.
@@ -955,6 +965,7 @@ impl<'a> Expander<'a> {
             }
         };
         if is_asked {
+            made.passed = passed;
             self.out.push(made);
         }
         Some(())
