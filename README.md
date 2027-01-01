@@ -389,6 +389,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::box_collection` | preview | gap; known: glob-in-module |
 | `clippy::builtin_type_shadow` | preview | gap |
 | `clippy::byte_char_slices` | preview | gap |
+| `clippy::cargo_common_metadata` | preview | a corpus compared without it; gap; nothing generated |
 | `clippy::cfg_not_test` | preview | a corpus compared without it; gap |
 | `clippy::chars_last_cmp` | preview | gap |
 | `clippy::chars_next_cmp` | preview | gap |
@@ -583,6 +584,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::needless_raw_strings` | preview | gap |
 | `clippy::needless_return` | preview | gap |
 | `clippy::needless_type_cast` | preview | a corpus compared without it; a difference in the fixtures; gap |
+| `clippy::negative_feature_names` | preview | a corpus compared without it; gap; nothing generated |
 | `clippy::new_ret_no_self` | preview | gap |
 | `clippy::no_mangle_with_rust_abi` | preview | gap |
 | `clippy::non_ascii_literal` | preview | a difference on a corpus; gap |
@@ -626,6 +628,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::read_zero_byte_vec` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::redundant_at_rest_pattern` | preview | gap |
 | `clippy::redundant_comparisons` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::redundant_feature_names` | preview | a corpus compared without it; gap; nothing generated |
 | `clippy::redundant_field_names` | preview | gap |
 | `clippy::redundant_pattern` | preview | gap |
 | `clippy::redundant_pub_crate` | preview | a corpus compared without it; a difference in the fixtures; gap |
@@ -747,6 +750,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::verbose_file_reads` | preview | a corpus compared without it; gap |
 | `clippy::while_float` | preview | a corpus compared without it; gap |
 | `while_true` | preview | a corpus compared without it; gap |
+| `clippy::wildcard_dependencies` | preview | a corpus compared without it; gap; nothing generated |
 | `clippy::wildcard_enum_match_arm` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::wildcard_imports` | preview | a difference in the fixtures; a difference on a corpus; gap; known: import; nothing generated |
 | `clippy::write_literal` | preview | gap |
@@ -2040,7 +2044,7 @@ Time, `nagz ~/.cargo/registry/src` (23,758 files, 4 threads, no cache, release b
 four runs each, `total_ms` on stderr): 24.8 to 28.3 s at the base (the branch of #40), 26.3 to 29.6 s with these lints off
 (they are off by default), 32.0 to 34.6 s with the 15 on (`-W clippy::..` for each).
 
-`lint_groups_priority` reads a `Cargo.toml` fixture (`fixtures/seeded/*.toml.txt`, marks `#~ lint`).
+`lint_groups_priority` and the lints of `src/cargo_metadata.rs` read a `Cargo.toml` fixture (`fixtures/seeded/*.toml.txt`, marks `#~ lint`).
 
 The seven lints that keep code from panicking (#103: `expect_used`, `panic`, `unreachable`, `unimplemented`,
 `panic_in_result_fn`, `indexing_slicing` and `string_slice`) were compared with clippy on 27 crates of crates.io, each with
@@ -3050,6 +3054,32 @@ Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2027-01-01, Linux
 
 **Time**, against main at a51078f with the lints off (2027-01-01, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 8368ee1 takes 5,085.6 M instructions before and 5,086.2 M after (+0.01%; two runs of one build
 differ by more; `valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`).
+
+### Twenty-first batch of #112: 4 lints on what a manifest says of its package
+
+`cargo_common_metadata`, `negative_feature_names`, `redundant_feature_names` and `wildcard_dependencies` of clippy's `cargo` group, in `src/cargo_metadata.rs`, ported from clippy's source at 1.100.0. They are off, as
+clippy's are, until something turns one on, and in preview. The fifth of that group, `multiple_crate_versions`, needs the graph of dependencies and isn't ported.
+
+- clippy asks `cargo metadata --no-deps` in the workspace's directory, whatever crate it compiles. So one crate that turns a lint on has the findings of all members, and two findings with the same words are printed once. nagz does the same.
+- `wildcard_dependencies` looks at cargo's first package alone: that of the first entry of `members` that has one, or the root's. A `"*"` in another member is no finding of clippy's, nor of nagz's.
+- **clippy gives these no place.** nagz's are in the member's `Cargo.toml`: at the feature, the dependency or the field that is empty, and at `[package]` for a field that is missing. The scoreboard matches them by message and help.
+- `cargo-ignore-publish` is read, and the features that an optional dependency gives count.
+- With `--base`, both sides ask the levels of every package, not only of those that the change reaches, when a manifest, a `clippy.toml`, a build script or the attributes of a file change, or a Rust file comes or goes. No other change can add one of these findings.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2027-01-01, Linux, 4 vCPU, toolchain 1.100.1), by line:
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::cargo_common_metadata` | 4 | 0 | 0 |
+| `clippy::negative_feature_names` | 5 | 0 | 0 |
+| `clippy::redundant_feature_names` | 6 | 0 | 0 |
+| `clippy::wildcard_dependencies` | 4 | 0 | 0 |
+
+**182 packages of crates.io, this repository and waaagh** at 8368ee1 (2027-01-01): clippy's own driver on an empty crate in each one's directory, which is all that these lints look at, and nagz on the manifests, by message and help.
+Both give 143 `cargo_common_metadata`, 10 `redundant_feature_names` and 3 `negative_feature_names`, and neither gives one that the other doesn't. None of them has a `wildcard_dependencies`: only the fixture and the tests speak for it.
+
+**Time**, against main at 9a1ec96 with the lints off (2027-01-01, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 8368ee1 takes 4,538.1 M instructions before and 4,538.8 M after (+0.01%), and 4,550.7 M with the four
+on (`valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`, and `-W clippy::cargo`). The findings are the same with them off.
 
 ### First batch of #113: 8 of rustc's own lints
 

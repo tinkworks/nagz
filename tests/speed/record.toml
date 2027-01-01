@@ -17,6 +17,7 @@ bounds = { allocations = 585, calls = 318, lints = ["clippy::trait_duplication_i
 branches = { allocations = 5122, calls = 812, lints = ["clippy::same_functions_in_if_condition", "clippy::unnested_or_patterns"], why = "over the budget when it was set (2026-12-21): the conditions of each `if` against each other, and the patterns of each arm, `let` and parameter for or-patterns that can be nested; also with `min_ident_chars` on (#112), the arguments of a macro of std's that bind a name too short for it are read too (2026-12-26)" }
 builtin_type_shadow = { allocations = 4, calls = 3, lints = ["clippy::builtin_type_shadow"] }
 calls = { allocations = 1962, calls = 3174, lints = ["clippy::big_endian_bytes", "clippy::create_dir", "clippy::empty_enums", "clippy::host_endian_bytes", "clippy::little_endian_bytes", "clippy::map_with_unused_argument_over_ranges", "clippy::string_lit_as_bytes", "clippy::try_err"] }
+cargo_metadata = { allocations = 25, calls = 1, lints = ["clippy::cargo_common_metadata", "clippy::negative_feature_names", "clippy::redundant_feature_names", "clippy::wildcard_dependencies"] }
 cases = { allocations = 1466, calls = 1071, lints = ["non_camel_case_types", "non_snake_case", "non_upper_case_globals"] }
 casts_and_ranges = { allocations = 50, calls = 9, lints = ["clippy::needless_parens_on_range_literals", "clippy::zero_ptr"] }
 collapsible_else_if = { allocations = 606, calls = 92, lints = ["clippy::collapsible_else_if"] }

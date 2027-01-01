@@ -9,6 +9,7 @@ mod builds;
 mod cache;
 mod cache_file;
 mod cargo_lints;
+mod cargo_metadata;
 mod cfg;
 mod change;
 mod check_cfg;

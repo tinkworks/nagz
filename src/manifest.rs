@@ -381,6 +381,10 @@ pub(crate) fn path_dependencies(doc: &Table, of_root: &Table) -> Vec<(String, bo
     dependency_tables(doc).filter_map(one).collect()
 }
 
+/// The names of the tables that have dependencies.
+pub(crate) const DEPENDENCY_TABLES: &[&str] =
+    &["dependencies", "dev-dependencies", "dev_dependencies", "build-dependencies", "build_dependencies"];
+
 /// Which table of a manifest a dependency is in.
 #[derive(Clone, Copy)]
 pub(crate) struct TableKind<'a> {
@@ -394,10 +398,9 @@ pub(crate) struct TableKind<'a> {
 
 /// Each dependency in the manifest `doc`, for every target, by the name it has there, and the table that it is in.
 pub(crate) fn dependency_tables(doc: &Table) -> impl Iterator<Item = (TableKind<'_>, &str, &Value)> {
-    const KINDS: &[&str] = &["dependencies", "dev-dependencies", "dev_dependencies", "build-dependencies", "build_dependencies"];
     let targets = doc.get("target").and_then(Value::as_table).into_iter().flatten().filter_map(|(name, t)| Some((name, t.as_table()?)));
     std::iter::once((None, doc)).chain(targets.map(|(name, table)| (Some(name.as_str()), table))).flat_map(|(target, place)| {
-        KINDS.iter().flat_map(move |kind| {
+        DEPENDENCY_TABLES.iter().flat_map(move |kind| {
             let of = TableKind { dev: kind.starts_with("dev"), build: kind.starts_with("build"), target };
             place.get(*kind).and_then(Value::as_table).into_iter().flatten().map(move |(name, value)| (of, name.as_str(), value))
         })

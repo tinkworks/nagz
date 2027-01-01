@@ -1,7 +1,7 @@
 //! The `clippy.toml` options of the lints that read the names of things: `absolute-paths-max-segments`, `absolute-paths-allowed-crates`, `disallowed-names`,
 //! `allowed-idents-below-min-chars` and the two beside it, `enum-variant-name-threshold`, `upper-case-acronyms-aggressive`, `avoid-breaking-exported-api`,
 //! `allow-private-module-inception`, `allow-renamed-params-for`, `missing-docs-in-crate-items`, `missing-docs-allow-unused`,
-//! `allow-exact-repetitions`, `allowed-prefixes`, `inherent-impl-lint-scope`, `recursive-self-in-type-definitions`, `warn-unsafe-macro-metavars-in-private-macros` and `msrv`, read as clippy 1.100.1's `conf.rs` does.
+//! `allow-exact-repetitions`, `allowed-prefixes`, `cargo-ignore-publish`, `inherent-impl-lint-scope`, `recursive-self-in-type-definitions`, `warn-unsafe-macro-metavars-in-private-macros` and `msrv`, read as clippy 1.100.1's `conf.rs` does.
 
 use crate::private_items::ImplScope;
 
@@ -55,6 +55,8 @@ pub(crate) struct ItemOptions {
     pub(crate) allow_exact_repetitions: bool,
     /// `allowed-prefixes`: what may be before the name of its module in an item's.
     pub(crate) allowed_prefixes: Vec<String>,
+    /// `cargo-ignore-publish`: `cargo_common_metadata` looks at packages that aren't published too.
+    pub(crate) cargo_ignore_publish: bool,
     /// `inherent-impl-lint-scope`.
     pub(crate) inherent_impl_scope: ImplScope,
     /// `recursive-self-in-type-definitions`: `use_self` looks at what a struct or an enum says of itself too.
@@ -83,6 +85,7 @@ impl Default for ItemOptions {
             missing_docs_allow_unused: false,
             allow_exact_repetitions: true,
             allowed_prefixes: DEFAULT_ALLOWED_PREFIXES.iter().map(ToString::to_string).collect(),
+            cargo_ignore_publish: false,
             inherent_impl_scope: ImplScope::Crate,
             recursive_self_in_type_definitions: true,
             order: crate::order_options::OrderOptions::default(),
@@ -144,6 +147,9 @@ impl ItemOptions {
         }
         if let Some(b) = flag("recursive-self-in-type-definitions") {
             self.recursive_self_in_type_definitions = b;
+        }
+        if let Some(b) = flag("cargo-ignore-publish") {
+            self.cargo_ignore_publish = b;
         }
         if let Some(b) = flag("allow-exact-repetitions") {
             self.allow_exact_repetitions = b;
