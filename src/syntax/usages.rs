@@ -9,7 +9,7 @@ use super::attributes::meta::{Attr, Meta};
 use super::impls::{built_in, has_a_macro, is_no_macro};
 use super::items::{is_no_item, visibility};
 use super::literals::{decimal, float, is_expression};
-use super::restrictions::{Whole, gives_a_cfg, has_attributes, is_built, is_kept, is_statement_left_out};
+use super::restrictions::{Whole, gives_a_cfg, has_attributes, is_built};
 use super::scan::{Demand, has_ident, wanted};
 use super::{OneBuild, Place, Sink};
 use crate::source::{cfg_attr, head_start, may_have, own_attr_nodes, own_attrs, predicate};
@@ -319,20 +319,25 @@ fn semicolon_after(node: &SyntaxNode) -> Option<SyntaxToken> {
     super::after(node).filter(|t| t.kind() == SyntaxKind::SEMICOLON)
 }
 
-/// Is something after the statement `node`, which is the expression `block`, in the build here without `cfg(test)`, and in the one with it?
-/// Where nothing is, `block` gives the block around it its value. No too where that isn't known, or `block` may not be there.
-fn is_followed(node: &SyntaxNode, block: &SyntaxNode, config: &Config) -> [bool; 2] {
+/// Is something after the statement `node` in the build here without `cfg(test)`, and in the one with it? Where nothing is, the block that
+/// it is gives the block around it its value. No too where that isn't known.
+fn is_followed(node: &SyntaxNode, config: &Config) -> [bool; 2] {
     let after = || node.siblings(Direction::Next).skip(1);
     if after().any(|n| !has_attributes(&n)) {
         return [true; 2];
     }
-    let own = built_in(block, config);
-    // The attributes of a statement that is an expression are the expression's.
-    let after: Vec<_> = after().map(|n| (built_in(&n.first_child().unwrap_or_else(|| n.clone()), config), n)).collect();
-    [false, true].map(|test| {
-        let is_on = |built: &[Option<bool>; 2]| built[usize::from(test)] == Some(true);
-        is_on(&own) && after.iter().any(|(built, n)| is_on(built) && !is_statement_left_out(n, config, test))
-    })
+    let after: Vec<_> = after().map(|n| there_in(&n, config)).collect();
+    [0, 1].map(|build| after.iter().any(|there| there[build] == Some(true)))
+}
+
+/// Is the statement `node`, or the value that a block ends with, in the build here without `cfg(test)` where the block is, and in the one
+/// with it? `None` where that isn't known. The attributes of a statement that is an expression are the expression's.
+fn there_in(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
+    if !has_attributes(node) {
+        return [Some(true); 2];
+    }
+    let inner = node.first_child().filter(|_| node.kind() == SyntaxKind::EXPR_STMT);
+    super::impls::kept_by_its_own([node].into_iter().chain(&inner), config)
 }
 
 /// A block that is a statement: `{ a; }`, whose `;` may go outside, and `{ a };`, whose `;` may go inside. A finding is of the block, which
@@ -344,48 +349,71 @@ fn block(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, one_bu
         return;
     }
     let Some(list) = block.stmt_list() else { return };
-    let tail = list.tail_expr();
     let end = block.syntax().text_range().end();
     let lines_between = |from, to| {
         let start = node.text_range().start();
         // Both are in the statement, whose text starts at its first token.
         node.text().slice(ra_ap_syntax::TextRange::new(from - start, to - start)).contains_char('\n')
     };
+    let whole = Whole { node: block.syntax(), config, outside, one_build };
     if let Some(semicolon) = statement.semicolon_token() {
-        let Some(tail) = tail.filter(|_| wanted(Lint::SemicolonInsideBlock)) else { return };
         // rustc says of a block with a label that something breaks out of it, whether or not it does.
-        if matches!(block.modifier(), Some(ast::BlockModifier::Label(_)))
+        if !wanted(Lint::SemicolonInsideBlock)
+            || matches!(block.modifier(), Some(ast::BlockModifier::Label(_)))
             || [node, block.syntax()].iter().any(|n| own_attr_nodes(n).next().is_some())
-            || !is_kept(tail.syntax(), node, config)
         {
             return;
         }
         let between = std::iter::successors(block.syntax().last_token().and_then(|t| t.next_token()), SyntaxToken::next_token);
-        if between.take_while(|t| *t != semicolon).any(|t| t.text().contains(')'))
-            || (config.semicolon_inside_block_ignore_singleline && !lines_between(tail.syntax().text_range().end(), end))
-        {
+        if between.take_while(|t| *t != semicolon).any(|t| t.text().contains(')')) {
             return;
         }
+        let ends = ends_with(&list, config, &|last| {
+            let is_value = match ast::Stmt::cast(last.clone()) {
+                Some(ast::Stmt::ExprStmt(statement)) => statement.semicolon_token().is_none(),
+                Some(_) => false,
+                None => true,
+            };
+            is_value && (!config.semicolon_inside_block_ignore_singleline || lines_between(last.text_range().end(), end))
+        });
         let message = "consider moving the `;` inside the block for consistent formatting";
-        sink(Lint::SemicolonInsideBlock, block.syntax(), head_start(block.syntax()), message.into());
-    } else if tail.is_none() && wanted(Lint::SemicolonOutsideBlock) {
-        let Some(ast::Stmt::ExprStmt(last)) = counted(list.statements()).last() else { return };
-        let Some(expression) = last.expr().filter(|_| last.semicolon_token().is_some()) else { return };
-        let Some(semicolon) = semicolon_after(expression.syntax()) else { return };
-        if !is_kept(last.syntax(), node, config)
-            || !is_kept(expression.syntax(), node, config)
-            || (config.semicolon_outside_block_ignore_multiline && lines_between(semicolon.text_range().start(), end))
-        {
+        let said = || (Lint::SemicolonInsideBlock, block.syntax().clone(), head_start(block.syntax()), message.into());
+        whole.report(ends.map(|ends| ends.then(said)), sink);
+    } else if wanted(Lint::SemicolonOutsideBlock) {
+        let ends = ends_with(&list, config, &|last| {
+            let Some(statement) = ast::ExprStmt::cast(last.clone()).filter(|s| s.semicolon_token().is_some()) else { return false };
+            let semicolon = statement.expr().and_then(|e| semicolon_after(e.syntax()));
+            semicolon.is_some_and(|s| !(config.semicolon_outside_block_ignore_multiline && lines_between(s.text_range().start(), end)))
+        });
+        if ends == [false; 2] {
             return;
         }
-        let builds = is_followed(node, block.syntax(), config);
-        if outside.is_some() && builds != [true; 2] {
-            return;
-        }
+        let is_followed = is_followed(node, config);
         let message = "consider moving the `;` outside the block for consistent formatting";
         let said = || (Lint::SemicolonOutsideBlock, block.syntax().clone(), head_start(block.syntax()), message.into());
-        one_build.report(builds.map(|is_followed| is_followed.then(said)), sink);
+        whole.report([0, 1].map(|build| (ends[build] && is_followed[build]).then(said)), sink);
     }
+}
+
+/// Does the block `list` end with what `is_wanted` is true of, a statement or its value, in the build here without `cfg(test)`, and in the
+/// one with it? Where a build leaves out the last, it ends with what is before that. No too where that isn't known.
+fn ends_with(list: &ast::StmtList, config: &Config, is_wanted: &dyn Fn(&SyntaxNode) -> bool) -> [bool; 2] {
+    let (mut is_open, mut ends) = ([true; 2], [false; 2]);
+    let mut last = list.tail_expr().map(|e| e.syntax().clone()).or_else(|| counted(list.statements()).last().map(|s| s.syntax().clone()));
+    while let Some(node) = last {
+        let there = there_in(&node, config);
+        for build in [0, 1] {
+            if is_open[build] && there[build] != Some(false) {
+                is_open[build] = false;
+                ends[build] = there[build] == Some(true) && is_wanted(&node);
+            }
+        }
+        if is_open == [false; 2] {
+            break;
+        }
+        last = node.prev_sibling().filter(|n| ast::Stmt::can_cast(n.kind()));
+    }
+    ends
 }
 
 /// What the lints of this module get wrong, which [`Lint::gap`] says.
@@ -397,14 +425,14 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::ImplTraitInParams | Lint::InlineTraitBounds => {
             "a function under a `cfg` in its file that isn't known to be on here, a parameter under one of \
-             those, or in a macro's arguments under one that `test` decides, and bounds in what a `cfg_attr` may give `automatically_derived` where nagz can't tell whether the run here has it, which \
+             those, and bounds in what a `cfg_attr` may give `automatically_derived` where nagz can't tell whether the run here has it, which \
              are left alone; a function in a file whose `mod` has a `cfg` that nagz can't tell to be \
              off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an attribute \
              macro rewrites, which is reported as it is written"
         }
         Lint::SemicolonInsideBlock | Lint::SemicolonOutsideBlock => {
             "a block under a `cfg` in its file that isn't known to be on here, or whose last statement or value is \
-             under one of those or under one that `test` decides, which is left alone, as is one with nothing after it but what may be off; one in a file whose `mod` has a `cfg` that nagz can't tell to be \
+             under one of those, which is left alone, as is one with nothing after it but what may be off; one in a file whose `mod` has a `cfg` that nagz can't tell to be \
              off here, which is reported; one that ends in the call of a macro that writes no expression, which is reported; one that a macro writes or \
              that is in the arguments of a macro that isn't std's; with the unstable `stmt_expr_attributes`, a block that has an attribute"
         }
@@ -603,11 +631,56 @@ mod tests {
             "#[allow(b)] { a };",
             "#[cfg(any())] { a; }",
             "{ a; #[cfg(target_feature = \"neon\")] b; }",
+            "{ if a {} #[cfg(target_feature = \"neon\")] b };",
+            "{ let a = 1; #[cfg(any())] b; }",
+            "{ let a = 1; #[cfg(any())] b };",
             "{ a; } #[cfg(target_feature = \"neon\")] b; }\nfn h() {",
             "{ a; } #[cfg(any())] b; }\nfn h() {",
         ] {
             assert_eq!((inside(block), outside(block)), (vec![], vec![]), "{block}");
         }
+    }
+
+    /// clippy 1.100.1 looks at what each build has (`cargo clippy --all-targets`, 2027-01-01).
+    #[test]
+    fn a_block_ends_with_what_a_build_has_of_it() {
+        let inside = |text: &str| places(Lint::SemicolonInsideBlock, &format!("fn f() {{\n{text}\ng() }}"));
+        let outside = |text: &str| places(Lint::SemicolonOutsideBlock, &format!("fn f() {{\n{text}\ng() }}"));
+        for block in [
+            "{ #[cfg(test)] a };",
+            "{ if a {} #[cfg(any())] b; };",
+            "{ if a {} #[cfg(test)] b; };",
+            "{ if a {} #[cfg(any())] fn b() {} };",
+            "{ #[cfg(not(test))] a; #[cfg(test)] b };",
+        ] {
+            assert_eq!((inside(block), outside(block)), (vec![(2, 1)], vec![]), "{block}");
+        }
+        for block in [
+            "{ a; #[cfg(any())] b; }",
+            "{ a; #[cfg(any())] b }",
+            "{ a; #[cfg(test)] let b = 1; }",
+            "{ let a = 1; #[cfg(test)] b; }",
+            "{ #[cfg(test)] a; #[cfg(not(test))] b; }",
+        ] {
+            assert_eq!((inside(block), outside(block)), (vec![], vec![(2, 1)]), "{block}");
+        }
+        // In the arguments of a macro too, where what is around its call counts.
+        let within = |attribute: &str| {
+            let text = format!("fn f() {{\n{attribute} println!(\"{{}}\", {{ {{ a; #[cfg(test)] let b = 1; }} 1 }});\n}}");
+            places(Lint::SemicolonOutsideBlock, &text).len()
+        };
+        let counts = ["", "#[cfg(not(test))]", "#[cfg(test)]", "#[cfg(any(test, target_feature = \"neon\"))]"].map(within);
+        assert_eq!(counts, [1, 1, 0, 0]);
+    }
+
+    /// clippy 1.100.1 asks what is around the function, and not its own `cfg(test)` (`cargo clippy --all-targets`, 2027-01-01).
+    #[test]
+    fn a_cfg_test_that_a_cfg_attr_gives_a_function_does_not_make_its_parameters_test_code() {
+        let count = |before: &str| places(Lint::ImplTraitInParams, &format!("{before} pub fn f(a: impl A) {{}}")).len();
+        assert_eq!(["#[cfg(test)]", "#[cfg_attr(not(any()), cfg(test))]", "#[cfg_attr(test, test)]"].map(count), [1, 1, 0]);
+        // Nor does it that one build alone has the parameter, in a macro's arguments too.
+        let within = "fn g() { println!(\"{}\", { pub fn f(#[cfg(test)] a: impl A) {} 1 }); }";
+        assert_eq!(places(Lint::ImplTraitInParams, within).len(), 1);
     }
 
     #[test]
