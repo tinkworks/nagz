@@ -339,7 +339,7 @@ impl Case {
 
 /// The lines of `text` that rustc finds an unreachable `pub` item on, in `build`, and whether it finds a name that globs
 /// give ambiguous; none when it doesn't compile there.
-fn hidden(text: &str, build: u8) -> Option<(BTreeSet<usize>, bool)> {
+fn hidden(text: &str, build: u8, edition: u16) -> Option<(BTreeSet<usize>, bool)> {
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
     let mut command = Command::new(rustc);
     // With `-o -` rustc still makes a file for the metadata where it runs: in the target directory's `tmp`, as the tests
@@ -348,7 +348,7 @@ fn hidden(text: &str, build: u8) -> Option<(BTreeSet<usize>, bool)> {
     if let Some(tmp) = tmp.filter(|tmp| std::fs::create_dir_all(tmp).is_ok()) {
         command.current_dir(tmp);
     }
-    command.args(["--edition", "2021", "--crate-type", "lib", "--crate-name", "generated", "--emit=metadata", "-o", "-"]);
+    command.args(["--edition", &edition.to_string(), "--crate-type", "lib", "--crate-name", "generated", "--emit=metadata", "-o", "-"]);
     command.args(["-W", "unreachable_pub", "-A", "unused", "--error-format=short"]);
     for flag in FLAGS.iter().enumerate().filter(|(i, _)| build >> i & 1 == 1).map(|(_, flag)| flag) {
         command.args(["--cfg", flag]);
@@ -371,10 +371,11 @@ fn hidden(text: &str, build: u8) -> Option<(BTreeSet<usize>, bool)> {
 
 /// The crate of `text`, as this code reads it, as it reads it when a name hides whatever its `cfg`, and as main read it: whether each function (or type) of
 /// each module is exported. By the functions alone, as the outline has items of its own beside those that are written.
-fn exported(text: &str) -> [Vec<Vec<bool>>; 3] {
+fn exported(text: &str, edition: u16) -> [Vec<Vec<bool>>; 3] {
     let root = PathBuf::new();
     let outlines = HashMap::from([(root.clone(), outline(text, 2024))]);
-    let krate = Crate::walk(&root, &Attrs::default(), &outlines, &Memory::default());
+    let mut krate = Crate::walk(&root, &Attrs::default(), &outlines, &Memory::default());
+    krate.edition_2015 = edition == 2015;
     let (this, plain, main) = (Names::new(&krate), Names::reading(&krate, false), main_rule::Names::new(&krate));
     let by = |at: &dyn Fn(usize, usize) -> bool| -> Vec<Vec<bool>> {
         let is_one = |item: &Item| matches!(item, Item::Fn { .. } | Item::Type { .. });
@@ -403,9 +404,9 @@ struct Outcome {
 fn run(seed: u64) -> Outcome {
     let case = Case::generate(seed);
     let (text, functions) = case.render();
-    let [this, plain, main] = exported(&text);
+    let [this, plain, main] = exported(&text, 2021);
     let mut out = Outcome::default();
-    let builds: Vec<(u8, (BTreeSet<usize>, bool))> = (0..BUILDS).filter_map(|build| Some((build, hidden(&text, build)?))).collect();
+    let builds: Vec<(u8, (BTreeSet<usize>, bool))> = (0..BUILDS).filter_map(|build| Some((build, hidden(&text, build, 2021)?))).collect();
     out.compiled = usize::from(!builds.is_empty());
     for function in functions.iter().filter(|f| !plain[f.at.0][f.at.1] && this[f.at.0][f.at.1]) {
         let exists: Vec<_> = builds.iter().filter(|(build, _)| function.cfgs.iter().all(|c| c.holds(*build))).collect();
@@ -472,12 +473,13 @@ fn an_item_that_main_exports_and_this_does_not_is_hidden_in_every_build_that_has
 
 /// #42: only the order of globs decides here, so the answer is rustc's both ways: up to five globs of three modules that have a
 /// type of one name, each for others or not, under a `cfg` or none, and by the module's name or an alias of it, in each of the
-/// eight builds. Of two globs of aliases nagz doesn't know which is first, nor when a type with a derive is there: with those it may export too much, and never too little.
+/// eight builds, in edition 2015 too, where a path may start at the crate's root. Of two globs of aliases nagz doesn't know which is
+/// first, nor when a type with a derive is there: with those it may export too much, and never too little.
 #[test]
 fn what_globs_hide_of_each_others_names_is_what_rustc_hides() {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let (mut shown, mut lost) = (0, 0);
-    for _ in 0..4 {
+    for edition in [2021, 2015, 2021, 2015, 2021, 2015] {
         let (mut text, mut functions) = (String::new(), Vec::new());
         for n in 0..80 {
             // By module, the `cfg` of its function and the globs that name it.
@@ -493,9 +495,16 @@ fn what_globs_hide_of_each_others_names_is_what_rustc_hides() {
             for (i, (of, public, cfg, aliased)) in globs.iter().enumerate() {
                 let (module, shown) = (["a", "b", "c"][*of], if *public { "pub " } else { "" });
                 let path = if *aliased { format!("al{i}") } else { module.to_string() };
-                lines.push(format!("{}{shown}use self::{path}::*;", when(cfg)));
+                let mut from = || {
+                    if edition == 2015 {
+                        [format!("m{n}"), format!("::m{n}"), "self".to_string()][rng.below(3)].clone()
+                    } else {
+                        "self".to_string()
+                    }
+                };
+                lines.push(format!("{}{shown}use {}::{path}::*;", when(cfg), from()));
                 if *aliased {
-                    aliases.push(format!("{}use self::{module} as al{i};", when(cfg)));
+                    aliases.push(format!("{}use {}::{module} as al{i};", when(cfg), from()));
                 }
             }
             for alias in aliases {
@@ -509,18 +518,18 @@ fn what_globs_hide_of_each_others_names_is_what_rustc_hides() {
             }
             text += "}\n";
         }
-        let [this, ..] = exported(&text);
+        let [this, ..] = exported(&text, edition);
         // The root's items are the modules `m`, and each has its three after it: a function is the only item of its module.
         let answers: Vec<bool> = this[1..].chunks(4).flat_map(|of| of[1..].iter().map(|items| items[0])).collect();
         assert_eq!(answers.len(), functions.len());
-        let builds: Vec<_> = (0..BUILDS).map(|build| (build, hidden(&text, build).expect("it compiles").0)).collect();
+        let builds: Vec<_> = (0..BUILDS).map(|build| (build, hidden(&text, build, edition).expect("it compiles").0)).collect();
         for ((line, cfg, known), ours) in functions.iter().zip(answers) {
             let has_it = |build: u8| cfg.as_ref().is_none_or(|cfg| cfg.holds(build));
             let theirs = builds.iter().any(|(build, hidden)| has_it(*build) && !hidden.contains(line));
-            assert!(ours == theirs || !known && ours, "exported here and in rustc, line {line} of:\n{text}");
+            assert!(ours == theirs || !known && ours, "exported here and in rustc, line {line}, edition {edition}, of:\n{text}");
             shown += usize::from(theirs);
             lost += usize::from(!theirs);
         }
     }
-    assert!(shown > 200 && lost > 200, "{shown} exported, {lost} not");
+    assert!(shown > 300 && lost > 300, "{shown} exported, {lost} not");
 }

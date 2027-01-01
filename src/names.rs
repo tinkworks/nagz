@@ -709,10 +709,15 @@ impl<'c, 'a> Names<'c, 'a> {
 
     /// What `path`, of the glob `i` in `m`, goes through on the way to its module.
     fn path(&self, (m, i): Place, path: &[String]) -> Path {
-        if self.krate.edition_2015 || self.krate.modules[m].block || self.krate.modules[m].items[i].is_late() {
+        if self.krate.modules[m].block || self.krate.modules[m].items[i].is_late() {
             return Path::Unknown;
         }
-        let (mut at, used) = self.start(m, path).unwrap_or((m, 0));
+        // In edition 2015 the path of a `use` starts at the root, with a `::` before it or none.
+        let elsewhere = || {
+            let is_global = path.first().is_some_and(String::is_empty);
+            if self.krate.edition_2015 { (0, usize::from(is_global)) } else { (m, 0) }
+        };
+        let (mut at, used) = self.start(m, path).unwrap_or_else(elsewhere);
         // Whether each name so far is one module's in every build: else another build may have a path of modules alone.
         let mut one = true;
         for name in &path[used..] {

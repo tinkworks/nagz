@@ -1902,6 +1902,48 @@ fn what_only_code_of_another_file_under_a_cfg_that_is_off_names_is_unused() {
     assert_eq!(of(theirs), expected);
 }
 
+/// Two globs of a module in edition 2015 whose modules `a` and `b` have a function of one name each, and whose function others can name. `@` is the
+/// path of the module that has them, from the crate's root.
+const GLOBS_OF_2015: &[(&str, &[char])] = &[
+    ("use self::b::*; pub use self::a::*;", &[]),
+    ("pub use self::a::*; use self::b::*;", &['a']),
+    ("use @::b::*; pub use @::a::*;", &[]),
+    ("pub use @::a::*; use ::@::b::*;", &['a']),
+    ("use ::@::b::*; pub use self::a::*;", &[]),
+    ("use crate::@::b::*; pub use @::a::*;", &[]),
+    ("pub use @::b::*; pub use self::a::*;", &['b']),
+    // A glob that goes through an import comes after the other.
+    ("use @::b as c; use self::c::*; pub use @::a::*;", &['a']),
+    ("use @::a as c; pub use @::c::*; use @::b::*;", &[]),
+];
+
+/// #42: seed 993003. In edition 2015 too rustc takes the name of the first glob, and the path of one may start at the crate's root.
+#[test]
+fn the_first_glob_of_edition_2015_hides_the_name_of_the_next() {
+    let lint = "clippy::missing_docs_in_private_items";
+    let manifest = "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2015\"\n[lints.clippy]\nmissing_docs_in_private_items = \"warn\"\n[workspace]\n";
+    let mut files = vec![("Cargo.toml".to_string(), manifest.to_string())];
+    // Of a glob whose path starts at the root there `unused_imports` says nothing yet.
+    let (mut root, mut expected) = ("//! Docs.\n#![allow(unused_imports)]\n".to_string(), BTreeSet::new());
+    for (i, (globs, exported)) in GLOBS_OF_2015.iter().enumerate() {
+        root += &format!("pub mod n{i};\n");
+        let text = format!(
+            "//! Docs.\n{}\n/// A.\nmod a {{\npub fn f() {{}}\n}}\n/// B.\nmod b {{\npub fn f() {{}}\n}}\n",
+            globs.replace('@', &format!("n{i}"))
+        );
+        for dir in ["src", "examples/ex"] {
+            files.push((format!("{dir}/n{i}/mod.rs"), text.clone()));
+            let hidden = [('a', 5), ('b', 9)].into_iter().filter(|(of, _)| !exported.contains(of));
+            expected.extend(hidden.map(|(_, line)| (format!("{dir}/n{i}/mod.rs"), line, lint.to_string())));
+        }
+    }
+    files.push(("src/lib.rs".to_string(), root.clone()));
+    files.push(("examples/ex/main.rs".to_string(), root + "fn main() {}\n"));
+    let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    assert_eq!(theirs.into_iter().filter(|f| f.2 == lint).collect::<BTreeSet<_>>(), expected);
+}
+
 /// #42: seed 9105. A macro's call that no build here has loads no file, so one beside the crate with a `#[path]` leaves nothing open.
 #[test]
 fn a_call_under_a_cfg_that_is_off_may_load_no_file() {
