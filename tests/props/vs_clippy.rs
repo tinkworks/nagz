@@ -805,11 +805,37 @@ fn what_a_body_has_is_no_use_of_an_import_called_so() {
         ("self::x::read", "pub fn g() -> u8 { let f = |read: u8| read; f(read()) }", false),
         ("self::x::read", "pub fn g(a: u8) -> u8 { println!(\"{a} {}\", { let read = read(); read }); a }", false),
         ("self::x::read", "macro_rules! m { () => { read() } } pub fn g() -> u8 { let read = 1; m!() + read }", false),
+        // A glob in a body is nearer than what is around that.
+        ("self::x::read", "mod m { use super::*; pub fn g(read: u8) -> u8 { use super::*; read() } }", false),
+        ("self::x::read", "pub fn g(read: u8) -> u8 { mod m { pub use super::*; } { use m::*; read() } }", false),
+        ("self::x::read", "pub mod m { pub fn g() -> u8 { let read = 1; { use super::*; read() } } }", false),
+        ("self::x::read", "pub mod m { pub fn g() -> u8 { use super::*; let read = 1; read } }", true),
+        ("self::x::read", "macro_rules! w { () => { use super::*; } } pub mod m { pub fn g(read: u8) -> u8 { w!(); read() } }", false),
+        (
+            "self::x::read",
+            "macro_rules! w { () => { use super::*; } } pub mod m { pub fn g(read: u8) -> u8 { println!(\"{}\", { w!(); read() }); 1 } }",
+            false,
+        ),
+        (
+            "self::x::read",
+            "macro_rules! w { ($($t:tt)*) => { $($t)* } } pub mod m { pub fn g(read: u8) -> u8 { w! { use super::*; } read() } }",
+            false,
+        ),
+        ("self::x::read", "macro_rules! w { () => { let _ = 1; } } pub mod m { pub fn g(read: u8) -> u8 { w!(); read } }", true),
+        // What a macro of std's is given may be a type.
+        ("self::x::stat", "pub fn g(stat: u8) { println!(\"{} {}\", stat, std::mem::size_of::<(u8, stat)>()); }", false),
+        ("self::x::stat", "pub fn g(stat: u8) { println!(\"{} {}\", stat, std::mem::size_of::<[stat; 2]>()); }", false),
+        ("self::x::stat", "pub fn g(stat: u8) { println!(\"{:?}\", std::ptr::null::<u8>() as *const stat); }", false),
+        ("self::x::stat", "pub fn g(stat: u8) { println!(\"{:?}\", std::ptr::null::<u8>() as *const (u8, stat)); }", false),
+        ("self::x::stat", "pub fn g(stat: u8) { println!(\"{:?}\", std::ptr::null_mut::<u8>() as *mut stat); }", false),
+        ("self::x::stat", "pub fn g(stat: u8) { println!(\"{}\", std::mem::size_of::<&stat>()); }", false),
+        ("self::x::stat", "pub fn g(stat: u8) { println!(\"{} {}\", stat, stat { a: 1 }.a); }", false),
+        ("self::x::stat", "pub fn g(stat: u8) { println!(\"{} {}\", std::mem::size_of::<(u8, u8)>(), (stat, 1).0); }", true),
         ("self::x::cap", "pub fn g(a: u8) -> u8 { match a { cap => 1, _ => 0 } }", false),
         ("self::x::cap", "pub fn g(r: u8) -> u8 { const K: u8 = cap; K + r }", false),
     ];
     let top = "#![allow(clippy::all, dead_code, unused_variables, non_camel_case_types, non_upper_case_globals)]\n#![warn(unused_imports)]\n\
-               pub mod x { pub fn read() -> u8 { 1 } pub const cap: u8 = 1; pub enum E { A } }\n";
+               pub mod x { pub fn read() -> u8 { 1 } pub const cap: u8 = 1; pub enum E { A } pub struct stat { pub a: u64 } }\n";
     let mut files = vec![("Cargo.toml".to_string(), format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs".to_string(), String::new())];
     for (n, (import, code, _)) in cases.iter().enumerate() {
         // The same path from the root of the crate, which the module `c` isn't.

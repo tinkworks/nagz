@@ -13,6 +13,7 @@
 
 mod locals;
 
+use self::locals::Local;
 use crate::gated::{levels_in, levels_of, macros_of};
 use crate::hidden::Tree;
 use crate::krate::Crate;
@@ -28,7 +29,7 @@ use crate::texts::{Texts, Wanted};
 use crate::{Config, Finding, Lint, nesting};
 use ra_ap_parser::LexedStr;
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
-use ra_ap_syntax::{AstNode, Edition, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
+use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use rowan::GreenNodeData;
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
@@ -40,7 +41,7 @@ use std::sync::OnceLock;
 
 pub(crate) const GAP: &str = "a trait, or what may be one: a type of another crate or one that is named by an import, a name of std's that isn't one of its types; a glob, but for one of a module in braces in the same file with nothing in it that may have a name that isn't seen (a trait, a macro's call, a `use` that isn't private, an attribute that may be a macro) and no more than 64 names; \
      an `as _`, a `crate as name` and a `pub use` that the crate exports, or may; a `pub` glob that gives nothing `pub`, where something uses it or the crate exports its module; an import whose name the \
-     module has for a second import too, or in a macro's arguments, where that isn't std's or may have a variable of its own; an import of the crate's or of another crate's that a `match` or an `if let` has a variable called as, \
+     module has for a second import too, or in a macro's arguments, where that isn't std's or may have a variable of its own or stand for a type there; one called as a variable of a body, where a glob in it, or a macro that may write one, is nearer; an import of the crate's or of another crate's that a `match` or an `if let` has a variable called as, \
      which may be a constant; one called as a variable under an attribute that may be a macro; one that only a macro of the crate, or of a package that it depends on by a path, \
      may name; one called as a primitive type, where that type is named and the import is of another crate's or a macro is called beside what it names, or where a macro's arguments or the definition of one that may be called there have that type; one in a file with an `include!`, or under an attribute that may be a macro; one that only code of another file under another `cfg` than `test` uses; a glob before a `pub` one of a module that isn't seen; and an import that a macro of a \
      crate outside of the tree uses by its bare name, one that is named through a module with a capital or one imported as `alloc`, `core` or `std` (`use super as M; M::name`), or one that the package's library has for the package's other crates, is taken for unused, as is a unit struct with a small first letter that a `let` names as its pattern";
@@ -440,6 +441,14 @@ const ALL: u8 = TYPES | VALUES | MACROS;
 /// The namespaces that `item` has its name in. A `macro_rules!` is left out: it is there only for what comes after it.
 fn spaces_of(item: &SyntaxNode) -> u8 {
     spaces_of_green(item.green())
+}
+
+/// Whether a macro is called in the place of a statement or an item of `list`, with no node made.
+fn has_a_call(list: &GreenNodeData) -> bool {
+    let kind_of = |node: &GreenNodeData| SyntaxKind::from(node.kind().0);
+    let of_a_statement = |c| if kind_of(c) == SyntaxKind::EXPR_STMT { c.children().find_map(NodeOrToken::into_node) } else { Some(c) };
+    let mut all = list.children().filter_map(NodeOrToken::into_node).filter_map(of_a_statement);
+    all.any(|c| matches!(kind_of(c), SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR))
 }
 
 /// [`spaces_of`], with no node made.
@@ -876,11 +885,6 @@ impl Code {
             Seen::Below => true,
             Seen::Macros => false,
         };
-        let has_a_call = |list: &SyntaxNode| {
-            let of_a_statement = |c: SyntaxNode| if c.kind() == SyntaxKind::EXPR_STMT { c.first_child() } else { Some(c) };
-            let mut all = list.children().filter_map(of_a_statement);
-            all.any(|c| matches!(c.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR))
-        };
         let is_a_list = |a: &SyntaxNode| matches!(a.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE);
         // Those outside of the module are of what is around it.
         let is_in_it = |a: &SyntaxNode| spot.module.as_ref().is_none_or(|of| of.text_range().contains_range(a.text_range()));
@@ -888,15 +892,22 @@ impl Code {
             && !import.is_a_macro
             && matches!(spot.how, Written::Alone)
             && spot.spaces() & import.spaces != 0
-            && spot.node.ancestors().filter(is_a_list).take_while(is_in_it).any(|list| {
-                let mut known = self.calls.borrow_mut();
-                *known.entry(list).or_insert_with_key(has_a_call)
-            })
+            && spot.node.ancestors().filter(is_a_list).take_while(is_in_it).any(|list| self.calls_a_macro(&list))
+    }
+
+    /// Whether a macro is called in the place of a statement or an item of `list`.
+    fn calls_a_macro(&self, list: &SyntaxNode) -> bool {
+        *self.calls.borrow_mut().entry(list.clone()).or_insert_with_key(|list| has_a_call(list.green()))
     }
 
     /// Whether a `use` in `range` has a glob.
     fn has_a_glob_in(&self, range: TextRange) -> bool {
         self.globs.get(self.globs.partition_point(|at| *at < range.start())).is_some_and(|at| *at < range.end())
+    }
+
+    /// Whether a macro's arguments or its definition in `range` have a glob.
+    fn has_a_glob_in_tokens_in(&self, range: TextRange) -> bool {
+        self.globs_in_tokens.iter().any(|at| range.contains(*at))
     }
 
     /// Whether what is at `at` is in a macro's definition.
@@ -969,8 +980,7 @@ impl Code {
     fn may_get(&self, list: &SyntaxNode, spot: &Spot, import: &Import<'_>) -> bool {
         let range = list.text_range();
         // What a macro is given, or writes, may go anywhere.
-        let is_in_tokens = || self.globs_in_tokens.iter().any(|at| range.contains(*at));
-        if !self.has_a_glob_in(range) || (self.glob_lists_around(list, spot).next().is_none() && !is_in_tokens()) {
+        if !self.has_a_glob_in(range) || (self.glob_lists_around(list, spot).next().is_none() && !self.has_a_glob_in_tokens_in(range)) {
             return false;
         }
         let names = self.names_of(list);
@@ -1394,6 +1404,24 @@ struct Candidate {
     tests_if_a_type: bool,
 }
 
+impl Candidate {
+    /// What its file knows of it, where it is called `name`.
+    fn import<'a>(&'a self, name: &'a str) -> Import<'a> {
+        Import {
+            name,
+            path: &self.path,
+            shared: self.shared,
+            is_alike: false,
+            std_around: 0,
+            is_root: false,
+            is_a_macro: self.kind == Kind::Macro,
+            spaces: self.spaces,
+            gives_no_type: false,
+            seen: Seen::Own(&self.scope, &self.own),
+        }
+    }
+}
+
 /// The most places under a `cfg` that are kept of a name: one with more is taken for used. Of the globs around one too.
 const MOST_UNDER_A_CFG: usize = 8;
 
@@ -1608,19 +1636,10 @@ pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(S
         let is_a_primitive = spot.is_a_primitive();
         open.retain(|&i| {
             let c = &found[i];
-            let import = Import {
-                name: word,
-                path: &c.path,
-                shared: c.shared,
-                is_alike: false,
-                std_around: 0,
-                is_root: false,
-                is_a_macro: c.kind == Kind::Macro,
-                spaces: c.spaces,
-                gives_no_type: false,
-                seen: Seen::Own(&c.scope, &c.own),
-            };
-            if code.is_a_local(&spot, &import) {
+            let import = c.import(word);
+            let local = code.local(&spot, &import);
+            if local != Local::No {
+                found[i].by_a_macro |= local == Local::UnlessByAMacro;
                 return true;
             }
             let named = code.names(&spot, &import);
@@ -2533,7 +2552,8 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         let Some(code) = self.code(file, &known) else { return Named::Yes };
         let mut all = Named::No;
         for spot in places.into_iter().filter_map(|at| code.spot(at, import.name)) {
-            if code.is_a_local(&spot, import) {
+            let local = code.local(&spot, import);
+            if local == Local::Yes || (local == Local::UnlessByAMacro && !self.krate.writes_globs) {
                 continue;
             }
             let mut named = code.names(&spot, import);

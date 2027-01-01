@@ -3,7 +3,7 @@
 //! rustc looks for a name from the inside out, and an import that is called as a variable is no more used by it than one that nothing names. What
 //! can't be told is no local here, so that the import counts as used.
 
-use super::{Code, Import, Seen, Spot, VALUES, Written, before, is_std, spaces_of_green};
+use super::{Code, Import, Seen, Spot, VALUES, Written, before, has_a_call, is_std, spaces_of_green};
 use crate::outline::segments;
 use crate::printing::keeps_arguments;
 use crate::syntax::bare;
@@ -31,12 +31,14 @@ struct Block {
     lets: Vec<(GreenToken, TextSize)>,
     /// With the namespaces that the item has its name in, before it too.
     items: Vec<(GreenToken, u8)>,
+    /// Whether one of the statements is the call of a macro.
+    calls: bool,
 }
 
 impl Block {
     /// By the green tree, as most blocks have neither what is asked for nor a node made yet.
     fn new(list: &SyntaxNode) -> Block {
-        let mut block = Block::default();
+        let mut block = Block { calls: has_a_call(list.green()), ..Block::default() };
         let mut end = TextSize::from(0);
         for child in list.green().children() {
             end += child.text_len();
@@ -225,27 +227,94 @@ fn is_a_value_in_tokens(token: &SyntaxToken) -> bool {
     if token.kind() == SyntaxKind::STRING {
         return true;
     }
-    // A type is after one of these, or a primitive.
-    let is_after_one = before(token).is_some_and(|t| matches!(t.text(), ":" | "::" | "<" | "as" | "->" | "dyn"));
-    !is_after_one && !is_primitive(token.text())
+    !may_be_a_type(token) && !is_primitive(token.text())
+}
+
+/// Whether `token`, in the arguments of a macro, may stand for a type by what is around it: `a as *const name`, `f::<(u8, name)>()` and
+/// `name { a: 1 }`.
+fn may_be_a_type(token: &SyntaxToken) -> bool {
+    let mut after = std::iter::successors(token.next_token(), SyntaxToken::next_token);
+    if after.find(|t| !t.kind().is_trivia()).is_some_and(|t| t.text() == "{") {
+        return true;
+    }
+    let begins_one = |t: &SyntaxToken| {
+        t.kind() == SyntaxKind::LIFETIME_IDENT || matches!(t.text(), ":" | "::" | "as" | "->" | "dyn" | "const" | "mut" | "&" | "&&")
+    };
+    // A tuple or an array is a type where it is in the place of one. A call's arguments and what is in braces are not.
+    let brackets = token.parent_ancestors().take_while(|a| {
+        let open = a.first_token().filter(|open| a.kind() == SyntaxKind::TOKEN_TREE && matches!(open.text(), "(" | "["));
+        open.and_then(|open| before(&open)).is_some_and(|t| t.text() != "!")
+    });
+    let mut all = std::iter::once(NodeOrToken::Token(token.clone())).chain(brackets.map(NodeOrToken::Node));
+    all.any(|part| {
+        let first = match &part {
+            NodeOrToken::Token(token) => Some(token.clone()),
+            NodeOrToken::Node(tree) => tree.first_token(),
+        };
+        first.and_then(|t| before(&t)).is_some_and(|t| begins_one(&t)) || is_after_an_open_angle(&part)
+    })
+}
+
+/// Whether a `<` is open before `part` among the tokens beside it. That may be a comparison too: nothing in tokens tells.
+fn is_after_an_open_angle(part: &NodeOrToken<SyntaxNode, SyntaxToken>) -> bool {
+    let (list, at) = match part {
+        NodeOrToken::Token(token) => (token.parent(), token.text_range().start()),
+        NodeOrToken::Node(tree) => (tree.parent(), tree.text_range().start()),
+    };
+    let beside = list.into_iter().flat_map(|list| list.children_with_tokens()).take_while(|p| p.text_range().start() < at);
+    let open = beside.filter_map(NodeOrToken::into_token).fold(0_usize, |open, t| match t.text() {
+        "<" => open + 1,
+        "<<" => open + 2,
+        ">" => open.saturating_sub(1),
+        ">>" => open.saturating_sub(2),
+        _ => open,
+    });
+    open > 0
+}
+
+/// Whether the arguments of a macro that `token` is in call another that isn't known to leave them what they are, which may write a glob.
+fn is_beside_a_call(token: &SyntaxToken) -> bool {
+    let Some(all) = token.parent_ancestors().filter(|a| a.kind() == SyntaxKind::TOKEN_TREE).last() else { return false };
+    let mut bangs = all.descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| t.text() == "!");
+    bangs.any(|t| before(&t).is_some_and(|name| name.kind() == SyntaxKind::IDENT && !keeps_arguments(name.text())))
+}
+
+/// What a name in a body is to an import called so.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Local {
+    /// It may be the import, as far as the body says.
+    No,
+    /// The body has something nearer.
+    Yes,
+    /// The same, unless a macro that is called nearer than that writes a glob, which only the crate can say.
+    UnlessByAMacro,
 }
 
 impl Code {
     /// Whether `spot` is a name that the body around it has for something nearer than `import`.
-    pub(super) fn is_a_local(&self, spot: &Spot, import: &Import<'_>) -> bool {
+    pub(super) fn local(&self, spot: &Spot, import: &Import<'_>) -> Local {
         if spot.in_a_macro || import.is_a_macro || !matches!(spot.how, Written::Alone) {
-            return false;
+            return Local::No;
         }
-        self.is_nearer(spot, import) && !self.is_rewritten(&spot.node)
+        let local = self.nearer(spot, import);
+        if local != Local::No && self.is_rewritten(&spot.node) { Local::No } else { local }
     }
 
-    fn is_nearer(&self, spot: &Spot, import: &Import<'_>) -> bool {
+    fn nearer(&self, spot: &Spot, import: &Import<'_>) -> Local {
         if let Some(pat) = spot.node.parent().and_then(ast::IdentPat::cast) {
-            return is_new(&pat, import);
+            return if is_new(&pat, import) { Local::Yes } else { Local::No };
         }
         let is_in_tokens = spot.is_in_tokens();
         // What a macro's arguments have is asked about only where something has the name.
-        let is_told = || !is_in_tokens || (spot.spaces() & VALUES != 0 && is_a_value_in_tokens(&spot.token));
+        let told = |passes_a_call: bool| {
+            if is_in_tokens && (spot.spaces() & VALUES == 0 || !is_a_value_in_tokens(&spot.token)) {
+                Local::No
+            } else if passes_a_call || (is_in_tokens && is_beside_a_call(&spot.token)) {
+                Local::UnlessByAMacro
+            } else {
+                Local::Yes
+            }
+        };
         let wanted = if is_in_tokens { VALUES } else { spot.spaces() };
         // `a` and `a()`, but no pattern, where a variable has no place.
         let is_of_a_path = |a: &SyntaxNode| matches!(a.kind(), SyntaxKind::NAME_REF | SyntaxKind::PATH_SEGMENT | SyntaxKind::PATH);
@@ -253,10 +322,11 @@ impl Code {
         // One with a capital letter is taken for a constant or a type.
         let may_be_a_variable = wanted == VALUES && !import.name.starts_with(char::is_uppercase);
         let mut sees_variables = may_be_a_variable && (is_in_tokens || is_an_expression());
+        let mut passes_a_call = false;
         let mut child = spot.node.clone();
         for scope in spot.node.ancestors().skip(1) {
             if sees_variables && is_bound_by(&scope, &child, import.name) {
-                return is_told();
+                return told(passes_a_call);
             }
             if scope.kind() == SyntaxKind::STMT_LIST {
                 let block =
@@ -264,24 +334,29 @@ impl Code {
                 if sees_variables
                     && block.first_let(import.name).is_some_and(|end| scope.text_range().start() + end <= child.text_range().start())
                 {
-                    return is_told();
+                    return told(passes_a_call);
                 }
                 // The import is an item of this block, and what is around that is further out.
                 if matches!(import.seen, Seen::Own(of, _) if of.list == scope) {
-                    return false;
+                    return Local::No;
                 }
                 if wanted & !block.spaces(import.name) == 0 {
-                    return is_told();
+                    return told(passes_a_call);
                 }
+                // A glob here is nearer than all that is further out, and may give the import.
+                if self.glob_lists.contains(&scope) || self.has_a_glob_in_tokens_in(scope.text_range()) {
+                    return Local::No;
+                }
+                passes_a_call |= block.calls;
             }
             if matches!(scope.kind(), SyntaxKind::MODULE | SyntaxKind::SOURCE_FILE) {
-                return false;
+                return Local::No;
             }
             // An item in a body sees the items there, but no variable.
             sees_variables &= scope.kind() == SyntaxKind::MACRO_CALL || !ast::Item::can_cast(scope.kind());
             child = scope;
         }
-        false
+        Local::No
     }
 
     /// Whether an attribute around `node` may be a macro, which may ask for an import by the name of a parameter, as rstest's does.
@@ -331,6 +406,16 @@ mod tests {
         ] {
             assert_eq!(is_unused(code), [false; 2], "{code}");
         }
+    }
+
+    #[test]
+    fn a_glob_in_a_body_may_give_a_private_function() {
+        let is_dead = |body: &str| {
+            let code = format!("fn name() -> u8 {{ 1 }}\npub mod m {{ pub fn f(name: u8) -> u8 {{ {body} }} }}\n");
+            !found(&[("src/lib.rs", &code)], Lint::DeadCode).is_empty()
+        };
+        assert!(is_dead("name"));
+        assert!(!is_dead("use super::*; name()"));
     }
 
     #[test]
