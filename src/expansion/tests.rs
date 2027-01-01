@@ -712,3 +712,66 @@ fn what_the_call_leaves_open_is_left_alone() {
     assert_eq!(count(Lint::UnusedPeekable, &format!("m! {{ fn f(b: Vec<u8>) {{ {peeks} for c in a {{}} }} }}")), 1);
     assert_eq!(count(Lint::UnusedPeekable, &format!("fn f(b: Vec<u8>) {{ m! {{ {peeks} }} for c in a {{}} }}")), 0);
 }
+
+/// What a definition and a call write together: a type with a name that the call gives, a path that it gives a statement, and the like.
+#[test]
+fn what_two_write_together_is_left_to_clippy() {
+    let count = |lint, rules: &str, call: &str| found(&[lint], &format!("macro_rules! m {{ {rules} }}\n{call}\n")).len();
+    let fields = "{ part_one: u8, part_two: u8, part_three: u8 }";
+    assert_eq!(count(Lint::StructFieldNames, &format!("($t:ty) => {{ struct S {fields} }}"), "m!(u8);"), 1);
+    assert_eq!(count(Lint::StructFieldNames, &format!("($n:ident) => {{ struct $n {fields} }}"), "m!(S);"), 0);
+    let variants = "{ RedColor, BlueColor, GreenColor }";
+    assert_eq!(count(Lint::EnumVariantNames, &format!("() => {{ enum E {variants} }}"), "m!();"), 1);
+    assert_eq!(count(Lint::EnumVariantNames, &format!("($n:ident) => {{ enum $n {variants} }}"), "m!(E);"), 0);
+    assert_eq!(count(Lint::EnumVariantNames, "($v:ident) => { enum E { RedColor, $v, GreenColor } }", "m!(BlueColor);"), 0);
+    let error = "pub struct Error; impl std::error::Error for Error {}";
+    assert_eq!(count(Lint::ErrorImplError, &format!("() => {{ {error} }}"), "m!();"), 1);
+    assert_eq!(count(Lint::ErrorImplError, &format!("() => {{ {error} }}"), "mod std {} m!();"), 0);
+    assert_eq!(count(Lint::TupleArrayConversions, "() => { fn f(a: (u8, u8)) { let b = [a.0, a.1]; } }", "m!();"), 1);
+    assert_eq!(count(Lint::TupleArrayConversions, "($i:tt) => { fn f(a: [u8; 2]) { let b = (a[0], a[$i]); } }", "m!(1);"), 0);
+    assert_eq!(count(Lint::PathStatements, "($a:ident) => { fn f(b: u8) { b; } }", "m!(c);"), 1);
+    assert_eq!(count(Lint::PathStatements, "($e:expr) => { fn f() { $e; } }", "const A: u8 = 1; m!(A);"), 0);
+    assert_eq!(count(Lint::UselessConcat, "() => { fn f() { let a = concat!(\"a\"); } }", "m!();"), 1);
+    assert_eq!(count(Lint::UselessConcat, "($a:literal) => { fn f() { let a = concat!($a); } }", "m!(\"a\");"), 0);
+    let compares = |rules: &str, call| {
+        count(Lint::FloatCmpConst, &format!("{rules} => {{ const A: f32 = 1.5; fn f(b: f32) -> bool {{ {call} }} }}"), "m!(1.0);")
+    };
+    assert_eq!(compares("($e:expr)", "b == A"), 1);
+    assert_eq!(compares("($e:expr)", "b + $e == A"), 0);
+}
+
+/// The parentheses that keep a `$e` in one piece are nobody's, and a definition's own around it aren't the call's.
+#[test]
+fn double_parentheses_are_those_of_the_call() {
+    let of =
+        |code: &str| found(&[Lint::DoubleParens], &format!("macro_rules! m {{ ($e:expr) => {{ g(($e)) }} }}\nfn f(a: u8) {{ {code} }}\n"));
+    assert_eq!(of("m!(a);"), []);
+    assert_eq!(of("m!((a));"), []);
+    assert_eq!(of("m!(((a)));").len(), 1);
+}
+
+/// `unused_unit` starts with the space before the arrow, as the call has it.
+#[test]
+fn the_space_before_an_arrow_is_that_of_the_call() {
+    let of = |code: &str| found(&[Lint::UnusedUnit], &format!("macro_rules! m {{ ($($t:tt)*) => {{ $($t)* }} }}\nm! {{ {code} }}\n"));
+    let at = |line, column| vec![(Lint::UnusedUnit, line, column)];
+    assert_eq!(of("fn f() -> () {}"), at(2, 12));
+    assert_eq!(of("fn f()-> () {}"), at(2, 12));
+    assert_eq!(of("fn f() // a\n  -> () {}"), at(2, 17));
+    assert_eq!(of("fn f() /* a */ -> () {}"), at(2, 20));
+    // The value of a block that the call is the end of isn't there to see.
+    assert_eq!(found(&[Lint::UnusedUnit], "macro_rules! m { ($($t:tt)*) => { $($t)* } }\nfn f() { m! { () }; }\n"), []);
+}
+
+/// What comes after a call may use what the call names.
+#[test]
+fn a_name_that_is_used_after_the_call_is_left_alone() {
+    let rules = "macro_rules! m { ($($t:tt)*) => { $($t)* } }\n";
+    for (lint, code) in [
+        (Lint::AssertionsOnResultStates, "let r: Result<u8, u8> = g(); assert!(r.is_ok());"),
+        (Lint::NeedlessRangeLoop, "for i in 0..v.len() { g(v[i]); }"),
+    ] {
+        assert_eq!(found(&[lint], &format!("{rules}m! {{ fn f(v: Vec<u8>) {{ {code} }} }}\n")).len(), 1, "{code}");
+        assert_eq!(found(&[lint], &format!("{rules}fn f(v: Vec<u8>) {{ m! {{ {code} }} }}\n")), [], "{code}");
+    }
+}
