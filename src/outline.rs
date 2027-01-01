@@ -9,6 +9,7 @@ use crate::gated::{self, Gate, Implemented, Pending, Via};
 use crate::lints::Within;
 use crate::modtree::{module_name, squeeze};
 use crate::nesting;
+use crate::private_items;
 use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start, own_attrs};
 use crate::syntax::exported_docs;
@@ -642,7 +643,7 @@ fn name(item: &impl HasName) -> String {
 }
 
 /// `r#type` is the name `type`.
-fn bare(name: &str) -> String {
+pub(crate) fn bare(name: &str) -> String {
     name.strip_prefix("r#").unwrap_or(name).to_string()
 }
 
@@ -975,7 +976,10 @@ impl Reader<'_> {
     fn place(&self, c: &gated::Candidate) -> Option<At> {
         let Some((made, text, lines)) = self.made else { return Some(self.at(c.start)) };
         // Only the file's own macros are expanded here, so the place is in the file.
-        let (_, start) = made.place(&c.node, c.start, c.lint).filter(|_| made.has(&c.node, Within::Written))?;
+        // Clippy asks of most of these lints whether a macro wrote the item.
+        let of_a_call = private_items::LINTS.contains(&c.lint) && c.lint != crate::Lint::RedundantPubCrate;
+        let within = if of_a_call { Within::Given } else { Within::Written };
+        let (_, start) = made.place(&c.node, c.start, c.lint).filter(|_| made.has(&c.node, within))?;
         let (line, column) = lines.position(text, start);
         Some(At { line, column })
     }
@@ -1004,6 +1008,7 @@ impl Reader<'_> {
         if let Some(config) = self.demanded {
             let mut out = Vec::new();
             exported_items::candidates(node, &mut out);
+            crate::work::metered("private_items", || private_items::candidates(node, config, &mut out));
             if self.made.is_none() {
                 crate::work::metered("absolute_paths", || crate::syntax::absolute_paths::candidates(node, config, &mut out));
             }
@@ -1046,6 +1051,10 @@ impl Reader<'_> {
                 Via::ByMacro(name) => Gate::ByMacro(name.clone()),
                 Via::Jumps(calls) => Gate::Jumps(calls.clone()),
                 Via::Expands { name, public } => Gate::Expands { name: name.clone(), public: *public },
+                Via::Placed(placed) => Gate::Placed { back: out.len() - before, placed: placed.clone() },
+                // Those of what nothing exports are made here too.
+                Via::Item if private_items::LINTS.contains(&c.lint) && out.len() > before => Gate::Item { back: out.len() - before },
+                _ if private_items::LINTS.contains(&c.lint) => Gate::Never,
                 // What nothing exports waits for its traits, if it has any.
                 Via::Never if c.asks.is_some() => Gate::Never,
                 _ if !c.traits.is_empty() || !c.hides.is_empty() => Gate::Never,

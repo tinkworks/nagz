@@ -545,6 +545,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::misrefactored_assign_op` | preview | gap |
 | `clippy::missing_assert_message` | preview | a corpus compared without it; gap |
 | `clippy::missing_asserts_for_indexing` | preview | a corpus compared without it; a difference in the fixtures; gap |
+| `clippy::missing_docs_in_private_items` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::missing_enforced_import_renames` | preview | gap; nothing generated |
 | `clippy::missing_errors_doc` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::missing_inline_in_public_items` | preview | a corpus compared without it; a difference in the fixtures; gap |
@@ -556,10 +557,12 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::mixed_read_write_in_expression` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::mod_module_files` | preview | a corpus compared without it; gap |
 | `clippy::module_inception` | preview | gap |
+| `clippy::module_name_repetitions` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::modulo_arithmetic` | preview | a corpus compared without it; gap |
 | `clippy::modulo_one` | preview | gap |
 | `clippy::multi_assignments` | preview | gap |
 | `clippy::multiple_bound_locations` | preview | gap |
+| `clippy::multiple_inherent_impl` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::must_use_unit` | preview | gap |
 | `clippy::mut_from_ref` | preview | gap |
 | `clippy::mutex_atomic` | preview | a corpus compared without it; gap |
@@ -624,6 +627,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::redundant_comparisons` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::redundant_field_names` | preview | gap |
 | `clippy::redundant_pattern` | preview | gap |
+| `clippy::redundant_pub_crate` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `redundant_semicolons` | preview | a corpus compared without it; gap |
 | `clippy::redundant_static_lifetimes` | preview | gap |
 | `clippy::redundant_test_prefix` | preview | a corpus compared without it; gap |
@@ -2824,6 +2828,59 @@ What is missed is in the fixtures without a mark, such as a constant by a path (
 - `missing_trait_methods` misses a trait of another file or crate, such as `syn::visit::Visit` with its 188 methods: 5,487 of 20,582. `float_cmp_const` and `tuple_array_conversions` have next to nothing here, so only the fixtures speak for those.
 
 **Time**, against main at 6599338 with the lints off (2026-12-31, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 2a511d1 takes 5,064.2 M instructions before and 5,067.8 M after (+0.07%,
+`valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`). The findings are the same.
+
+### Eighteenth batch of #112: 4 lints on where an item is among the crate's modules
+
+`missing_docs_in_private_items`, `module_name_repetitions` and `multiple_inherent_impl` of clippy's `restriction` group, and `redundant_pub_crate` of its `nursery`, in `src/private_items.rs`, ported from
+clippy's source at 1.100.0. They are off, as clippy's are, until something turns one on, and in preview. Nearly every item is a candidate, so they are in the outlines that `src/exported_items.rs` makes only then.
+
+- `missing_docs_in_private_items` is about what the crate doesn't export, and has no finding in a build of tests, as in clippy. A module in a file has the docs and the levels of that file too. Clippy takes a variant with a value
+  (`A = 1`), a field written `r#in` and a safe function with a `#[target_feature]` for a proc macro's, and so does this. `missing-docs-allow-unused` is read; with `missing-docs-in-crate-items` the lint says nothing.
+- `redundant_pub_crate` asks what the visibility names: `pub(super)` is the crate's root in a module of that. Clippy leaves an import of a macro alone, so one of another crate's item has no finding here, as it may be a macro.
+- `module_name_repetitions` reads `allow-exact-repetitions` and `allowed-prefixes`.
+- `multiple_inherent_impl` tells the `impl`s of a type apart by the type's arguments and the bounds, as they are written, with the names in them resolved. Each build counts by itself. `inherent-impl-lint-scope` is read.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2027-01-01, Linux, 4 vCPU, toolchain 1.100.1; with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::missing_docs_in_private_items` | 5523 | 3 | 31 |
+| `clippy::module_name_repetitions` | 38 | 0 | 1 |
+| `clippy::multiple_inherent_impl` | 58 | 0 | 4 |
+| `clippy::redundant_pub_crate` | 53 | 0 | 4 |
+
+The 3 that nagz alone has are under a `cfg` with a value (`wins_x = "x"`, `panic = "abort"`), which it can't tell to be off. What is missed is what a macro writes, gets or may export, an item under an attribute that may be
+a macro, one in a body, and two `impl`s that say one thing in other words (`Generic<Same>` and `Generic<a::Same>`).
+
+**On this repository and on waaagh** at 8368ee1 (`cargo clippy --workspace --all-targets` with the four on, 2027-01-01), by line and message:
+
+| lint | both | nagz only: behind the feature `types`, which that run doesn't build | nagz only: the rest | clippy only |
+|---|--:|--:|--:|--:|
+| `missing_docs_in_private_items`, here | 2,105 | 585 | 0 | 0 |
+| `module_name_repetitions`, here | 1 | 0 | 0 | 0 |
+| `multiple_inherent_impl`, here | 13 | 3 | 0 | 0 |
+| `redundant_pub_crate`, here | 829 | 30 | 0 | 0 |
+| `missing_docs_in_private_items`, waaagh | 773 | 0 | 0 | 0 |
+| `module_name_repetitions`, waaagh | 5 | 0 | 0 | 0 |
+| `multiple_inherent_impl`, waaagh | 4 | 0 | 0 | 0 |
+| `redundant_pub_crate`, waaagh | 99 | 0 | 0 | 0 |
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/ci/nagz --lints <the 4> --work DIR --target DIR --out result.json`, then `table`, on the 317 crates of a local cargo registry
+(2027-01-01, Linux, 4 vCPU, clippy 1.100.1); 168 of them build offline.
+
+| lint | both | nagz only: `cfg` off | nagz only: test code | nagz only: file not read | nagz only: unexplained | clippy only |
+|---|--:|--:|--:|--:|--:|--:|
+| `missing_docs_in_private_items` | 9780 | 2453 | 0 | 1892 | 59 | 1130 |
+| `module_name_repetitions` | 357 | 80 | 0 | 3637 | 0 | 0 |
+| `multiple_inherent_impl` | 89 | 9 | 0 | 175 | 1 | 7 |
+| `redundant_pub_crate` | 749 | 829 | 65 | 629 | 20 | 226 |
+
+- **The 80 that the script can't explain** are in three crates, under `cfg`s of several lines, which it doesn't read: `portable-atomic` and `miniz_oxide` by the target, and `rustix` in files in which clippy finds nothing at all.
+- Most of what is missed is in the call of a macro of another crate or of std's (`cfg_if!`, `cfg_select!` in zlib-rs, the macros of libc) and, for `redundant_pub_crate`, an import of another crate's item.
+- This showed two false positives, which are fixed and in the tests: a variant with a value, and an `impl` of an alias that has arguments (`type B = A<u8>;`), which was one with that of another alias.
+
+**Time**, against main at 876e52d with the lints off (2027-01-01, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 8368ee1 takes 5,067.4 M instructions before and 5,069.9 M after (+0.05%,
 `valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`). The findings are the same.
 
 ### First batch of #113: 8 of rustc's own lints
