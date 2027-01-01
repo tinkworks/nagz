@@ -2455,6 +2455,98 @@ fn a_block_that_ends_its_function_in_one_build_is_no_statement_there() {
     assert!(in_the("src/lib.rs") > in_the("examples/e.rs") && in_the("examples/e.rs") > 10, "{theirs:?}");
 }
 
+/// #42: what a macro of the file writes is test code by the attributes that it has there, whatever else the definition has, and a `cfg(test)` on a
+/// call is gone with it. `print_literal` isn't among these: `Lint::gap` has what a macro gives it.
+#[test]
+fn what_a_macro_writes_is_test_code_where_clippy_takes_it_for_that() {
+    let lints = [
+        "dbg_macro",
+        "disallowed_names",
+        "expect_used",
+        "explicit_write",
+        "impl_trait_in_params",
+        "indexing_slicing",
+        "missing_assert_message",
+        "panic",
+        "print_stderr",
+        "print_stdout",
+        "trailing_empty_array",
+        "unwrap_used",
+        "use_debug",
+    ];
+    let bodies = [
+        "pub fn a(o: Option<u8>) -> u8 { o.unwrap() }",
+        "pub fn b(o: Option<u8>) -> u8 { o.expect(\"a\") }",
+        "pub fn c() { dbg!(1); }",
+        "pub fn d() { panic!(\"a\") }",
+        "pub fn e() { println!(\"a\"); eprintln!(\"{:?}\", 1); }",
+        "pub fn f(v: &[u8], i: usize) -> u8 { v[i] }",
+        "pub fn g(#[cfg(test)] _a: impl crate::T, #[cfg(not(test))] _b: impl crate::T) {}",
+        "pub struct S { a: u8, b: [u8; 0] }",
+        "pub fn h() { let foo = 1; }",
+        "pub fn i() { use std::io::Write; write!(std::io::stdout(), \"a\").unwrap(); }",
+        "pub fn j(a: bool) { assert!(a); }",
+    ];
+    let (mut code, mut n) = ("pub trait T {}\n".to_string(), 0);
+    for before in ["", "#[test] fn t() {}", "#[cfg(test)] mod t {}"] {
+        for around in [["", ""], ["#[cfg(test)] pub mod a {", "}"], ["#[cfg(not(test))] pub mod a {", "}"]] {
+            for on_call in ["", "#[cfg(test)]", "#[cfg(not(test))]"] {
+                for own in ["", "#[cfg(test)]", "#[cfg(not(test))]", "#[cfg(any(test, windows))]"] {
+                    let items = bodies.map(|body| format!("{own} {body}\n")).concat();
+                    let items = format!("{}\n{items}{}", around[0], around[1]);
+                    code += &format!("pub mod w{n} {{\nmacro_rules! m {{ () => {{ {before} {items} }} }}\n{on_call}\nm!();\n}}\n");
+                    code += &format!(
+                        "pub mod g{n} {{\nmacro_rules! m {{ ($($t:tt)*) => {{ {before} $($t)* }} }}\n{on_call}\nm! {{ {items} }}\n}}\n"
+                    );
+                    n += 1;
+                }
+            }
+        }
+    }
+    let warned = format!("#![warn({})]\n#![allow(dead_code, unused)]\n", lints.map(|l| format!("clippy::{l}")).join(", "));
+    let options = ["dbg", "expect", "indexing-slicing", "panic", "print", "unwrap"].map(|l| format!("allow-{l}-in-tests = true\n"));
+    let files = [
+        ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
+        ("clippy.toml", options.concat()),
+        ("src/lib.rs", format!("{warned}{code}")),
+        ("examples/ex.rs", format!("{warned}{code}fn main() {{}}\n")),
+    ];
+    let files = files.map(|(path, text)| (path.to_string(), text)).into_iter().collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    for lint in lints {
+        let of = |all: &BTreeSet<Found>| all.iter().filter(|f| f.2 == format!("clippy::{lint}")).cloned().collect::<Vec<_>>();
+        assert!(!of(&theirs).is_empty(), "{lint}");
+        assert_eq!(of(&ours), of(&theirs), "{lint}");
+    }
+}
+
+/// #42: a `cfg_attr` that gives no macro, or none in the build that has the `cfg`, leaves an item with its attributes.
+#[test]
+fn a_cfg_not_test_is_found_beside_what_a_cfg_attr_gives() {
+    let mut code = String::new();
+    let mut n = 0;
+    for given in ["derive(Clone)", "derive(Clone, Debug), must_use", "repr(C)", "allow(unused)"] {
+        for when in ["unix", "windows", "feature = \"off\"", "test", "not(test)", "any()"] {
+            for cfg in ["cfg(not(test))", "cfg_attr(all(), cfg(not(test)))", "cfg(any(not(test), debug_assertions))"] {
+                code += &format!("#[{cfg}]\n#[cfg_attr({when}, {given})]\npub struct S{n}(pub u8);\n");
+                code += &format!("#[cfg_attr({when}, {given})]\n#[{cfg}]\npub struct R{n}(pub u8);\n");
+                n += 1;
+            }
+        }
+    }
+    let warned = "#![warn(clippy::cfg_not_test)]\n";
+    let files = [
+        ("Cargo.toml", format!("{MANIFEST_2021}[features]\noff = []\n[workspace]\n")),
+        ("src/lib.rs", format!("{warned}{code}")),
+        ("tests/it.rs", format!("{warned}{code}")),
+    ];
+    let files = files.map(|(path, text)| (path.to_string(), text)).into_iter().collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    let of = |all: &BTreeSet<Found>| all.iter().filter(|f| f.2 == "clippy::cfg_not_test").cloned().collect::<Vec<_>>();
+    assert!(of(&theirs).len() > 2 * n, "{theirs:?}");
+    assert_eq!(of(&ours), of(&theirs));
+}
+
 /// #331: a binding that is there with `cfg(test)` alone and one that is there without it are in no build together.
 #[test]
 fn bindings_of_two_builds_shadow_nothing_for_both() {

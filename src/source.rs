@@ -1087,16 +1087,21 @@ fn lint_expansions(
             if !made.has(whole.as_ref().unwrap_or(node), lint.within()) || hidden() {
                 return;
             }
+            let inside = start;
             let Some(start) = made.place(node, start, lint) else { return };
             if lint == Lint::UndocumentedUnsafeBlocks && is_explained(start) {
                 return;
             }
-            let around = made.attrs.iter().cloned().chain(attrs_within(node)).chain(inner.attrs.iter().cloned());
+            let (within, is_in_tests) = attrs_within(node);
+            let in_tests = made.in_tests || is_in_tests && !is_for_tests_by_its_own(lint, node) || is_made_a_test_by(inner, lint);
+            let around = made.attrs.iter().cloned().chain(within).chain(inner.attrs.iter().cloned());
             // A build may have another file's definition without this call: only one that is sure to be in a build counts for it.
             let sure = inner.sure || start.0 != 0;
             // Which macro prints is asked of the call that does, not of the one that writes it.
             let by = (lint == Lint::UseDebug).then(|| node.clone());
-            let scope = tokens::Scope { attrs: Rc::new(around.collect()), constant, sure, shadow, by, ..inner.clone() };
+            let unexpanded = unexpanded(made, node, inside);
+            let (attrs_there, in_tests) = (Rc::new(around.collect()), Some(in_tests));
+            let scope = tokens::Scope { attrs: attrs_there, in_tests, unexpanded, constant, sure, shadow, by, ..inner.clone() };
             let levels = levels(lint, &made.call, &attrs.of(&made.call), &scope, (crates, at), &macros);
             // There is no suggestion: the node's places are the expansion's, and an edit of a definition is one of all its calls.
             for level in levels {
@@ -1108,7 +1113,7 @@ fn lint_expansions(
             crate::syntax::tails::in_a_call(made, written, config, &own, &mut |node, start| {
                 let lint = Lint::ImplicitReturn;
                 crate::work::found(lint);
-                let around = made.attrs.iter().cloned().chain(attrs_within(node));
+                let around = made.attrs.iter().cloned().chain(attrs_within(node).0);
                 let scope = tokens::Scope { attrs: Rc::new(around.collect()), constant: made.constant, ..tokens::Scope::default() };
                 for level in levels(lint, &made.call, &attrs.of(&made.call), &scope, (crates, at), &macros) {
                     found(lint, level, (0, start), crate::syntax::tails::MESSAGE);
@@ -1137,9 +1142,10 @@ fn is_for_from_ptr(call: &SyntaxNode) -> bool {
     callee.and_then(|path| path.segment()?.name_ref()).is_some_and(|name| name.text() == "from_ptr")
 }
 
-/// The attributes on `node` and on what is around it in what a macro writes, outermost first.
-pub(crate) fn attrs_within(node: &SyntaxNode) -> Vec<String> {
-    AttrsAbove::default().of(node).attrs.clone()
+/// The attributes on `node` and on what is around it in what a macro writes, outermost first, and whether they make it test code.
+pub(crate) fn attrs_within(node: &SyntaxNode) -> (Vec<String>, bool) {
+    let above = AttrsAbove::default().of(node);
+    (above.attrs.clone(), above.test_code)
 }
 
 /// Run every lint of one node on those of `root`: a file, or what a macro writes.
@@ -1451,10 +1457,34 @@ pub(crate) fn in_extern_block(node: &SyntaxNode) -> bool {
     node.parent().is_some_and(|p| p.kind() == SyntaxKind::EXTERN_ITEM_LIST)
 }
 
-/// May a macro make a `#[test]` of what `node`, under the attributes `attrs`, is in? One of the file's shows what it
-/// does, and `test`, which says that only a test build has the file, decides for the others.
-fn may_be_made_a_test<'a>(node: &SyntaxNode, mut attrs: impl Iterator<Item = &'a str>, test: bool, macros: &HashMap<String, bool>) -> bool {
-    (test && attrs.any(|a| !is_builtin(a))) || item_macro(node).is_some_and(|name| macros.get(&name).copied().unwrap_or(test))
+/// May one of the attributes `attrs` be a macro that makes a `#[test]` of what is under them? `test` says that only a test build has that.
+fn may_be_rewritten_as_a_test<'a>(mut attrs: impl Iterator<Item = &'a str>, test: bool) -> bool {
+    test && attrs.any(|a| !is_builtin(a))
+}
+
+/// May a macro make a `#[test]` of what is at `inner` in the arguments of `node`? One of the file's shows what it
+/// does, and `test`, which says that only a test build has the file, decides for the others. What a macro writes shows what it makes a test of, but for
+/// the arguments of a call in there that isn't expanded.
+fn may_be_made_a_test(node: &SyntaxNode, inner: &tokens::Scope, test: bool, macros: &HashMap<String, bool>) -> bool {
+    let makes_one = |name: &String| macros.get(name).copied().unwrap_or(test);
+    inner.unexpanded.iter().any(makes_one) || inner.in_tests.is_none() && item_macro(node).is_some_and(|name| makes_one(&name))
+}
+
+/// [`tokens::Scope::unexpanded`] of what is at `start` in `call`, which `made` has where items are: that one's macro, if it isn't expanded, and those of
+/// the calls in its arguments.
+fn unexpanded(made: &crate::expansion::Expanded, call: &SyntaxNode, start: TextSize) -> Vec<String> {
+    let Some(name) = item_macro(call) else { return Vec::new() };
+    // The arguments of a call among tokens: `name ! ( .. )`.
+    let named = |tree: SyntaxNode| {
+        let mut before = std::iter::successors(tree.prev_sibling_or_token(), ra_ap_syntax::SyntaxElement::prev_sibling_or_token);
+        let mut next = || before.find(|e| !e.kind().is_trivia());
+        next().filter(|e| e.kind() == SyntaxKind::BANG)?;
+        next()?.into_token().filter(|t| t.kind() == SyntaxKind::IDENT).map(|t| t.text().to_string())
+    };
+    let at = call.token_at_offset(start).right_biased();
+    let trees = at.into_iter().flat_map(|t| t.parent_ancestors()).take_while(|n| n != call);
+    let within = trees.filter(|n| n.kind() == SyntaxKind::TOKEN_TREE).filter_map(named);
+    within.chain((!made.expands(call)).then_some(name)).collect()
 }
 
 /// The lints that clippy runs on a file as it is written, before a `cfg` takes anything out of it.
@@ -1472,6 +1502,17 @@ const NEVER_IN_TESTS: &[Lint] =
 
 /// Those of [`NEVER_IN_TESTS`] that are on an item: clippy asks what is around it, and its own `#[cfg(test)]` doesn't count.
 const ITEMS_NOT_IN_TESTS: &[Lint] = &[Lint::ImplTraitInParams, Lint::TrailingEmptyArray];
+
+/// Is a `lint` at `node` one of those, where nothing but the item's own `#[cfg(test)]` makes it test code?
+fn is_for_tests_by_its_own(lint: Lint, node: &SyntaxNode) -> bool {
+    ITEMS_NOT_IN_TESTS.contains(&lint) && is_for_tests_by_itself(node)
+}
+
+/// Is what is at `inner` in a macro's arguments test code by an attribute there? That one build alone has the finding, for a part of an item, says
+/// nothing of what is around the item.
+fn is_made_a_test_by(inner: &tokens::Scope, lint: Lint) -> bool {
+    inner.attrs.iter().any(|a| is_test_attr(a)) && !(inner.given && ITEMS_NOT_IN_TESTS.contains(&lint))
+}
 
 /// Is the function or the struct that `node` is, or is in, test code by nothing but a `#[cfg(test)]` of its own?
 fn is_for_tests_by_itself(node: &SyntaxNode) -> bool {
@@ -1562,11 +1603,11 @@ fn levels(
         let is_test = || {
             let attrs = own.iter().chain(inner.attrs.iter()).map(String::as_str);
             view.above.test_code
-                || (*test_code && !(ITEMS_NOT_IN_TESTS.contains(&lint) && is_for_tests_by_itself(node)))
-                // That one build alone has the finding, for a part of an item, says nothing of what is around the item.
-                || (inner.attrs.iter().any(|a| is_test_attr(a)) && !(inner.given && ITEMS_NOT_IN_TESTS.contains(&lint)))
+                || (*test_code && !is_for_tests_by_its_own(lint, node))
+                || inner.in_tests.unwrap_or_else(|| is_made_a_test_by(inner, lint))
+                || may_be_rewritten_as_a_test(attrs, only_tests(view))
                 // The file's macros are read only here: most findings never ask.
-                || may_be_made_a_test(node, attrs, only_tests(view), macros)
+                || may_be_made_a_test(node, inner, only_tests(view), macros)
         };
         if in_tests_allowed && is_test() {
             continue;
@@ -1683,8 +1724,9 @@ impl AttrsAbove {
             let kind = around.kind();
             let attrs = own.entry(around).or_insert_with_key(|n| Rc::new(own_attrs(n).chain(inner_attrs(n)).collect()));
             above.test |= attrs.iter().any(|a| needs_test(a));
-            above.test_code |= attrs.iter().any(|a| is_test_attr(a));
             let is_call = matches!(kind, SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR);
+            // A `#[cfg(test)]` on a call is gone with it when clippy asks.
+            above.test_code |= attrs.iter().any(|a| is_test_attr(a) && !(is_call && gives_only_cfg_test(a)));
             if is_call {
                 above.attrs.extend(attrs.iter().filter_map(|a| only_cfgs(a)));
             } else {
