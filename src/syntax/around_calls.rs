@@ -1,7 +1,7 @@
 //! What is around a macro's call, which the code that the macro writes doesn't show and that a lint goes by there.
 
 use super::bindings::names_a_constant;
-use super::{absolute_paths, any_token, bare, calls, flow, options, single_imports, test_module, values};
+use super::{absolute_paths, any_token, bare, calls, flow, options, single_imports, test_module, uses, values};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextSize};
@@ -26,6 +26,7 @@ pub(crate) fn hides(lint: Lint, node: &SyntaxNode, start: TextSize, calls: &[Syn
         Lint::SingleComponentPathImports => single_imports::may_be_needed(node, start, calls),
         // What another macro writes in the loop may jump, and the expansion has no definition that says so.
         Lint::SingleElementLoop => flow::loops::calls_a_macro(node),
+        Lint::UnusedAsync => uses::unused_async::may_be_a_value_beside(node, calls),
         // Nobody can call a function with a parameter of a type that has no value, and an `enum` of the file may be one.
         Lint::UnusedAsyncTraitImpl => {
             let params = ast::Fn::cast(node.clone()).and_then(|f| f.param_list());

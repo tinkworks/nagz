@@ -1180,7 +1180,7 @@ fn lint_expansions(
 }
 
 /// The code around `node` that a finding of `lint` at `start` is about, where that is more than `node`: what has to be of the part that [`Lint::within`] says.
-fn compared_whole(lint: Lint, node: &SyntaxNode, start: TextSize) -> Option<SyntaxNode> {
+pub(crate) fn compared_whole(lint: Lint, node: &SyntaxNode, start: TextSize) -> Option<SyntaxNode> {
     let around = |kind| node.ancestors().find(|n| n.kind() == kind);
     match lint {
         // The finding on a `write!(..).unwrap()` comes with the `write!` alone.

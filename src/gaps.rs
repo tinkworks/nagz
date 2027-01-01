@@ -28,7 +28,7 @@ pub(crate) fn of_exported(lint: Lint) -> &'static str {
         }
         Lint::MissingErrorsDoc => {
             concat!(
-                "a function that a macro writes, or whose docs a macro may give or change; an alias of `Result` that has another name, and a function that returns a future of one \
+                "a function that a macro of another file or crate writes, or whose docs an attribute macro may give or change; an alias of `Result` that has another name, and a function that returns a future of one \
              without being an `async fn`; a type `Result` of another crate, or one that a macro writes, is taken for std's or an alias of it; with `check-private-items`, a function that nothing can export and that returns a \
              `Result` which its file alone doesn't show to be std's; a `pub` item in a file that no `mod` reaches has no finding",
                 exports!()
@@ -74,7 +74,7 @@ pub(crate) fn of(lint: Lint) -> &'static str {
         }
         Lint::EnumVariantNames | Lint::UpperCaseAcronyms => {
             concat!(
-                "an item that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; a `pub` item in a file \
+                "a `pub` item that a macro of another file or crate writes, or one in a module that a definition writes, and one in a `macro_rules!`, which clippy reports where it is written; a `pub` item in a file \
              that no `mod` reaches (one a macro declares) is taken for one the crate exports, and has no finding; a file that `include!` loads in another crate, a build script, where its `pub` items aren't exported",
                 exports!()
             )

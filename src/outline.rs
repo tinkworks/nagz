@@ -289,6 +289,10 @@ pub(crate) struct Outline {
     /// The names of the macros that it may call, but for std's ([`crate::library_macros::names_called`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<String>,
+    /// Whether its own macros write what may be a finding of [`exported_items::OF_CALLS`], read in edition 2024: another outline has those
+    /// ([`demanded`]), and is made for this file only then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub writes_findings: bool,
     pub items: Vec<Item>,
 }
 
@@ -301,6 +305,47 @@ impl Outline {
     pub(crate) fn can_be_kept(&self) -> bool {
         levels(&self.items) <= MOST_KEPT
     }
+
+    /// It without what may be a finding: the items alone.
+    pub(crate) fn of_items(&self) -> Outline {
+        Outline { attrs: self.attrs.clone(), items: without_findings(&self.items), ..Outline::default() }
+    }
+
+    /// Whether something in it may be a finding of [`exported_items::OF_CALLS`].
+    pub(crate) fn has_findings(&self) -> bool {
+        has_findings(&self.items)
+    }
+}
+
+fn without_findings(items: &[Item]) -> Vec<Item> {
+    let is_kept = |item: &&Item| !matches!(item, Item::Gated(_) | Item::Unused(_) | Item::Impl { .. });
+    let of = |item: &Item| match item {
+        Item::Mod(m) => Item::Mod(Mod { items: m.items.as_deref().map(without_findings), ..m.clone() }),
+        Item::Block { attrs, items } => Item::Block { attrs: attrs.clone(), items: without_findings(items) },
+        _ => {
+            let mut item = item.clone();
+            match &mut item {
+                Item::Fn { undocumented, .. } => *undocumented = None,
+                Item::Trait { undocumented, methods, .. } => {
+                    *undocumented = None;
+                    methods.clear();
+                }
+                _ => {}
+            }
+            item
+        }
+    };
+    items.iter().filter(is_kept).map(of).collect()
+}
+
+fn has_findings(items: &[Item]) -> bool {
+    items.iter().any(|item| match item {
+        Item::Gated(p) => exported_items::OF_CALLS.contains(&p.lint),
+        Item::Impl { .. } | Item::Fn { undocumented: Some(_), .. } | Item::Trait { undocumented: Some(_), .. } => true,
+        Item::Trait { methods, .. } => !methods.is_empty(),
+        Item::Mod(Mod { items: Some(items), .. }) | Item::Block { items, .. } => has_findings(items),
+        _ => false,
+    })
 }
 
 /// How many levels of modules and bodies there are in `items`.
@@ -407,18 +452,49 @@ pub(crate) fn outline(text: &str, year: u16) -> Outline {
 pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
     let calls = crate::library_macros::names_called(text).into_iter().map(String::from).collect();
     let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline { calls, ..Outline::default() } };
-    Outline { calls, ..outline_with(text, file, attrs, None) }
+    let writes_findings = writes_findings(text, file, &attrs);
+    Outline { calls, writes_findings, ..outline_with(text, file, attrs, None, &[]) }
 }
 
-/// The [`Outline`] of a file's text with the candidates of [`crate::exported_items`] and of `absolute_paths` in the place of the others, which the cache doesn't keep.
-/// `others` are for [`exported_items::written`].
+/// [`Outline::writes_findings`] of a file. Few files have a macro that writes items, and the others cost a scan.
+fn writes_findings(text: &str, file: &SourceFile, attrs: &Attrs) -> bool {
+    if !exported_items::may_write_one(text, exported_items::OF_CALLS) {
+        return false;
+    }
+    // The default is edition 2024. What a macro writes may nest too deep to be read: that is for the lints to say, not for this.
+    let (found, too_deep) = nesting::watch(|| {
+        let (config, others) = (Config::default(), BTreeSet::new());
+        let written = exported_items::written(text, file.syntax(), &config, &others);
+        let demand = Demand { config: &config, others: &others, exported: false, of_calls: true };
+        !written.is_empty() && outline_with(text, file, attrs.clone(), Some(demand), &written).has_findings()
+    });
+    found || too_deep
+}
+
+/// What an outline that the cache doesn't keep is made for.
+#[derive(Clone, Copy)]
+pub(crate) struct Demand<'a> {
+    pub(crate) config: &'a Config,
+    /// For [`exported_items::written`].
+    pub(crate) others: &'a BTreeSet<String>,
+    /// Whether it has the candidates of [`crate::exported_items`] and of `absolute_paths`.
+    pub(crate) exported: bool,
+    /// Whether it has those of [`exported_items::OF_CALLS`] on the items that the file's own macros write.
+    pub(crate) of_calls: bool,
+}
+
+/// The [`Outline`] of a file's text with the candidates that `demand` asks for in the place of the others.
 #[must_use]
-pub(crate) fn demanded(text: &str, config: &Config, others: &BTreeSet<String>) -> Outline {
-    let with = |file: SourceFile| Some(outline_with(text, &file, attrs_of(metas(file.syntax()))?, Some((config, others))));
-    nesting::tree_in(text, config.edition).and_then(with).unwrap_or_default()
+pub(crate) fn demanded(text: &str, demand: Demand<'_>) -> Outline {
+    let with = |file: SourceFile| {
+        let written = exported_items::written(text, file.syntax(), demand.config, demand.others);
+        Some(outline_with(text, &file, attrs_of(metas(file.syntax()))?, Some(demand), &written))
+    };
+    nesting::tree_in(text, demand.config.edition).and_then(with).unwrap_or_default()
 }
 
-fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<(&Config, &BTreeSet<String>)>) -> Outline {
+/// `written` is what the file's own macros write, for an outline that is `demanded`.
+fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<Demand<'_>>, written: &[Expanded]) -> Outline {
     // Only an `impl` or a trait in a function's body can be a finding, so other files' bodies aren't read.
     let calls_main = text.contains("main(") || text.contains("main (") || text.contains("main as ");
     let lines = LineIndex::new(text);
@@ -430,7 +506,6 @@ fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<(&
             (unused_imports::unused(text, file.syntax(), &lines), unused_imports::writes_a_glob(text, file.syntax()))
         })
     };
-    let written = demanded.map_or_default(|(config, others)| exported_items::written(text, file.syntax(), config, others));
     let reader = Reader {
         text,
         lines,
@@ -443,7 +518,7 @@ fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<(&
         has_async: text.contains("async"),
         has_unsafe: text.contains("unsafe"),
         may_have_sections: safety_doc::names_safety(text),
-        demanded: demanded.map(|(config, _)| config),
+        demanded,
         paths: given_paths(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
         keys: given_keys(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
         loops: over_one(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
@@ -455,7 +530,16 @@ fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<(&
     let long_docs = crate::work::metered("exported_docs", || exported_docs::too_long(file.syntax()));
     let (deprecates, own_macros) =
         crate::work::metered("deprecated", || (crate::deprecated::deprecates(text, file.syntax()), crate::deprecated::own_macros(text)));
-    Outline { attrs, long_docs: long_docs.map(|at| reader.at(at)), deprecates, own_macros, writes_globs, calls: Vec::new(), items }
+    Outline {
+        attrs,
+        long_docs: long_docs.map(|at| reader.at(at)),
+        deprecates,
+        own_macros,
+        writes_globs,
+        calls: Vec::new(),
+        writes_findings: false,
+        items,
+    }
 }
 
 /// An attribute that applies to `node`, with the predicate of the `cfg_attr` around it when a clippy run doesn't
@@ -725,7 +809,7 @@ struct Reader<'a> {
     /// Whether it has a word of a safety section's heading.
     may_have_sections: bool,
     /// The options of the lints whose candidates [`demanded`] has, where they are looked for.
-    demanded: Option<&'a Config>,
+    demanded: Option<Demand<'a>>,
     /// Where the file may give a module's file by its path.
     paths: Vec<TextSize>,
     /// Where it has an attribute whose key a macro's call gives.
@@ -750,8 +834,13 @@ impl Reader<'_> {
 
     /// `node` as a finding, if its docs may lack a safety section.
     fn undocumented(&self, node: &SyntaxNode, attrs: &Attrs, public: bool) -> Option<Undocumented> {
+        // Another outline has what the file writes itself.
+        if self.demanded.is_some_and(|demand| self.made.is_none() || !demand.of_calls) {
+            return None;
+        }
         let docs = safety_doc::docs(&metas(node))?;
-        Some(Undocumented { at: self.at(head_start(node)), attrs: attrs.clone(), public, docs })
+        let at = self.place(crate::Lint::MissingSafetyDoc, node, head_start(node))?;
+        Some(Undocumented { at, attrs: attrs.clone(), public, docs })
     }
 
     /// A function, if it is unsafe to call: so is a safe one with `#[target_feature]`, to clippy.
@@ -764,7 +853,7 @@ impl Reader<'_> {
     /// The methods of a trait or an `impl`, and the blocks in them.
     fn methods(&self, list: Option<ast::AssocItemList>, out: &mut Vec<Item>) -> Vec<Undocumented> {
         let mut methods = Vec::new();
-        let list = list.filter(|_| self.bodies);
+        let list = list.filter(|_| self.bodies || self.made.is_some());
         for item in list.into_iter().flat_map(|l| l.assoc_items()) {
             let Some(attrs) = attrs_of(metas(item.syntax())) else { continue };
             if let ast::AssocItem::Fn(f) = &item {
@@ -907,7 +996,8 @@ impl Reader<'_> {
         }
         let before = out.len();
         self.item_of(item, &attrs, out);
-        if has_a_macro || self.made.is_some() {
+        // What is in a module that a macro writes is there with that.
+        if has_a_macro || self.made.is_some() && node.parent().is_some_and(|list| list.kind() == SyntaxKind::SOURCE_FILE) {
             out[before..].iter_mut().for_each(Item::set_late);
         }
         if !matches!(item, ast::Item::Module(_) | ast::Item::MacroCall(_) | ast::Item::MacroRules(_)) {
@@ -937,7 +1027,14 @@ impl Reader<'_> {
                 let own = attrs_of(metas(call.syntax())).map_or(0, |own| own.levels.len());
                 let mut attrs = attrs.clone();
                 attrs.levels.truncate(attrs.levels.len() - own);
-                for item in reader.made.iter().flat_map(|(made, ..)| made.root.children()).filter_map(ast::Item::cast) {
+                let Some((made, ..)) = reader.made else { return };
+                // What it writes is seen, so that it may export nothing else. A module of a file of its own is left to the call.
+                if out_of_line_mods(&made.root).is_empty()
+                    && let Some(call) = out.get_mut(before)
+                {
+                    *call = Item::Block { attrs: Attrs::default(), items: Vec::new() };
+                }
+                for item in made.root.children().filter_map(ast::Item::cast) {
                     reader.item_under(&item, &attrs, out);
                 }
                 return;
@@ -946,15 +1043,38 @@ impl Reader<'_> {
             ast::Item::Trait(of) => of.assoc_item_list(),
             _ => return,
         };
+        let mut undocumented = Vec::new();
         for call in list.into_iter().flat_map(|l| counted(l.syntax().children())).filter(|n| n.kind() == SyntaxKind::MACRO_CALL) {
             let Some(reader) = self.of_call(&call) else { continue };
             let Some(own) = attrs_of(metas(&call)) else { continue };
-            let attrs = attrs.then(&Attrs { levels: Vec::new(), ..own });
+            let of_call = Attrs { levels: Vec::new(), ..own };
+            let attrs = attrs.then(&of_call);
             // The head of the `impl` or the trait is around what the call writes.
             for item in reader.made.iter().flat_map(|(made, ..)| made.root.children()).filter_map(ast::Item::cast) {
                 reader.gated(item.syntax(), &attrs, before, out);
+                let list = match &item {
+                    ast::Item::Impl(of) => of.assoc_item_list(),
+                    ast::Item::Trait(of) => of.assoc_item_list(),
+                    _ => None,
+                };
+                let under = |u: Undocumented| Undocumented { attrs: of_call.then(&u.attrs), ..u };
+                undocumented.extend(reader.methods(list, &mut Vec::new()).into_iter().map(under));
                 reader.written(&item, &attrs, before, out);
             }
+        }
+        if undocumented.is_empty() {
+            return;
+        }
+        match item {
+            ast::Item::Impl(of) if of.trait_().is_none() => {
+                out.push(Item::Impl { of: type_path(of.self_ty()), attrs: attrs.clone(), methods: undocumented });
+            }
+            ast::Item::Trait(_) => {
+                if let Some(Item::Trait { methods, .. }) = out.get_mut(before) {
+                    methods.extend(undocumented);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -983,14 +1103,19 @@ impl Reader<'_> {
         })
     }
 
-    /// Where the file has the finding of `c`. `None` when a macro writes what it is on and rustc's place for it isn't known.
-    fn place(&self, c: &gated::Candidate) -> Option<At> {
-        let Some((made, text, lines)) = self.made else { return Some(self.at(c.start)) };
+    /// Where the file has the finding of `lint` on `node` at `start`. `None` when a macro writes what it is on and rustc's place for it isn't known.
+    fn place(&self, lint: crate::Lint, node: &SyntaxNode, start: TextSize) -> Option<At> {
+        let Some((made, text, lines)) = self.made else { return Some(self.at(start)) };
         // Only the file's own macros are expanded here, so the place is in the file.
         // Clippy asks of most of these lints whether a macro wrote the item.
-        let of_a_call = private_items::LINTS.contains(&c.lint) && c.lint != crate::Lint::RedundantPubCrate;
-        let within = if of_a_call { Within::Given } else { Within::Written };
-        let (_, start) = made.place(&c.node, c.start, c.lint).filter(|_| made.has(&c.node, within))?;
+        let of_a_call = private_items::LINTS.contains(&lint) && lint != crate::Lint::RedundantPubCrate;
+        let within = match lint.within() {
+            Within::Nothing if of_a_call => Within::Given,
+            Within::Nothing => Within::Written,
+            within => within,
+        };
+        let whole = crate::source::compared_whole(lint, node, start);
+        let (_, start) = made.place(node, start, lint).filter(|_| made.has(whole.as_ref().unwrap_or(node), within))?;
         let (line, column) = lines.position(text, start);
         Some(At { line, column })
     }
@@ -1016,12 +1141,19 @@ impl Reader<'_> {
 
     /// The candidates of `node`: those of every run, or those that are looked for where something turns their lints on.
     fn candidates(&self, node: &SyntaxNode) -> Vec<gated::Candidate> {
-        if let Some(config) = self.demanded {
+        if let Some(Demand { config, exported, of_calls, .. }) = self.demanded {
             let mut out = Vec::new();
-            exported_items::candidates(node, &mut out);
-            crate::work::metered("private_items", || private_items::candidates(node, config, &mut out));
-            if self.made.is_none() {
-                crate::work::metered("absolute_paths", || crate::syntax::absolute_paths::candidates(node, config, &mut out));
+            if of_calls && self.made.is_some() {
+                crate::work::metered("exports", || crate::item_names::candidates(node, &mut out));
+                exported_docs::candidates(node, true, false, &mut out);
+                out.retain(|c| exported_items::OF_CALLS.contains(&c.lint));
+            }
+            if exported {
+                exported_items::candidates(node, &mut out);
+                crate::work::metered("private_items", || private_items::candidates(node, config, &mut out));
+                if self.made.is_none() {
+                    crate::work::metered("absolute_paths", || crate::syntax::absolute_paths::candidates(node, config, &mut out));
+                }
             }
             return out;
         }
@@ -1079,7 +1211,7 @@ impl Reader<'_> {
                 let more = said.entry(around).or_insert_with_key(|around| attrs_of(metas(around)));
                 own = own.and_then(|own| more.as_ref().map(|more| own.then(more)));
             }
-            let (Some(attrs), Some(at)) = (own, self.place(&c)) else { continue };
+            let (Some(attrs), Some(at)) = (own, self.place(c.lint, &c.node, c.start)) else { continue };
             // An edit of a definition would be one of all its calls.
             let (suggestion, message) = if c.lint.suggests() && self.made.is_none() {
                 let (config, docs) = (crate::Config::default(), crate::suggest::Docs::default());
