@@ -1837,6 +1837,65 @@ fn what_only_tests_under_a_cfg_that_is_off_name_is_unused() {
     assert_eq!(of("tests/it.rs"), [vec![2, 4, 6, 8, 10], vec![13, 15], vec![17]]);
 }
 
+/// What is around a use in another file than what it uses: on the `mod` of that file, in the file, and whether the library and an
+/// integration test have the finding then.
+const USED_IN_ANOTHER_FILE: &[(&str, &str, bool, bool)] = &[
+    ("", "", false, false),
+    ("", "#[cfg(feature = \"off\")]", true, true),
+    ("", "#![cfg(feature = \"off\")]", true, true),
+    ("#[cfg(feature = \"off\")]", "", true, true),
+    ("", "#[cfg_attr(all(), cfg(feature = \"off\"))]", true, true),
+    ("", "#[cfg(windows)]", true, true),
+    ("", "#[cfg(not(debug_assertions))]", true, true),
+    ("", "#[cfg(feature = \"on\")]", false, false),
+    ("#[cfg(feature = \"on\")]", "", false, false),
+    ("", "#[cfg(unix)]", false, false),
+    // The one before the use is about something else.
+    ("", "#[cfg(feature = \"off\")] pub fn z() {}", false, false),
+    // What one of the two builds has.
+    ("", "#[cfg(test)]", true, false),
+    ("", "#[cfg(not(test))]", true, true),
+    ("#[cfg(not(test))]", "", true, true),
+    ("#[cfg(not(test))]", "#[cfg(test)]", true, true),
+    ("", "#[cfg(all(test, feature = \"on\"))]", true, false),
+    ("", "#[cfg(all(test, feature = \"off\"))]", true, true),
+    ("", "#[cfg(any(test, feature = \"off\"))]", true, false),
+    ("#[cfg(test)]", "#[cfg(feature = \"off\")]", true, true),
+    // A file that two `mod`s load, one of which is off.
+    ("#[cfg(feature = \"off\")] #[path = \"b.rs\"] pub mod c; #[path = \"b.rs\"]", "", false, false),
+];
+
+/// #42: what only code of another file names is unused where no build here has that code.
+#[test]
+fn what_only_code_of_another_file_under_a_cfg_that_is_off_names_is_unused() {
+    let mut files =
+        vec![("Cargo.toml".to_string(), format!("{MANIFEST_2021}[features]\ndefault = [\"on\"]\non = []\noff = []\n[workspace]\n"))];
+    let (mut root, mut expected) = ("#![allow(clippy::all)]\n".to_string(), BTreeSet::new());
+    for (i, (on_mod, in_file, in_lib, in_test)) in USED_IN_ANOTHER_FILE.iter().enumerate() {
+        for (lint, of, by) in [
+            ("unused_imports", "use std::fmt;".to_string(), "pub fn g(_: super::fmt::Error) {}".to_string()),
+            ("unused_macros", format!("macro_rules! m{i} {{ () => {{}}; }}"), format!("pub fn g() {{ m{i}!(); }}")),
+            ("dead_code", "fn f() {}".to_string(), "pub fn g() { super::f() }".to_string()),
+        ] {
+            let name = format!("{lint}_{i}");
+            root += &format!("pub mod {name};\n");
+            for (dir, is_found) in [("src", in_lib), ("tests/it", in_test)] {
+                files.push((format!("{dir}/{name}/mod.rs"), format!("{of}\n{on_mod} pub mod b;\n")));
+                files.push((format!("{dir}/{name}/b.rs"), format!("{in_file}\n{by}\n")));
+                if *is_found {
+                    expected.insert((format!("{dir}/{name}/mod.rs"), 1, lint.to_string()));
+                }
+            }
+        }
+    }
+    files.extend(["src/lib.rs", "tests/it/main.rs"].map(|path| (path.to_string(), root.clone())));
+    let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let of = |found: BTreeSet<Found>| -> BTreeSet<Found> { found.into_iter().filter(|f| f.0.ends_with("/mod.rs")).collect() };
+    // In an integration test all that only `g` names is dead, as nothing calls that: `compare` leaves out what nagz doesn't say of it.
+    assert_eq!(of(theirs), expected);
+}
+
 /// #42: seed 9105. A macro's call that no build here has loads no file, so one beside the crate with a `#[path]` leaves nothing open.
 #[test]
 fn a_call_under_a_cfg_that_is_off_may_load_no_file() {
