@@ -64,3 +64,10 @@ mod tests {
 
 #[cfg(any())]
 pub fn gone(a: impl Debug) {}
+
+pub fn in_one_build(
+    #[cfg(test)] a: impl Debug,                  //~ clippy::impl_trait_in_params
+    #[cfg(not(test))] b: impl Debug,             //~ clippy::impl_trait_in_params
+    #[cfg_attr(test, cfg(any()))] c: impl Debug, //~ clippy::impl_trait_in_params
+) {
+}
