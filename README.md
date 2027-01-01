@@ -2085,7 +2085,7 @@ under a `cfg` takes the finding away in the builds that may have it: the one wit
 `inherent_to_string_shadow_display` is the other way round (`Gate::Has`): it needs a `Display` that is sure to be the type's, beside it, in a body of the
 file, or in another module, whose path to the type the crate's pass follows, through aliases too, in each build by itself. An `impl` for a type of another module, named by a path, an import, a glob or an
 alias, waits for the crate too (`Gate::Elsewhere`): its pass finds the type in each build and reads the type's file for the `Display` beside it and for the derives
-that may give one. So does one where a glob may give another `String`. Code under a `cfg` that
+that may give one. So does one where a glob may give another `String`: not one of a module whose macros are the file's own and have no type and no `use` in them, nor in what they are given. Code under a `cfg` that
 isn't known to be on here has no finding of theirs. Of the 115 lints that the census has on by default in the tiers `items` and
 `syntax`, two aren't ported there: `manual_map` and `unneeded_struct_pattern`, which need `--types` (#55, "Types").
 
@@ -3093,6 +3093,7 @@ unused when nothing in reach of it has its name.
   counts only where it can see the import: by `super::`, `crate::` or a glob. Names in a macro's arguments, in a format string and in an attribute's strings count,
   and so does a glob in a macro's arguments. An item of the module hides what a glob gives only in its own namespace: `fn fmt` leaves `fmt::Formatter` to the glob.
   A type parameter hides the import in its item, `fn f<fmt>(a: fmt)`, but for one that is in the item itself.
+  A primitive type's name in the place of a type (`x: f32`, `f32::MAX`) is a use only of an import that gives a type or a module: the crate's pass says whether `use self::a::f32;` is of a function.
 - **By a path**: `crate::path::Path` names the `use std::path::Path;` of a module `path`, and in edition 2015 every `use` and each `::name` starts at the crate's root, so both name an import there.
 - **In the crate**: the outline of a file keeps the names that nothing in it asks for. Of those the crate's pass asks the modules below, all of the crate for a `pub(crate) use`, the macros whose bodies have the name and that the module may
   call, and the files that a macro may load: none for a call of the file's own `macro_rules!` that writes no `mod`, no other call and no attribute. A name that stands alone in another file is the import only where

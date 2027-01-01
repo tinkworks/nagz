@@ -21,6 +21,8 @@ mod under;
 pub(crate) mod unused_async;
 pub(crate) mod unused_self;
 
+pub(crate) use paths::is_primitive;
+
 #[cfg(feature = "types")]
 pub(crate) use disallowed::say as say_disallowed;
 #[cfg(feature = "types")]

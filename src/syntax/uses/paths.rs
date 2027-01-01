@@ -182,7 +182,7 @@ fn std_type(path: &[String]) -> Option<bool> {
 }
 
 /// Is `name` the name of a primitive type?
-pub(super) fn is_primitive(name: &str) -> bool {
+pub(crate) fn is_primitive(name: &str) -> bool {
     PRIMITIVES.contains(&name)
 }
 

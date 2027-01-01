@@ -164,6 +164,9 @@ pub(crate) enum Item {
         /// of the name ([`Item::MacroDef`]).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         plain: bool,
+        /// Whether it is a `plain` one that is seen to write no `use` and no type either: functions, constants and `impl`s alone.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_types: bool,
     },
     /// A `macro_rules!` whose body writes a `use`, a `mod` or an attribute, or calls a macro: a call of it may export what its arguments
     /// name, and an attribute may be a macro that writes anything.
@@ -708,7 +711,7 @@ struct Reader<'a> {
     /// What the calls of the file's own macros write, by the call, where it is looked for ([`demanded`]).
     calls: Rc<HashMap<SyntaxNode, &'a Expanded>>,
     /// The `macro_rules!` by their names, each with where it is in scope and whether it loads no file: read for the first call of one name.
-    rules: OnceCell<HashMap<String, Vec<(TextRange, bool)>>>,
+    rules: OnceCell<HashMap<String, Vec<(TextRange, Writes)>>>,
     /// What a call writes, when that is the text, with the file's own.
     made: Option<(&'a Expanded, &'a str, &'a LineIndex)>,
     /// Whether to look at methods and for items in blocks: something in the file may need safety docs.
@@ -815,6 +818,7 @@ impl Reader<'_> {
                 paths: true,
                 cfg: Vec::new(),
                 plain: false,
+                no_types: false,
             };
             out.push(Item::Block { attrs: attrs.clone(), items: vec![anywhere] });
         }
@@ -850,20 +854,26 @@ impl Reader<'_> {
         let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map_or_else(String::new, |n| bare(n.text()));
         let (mods, paths) = (out_of_line_mods(node), names_a_path(node));
         let cfg = if attrs.cfg.is_empty() || crate::syntax::impls::has_a_macro(node) { Vec::new() } else { attrs.cfg };
-        let plain = self.is_plain(call, &name);
-        Item::Macro { name, in_use, words, mods, paths, cfg, plain }
+        let writes = self.writes(call, &name);
+        let (plain, no_types) = (writes != Writes::Anything, writes == Writes::NoTypes);
+        Item::Macro { name, in_use, words, mods, paths, cfg, plain, no_types }
     }
 
-    /// Whether `call`, of a macro `name`, is seen to load no file: a `macro_rules!` before it, which it is in the scope of, has the name, and
-    /// neither what any of that name in the file writes nor what the call gives has a `mod`, another call or an attribute. No attribute of
-    /// the call itself may be a macro, which may write anything.
-    fn is_plain(&self, call: &ast::MacroCall, name: &str) -> bool {
-        let is_told = |node: &SyntaxNode| {
-            let mut tokens = node.descendants_with_tokens().filter_map(NodeOrToken::into_token);
-            !tokens.any(|t| matches!(t.text(), "mod" | "!" | "#"))
+    /// What `call`, of a macro `name`, is seen to write no more than. It is seen where a `macro_rules!` before it, which it is in the scope of, has
+    /// the name, by what any of that name in the file writes and what the call gives. No attribute of the call itself may be a macro, which
+    /// may write anything.
+    fn writes(&self, call: &ast::MacroCall, name: &str) -> Writes {
+        let of = |node: &SyntaxNode| {
+            let tokens = node.descendants_with_tokens().filter_map(NodeOrToken::into_token);
+            let of_token = |t: SyntaxToken| match t.text() {
+                "mod" | "!" | "#" => Writes::Anything,
+                "use" | "struct" | "enum" | "union" | "type" | "trait" | "extern" | "macro" => Writes::NoFile,
+                _ => Writes::NoTypes,
+            };
+            tokens.map(of_token).min().unwrap_or(Writes::NoTypes)
         };
         let read = || {
-            let mut all: HashMap<String, Vec<(TextRange, bool)>> = HashMap::new();
+            let mut all: HashMap<String, Vec<(TextRange, Writes)>> = HashMap::new();
             let root = call.syntax().ancestors().last().filter(|_| self.text.contains("macro_rules"));
             let rules = root.into_iter().flat_map(|root| nodes(&root, |kind| kind == SyntaxKind::MACRO_RULES).collect::<Vec<_>>());
             for rules in rules.filter_map(ast::MacroRules::cast) {
@@ -871,18 +881,19 @@ impl Reader<'_> {
                 let scope = TextRange::new(rules.syntax().text_range().end(), around.text_range().end());
                 // One that some build lacks leaves the name to a macro of another crate there.
                 let is_there = !own_attrs(rules.syntax()).any(|a| a.starts_with("cfg"));
-                let plain = is_there && rules.token_tree().is_some_and(|body| is_told(body.syntax()));
-                all.entry(bare(name.text())).or_default().push((scope, plain));
+                let body = rules.token_tree().filter(|_| is_there);
+                all.entry(bare(name.text())).or_default().push((scope, body.map_or(Writes::Anything, |body| of(body.syntax()))));
             }
             all
         };
-        let is_one_name = call.path().is_some_and(|path| path.qualifier().is_none());
+        if call.path().is_none_or(|path| path.qualifier().is_some()) {
+            return Writes::Anything;
+        }
         let at = call.syntax().text_range();
-        let of_name = || self.rules.get_or_init(read).get(name);
-        is_one_name
-            && of_name().is_some_and(|all| all.iter().all(|(_, plain)| *plain) && all.iter().any(|(scope, _)| scope.contains_range(at)))
-            && call.token_tree().is_some_and(|given| is_told(given.syntax()))
-            && !crate::syntax::impls::has_a_macro(call.syntax())
+        let of_name = self.rules.get_or_init(read).get(name).filter(|all| all.iter().any(|(scope, _)| scope.contains_range(at)));
+        let Some(least) = of_name.and_then(|all| all.iter().map(|(_, writes)| *writes).min()) else { return Writes::Anything };
+        let given = || call.token_tree().map_or(Writes::Anything, |given| of(given.syntax()));
+        if least == Writes::Anything || crate::syntax::impls::has_a_macro(call.syntax()) { Writes::Anything } else { least.min(given()) }
     }
 
     /// `item`, under the attributes `above` of the macro's call that writes it.
@@ -1212,6 +1223,16 @@ fn gives_a_file(path: &SyntaxToken, walked: bool) -> bool {
     let after = std::iter::successors(path.next_token(), SyntaxToken::next_token).filter(|t| !t.kind().is_trivia()).nth(1);
     let names_a_file = after.is_some_and(|t| names_rust(t.text().trim_end_matches(['#', '"'])));
     trees.peek().is_some() && (names_a_file || trees.any(in_an_attribute))
+}
+
+/// What a macro's call is seen to write no more than, the least known first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Writes {
+    Anything,
+    /// Nothing that loads a file: it has no `mod`, calls no macro and has no attribute.
+    NoFile,
+    /// Nor a `use` or a type.
+    NoTypes,
 }
 
 /// The [`Item::MacroDef`] of a `macro_rules!`, when its body writes a `use`, a `mod` or an attribute, or calls a macro.

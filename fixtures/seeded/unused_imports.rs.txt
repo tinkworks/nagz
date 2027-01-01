@@ -291,3 +291,31 @@ pub mod exported {
     pub use self::items::sixth_item;
     pub use self::items::*;
 }
+
+pub mod primitives {
+    pub mod named {
+        pub fn f32() {}
+        pub const u16: u8 = 1;
+        pub mod i8 {}
+    }
+    pub mod of_a_function {
+        use super::named::f32; //~ unused_imports
+        pub fn f(x: f32) -> bool {
+            x < f32::MAX
+        }
+    }
+    pub mod of_a_constant {
+        use super::named::u16; //~ unused_imports
+        pub fn f(x: Vec<u16>) {}
+    }
+    pub mod of_a_call {
+        use super::named::f32;
+        pub fn f(x: f32) {
+            f32()
+        }
+    }
+    pub mod of_a_module {
+        use super::named::i8;
+        pub fn f(x: i8) {}
+    }
+}

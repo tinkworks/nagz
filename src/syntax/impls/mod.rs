@@ -312,7 +312,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::InherentToString | Lint::InherentToStringShadowDisplay => {
             "a type of another module that has parameters, that a macro writes, or of whose name its file has an alias too; an alias of `String`; a \
-             `String` where a glob may give the name: one of another crate, or of a module that has one or calls a macro in the place of an item; a type with a derive that isn't std's or serde's, or an attribute that may \
+             `String` where a glob may give the name: one of another crate, or of a module that has one or calls a macro in the place of an item, but for a `macro_rules!` of its file that is seen to write no type and no `use`; a type with a derive that isn't std's or serde's, or an attribute that may \
              be a macro, which may give it a `Display`; a type whose `Display` is in a body of another module, or is written by a macro; a method in an `impl` for an alias that has parameters; an `impl` in a body for a type outside of it; a type under a `cfg` whose name an import has too, with the `Display` beside it; one that has generic \
              parameters and a `Display`; a type or a `Display` under a `cfg` that isn't known to be on or off here; a type with the last name of one that has a `Display` elsewhere in the crate, or that a call of a macro names; a crate with a \
              file that isn't found, or whose macros may load one from anywhere"

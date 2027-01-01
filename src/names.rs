@@ -564,7 +564,7 @@ impl<'c, 'a> Names<'c, 'a> {
                 continue;
             }
             // A macro may write a glob.
-            let has_a_macro = self.krate.modules[m].items.iter().any(|item| matches!(item, Item::Macro { .. }));
+            let has_a_macro = self.may_get_types(m);
             let is_told = || self.globs[m].foreign_items.iter().all(|&i| is_elsewhere(m, i));
             if has_a_macro || !is_told() || (0..self.krate.modules[m].items.len()).any(|i| may_be_another(m, i)) {
                 return None;
@@ -1293,6 +1293,26 @@ impl<'c, 'a> Names<'c, 'a> {
             return None;
         }
         places.first().copied().filter(|_| places.len() == 1)
+    }
+
+    /// Is the `path` of a `use` in `m` seen to name a value of the crate, and no type and no module in any build?
+    pub(crate) fn gives_no_type(&self, m: usize, path: &[String]) -> bool {
+        let found = self.resolve(m, path, Space::Type, true);
+        let is_none = found.places.is_empty() && found.elsewhere.is_empty() && !found.open && !found.more;
+        let Some((of, _)) = self.only(m, path, true, true).filter(|_| is_none) else { return false };
+        // A macro beside it may write one.
+        let from = path.split_last().map_or(&[][..], |(_, from)| from);
+        let mut modules = match self.start(m, from) {
+            Some((at, used)) if used == from.len() => vec![at],
+            _ => self.modules_at(m, from).into_iter().map(|(at, _)| at).collect(),
+        };
+        modules.push(of);
+        !modules.into_iter().any(|m| self.may_get_types(m))
+    }
+
+    /// May a macro that the module `m` calls write a `use` or a type there?
+    fn may_get_types(&self, m: usize) -> bool {
+        self.krate.modules[m].items.iter().any(|item| matches!(item, Item::Macro { no_types: false, .. }))
     }
 
     /// Has the module `m` nothing by the name of the type or trait `name`, in any build, so that it is what each module has without an import?

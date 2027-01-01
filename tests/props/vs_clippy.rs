@@ -658,6 +658,95 @@ fn a_primitive_keeps_its_name_beside_a_module_that_a_use_calls_so() {
     assert_eq!(theirs.iter().filter(|f| f.2 == "clippy::needless_lifetimes").count(), 2, "{theirs:?}");
 }
 
+/// #42: seed 4200117 at 80 cases, in which the function numbered 32 is called `f32`. A primitive type's name is a use of an import only where
+/// that gives a type or a module.
+#[test]
+fn a_primitive_type_is_no_use_of_an_import_that_gives_no_type() {
+    let x = "pub mod x { pub fn f32() -> u8 { 1 } pub mod u8 { pub const A: i32 = 1; } pub const i64: i32 = 1; #[derive(Default)] pub struct u16; \
+             pub mod up { pub fn f32() {} } }\n";
+    let cases = [
+        "use self::x::f32;\npub fn g(x: f32) -> f32 { x }\n",
+        "use self::x::f32;\npub fn g(x: Vec<f32>) -> usize { x.len() }\n",
+        "use self::x::f32;\npub fn g(x: f32) -> bool { x < f32::MAX }\n",
+        "use self::x::f32;\npub fn g(x: f32) { assert!(x < f32::MAX); }\n",
+        "use self::x::f32;\npub fn g(x: i32) -> bool { (x as f32) > 1.0 }\n",
+        "use self::x::f32;\npub fn g(x: [f32; 2], y: &dyn Fn(f32) -> f32, z: <f32 as std::ops::Add>::Output) -> f32 { y(x[0]) + z }\n",
+        "use self::x::f32;\npub trait T {}\nimpl T for f32 {}\n",
+        "use self::x::i64 as f32;\nuse self::x::f32 as char;\npub fn g(x: char, y: f32) -> f32 { let _ = x; y }\n",
+        "pub fn g() { use self::x::f32; let _a: f32 = 1.0; }\n",
+        "pub mod y { use super::x::f32; mod z { use super::*; pub fn q(x: f32) -> f32 { x } } }\n",
+        "use self::x::f32;\npub mod y { pub enum E { A, B } pub fn k() -> E { use self::E::*; A } pub fn g(x: f32) -> f32 { x } }\n",
+        "use self::x::f32;\n#[cfg(test)]\npub fn g(x: f32) -> f32 { x }\n",
+        // These are used.
+        "use self::x::f32;\npub fn g(x: f32) -> f32 { f32(); x }\n",
+        "use self::x::i64;\npub fn g(x: i64) -> [u8; i64 as usize] { let _ = x; [0; i64 as usize] }\n",
+        "use self::x::u8;\npub fn g(x: u8) -> u8 { x }\n",
+        "use self::x::u16;\npub fn g(x: u16) -> u16 { x }\n",
+        "use self::x::up as f32;\npub fn g(x: f32) -> f32 { x }\n",
+        "#[cfg(not(test))]\nuse self::x::f32;\n#[cfg(test)]\nuse self::x::up as f32;\npub fn g(x: f32) -> f32 { x }\n",
+    ];
+    let levels = "#![allow(clippy::all)]\n#![warn(unused_imports)]\n";
+    let of_it = |all: BTreeSet<Found>| all.into_iter().filter(|f| f.2 == "unused_imports").collect::<BTreeSet<_>>();
+    for edition in ["2015", "2021"] {
+        let mut files = vec![("Cargo.toml".to_string(), format!("{}[workspace]\n", MANIFEST_2021.replace("2021", edition)))];
+        files.push(("src/lib.rs".to_string(), levels.to_string()));
+        for (n, case) in cases.iter().enumerate() {
+            files.push((format!("examples/e{n}.rs"), format!("{levels}{x}{case}fn main() {{}}\n")));
+            files.push((format!("tests/t{n}.rs"), format!("{levels}{x}{case}")));
+        }
+        // The type is in another file than the import.
+        files.push((
+            "examples/far/main.rs".to_string(),
+            format!("{levels}{x}mod a;\nuse self::x::f32;\nuse self::x::u8;\nfn main() {{}}\n"),
+        ));
+        files.push(("examples/far/a.rs".to_string(), "pub use super::*;\npub fn g(x: f32, _: u8) -> f32 { x }\n".to_string()));
+        let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+        let (theirs, ours) = (of_it(theirs), of_it(ours));
+        assert_eq!(ours, theirs, "{edition}");
+        for (n, case) in cases.iter().enumerate() {
+            let is_found = |file: String| theirs.iter().any(|f| f.0 == file);
+            assert_eq!(is_found(format!("tests/t{n}.rs")), n < 12, "{edition}: {case}");
+        }
+        // An example has no build with `cfg(test)`, and a test none without it.
+        for file in ["examples/e17.rs", "examples/far/main.rs"] {
+            assert!(theirs.iter().any(|f| f.0 == file), "{edition}, {file}: {theirs:?}");
+        }
+    }
+}
+
+/// #42: seed 610001 at 100 cases. A glob gives no other `String` where the macros that its module calls are seen to write no type and no `use`.
+#[test]
+fn a_macro_that_writes_no_type_leaves_what_a_glob_gives() {
+    // What the module of the glob has, and whether the `String` beside the glob is std's.
+    let cases = [
+        ("macro_rules! m { () => { pub unsafe fn g() {} }; } m!();", true),
+        ("macro_rules! m { ($n:ident, $t:ty) => { pub const $n: $t = 1; }; } m!(A, u8); m! { B, u16 }", true),
+        ("pub struct T; macro_rules! m { ($t:ty) => { impl Clone for $t { fn clone(&self) -> Self { T } } }; } m!(T);", true),
+        ("macro_rules! m { ($($t:tt)*) => { $($t)* }; } m! { pub fn g() {} }", true),
+        ("macro_rules! m { () => { pub struct String; }; } m!();", false),
+        ("macro_rules! m { ($($t:tt)*) => { $($t)* }; } m! { pub type String = u8; }", false),
+        ("macro_rules! m { ($($t:tt)*) => { $($t)* }; } m! { pub use super::other::*; }", false),
+        ("macro_rules! m { () => { pub fn g() {} }; } mod c { macro_rules! m { () => { pub fn h() {} }; } m!(); } m!();", true),
+        ("macro_rules! n { () => { pub struct String; }; } macro_rules! m { () => { n!(); }; } m!();", false),
+    ];
+    let levels = "#![allow(clippy::all)]\n#![warn(clippy::inherent_to_string)]\n";
+    let mut files = vec![("Cargo.toml".to_string(), format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs".to_string(), String::new())];
+    for (n, (module, is_std)) in cases.iter().enumerate() {
+        let value = if *is_std { "String::new()" } else { "todo!()" };
+        let code = format!(
+            "{levels}pub mod other {{ pub struct String; }}\npub mod a {{ {module} }}\npub use self::a::*;\npub struct S;\nimpl S {{\n    \
+             pub fn to_string(&self) -> String {{ {value} }}\n}}\nfn main() {{}}\n"
+        );
+        files.push((format!("examples/e{n}.rs"), code));
+    }
+    let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    for (n, (module, is_std)) in cases.iter().enumerate() {
+        let is_found =
+            |all: &BTreeSet<Found>| all.iter().any(|f| f.0 == format!("examples/e{n}.rs") && f.2 == "clippy::inherent_to_string");
+        assert_eq!((is_found(&theirs), is_found(&ours)), (*is_std, *is_std), "{module}");
+    }
+}
+
 /// #42: seed 81042 of the weekly run. clippy leaves a pattern to `ref_patterns` where that isn't allowed, and what is above a file
 /// says so as much as what is in it.
 #[test]
