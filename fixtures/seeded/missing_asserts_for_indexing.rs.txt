@@ -1,0 +1,416 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, unconditional_panic)]
+#![warn(clippy::missing_asserts_for_indexing)]
+
+use std::rc::Rc;
+
+fn none(v: &[u8]) -> u8 {
+    v[0] //~ clippy::missing_asserts_for_indexing
+        + v[1]
+        + v[2]
+}
+
+fn one(v: &[u8]) -> u8 {
+    v[0]
+}
+
+fn highest_first(v: &[u8]) -> u8 {
+    v[2] + v[0] + v[1]
+}
+
+fn same(v: &[u8]) -> u8 {
+    v[1] + v[1]
+}
+
+fn down_and_up(v: &[u8]) -> u8 {
+    v[1] + v[0] + v[2] //~ clippy::missing_asserts_for_indexing
+}
+
+fn asserted(v: &[u8]) -> u8 {
+    assert!(v.len() > 2);
+    v[0] + v[1] + v[2]
+}
+
+fn asserted_too_little(v: &[u8]) -> u8 {
+    assert!(v.len() > 1);
+    v[0] + v[1] + v[2] //~ clippy::missing_asserts_for_indexing
+}
+
+fn asserted_at_least(v: &[u8]) -> u8 {
+    assert!(v.len() >= 3, "a");
+    v[0] + v[1] + v[2]
+}
+
+fn asserted_at_least_too_little(v: &[u8]) -> u8 {
+    assert!(2 <= v.len());
+    v[0] + v[1] + v[2] //~ clippy::missing_asserts_for_indexing
+}
+
+fn asserted_less(v: &[u8]) -> u8 {
+    assert!(v.len() < 9);
+    v[0] + v[1] + v[2] //~ clippy::missing_asserts_for_indexing
+}
+
+fn asserted_at_most(v: &[u8]) -> u8 {
+    assert!(v.len() <= 9);
+    v[0] + v[1] + v[2] //~ clippy::missing_asserts_for_indexing
+}
+
+fn asserted_equal(v: &[u8]) -> u8 {
+    assert!(v.len() == 3);
+    v[0] + v[1] + v[2]
+}
+
+fn asserted_equal_to_less(v: &[u8]) -> u8 {
+    assert_eq!(v.len(), 2);
+    v[0] + v[1] + v[2] //~ clippy::missing_asserts_for_indexing
+}
+
+fn asserted_eq(v: &[u8]) -> u8 {
+    assert_eq!(3, v.len(), "a");
+    v[0] + v[1] + v[2]
+}
+
+fn asserted_ne(v: &[u8]) -> u8 {
+    assert_ne!(v.len(), 2);
+    assert!(v.len() != 2);
+    v[0] + v[1] + v[2] //~ clippy::missing_asserts_for_indexing
+}
+
+fn debug_asserted(v: &[u8]) -> u8 {
+    debug_assert!(v.len() > 2);
+    v[0] + v[1] + v[2]
+}
+
+fn debug_asserted_eq(v: &[u8]) -> u8 {
+    debug_assert_eq!(v.len(), 3);
+    v[0] + v[1] + v[2]
+}
+
+fn asserted_after(v: &[u8]) -> u8 {
+    let a = v[0] + v[1] + v[2]; //~ clippy::missing_asserts_for_indexing
+    assert!(v.len() > 2);
+    a
+}
+
+fn asserted_between(v: &[u8]) -> u8 {
+    let a = v[0]; //~ clippy::missing_asserts_for_indexing
+    assert!(v.len() > 2);
+    a + v[1] + v[2]
+}
+
+fn asserted_twice(v: &[u8]) -> u8 {
+    assert!(v.len() > 1);
+    assert!(v.len() > 2);
+    v[0] + v[1] + v[2] //~ clippy::missing_asserts_for_indexing
+}
+
+fn asserted_by_hand(v: &[u8]) -> u8 {
+    if !(v.len() > 2) {
+        panic!()
+    }
+    v[0] + v[1] + v[2]
+}
+
+fn asserted_by_a_statement(v: &[u8]) -> u8 {
+    if !(v.len() > 2) {
+        panic!();
+    }
+    v[0] + v[1] + v[2] //~ clippy::missing_asserts_for_indexing
+}
+
+fn asserted_by_a_return(v: &[u8]) -> u8 {
+    if !(v.len() > 2) {
+        return 1
+    }
+    v[0] + v[1] + v[2]
+}
+
+fn asked(v: &[u8]) -> u8 {
+    if v.len() < 3 {
+        return 1;
+    }
+    v[0] + v[1] + v[2] //~ clippy::missing_asserts_for_indexing
+}
+
+const THREE: usize = 3;
+
+fn asserted_by_a_constant(v: &[u8]) -> u8 {
+    assert!(v.len() >= THREE);
+    v[0] + v[1] + v[2] //~ clippy::missing_asserts_for_indexing
+}
+
+fn asserted_with_more(v: &[u8]) -> u8 {
+    assert!(v.len() > 2 && true);
+    v[0] + v[1] + v[2] //~ clippy::missing_asserts_for_indexing
+}
+
+fn ranges(v: &[u8]) {
+    let _ = &v[0..1]; //~ clippy::missing_asserts_for_indexing
+    let _ = &v[..4];
+}
+
+fn more_ranges(v: &[u8], n: usize) {
+    let _ = &v[..=1]; //~ clippy::missing_asserts_for_indexing
+    let _ = &v[2..=4];
+    let _ = &v[5..];
+    let _ = &v[n];
+    let _ = &v[..n];
+}
+
+fn no_ranges(v: &[u8]) {
+    let _ = &v[0..0];
+    let _ = &v[0..1];
+    let _ = &v[1..];
+}
+
+fn ranges_with_a_start_from_elsewhere(v: &[u8], n: usize) {
+    let _ = &v[n..2]; //~ clippy::missing_asserts_for_indexing
+    let _ = &v[n..4];
+}
+
+fn no_slices(a: [u8; 3], b: Vec<u8>, c: &[u8; 3], d: &Vec<u8>, e: &str) {
+    let _ = a[0] + a[1];
+    let _ = b[0] + b[1];
+    let _ = c[0] + c[1];
+    let _ = d[0] + d[1];
+    let _ = (&e[..1], &e[..2]);
+    let _ = (&a[..1], &a[..2]);
+    let _ = (&b[..1], &b[..2]);
+}
+
+fn other_slices(a: Box<[u8]>, b: Rc<[u8]>, c: &mut [u8], d: &&[u8], e: Vec<Vec<u8>>, f: &[Vec<u8>], g: &[[u8; 2]]) {
+    let _ = a[0] + a[1]; //~ clippy::missing_asserts_for_indexing
+    let _ = b[0] + b[1]; //~ clippy::missing_asserts_for_indexing
+    let _ = c[0] + c[1]; //~ clippy::missing_asserts_for_indexing
+    let _ = d[0] + d[1]; //~ clippy::missing_asserts_for_indexing
+    let _ = e[0][0] + e[0][1];
+    let _ = f[0][0] + f[1][1]; //~ clippy::missing_asserts_for_indexing
+    let _ = g[0][0] + g[1][1]; //~ clippy::missing_asserts_for_indexing
+}
+
+fn assignments(v: &mut [u8]) {
+    v[1] = v[0]; //~ clippy::missing_asserts_for_indexing
+}
+
+fn more_assignments(v: &mut [u8]) {
+    v[0] = v[1];
+}
+
+fn operators(v: &mut [u8]) {
+    v[0] += v[1];
+}
+
+fn more_operators(v: &mut [u8]) {
+    v[1] += v[0]; //~ clippy::missing_asserts_for_indexing
+}
+
+struct S<'a> {
+    a: &'a [u8],
+    b: &'a [u8],
+    c: Vec<u8>,
+}
+
+impl S<'_> {
+    fn f(&self) -> u8 {
+        self.a[0] + self.b[1]
+    }
+
+    fn g(&self) -> u8 {
+        self.a[0] + self.a[1] //~ clippy::missing_asserts_for_indexing
+    }
+
+    fn h(&self) -> u8 {
+        self.c[0] + self.c[1]
+    }
+
+    fn slice(&self) -> &[u8] {
+        self.a
+    }
+
+    fn calls(&self) -> u8 {
+        self.slice()[0] + self.slice()[1]
+    }
+
+    fn a_let(&self) -> u8 {
+        let a = self.slice();
+        a[0] + a[1] //~ clippy::missing_asserts_for_indexing
+    }
+}
+
+fn fields(s: &S<'_>) -> u8 {
+    s.a[0] + s.a[1] //~ clippy::missing_asserts_for_indexing
+}
+
+fn blocks(v: &[u8]) -> u8 {
+    if v[0] == 1 { //~ clippy::missing_asserts_for_indexing
+        v[1]
+    } else {
+        v[2]
+    }
+}
+
+fn matches(v: &[u8]) -> u8 {
+    match v[0] { //~ clippy::missing_asserts_for_indexing
+        1 => v[1],
+        a if a == v[3] => v[2],
+        _ => 0,
+    }
+}
+
+fn loops(v: &[u8]) {
+    for i in 0..v[0] { //~ clippy::missing_asserts_for_indexing
+        let _ = v[1];
+    }
+}
+
+fn whiles(v: &[u8]) {
+    while v[0] > 1 { //~ clippy::missing_asserts_for_indexing
+        let _ = v[1];
+    }
+}
+
+fn windows(v: &[u8]) {
+    for w in v.windows(2) {
+        let _ = w[0] + w[1]; //~ clippy::missing_asserts_for_indexing
+    }
+    for w in v.chunks(2) {
+        assert!(w.len() > 1);
+        let _ = w[0] + w[1];
+    }
+    let _ = v.windows(2).all(|w| w[0] <= w[1]); //~ clippy::missing_asserts_for_indexing
+    let _ = v.chunks_exact(2).map(|c| c[0] + c[1]).count(); //~ clippy::missing_asserts_for_indexing
+}
+
+fn closures(v: &[u8]) {
+    let _ = v[0];
+    let _ = || v[1];
+    let _ = || v[0] + v[1]; //~ clippy::missing_asserts_for_indexing
+    let _ = |w: &[u8]| w[0] + w[1]; //~ clippy::missing_asserts_for_indexing
+}
+
+fn shadows(v: &[u8], w: &[u8]) {
+    let _ = v[0];
+    let v = w;
+    let _ = v[1];
+}
+
+fn more_shadows(v: &[u8]) {
+    let x = v;
+    let _ = x[0];
+    {
+        let x = v;
+        let _ = x[1];
+    }
+    let _ = x[0];
+}
+
+fn inner_functions(v: &[u8]) {
+    let _ = v[0];
+    fn f(v: &[u8]) {
+        let _ = v[1];
+    }
+}
+
+const LIST: &[u8] = &[1, 2, 3];
+const OF_LIST: u8 = LIST[0] + LIST[1]; //~ clippy::missing_asserts_for_indexing
+static KEPT: &[u8] = &[1, 2, 3];
+
+fn constants() -> u8 {
+    LIST[0] + LIST[1] //~ clippy::missing_asserts_for_indexing
+}
+
+fn statics() -> u8 {
+    KEPT[0] + KEPT[1] //~ clippy::missing_asserts_for_indexing
+}
+
+fn in_macros(v: &[u8], w: &[u8], x: &[u8], y: &[u8], z: &[u8]) {
+    println!("{} {}", v[0], v[1]); //~ clippy::missing_asserts_for_indexing
+    let _ = vec![w[0], w[1]]; //~ clippy::missing_asserts_for_indexing
+    assert_eq!(x[0], x[1]); //~ clippy::missing_asserts_for_indexing
+    let _ = format!("{}", y[0]); //~ clippy::missing_asserts_for_indexing
+    let _ = y[1];
+    assert!(z[0] == 1); //~ clippy::missing_asserts_for_indexing
+    assert!(z[1] == 1, "{}", z[2]);
+}
+
+fn in_matches(v: &[u8]) -> bool {
+    matches!(v[0], 1) && matches!(v[1], 2) //~ clippy::missing_asserts_for_indexing
+}
+
+macro_rules! sum {
+    ($a:expr, $b:expr) => {
+        $a + $b
+    };
+}
+
+macro_rules! check {
+    ($a:expr) => {
+        assert!($a.len() > 1)
+    };
+}
+
+fn in_other_macros(v: &[u8], w: &[u8]) {
+    let _ = sum!(v[0], v[1]);
+    check!(w);
+    let _ = w[0] + w[1];
+}
+
+fn more_literals(v: &[u8]) {
+    let _ = v[0x0] + v[1usize]; //~ clippy::missing_asserts_for_indexing
+    let _ = (v)[2];
+}
+
+fn tuples(v: (&[u8], &[u8])) {
+    let _ = v.0[0] + v.0[1];
+    let _ = v.1[0];
+}
+
+fn nested(v: &[&[u8]]) {
+    let _ = v[0][0] + v[0][1]; //~ clippy::missing_asserts_for_indexing
+}
+
+fn nested_more(v: &[&[u8]]) {
+    let _ = v[0][0] + v[1][1]; //~ clippy::missing_asserts_for_indexing
+}
+
+async fn waits(v: &[u8]) -> u8 {
+    v[0] + v[1] //~ clippy::missing_asserts_for_indexing
+}
+
+fn waits_in_a_block(v: &[u8]) {
+    let _ = v[0];
+    let _ = async { v[1] };
+    let _ = async { v[0] + v[1] }; //~ clippy::missing_asserts_for_indexing
+}
+
+fn generic<T: Copy>(v: &[T]) -> [T; 2] {
+    [v[0], v[1]] //~ clippy::missing_asserts_for_indexing
+}
+
+fn lets(v: &[u8]) {
+    let Some(a) = Some(v[0]) else { //~ clippy::missing_asserts_for_indexing
+        drop(v[1]);
+        return;
+    };
+}
+
+fn slices_of(v: &[u8]) {
+    let rest = &v[1..];
+    let _ = rest[0] + rest[1]; //~ clippy::missing_asserts_for_indexing
+}
+
+fn splits(v: &[u8]) {
+    let (a, b) = v.split_at(2);
+    let _ = a[0] + a[1];
+}
+
+fn cloned(v: Vec<u8>) {
+    let a = v.as_slice();
+    let _ = a[0] + a[1]; //~ clippy::missing_asserts_for_indexing
+}
+
+#[allow(clippy::missing_asserts_for_indexing)]
+fn allowed(v: &[u8]) -> u8 {
+    v[0] + v[1]
+}
