@@ -3180,7 +3180,7 @@ unused when nothing in reach of it has its name.
 - **Never what may be a trait**, as its methods are used without its name. An import counts when it is seen to be something else: a module, a function, a constant or a variant by how it is written, a type of std's
   (`src/std-types.txt`, by `scripts/std-types.sh`) or an item of the crate. So `use serde::Deserialize;` and `use std::io::Read;` are left to `cargo check`, and so is an `as _`.
 - **A `pub use`** counts where nothing exports it, as in rustc: it is in a body, or in a module that no `pub mod` and no `pub use` leads other crates to (`Names::open_modules`).
-- **A glob** counts when it is of a module in braces in the same file, whose names are seen there: it is unused when all of them are. One that may give what isn't seen (a trait, a macro's call, a `use` that isn't private), or more than 64 names, is left to `cargo check`.
+- **A glob** counts when it is of a module in braces in the same file, whose names are seen there: it is unused when all of them are. One that may give what isn't seen (a trait, a macro's call, a `use` that isn't private), or more than 64 names, is left to `cargo check`. So is one before a `pub` glob that may give the same and that other crates see, as rustc takes the first for exported then. A `pub` glob of std's or of a dependency in the manifest doesn't.
 - **What only tests use** is unused in the build without them, as rustc says, with a message for each build where the first name differs.
 - The message has the names that nagz is sure of. rustc's has those that may be traits too.
 
