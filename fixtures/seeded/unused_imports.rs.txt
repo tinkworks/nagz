@@ -405,3 +405,45 @@ pub mod locals {
         }
     }
 }
+
+pub mod by_another_name {
+    pub mod used {
+        mod a {
+            mod parser {
+                pub struct Parser;
+            }
+            pub use parser::Parser;
+        }
+        use a as parser;
+        pub fn f() {
+            drop(parser::Parser);
+        }
+    }
+    pub mod used_in_a_body {
+        mod b {
+            mod reader {
+                pub struct Reader;
+            }
+            pub(crate) use reader::Reader;
+        }
+        pub fn f() {
+            use b as reader;
+            drop(reader::Reader);
+        }
+    }
+    pub mod of_another_module {
+        mod c {
+            mod writer {
+                pub struct Writer;
+            }
+            pub use writer::Writer; //~ unused_imports
+        }
+        mod d {
+            pub struct Writer;
+        }
+        use d as writer;
+        pub fn f() {
+            drop(writer::Writer);
+        }
+    }
+}
