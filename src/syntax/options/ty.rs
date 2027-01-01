@@ -540,22 +540,27 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// The function `name` of the module around `at` (or of a block around it), when the file has one with a written return type.
+    /// The type that the function `name` of the module around `at` (or of a block around it) returns, when the file has one with a written return type.
     fn free_function(&self, name: &str, at: &SyntaxNode) -> Ty {
+        self.agree(&self.functions(name, at))
+    }
+
+    /// The functions called `name` of the module around `at`, or of a block around it.
+    pub(in crate::syntax) fn functions(&self, name: &str, at: &SyntaxNode) -> Vec<ast::Fn> {
         // A binding of the name hides any function of it.
         if !matches!(self.about(at).local(name, at), Local::Not) {
-            return Ty::Unknown;
+            return Vec::new();
         }
         for scope in around(at, self.outside) {
             if matches!(scope.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE) {
                 let found: Vec<ast::Fn> =
                     scope.children().filter_map(ast::Fn::cast).filter(|f| f.name().is_some_and(|n| bare(n.text()) == name)).collect();
                 if !found.is_empty() {
-                    return self.agree(&found);
+                    return found;
                 }
             }
         }
-        Ty::Unknown
+        Vec::new()
     }
 
     /// The return type that all of `functions` write, or `Unknown`.

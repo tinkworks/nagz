@@ -128,6 +128,11 @@ fn is_in_std(path: &[String]) -> bool {
     path.first().is_some_and(|krate| matches!(krate.as_str(), "alloc" | "core" | "std"))
 }
 
+/// Is `path`, from a crate's name, that of an error of std's?
+pub(super) fn is_an_error_of_std(path: &[String]) -> bool {
+    is_in_std(path) && path.len() > 2 && ERRORS_OF_STD.contains(&path[path.len() - 2..].join("::").as_str())
+}
+
 /// Is the type `ty`, which the alias `at` is for, an error of std's, or one of its module that is made one?
 fn is_an_error(ty: &ast::Type, at: &SyntaxNode) -> bool {
     let path = match ty {
@@ -138,7 +143,7 @@ fn is_an_error(ty: &ast::Type, at: &SyntaxNode) -> bool {
     };
     let Some(path) = path else { return false };
     match resolve(&path) {
-        Name::Foreign(path) => is_in_std(&path) && path.len() > 2 && ERRORS_OF_STD.contains(&path[path.len() - 2..].join("::").as_str()),
+        Name::Foreign(path) => is_an_error_of_std(&path),
         Name::Here => {
             let Some(name) = segments(&path).filter(|s| s.len() == 1).and_then(|mut s| s.pop()) else { return false };
             matches!(own(&name, at), Own::Item(item) if item.parent() == at.parent() && is_made_an_error(&item, &name))
@@ -246,6 +251,59 @@ fn trait_of(path: &ast::Path, imp: &ast::Impl) -> Option<Trait> {
         }
         Own::Parameter | Own::InAMacro => None,
     }
+}
+
+/// The trait that an `impl` is of, for what it has beside the names of its parameters.
+pub(super) enum Provider {
+    /// One of std's public ones, as `cmp::Ord`.
+    OfStd(String),
+    OfTheFile(ast::Trait),
+}
+
+/// The trait that `imp` is of, if it is one of the file, or one of std's that has a method with a parameter, that is in the prelude or that is named by its path.
+pub(super) fn provider_of(imp: &ast::Impl) -> Option<Provider> {
+    let ast::Type::PathType(of) = imp.trait_()? else { return None };
+    let path = of.path()?;
+    match trait_of(&path, imp) {
+        Some(Trait::OfStd(line)) => {
+            // A glob may bring in another trait of the name, as typenum's own `Ord`: only the functions of the `impl` tell then.
+            let is_named = matches!(resolve(&path), Name::Foreign(_));
+            return line
+                .split(' ')
+                .next()
+                .filter(|_| is_named || has_functions_of(imp, line))
+                .map(|path| Provider::OfStd(path.to_string()));
+        }
+        Some(Trait::OfTheFile(of)) => return Some(Provider::OfTheFile(of)),
+        None => {}
+    }
+    if let Name::Foreign(path) = resolve(&path) {
+        return is_in_std(&path).then(|| Provider::OfStd(path[1..].join("::")));
+    }
+    // The two of the prelude that aren't in the list.
+    let known = match segments(&path)?.as_slice() {
+        [name] if name == "Eq" => "cmp::Eq",
+        [name] if name == "ExactSizeIterator" => "iter::ExactSizeIterator",
+        _ => return None,
+    };
+    let is_std_s = matches!(own(&known[known.rfind(':')? + 1..], imp.syntax()), Own::Nothing { globs: false });
+    is_std_s.then(|| Provider::OfStd(known.to_string()))
+}
+
+/// Those functions that std's traits ask for and that have no parameter beside `self`: they are in no line of [`PARAMS_OF_STD`].
+const WITHOUT_PARAMETERS: &[&str] =
+    &["build_hasher", "clone", "end_bound", "fill_buf", "finish", "flush", "next", "next_back", "start_bound", "to_owned"];
+
+/// Has `imp` a function, and is each that it has one of the trait of `line`?
+fn has_functions_of(imp: &ast::Impl, line: &'static str) -> bool {
+    let items = imp.assoc_item_list().into_iter().flat_map(|l| counted(l.syntax().children())).filter_map(ast::Fn::cast);
+    let mut names = items.filter_map(|f| f.name()).map(|n| bare(n.text()).to_string()).peekable();
+    let provided = super::provided_methods::methods_of(line.split(' ').next().unwrap_or_default()).map(|(name, _)| name);
+    let provided: Vec<&str> = provided.collect();
+    names.peek().is_some()
+        && names.all(|name| {
+            WITHOUT_PARAMETERS.contains(&name.as_str()) || functions_in(line).chain(provided.iter().copied()).any(|f| f == name)
+        })
 }
 
 /// The names of the functions of the trait that `imp` is of, as far as they are known: those of a trait of std's that have a parameter beside `self`,

@@ -664,25 +664,7 @@ pub(super) fn check(
         super::idioms::macro_call(call, name, own, &mut |lint, start, message| sink(lint, start, message, Vec::new()));
     });
     super::uses::macro_call(call, name, tree, config, own, outside, sink);
-    metered("missing_assert_message", || {
-        if super::constructs::assertion(call, name, tree, config, own, outside) {
-            sink(Lint::MissingAssertMessage, head_start(call), super::constructs::NO_MESSAGE.into(), Vec::new());
-        }
-    });
-    if config.on.has(Lint::FiletypeIsFile) {
-        metered("std_values", || {
-            if super::std_values::assertion(call, name, tree, config, own, outside) {
-                sink(Lint::FiletypeIsFile, head_start(call), super::std_values::DENIES.into(), Vec::new());
-            }
-        });
-    }
-    if config.on.has(Lint::DebugAssertWithMutCall) {
-        metered("debug_assert_with_mut_call", || {
-            for (start, message) in super::assertions::check(call, name, tree, config, own, outside) {
-                sink(Lint::DebugAssertWithMutCall, start, message.into(), Vec::new());
-            }
-        });
-    }
+    assertions(call, name, tree, config, own, outside, sink);
     let Some(takes) = takes(bare(name.text())) else { return };
     let printing = super::idioms::print::format_index(bare(name.text())).is_some();
     let (points, points_within) =
@@ -757,6 +739,51 @@ pub(super) fn check(
                 }
             });
         }
+    }
+}
+
+/// Run the lints on `assert!` and its kin, on the call as a whole.
+fn assertions(
+    call: &SyntaxNode,
+    name: &SyntaxToken,
+    tree: &SyntaxNode,
+    config: &Config,
+    own: &OwnMacros<'_>,
+    outside: Option<&Place<'_>>,
+    sink: &mut Inner<'_>,
+) {
+    metered("missing_assert_message", || {
+        if super::constructs::assertion(call, name, tree, config, own, outside) {
+            sink(Lint::MissingAssertMessage, head_start(call), super::constructs::NO_MESSAGE.into(), Vec::new());
+        }
+    });
+    if config.on.has(Lint::FiletypeIsFile) {
+        metered("std_values", || {
+            if super::std_values::assertion(call, name, tree, config, own, outside) {
+                sink(Lint::FiletypeIsFile, head_start(call), super::std_values::DENIES.into(), Vec::new());
+            }
+        });
+    }
+    if config.on.has(Lint::DebugAssertWithMutCall) {
+        metered("debug_assert_with_mut_call", || {
+            for (start, message) in super::assertions::check(call, name, tree, config, own, outside) {
+                sink(Lint::DebugAssertWithMutCall, start, message.into(), Vec::new());
+            }
+        });
+    }
+    if config.on.has(Lint::AssertionsOnResultStates) {
+        metered("assertions_on_result_states", || {
+            if let Some(message) = super::result_states::check(call, name, tree, config, own, outside) {
+                sink(Lint::AssertionsOnResultStates, head_start(call), message.into(), Vec::new());
+            }
+        });
+    }
+    if config.on.has(Lint::FloatCmpConst) {
+        metered("float_consts", || {
+            if super::float_consts::assertion(call, name, tree, config, own, outside) {
+                sink(Lint::FloatCmpConst, head_start(call), super::float_consts::MESSAGE.into(), Vec::new());
+            }
+        });
     }
 }
 
@@ -1074,7 +1101,7 @@ fn any_placeholder(part: &<GreenNode as Deref>::Target, start: TextSize, format:
 }
 
 /// Which of the families that [`of_a_family`] asks are on, in its order.
-fn families_on(config: &Config) -> [bool; 19] {
+fn families_on(config: &Config) -> [bool; 22] {
     let any_on = |lints: &[Lint]| lints.iter().any(|lint| config.on.has(*lint));
     [
         super::restrictions::is_on(),
@@ -1092,6 +1119,9 @@ fn families_on(config: &Config) -> [bool; 19] {
         super::handling::is_on(),
         super::locals::is_on(),
         super::wild_enums::is_on(),
+        super::float_consts::is_on(),
+        super::slice_asserts::is_on(),
+        super::tuple_arrays::is_on(),
         any_on(super::cases::LINTS),
         any_on(super::leftovers::LINTS),
         any_on(super::unused::LINTS),
@@ -1100,7 +1130,7 @@ fn families_on(config: &Config) -> [bool; 19] {
 }
 
 /// May `token` matter to a family that is `on`? `last` is the token before it, and `solid` the one before that is no space.
-fn of_a_family(on: [bool; 19], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
+fn of_a_family(on: [bool; 22], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
     let (kind, text) = (token.kind(), token.text());
     let [
         restricted,
@@ -1118,6 +1148,9 @@ fn of_a_family(on: [bool; 19], token: &SyntaxToken, last: SyntaxKind, solid: Syn
         handling,
         locals,
         enums,
+        compared,
+        slices,
+        pairs,
         cases,
         leftovers,
         unused,
@@ -1138,6 +1171,9 @@ fn of_a_family(on: [bool; 19], token: &SyntaxToken, last: SyntaxKind, solid: Syn
         || (handling && super::handling::may_matter(kind, text))
         || (locals && super::locals::may_matter(kind))
         || (enums && super::wild_enums::may_matter(kind))
+        || (compared && super::float_consts::may_matter(token, last))
+        || (slices && super::slice_asserts::may_matter(token, solid))
+        || (pairs && super::tuple_arrays::may_matter(token, solid))
         || (cases && super::cases::may_matter(kind, text, solid))
         || (leftovers && super::leftovers::may_matter(kind, text, last, solid))
         || (unused && super::unused::may_matter(token, solid))

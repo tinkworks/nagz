@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 357 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
+lints that need a parse and nothing else (or no more than what the syntax settles), 362 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
 only once it is proven to be as correct as clippy's, as few are yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
@@ -375,6 +375,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::as_pointer_underscore` | preview | a corpus compared without it; gap |
 | `clippy::as_ptr_cast_mut` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::as_underscore` | preview | a corpus compared without it; gap |
+| `clippy::assertions_on_result_states` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::await_holding_invalid_type` | preview | gap; nothing generated |
 | `clippy::await_holding_lock` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::await_holding_refcell_ref` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
@@ -463,6 +464,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::field_scoped_visibility_modifiers` | preview | a difference on a corpus; gap |
 | `clippy::filetype_is_file` | preview | a corpus compared without it; gap |
 | `clippy::float_arithmetic` | preview | a corpus compared without it; a difference in the fixtures; gap |
+| `clippy::float_cmp_const` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::fn_params_excessive_bools` | preview | gap |
 | `clippy::fn_to_numeric_cast_any` | preview | a corpus compared without it; gap |
 | `clippy::format_push_string` | preview | a corpus compared without it; gap |
@@ -542,10 +544,12 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::min_max` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::misrefactored_assign_op` | preview | gap |
 | `clippy::missing_assert_message` | preview | a corpus compared without it; gap |
+| `clippy::missing_asserts_for_indexing` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::missing_enforced_import_renames` | preview | gap; nothing generated |
 | `clippy::missing_errors_doc` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::missing_inline_in_public_items` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::missing_safety_doc` | preview | gap; known: safety:macro-writes-fn |
+| `clippy::missing_trait_methods` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::mistyped_literal_suffixes` | preview | gap |
 | `clippy::mixed_attributes_style` | preview | gap |
 | `clippy::mixed_case_hex_literals` | preview | gap |
@@ -686,6 +690,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::trailing_empty_array` | preview | a corpus compared without it; gap |
 | `clippy::trait_duplication_in_bounds` | preview | a corpus compared without it; gap |
 | `clippy::try_err` | preview | a corpus compared without it; gap |
+| `clippy::tuple_array_conversions` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::type_complexity` | preview | a difference on a corpus; gap |
 | `clippy::type_repetition_in_bounds` | preview | a corpus compared without it; gap |
 | `clippy::undocumented_unsafe_blocks` | preview | a difference in the fixtures; a difference on a corpus; gap |
@@ -867,7 +872,7 @@ kind of machine):
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 357 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 362 lints,
 nearly all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -1506,7 +1511,7 @@ targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
 nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 196
-(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 308 of the 357 have a finding in 1,000 generated crates,
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 313 of the 362 have a finding in 1,000 generated crates,
 at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
@@ -2754,6 +2759,63 @@ The other three have no finding in either.
 - `same_name_method` misses a trait or an `impl` of another file: 53 of 97.
 
 **Time**, against main after #362 with the lints off (2026-12-31, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 2a511d1 takes 5,168.8 M instructions before and 5,168.9 M after (+0.001%,
+`valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`). The findings are the same.
+
+### Seventeenth batch of #112: 5 lints on assertions, floats, indices, traits and tuples
+
+`assertions_on_result_states`, `float_cmp_const`, `missing_asserts_for_indexing` and `missing_trait_methods` of clippy's `restriction` group, and `tuple_array_conversions` of its `nursery`.
+Each has a file in `src/syntax/` (`result_states.rs`, `float_consts.rs`, `slice_asserts.rs`, `provided_methods.rs`, `tuple_arrays.rs`), ported from clippy's source at 1.100.0. They are off, as clippy's are, until something turns one on, and in preview.
+
+- `assertions_on_result_states` needs both types of the `Result`: what `unwrap` would print has to have a `Debug`, and one that isn't `Copy` can't be used after. They come from a written type, a field, an alias or a function of the file.
+- `float_cmp_const` folds the constants of the file, so that one worked out to be zero is left alone, as clippy does. In `assert_eq!` a zero on the other side counts. `float_cmp`, for floats that are no constant's, isn't ported.
+- `missing_asserts_for_indexing` goes through each body in the order that rustc has its parts in: in `a[1] = a[0]` the `a[0]` comes first. A slice is known by its type, or by `windows` and `chunks` for a closure or a `for`.
+- `missing_trait_methods` has a finding for each method. It knows the traits of the file, and the stable ones of std's by `src/syntax/provided-by-std.txt`, which `scripts/provided_methods.py` writes from the library's source with the version that made each method stable, for `msrv`.
+- `tuple_array_conversions` asks that what is taken apart is a tuple, or an array, and that nothing else uses what a pattern binds.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-31, Linux, 4 vCPU, toolchain 1.100.1; with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::assertions_on_result_states` | 52 | 0 | 11 |
+| `clippy::float_cmp_const` | 55 | 0 | 15 |
+| `clippy::missing_asserts_for_indexing` | 60 | 0 | 3 |
+| `clippy::missing_trait_methods` | 128 | 0 | 12 |
+| `clippy::tuple_array_conversions` | 52 | 0 | 5 |
+
+What is missed is in the fixtures without a mark, such as a constant by a path (`other::A`), an item of a tuple that is indexed, an `impl` that a macro writes, and the parameter of a closure whose type isn't written.
+
+**On this repository and on waaagh** at 2a511d1 (`cargo clippy --workspace --all-targets` with the five on, 2026-12-31), by line and column:
+
+| lint | both | nagz only: behind the feature `types`, which that run doesn't build | nagz only: the rest | clippy only |
+|---|--:|--:|--:|--:|
+| `assertions_on_result_states`, here | 9 | 2 | 0 | 0 |
+| `missing_asserts_for_indexing`, here | 10 | 5 | 0 | 1 |
+| `missing_trait_methods`, here | 10 | 2 | 0 | 4 |
+| `tuple_array_conversions`, here | 1 | 0 | 0 | 2 |
+| `assertions_on_result_states`, waaagh | 8 | 0 | 0 | 2 |
+| `missing_asserts_for_indexing`, waaagh | 1 | 0 | 0 | 0 |
+| `missing_trait_methods`, waaagh | 6 | 0 | 0 | 6 |
+
+`float_cmp_const` has no finding in either.
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints <the 5> --work DIR --target DIR --out result.json`, then `table`, on 277 crates of a local cargo registry, without those of rust-analyzer and Windows
+(2026-12-31, Linux, 4 vCPU, clippy 1.100.1); 155 of them build offline.
+
+| lint | both | nagz only: `cfg` off | nagz only: test code | nagz only: file not read | nagz only: unexplained | clippy only |
+|---|--:|--:|--:|--:|--:|--:|
+| `assertions_on_result_states` | 6 | 5 | 120 | 0 | 0 | 48 |
+| `float_cmp_const` | 0 | 0 | 0 | 0 | 0 | 1 |
+| `missing_asserts_for_indexing` | 39 | 0 | 3 | 1 | 0 | 10 |
+| `missing_trait_methods` | 15,095 | 991 | 124 | 1,686 | 40 | 5,487 |
+| `tuple_array_conversions` | 0 | 0 | 0 | 0 | 0 | 1 |
+
+- **The 40 that the script can't explain** are in two versions of mio, in modules that a macro puts under a feature: with `--features net,os-poll` clippy has all of them.
+- Of the 128 of `assertions_on_result_states` and `missing_asserts_for_indexing` that are behind a `cfg` or in test code, clippy has 124 with `--profile test --all-features`. Three more are under a `cfg(not(feature = ..))`,
+  which that run turns off, and the test build of unicase, which has the last, fails: that one isn't checked.
+- This showed a false positive, which is fixed and in the unit tests: typenum has an `Ord` of its own, which a glob brings in. A trait that is told by its name alone needs an `impl` with functions of std's.
+- `missing_trait_methods` misses a trait of another file or crate, such as `syn::visit::Visit` with its 188 methods: 5,487 of 20,582. `float_cmp_const` and `tuple_array_conversions` have next to nothing here, so only the fixtures speak for those.
+
+**Time**, against main at 6599338 with the lints off (2026-12-31, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 2a511d1 takes 5,064.2 M instructions before and 5,067.8 M after (+0.07%,
 `valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`). The findings are the same.
 
 ### First batch of #113: 8 of rustc's own lints

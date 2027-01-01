@@ -1,0 +1,233 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::missing_trait_methods)]
+
+trait T {
+    const C: u8 = 1;
+    fn required(&self);
+    fn a(&self) {}
+    fn b() {}
+}
+
+trait U {
+    fn required(&self);
+}
+
+struct None1;
+
+impl T for None1 { //~ clippy::missing_trait_methods
+    fn required(&self) {}
+}
+
+struct One;
+
+impl T for One { //~ clippy::missing_trait_methods
+    fn required(&self) {}
+    fn a(&self) {}
+}
+
+struct All;
+
+impl T for All {
+    fn required(&self) {}
+    fn a(&self) {}
+    fn b() {}
+}
+
+impl U for All {
+    fn required(&self) {}
+}
+
+impl All {
+    fn c() {}
+}
+
+#[derive(Clone, PartialEq, PartialOrd, Eq, Ord, Hash, Debug, Default)]
+struct Derived(u8);
+
+impl Iterator for One { //~ clippy::missing_trait_methods
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> {
+        None
+    }
+}
+
+impl Clone for One { //~ clippy::missing_trait_methods
+    fn clone(&self) -> One {
+        One
+    }
+}
+
+impl std::fmt::Display for One {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Ok(())
+    }
+}
+
+impl std::fmt::Write for One { //~ clippy::missing_trait_methods
+    fn write_str(&mut self, _: &str) -> std::fmt::Result {
+        Ok(())
+    }
+}
+
+impl Default for One {
+    fn default() -> One {
+        One
+    }
+}
+
+impl PartialEq for One { //~ clippy::missing_trait_methods
+    fn eq(&self, _: &One) -> bool {
+        true
+    }
+}
+
+impl PartialEq for All {
+    fn eq(&self, _: &All) -> bool {
+        true
+    }
+    fn ne(&self, _: &All) -> bool {
+        false
+    }
+}
+
+impl Drop for One {
+    fn drop(&mut self) {}
+}
+
+impl std::error::Error for Derived {} //~ clippy::missing_trait_methods
+
+impl std::fmt::Display for Derived {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Ok(())
+    }
+}
+
+impl std::io::Write for All { //~ clippy::missing_trait_methods
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Ok(1)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Copy for All {}
+
+impl Clone for All {
+    fn clone(&self) -> All {
+        All
+    }
+    fn clone_from(&mut self, _: &All) {}
+}
+
+mod m {
+    pub trait V {
+        fn v() {}
+    }
+
+    impl super::T for u8 { //~ clippy::missing_trait_methods
+        fn required(&self) {}
+        fn a(&self) {}
+    }
+}
+
+impl m::V for All {}
+
+pub(crate) mod n {
+    use super::m::V;
+
+    pub unsafe trait W {
+        fn w() {}
+    }
+
+    struct S;
+
+    impl V for S {} //~ clippy::missing_trait_methods
+    unsafe impl W for S {} //~ clippy::missing_trait_methods
+}
+
+impl<X> T for Vec<X> { //~ clippy::missing_trait_methods
+    fn required(&self) {}
+    #[inline]
+    fn a(&self) {}
+}
+
+#[allow(clippy::missing_trait_methods)]
+impl T for u16 {
+    fn required(&self) {}
+}
+
+macro_rules! implements {
+    ($a:ty) => {
+        impl T for $a {
+            fn required(&self) {}
+        }
+    };
+}
+
+implements!(u32);
+
+fn within() {
+    trait X {
+        fn x() {}
+    }
+    impl X for u8 {} //~ clippy::missing_trait_methods
+}
+
+impl Eq for One {} //~ clippy::missing_trait_methods
+
+impl Eq for All {} //~ clippy::missing_trait_methods
+
+impl ExactSizeIterator for One {
+    fn len(&self) -> usize {
+        1
+    }
+}
+
+impl DoubleEndedIterator for One { //~ clippy::missing_trait_methods
+    fn next_back(&mut self) -> Option<u8> {
+        None
+    }
+}
+
+struct Hashes;
+
+impl std::hash::Hasher for Hashes { //~ clippy::missing_trait_methods
+    fn finish(&self) -> u64 {
+        0
+    }
+    fn write(&mut self, _: &[u8]) {}
+}
+
+trait Eqs {
+    fn eqs() {}
+}
+
+impl Eqs for Hashes {
+    #[cfg(all())]
+    fn eqs() {}
+}
+
+#[clippy::msrv = "1.20.0"]
+impl std::io::Seek for Hashes {
+    fn seek(&mut self, _: std::io::SeekFrom) -> std::io::Result<u64> {
+        Ok(0)
+    }
+}
+
+#[clippy::msrv = "1.52.0"]
+impl std::io::Seek for All { //~ clippy::missing_trait_methods
+    fn seek(&mut self, _: std::io::SeekFrom) -> std::io::Result<u64> {
+        Ok(0)
+    }
+}
+
+trait WithACfg {
+    #[cfg(any())]
+    fn gone() {}
+    #[cfg(all())]
+    fn here() {}
+}
+
+impl WithACfg for u8 {} //~ clippy::missing_trait_methods
