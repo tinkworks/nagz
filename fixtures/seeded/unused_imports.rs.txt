@@ -319,3 +319,39 @@ pub mod primitives {
         pub fn f(x: i8) {}
     }
 }
+
+pub mod globs_in_bodies {
+    pub enum Kind {
+        A,
+    }
+    pub mod holders {
+        pub fn eighth_item() -> u8 {
+            8
+        }
+        pub fn ninth_item() -> u8 {
+            9
+        }
+    }
+    pub mod beside_it {
+        use super::holders::eighth_item; //~ unused_imports
+        pub mod inner {
+            pub fn kind() -> super::super::Kind {
+                use super::super::Kind::*;
+                A
+            }
+            pub fn f() -> u8 {
+                let eighth_item = 1;
+                eighth_item
+            }
+        }
+    }
+    pub mod around_it {
+        use super::holders::ninth_item;
+        pub mod inner {
+            pub fn f() -> u8 {
+                use super::*;
+                ninth_item()
+            }
+        }
+    }
+}

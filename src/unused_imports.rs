@@ -36,7 +36,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 pub(crate) const GAP: &str = "a trait, or what may be one: a type of another crate or one that is named by an import, a name of std's that isn't one of its types; a glob, but for one of a module in braces in the same file with nothing in it that may have a name that isn't seen (a trait, a macro's call, a `use` that isn't private, an attribute that may be a macro) and no more than 64 names; \
-     an `as _`, a `crate as name` and a `pub use` that the crate exports, or may; a `pub` glob that gives nothing `pub`, where something uses it or the crate exports its module; an import whose name the \
+     a name that a body with a glob has for something else too, such as a variable; an `as _`, a `crate as name` and a `pub use` that the crate exports, or may; a `pub` glob that gives nothing `pub`, where something uses it or the crate exports its module; an import whose name the \
      module has for something else too, such as a variable or a second import, or in a macro's arguments; one that only a macro of the crate, or of a package that it depends on by a path, \
      may name; one called as a primitive type, where that type is named and the import is of another crate's or a macro is called beside what it names, or where a macro's arguments or the definition of one that may be called there have that type; one in a file with an `include!`, or under an attribute that may be a macro; one that only code of another file under another `cfg` than `test` uses; a glob before a `pub` one of a module that isn't seen; and an import that a macro of a \
      crate outside of the tree uses by its bare name, one that is named through a module with a capital or one imported as `alloc`, `core` or `std` (`use super as M; M::name`), or one that the package's library has for the package's other crates, is taken for unused";
@@ -397,6 +397,10 @@ struct Code {
     uses: Vec<ast::Use>,
     /// Where those with a glob start.
     globs: Vec<TextSize>,
+    /// The modules and bodies with a `use` that has a glob.
+    glob_lists: HashSet<SyntaxNode>,
+    /// Those of `globs` that are in a macro's arguments or its definition.
+    globs_in_tokens: Vec<TextSize>,
     /// The definitions of its macros.
     macros: Vec<TextRange>,
     /// Where it first has the word `test`: what is before that is in every build.
@@ -826,7 +830,9 @@ impl Code {
         let in_brackets = tokens(&mut uses_in_brackets(text));
         let is_an_argument = |t: &&SyntaxToken| t.parent().is_some_and(|p| p.kind() == SyntaxKind::TOKEN_TREE);
         let of_macros = of_items.iter().chain(&in_brackets).filter(is_an_argument).filter(|t| has_a_glob_in_tokens(t));
-        globs.extend(of_macros.map(|t| t.text_range().start()));
+        let in_tokens: Vec<TextSize> = of_macros.map(|t| t.text_range().start()).collect();
+        let glob_lists = uses.iter().filter(has_a_glob).filter_map(|u| u.syntax().parent()).collect();
+        globs.extend(&in_tokens);
         globs.sort_unstable();
         let macros = if may_define(text) { nodes(&tree, is_a_macro).map(|n| n.text_range()).collect() } else { Vec::new() };
         let place = |at: usize| u32::try_from(at).ok().map(TextSize::from);
@@ -834,6 +840,8 @@ impl Code {
         Code {
             uses,
             globs,
+            glob_lists,
+            globs_in_tokens: in_tokens,
             macros,
             first_test: text.find("test").and_then(place),
             first_cfg: text.match_indices("cfg").map(|(at, _)| at).find(is_other).and_then(place),
@@ -937,12 +945,20 @@ impl Code {
         out
     }
 
-    /// Whether the module `list` has a glob, in a body of it or a module of its too, and doesn't itself say what `spot` is, which may be
-    /// `import`.
+    /// The lists with a glob around `spot`, in its module `list`: that module and the bodies there. A glob in another body, or in a module
+    /// inside this one, gives `spot` nothing.
+    fn glob_lists_around<'a>(&'a self, list: &SyntaxNode, spot: &Spot) -> impl Iterator<Item = SyntaxNode> + use<'a> {
+        let range = list.text_range();
+        let is_in_it = move |a: &SyntaxNode| range.contains_range(a.text_range());
+        spot.node.ancestors().take_while(is_in_it).filter(|a| self.glob_lists.contains(a))
+    }
+
+    /// Whether the module `list` has a glob that reaches `spot`, and doesn't itself say what that is, which may be `import`.
     fn may_get(&self, list: &SyntaxNode, spot: &Spot, import: &Import<'_>) -> bool {
         let range = list.text_range();
-        let first = self.globs.partition_point(|at| *at < range.start());
-        if self.globs.get(first).is_none_or(|at| *at >= range.end()) {
+        // What a macro is given, or writes, may go anywhere.
+        let is_in_tokens = || self.globs_in_tokens.iter().any(|at| range.contains(*at));
+        if !self.has_a_glob_in(range) || (self.glob_lists_around(list, spot).next().is_none() && !is_in_tokens()) {
             return false;
         }
         let names = self.names_of(list);
@@ -1007,17 +1023,16 @@ impl Code {
         if self.is_for_tests(&spot.node) { Named::Tests } else { Named::Yes }
     }
 
-    /// Whether only a glob among the items of a module can make `spot`, in another file than `import`, mean it. One in a body, in a macro's
-    /// arguments or in its definition isn't among those that the crate knows, and what is in a macro's arguments may go anywhere.
+    /// Whether only a glob among the items of a module can make `spot`, in another file than `import`, mean it. One in a body around it, in a
+    /// macro's arguments or in its definition isn't among those that the crate knows, and what is in a macro's arguments may go anywhere.
     fn is_by_a_glob(&self, spot: &Spot, import: &Import<'_>) -> bool {
         let is_in_tokens = || spot.node.ancestors().any(|a| a.kind() == SyntaxKind::TOKEN_TREE);
-        let is_an_item = |at: &TextSize| {
-            let i = self.uses.partition_point(|of| of.syntax().text_range().start() < *at);
-            let of = self.uses.get(i).map(AstNode::syntax).filter(|of| of.text_range().start() == *at);
-            of.is_some_and(crate::gated::in_modules)
+        let are_items = || {
+            let Some(list) = &spot.module else { return self.globs.is_empty() };
+            self.glob_lists_around(list, spot).all(|of| of == *list && crate::gated::in_modules(&of))
         };
         let is_elsewhere = import.is_a_macro || spot.in_a_macro || (import.is_root && spot.is_in_a_use()) || is_in_tokens();
-        matches!(spot.how, Written::Alone) && !is_elsewhere && self.globs.iter().all(is_an_item)
+        matches!(spot.how, Written::Alone) && !is_elsewhere && self.globs_in_tokens.is_empty() && are_items()
     }
 
     /// The names of the modules from the file to the one that has `spot`, where that is another than the one of `scope`, which has
@@ -2648,7 +2663,7 @@ mod tests {
             ("use self::x::*; pub fn f(x: f32, y: i64) {}", 0),
             ("pub fn f() { use self::x::f32; let _: f32 = 1.0; }", 1),
             ("mod y { use super::x::f32; mod z { use super::*; pub fn f(x: f32) {} } }", 1),
-            // A body's glob is one that the crate doesn't know.
+            // A body's glob is one that the crate doesn't know, and the type isn't in the body.
             ("use self::x::f32; mod y { pub enum E { A } fn f(x: f32) { use self::E::*; A; } }", 1),
             // The glob is one too.
             ("use self::x::f32; mod y { pub mod z {} use self::z::*; fn f(x: f32) {} }", 2),
@@ -2848,6 +2863,36 @@ mod tests {
         // A module among them is below the one with the call.
         assert_eq!(messages("use std::path::Path;\nother::same! { mod m { pub fn f(_: &super::Path) {} } }").len(), 0);
         assert_eq!(messages("use std::path::Path;\nother::same! { pub fn f(_: &super::Path) {} }").len(), 1);
+    }
+
+    /// A glob reaches what is in its own list: the body or the module that the `use` is in, and the bodies inside.
+    #[test]
+    fn a_glob_in_a_body_gives_nothing_outside_of_it() {
+        for (code, count) in [
+            ("pub fn k() { use super::*; E; } pub fn f(name: u8) -> u8 { let name = name; name }", 1),
+            ("pub fn f() -> u8 { { use super::*; E; } let name = 1; name }", 1),
+            ("pub fn f(a: u8) { match a { 0 => { use super::*; E; } _ => { let name = 1; g(name); } } }", 1),
+            ("mod c { use super::super::*; pub fn k() { E; } } pub fn f() -> u8 { let name = 1; name }", 1),
+            ("pub struct S; impl S { fn k() { use super::*; E; } fn f() -> u8 { let name = 1; name } }", 1),
+            // These reach it.
+            ("pub fn k() { use super::*; name(); }", 0),
+            ("pub fn k() { use super::*; fn f() { name(); } }", 0),
+            ("pub fn k() { use super::*; if true { name(); } }", 0),
+            ("pub const K: fn() = { use super::*; name };", 0),
+            ("pub fn k() { mod c { use super::super::*; fn f() { name(); } } }", 0),
+            ("pub fn k() { { use other::*; E; } } pub use super::*; pub fn f() { name(); }", 0),
+            ("pub fn k() { { use other::*; E; } } mod c { pub use super::super::*; } use self::c::*; pub fn f() { name(); }", 0),
+            // What a macro is given or writes may go anywhere.
+            ("pub fn k() { m! { use super::*; } } pub fn f() { name(); }", 0),
+            ("macro_rules! m { () => { use super::*; } } m!(); pub fn f() { name(); }", 0),
+        ] {
+            let x = "mod x { pub fn name() {} }\nuse self::x::name;\n";
+            let own = unused(&[("src/lib.rs", &format!("{x}mod a {{ {code} }}\n"))]);
+            let below = unused(&[("src/lib.rs", &format!("{x}mod a;\n")), ("src/a.rs", &format!("{code}\n"))]);
+            for found in [own, below] {
+                assert_eq!(found.iter().filter(|at| at.contains("lib.rs:2")).count(), count, "{code}: {found:?}");
+            }
+        }
     }
 
     #[test]

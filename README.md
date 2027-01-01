@@ -3103,7 +3103,8 @@ unused when nothing in reach of it has its name.
 - **By a path**: `crate::path::Path` names the `use std::path::Path;` of a module `path`, and in edition 2015 every `use` and each `::name` starts at the crate's root, so both name an import there.
 - **In the crate**: the outline of a file keeps the names that nothing in it asks for. Of those the crate's pass asks the modules below, all of the crate for a `pub(crate) use`, the macros whose bodies have the name and that the module may
   call, and the files that a macro may load: none for a call of the file's own `macro_rules!` that writes no `mod`, no other call and no attribute. A name that stands alone in another file is the import only where
-  a glob there leads to the import's module, by itself or through another module's: one of std's or of an enum gives nothing of the crate's. One that isn't seen, in a body, in a macro's arguments or from another crate, may.
+  a glob there leads to the import's module, by itself or through another module's: one of std's or of an enum gives nothing of the crate's. One that isn't seen, in a body around the name, in a macro's arguments or from another crate, may.
+  One in another body, or in a module inside, gives the name nothing: a variable there that is called as the import is no use of it.
   So it is for another module in braces of the import's own file, unless that has a `use super::*;` that leads straight to the import. Beside the call of a macro the name counts as a use too, where a macro of the crate writes a glob.
   A macro of another crate that writes one isn't read, one of a package in the same tree or of the package's own library for its tests and binaries neither: a name that only such a glob gives is taken for unused.
 - **Never what may be a trait**, as its methods are used without its name. An import counts when it is seen to be something else: a module, a function, a constant or a variant by how it is written, a type of std's

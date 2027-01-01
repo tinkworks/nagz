@@ -720,6 +720,50 @@ fn a_primitive_type_is_no_use_of_an_import_that_gives_no_type() {
     }
 }
 
+/// #42: seed 940003 at 400 cases, whose import is `use std::fmt as u32;`. A glob in a body gives nothing to what is outside of that body.
+#[test]
+fn a_glob_in_a_body_is_for_that_body_alone() {
+    let k = "pub fn k() -> super::E { use super::E::*; A }";
+    // What the module has, and whether the import is unused.
+    let cases = [
+        ("std::fmt as u32", format!("{k} pub fn g(_: u32) {{}}"), true),
+        ("std::fs::read", format!("{k} pub fn g() -> u8 {{ let read = 1; read }}"), true),
+        ("self::x::u16", format!("{k} pub fn g(_: u16) {{}}"), true),
+        ("self::x::up as u32", format!("{k} pub fn g(_: u32) {{}}"), true),
+        ("self::x::read", "pub fn k() { use super::*; let _ = E::A; } pub fn g() -> u8 { let read = 1; read }".to_string(), true),
+        ("self::x::read", "pub fn g() -> u8 { { use super::*; let _ = E::A; } let read = 1; read }".to_string(), true),
+        ("std::fmt as u32", "pub fn g(_: u32) { use super::*; let _ = E::A; }".to_string(), true),
+        (
+            "self::x::read",
+            "mod c { use super::super::*; pub fn h() -> E { E::B } } pub fn g() -> u8 { let read = 1; read }".to_string(),
+            true,
+        ),
+        ("self::x::read", "pub fn k() -> u8 { use super::*; fn q() -> u8 { read() } q() }".to_string(), false),
+        ("self::x::read", "pub fn k() -> u8 { if true { use super::*; return read(); } 1 }".to_string(), false),
+        ("self::x::read", "pub const K: fn() -> u8 = { use super::*; read };".to_string(), false),
+        ("self::x::read", "pub fn k() -> u8 { mod c { pub use super::super::*; pub fn g() -> u8 { read() } } c::g() }".to_string(), false),
+        ("self::x::read", format!("{k} pub use super::*; pub fn g() -> u8 {{ read() }}"), false),
+        ("self::x::read", format!("{k} pub mod c {{ pub use super::super::*; }} use self::c::*; pub fn g() -> u8 {{ read() }}"), false),
+        ("std::fmt as u32", "pub fn g() { use super::*; let _: u32 = 1; let _ = E::A; }".to_string(), false),
+    ];
+    let top = "#![allow(clippy::all, dead_code)]\n#![warn(unused_imports)]\npub enum E { A, B }\n\
+               pub mod x { pub fn read() -> u8 { 1 } pub struct u16; pub mod up { pub fn z() {} } }\n";
+    let mut files = vec![("Cargo.toml".to_string(), format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs".to_string(), String::new())];
+    for (n, (import, module, _)) in cases.iter().enumerate() {
+        files.push((format!("examples/e{n}.rs"), format!("{top}use {import};\npub mod b {{ {module} }}\nfn main() {{}}\n")));
+        // The module in a file of its own.
+        files.push((format!("examples/d{n}/main.rs"), format!("{top}use {import};\npub mod b;\nfn main() {{}}\n")));
+        files.push((format!("examples/d{n}/b.rs"), format!("{module}\n")));
+    }
+    let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    for (n, (import, module, is_unused)) in cases.iter().enumerate() {
+        for file in [format!("examples/e{n}.rs"), format!("examples/d{n}/main.rs")] {
+            let is_found = |all: &BTreeSet<Found>| all.iter().any(|f| f.0 == file && f.1 == 5 && f.2 == "unused_imports");
+            assert_eq!((is_found(&theirs), is_found(&ours)), (*is_unused, *is_unused), "{file}: use {import}; {module}");
+        }
+    }
+}
+
 /// #42: seed 610001 at 100 cases. A glob gives no other `String` where the macros that its module calls are seen to write no type and no `use`.
 #[test]
 fn a_macro_that_writes_no_type_leaves_what_a_glob_gives() {
