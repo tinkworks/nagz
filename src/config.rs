@@ -98,6 +98,23 @@ impl ImportRename {
     }
 }
 
+/// The `clippy.toml` that is the first file clippy has loaded, before the root of the crate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Loaded {
+    /// There is none: the root is the first.
+    Nothing,
+    /// One with no text, which has no first line.
+    Empty,
+    Lines,
+}
+
+impl Loaded {
+    /// What the `clippy.toml` with the text `text` is. rustc takes a byte order mark away.
+    pub(crate) fn of(text: &str) -> Loaded {
+        if text.strip_prefix('\u{feff}').unwrap_or(text).is_empty() { Loaded::Empty } else { Loaded::Lines }
+    }
+}
+
 /// Which lints run, at what level, and the `clippy.toml` options the ported lints read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -167,6 +184,8 @@ pub struct Config {
     pub max_trait_bounds: u64,
     /// `struct-field-name-threshold` in clippy.toml.
     pub struct_field_name_threshold: u64,
+    /// Which `clippy.toml` clippy loads before the crate: it looks for some comments in the first file that it has loaded.
+    pub(crate) loaded: Loaded,
     /// `accept-comment-above-attributes` in clippy.toml: `undocumented_unsafe_blocks` takes a comment above the attributes.
     pub accept_comment_above_attributes: bool,
     /// `accept-comment-above-statement` in clippy.toml: `undocumented_unsafe_blocks` takes a comment above the statement.
@@ -329,6 +348,7 @@ impl Default for Config {
             max_fn_params_bools: 3,
             max_trait_bounds: 3,
             struct_field_name_threshold: 3,
+            loaded: Loaded::Nothing,
             accept_comment_above_attributes: true,
             accept_comment_above_statement: true,
             await_holding_invalid_types: Vec::new(),
@@ -843,12 +863,13 @@ impl Config {
     /// Clippy refuses the file: it isn't TOML, or a key is unknown or has a value of the wrong type.
     pub fn apply_clippy_toml(&mut self, text: &str) -> Result<(), String> {
         let (doc, _) = manifest::clippy_toml(text).map_err(|e| format!("clippy.toml: {e}"))?;
-        self.take_clippy_toml(&doc);
+        self.take_clippy_toml(&doc, Loaded::of(text));
         Ok(())
     }
 
-    /// [`Config::apply_clippy_toml`] from what [`manifest::clippy_toml`] read.
-    pub(crate) fn take_clippy_toml(&mut self, doc: &toml::Table) {
+    /// [`Config::apply_clippy_toml`] from what [`manifest::clippy_toml`] read, and what the text is to clippy.
+    pub(crate) fn take_clippy_toml(&mut self, doc: &toml::Table, loaded: Loaded) {
+        self.loaded = loaded;
         let count = |key: &str| doc.get(key).and_then(toml::Value::as_integer).and_then(|n| u64::try_from(n).ok());
         if let Some(n) = count("too-many-arguments-threshold") {
             self.too_many_arguments_threshold = usize::try_from(n).unwrap_or(usize::MAX);

@@ -254,6 +254,8 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::Unimplemented, include_str!("../fixtures/seeded/unimplemented.rs.txt")),
     (Lint::UnnecessaryClippyCfg, include_str!("../fixtures/seeded/unnecessary_clippy_cfg.rs.txt")),
     (Lint::UnnecessarySafetyComment, include_str!("../fixtures/seeded/unnecessary_safety_comment.rs.txt")),
+    (Lint::UndocumentedUnsafeBlocks, include_str!("../fixtures/seeded/safety_comments_of_a_root.rs.txt")),
+    (Lint::UnnecessarySafetyComment, include_str!("../fixtures/seeded/safety_comments_of_a_root.rs.txt")),
     (Lint::UnnecessarySafetyDoc, include_str!("../fixtures/seeded/unnecessary_safety_doc.rs.txt")),
     (Lint::UnnecessarySelfImports, include_str!("../fixtures/seeded/unnecessary_self_imports.rs.txt")),
     (Lint::UnnecessaryStructInitialization, include_str!("../fixtures/seeded/unnecessary_struct_initialization.rs.txt")),
@@ -295,6 +297,10 @@ fn a_seeded_fixture_is_what_nagz_finds() {
         // As in the crate that the scoreboard puts them in, for the names that a `cfg` may have.
         config.apply_manifest("[package]\nname = \"fixture\"\n", false).expect("a valid manifest");
         config.set(*lint, Level::Warn);
+        if !text.starts_with("// bin") {
+            // A module there, and alone here the root of a crate, where clippy finds some safety comments when it has loaded no file before it.
+            config.apply_clippy_toml("\n").expect("a valid file");
+        }
         let found: BTreeSet<_> =
             lint_source(text, &config).into_iter().filter(|f| f.lint == *lint).map(|f| (f.line, f.lint.name().to_string())).collect();
         let marked: BTreeSet<_> = marks_in(text, "//~").into_iter().filter(|(_, name)| name == lint.name()).collect();
