@@ -615,10 +615,7 @@ impl Open {
         if !is_macro_use(&module) {
             return None;
         }
-        // To the end of the `mod` around it, or further when that has the attribute too.
-        let out = |m: &SyntaxNode| m.ancestors().skip(1).find(|n| n.kind() == SyntaxKind::MODULE).filter(is_macro_use);
-        let last = std::iter::successors(Some(module.clone()), out).last()?;
-        Some(Open { scope: module.text_range().end()..last.parent()?.text_range().end(), module, names: OnceCell::new() })
+        Some(Open { scope: scope_after(&module)?, module, names: OnceCell::new() })
     }
 
     /// May this give the macro `name` another definition?
@@ -644,6 +641,14 @@ impl Open {
         }
         Some(names)
     }
+}
+
+/// Where `module` gives its macros to what is after it, if it hands them on: to the end of the `mod` around it, or further when that has the
+/// attribute too.
+pub(crate) fn scope_after(module: &SyntaxNode) -> Option<Range<TextSize>> {
+    let out = |m: &SyntaxNode| m.ancestors().skip(1).find(|n| n.kind() == SyntaxKind::MODULE).filter(is_macro_use);
+    let last = std::iter::successors(Some(module.clone()), out).last()?;
+    Some(module.text_range().end()..last.parent()?.text_range().end())
 }
 
 /// `mod name;`: what that hands on is in the [`Given`]s of a file that has any.
