@@ -247,8 +247,11 @@ pub(crate) fn lint(
             metered("inline_asm", || asm::check(node, &name, &tree, config, own, &mut sink));
         }
         metered("nonstandard_macro_braces", || macro_calls::braces(node, &name, &tree, config, &mut sink));
-        arguments::check(node, &name, &tree, config, own, None, &mut |lint, start, message, attrs| {
-            let scope = Scope { attrs: Rc::new(attrs), ..Scope::default() };
+        arguments::check(node, &name, &tree, config, own, None, &mut |lint, start, message, above| {
+            let Scope { attrs: of_build, given, .. } = in_build(above.build);
+            let mut attrs = above.attrs;
+            attrs.extend(of_build.iter().cloned());
+            let scope = Scope { attrs: Rc::new(attrs), given, ..Scope::default() };
             report(lint, node, start, message.into_owned(), &scope);
         });
     }

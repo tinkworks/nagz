@@ -167,3 +167,8 @@ mod of_std_beside_a_macro_with_its_name {
     impl S { fn quit(&self) {} }
     fn ends() { loop { quit(); } }
 }
+
+mod in_one_build_in_a_macro {
+    fn a() {}
+    fn f() { println!("{:?}", { loop { a(); #[cfg(test)] break; } }); } //~ clippy::infinite_loop
+}

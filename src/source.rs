@@ -1456,7 +1456,7 @@ const ITEMS_NOT_IN_TESTS: &[Lint] = &[Lint::ImplTraitInParams, Lint::TrailingEmp
 fn is_for_tests_by_itself(node: &SyntaxNode) -> bool {
     let Some(item) = node.ancestors().find(|a| matches!(a.kind(), SyntaxKind::FN | SyntaxKind::STRUCT)) else { return false };
     let is_test = |of: &SyntaxNode| own_attrs(of).any(|a| is_test_attr(&a));
-    !own_attrs(&item).any(|a| is_test_attr(&a) && a != "cfg(test)") && !item.ancestors().skip(1).any(|a| is_test(&a))
+    !own_attrs(&item).any(|a| is_test_attr(&a) && !gives_only_cfg_test(&a)) && !item.ancestors().skip(1).any(|a| is_test(&a))
 }
 
 /// The levels that a `lint` at `node` is reported at, over the builds of the crates at `at` in `crates` that count
@@ -1618,10 +1618,20 @@ pub(crate) fn predicate(attr: &str) -> Option<&str> {
     attr.strip_prefix("cfg(")?.strip_suffix(')')
 }
 
+/// What the attribute `attr` has of `cfg`s: itself, or a `cfg_attr` that gives them and nothing else.
+fn only_cfgs(attr: &str) -> Option<String> {
+    if predicate(attr).is_some() {
+        return Some(attr.to_string());
+    }
+    let (when, given) = cfg_attr(attr)?;
+    let given: Vec<String> = given.into_iter().filter_map(only_cfgs).collect();
+    (!given.is_empty()).then(|| format!("cfg_attr({when},{})", given.join(",")))
+}
+
 /// What is above a node in its file.
 struct Above {
     /// The attributes on it and on what is around it, outermost first and in source order within an item, as
-    /// [`attr_text`] gives them. Of those on a macro's call only the `cfg`s are there: rustc drops the others with the call.
+    /// [`attr_text`] gives them. Of those on a macro's call only the `cfg`s are there, also those that a `cfg_attr` gives: rustc drops the others with the call.
     attrs: Vec<String>,
     /// How many of the first are the file's own.
     of_file: usize,
@@ -1654,8 +1664,11 @@ impl AttrsAbove {
             above.test |= attrs.iter().any(|a| needs_test(a));
             above.test_code |= attrs.iter().any(|a| is_test_attr(a));
             let is_call = matches!(kind, SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR);
-            let stays = |a: &&String| !is_call || predicate(a).is_some();
-            above.attrs.extend(attrs.iter().filter(stays).cloned());
+            if is_call {
+                above.attrs.extend(attrs.iter().filter_map(|a| only_cfgs(a)));
+            } else {
+                above.attrs.extend(attrs.iter().cloned());
+            }
             if kind == SyntaxKind::SOURCE_FILE {
                 above.of_file = above.attrs.len();
             }
@@ -1728,6 +1741,11 @@ pub(crate) fn is_test_attr(attr: &str) -> bool {
 /// Is the attribute `#[cfg(test)]`, with nothing more in the `cfg`, or a `cfg_attr` that gives it?
 pub(crate) fn is_cfg_test(attr: &str) -> bool {
     attr == "cfg(test)" || cfg_attr(attr).is_some_and(|(_, given)| given.into_iter().any(is_cfg_test))
+}
+
+/// Is the attribute, which [`is_test_attr`] is true of, that by nothing but a `cfg(test)`, which a `cfg_attr` may give?
+fn gives_only_cfg_test(attr: &str) -> bool {
+    attr == "cfg(test)" || cfg_attr(attr).is_some_and(|(_, given)| given.into_iter().all(|a| !is_test_attr(a) || gives_only_cfg_test(a)))
 }
 
 /// Is the attribute `#[test]`, or one such as `#[tokio::test]` that writes it: is what it is on in a test build alone?

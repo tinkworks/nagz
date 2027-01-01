@@ -234,20 +234,32 @@ pub(crate) fn is_built(node: &SyntaxNode, config: &Config) -> bool {
 
 /// Is `node` in the build here without `cfg(test)`, and in the one with it, as far as its file says? `None` where that isn't known.
 pub(super) fn built_in(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
-    kept_by(&node.ancestors().flat_map(|n| own_attrs(&n)).filter(|a| may_leave_out(a)).collect::<Vec<_>>(), config)
+    built_under(std::iter::once(node), config)
+}
+
+/// [`built_in`], of what is in all of `nodes`, which may be of more than one tree.
+pub(super) fn built_under<'a>(nodes: impl Iterator<Item = &'a SyntaxNode>, config: &Config) -> [Option<bool>; 2] {
+    let attrs = nodes.flat_map(SyntaxNode::ancestors).flat_map(|n| own_attrs(&n));
+    kept_by(&attrs.filter(|a| may_leave_out(a)).collect::<Vec<_>>(), config)
+}
+
+/// Do the attributes of `nodes` themselves leave what is under all of them in those builds?
+pub(super) fn kept_by_its_own<'a>(nodes: impl Iterator<Item = &'a SyntaxNode>, config: &Config) -> [Option<bool>; 2] {
+    kept_by(&nodes.flat_map(own_attrs).filter(|a| may_leave_out(a)).collect::<Vec<_>>(), config)
 }
 
 /// Do the attributes `cfgs` leave what is under all of them in the build here without `cfg(test)`, and in the one with it?
 fn kept_by(cfgs: &[String], config: &Config) -> [Option<bool>; 2] {
     [false, true].map(|test| {
-        let kept: Vec<_> = cfgs.iter().map(|a| config.keeps(a, test)).collect();
-        if kept.contains(&Some(false)) { Some(false) } else { kept.iter().all(|k| *k == Some(true)).then_some(true) }
+        let mut is_known = true;
+        for kept in cfgs.iter().map(|a| config.keeps(a, test)) {
+            if kept == Some(false) {
+                return kept;
+            }
+            is_known &= kept.is_some();
+        }
+        is_known.then_some(true)
     })
-}
-
-/// Is what `other` is always there when `node` is? Its own `cfg`s, and those of what holds it and not `node`, are on.
-pub(super) fn is_there_with(other: &SyntaxNode, node: &SyntaxNode, config: &Config) -> bool {
-    there_with_in(other, node, config) == [Some(true); 2]
 }
 
 /// Has the build here without `cfg(test)` `other` where it has `node`, and has the one with it? `None` where that isn't known.

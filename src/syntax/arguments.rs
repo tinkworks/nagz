@@ -19,7 +19,22 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Deref;
 
 /// What takes a finding in arguments: the lint, where, the message and the attributes above it in the arguments.
-pub(super) type Inner<'a> = dyn FnMut(Lint, TextSize, Cow<'static, str>, Vec<String>) + 'a;
+pub(super) type Inner<'a> = dyn FnMut(Lint, TextSize, Cow<'static, str>, Above) + 'a;
+
+/// What is around a finding within a macro's arguments.
+#[derive(Default)]
+pub(super) struct Above {
+    /// The attributes, outermost first.
+    pub(super) attrs: Vec<String>,
+    /// The one build that has the finding, as a [`super::BuildSink`] is told.
+    pub(super) build: Option<bool>,
+}
+
+impl From<Vec<String>> for Above {
+    fn from(attrs: Vec<String>) -> Above {
+        Above { attrs, build: None }
+    }
+}
 
 /// What a macro makes of its arguments.
 #[derive(Clone, Copy)]
@@ -661,7 +676,7 @@ pub(super) fn check(
 ) {
     let depth = outside.map_or(0, |p| p.depth + 1);
     metered("useless_concat", || {
-        super::idioms::macro_call(call, name, own, &mut |lint, start, message| sink(lint, start, message, Vec::new()));
+        super::idioms::macro_call(call, name, own, &mut |lint, start, message| sink(lint, start, message, Above::default()));
     });
     super::uses::macro_call(call, name, tree, config, own, outside, sink);
     assertions(call, name, tree, config, own, outside, sink);
@@ -690,14 +705,14 @@ pub(super) fn check(
             super::idioms::print::check(call, name, wrapper, &place, &in_file, &mut |lint, start, message| {
                 // The attributes around the call, inside these arguments, are those of the print lints.
                 let above = if matches!(lint, Lint::PrintStdout | Lint::PrintStderr) { attrs(call) } else { Vec::new() };
-                sink(lint, start, message, above);
+                sink(lint, start, message, above.into());
             });
         });
     }
     if let (Some(format), Some(wrapper)) = (format, &printed_by) {
         formatted(wrapper, &place, format, config, own, [points, printing], &mut |lint, start, message| {
             if let Some(start) = in_file(start) {
-                sink(lint, start, message.into(), Vec::new());
+                sink(lint, start, message.into(), Above::default());
             }
         });
     }
@@ -706,17 +721,16 @@ pub(super) fn check(
     }
     let unexpected = config.on.has(Lint::UnexpectedCfgs);
     for node in super::walk::nodes(&root, super::wants_in_arguments) {
-        // A finding that one build alone has is none in a macro's arguments: the lints that give one leave it alone there.
-        super::check(&node, config, own, Some(&place), &mut |lint, at, start, message, _| {
+        super::check(&node, config, own, Some(&place), &mut |lint, at, start, message, build| {
             if let Some(start) = in_file(start) {
-                sink(lint, start, message, attrs(at));
+                sink(lint, start, message, Above { attrs: attrs(at), build });
             }
         });
         if unexpected && matches!(node.kind(), SyntaxKind::ATTR | SyntaxKind::MACRO_CALL) {
             metered("unexpected_cfgs", || {
                 super::unexpected_cfgs::check(&node, config, own, &mut |at, start, message, under| {
                     if let Some(start) = in_file(start) {
-                        sink(Lint::UnexpectedCfgs, start, message, attrs(at).into_iter().chain(under).collect());
+                        sink(Lint::UnexpectedCfgs, start, message, attrs(at).into_iter().chain(under).collect::<Vec<_>>().into());
                     }
                 });
             });
@@ -727,15 +741,15 @@ pub(super) fn check(
             if name.text() == "dbg" {
                 super::dbg_call(&node, own, &mut |lint, at, start, message| {
                     if let Some(start) = in_file(start) {
-                        sink(lint, start, message, attrs(at));
+                        sink(lint, start, message, attrs(at).into());
                     }
                 });
             }
             check(&node, &name, &tree, config, own, Some(&place), &mut |lint, start, message, inner| {
                 if let Some(start) = in_file(start) {
                     let mut above = attrs(&node);
-                    above.extend(inner);
-                    sink(lint, start, message, above);
+                    above.extend(inner.attrs);
+                    sink(lint, start, message, Above { attrs: above, build: inner.build });
                 }
             });
         }
@@ -754,34 +768,34 @@ fn assertions(
 ) {
     metered("missing_assert_message", || {
         if super::constructs::assertion(call, name, tree, config, own, outside) {
-            sink(Lint::MissingAssertMessage, head_start(call), super::constructs::NO_MESSAGE.into(), Vec::new());
+            sink(Lint::MissingAssertMessage, head_start(call), super::constructs::NO_MESSAGE.into(), Above::default());
         }
     });
     if config.on.has(Lint::FiletypeIsFile) {
         metered("std_values", || {
             if super::std_values::assertion(call, name, tree, config, own, outside) {
-                sink(Lint::FiletypeIsFile, head_start(call), super::std_values::DENIES.into(), Vec::new());
+                sink(Lint::FiletypeIsFile, head_start(call), super::std_values::DENIES.into(), Above::default());
             }
         });
     }
     if config.on.has(Lint::DebugAssertWithMutCall) {
         metered("debug_assert_with_mut_call", || {
             for (start, message) in super::assertions::check(call, name, tree, config, own, outside) {
-                sink(Lint::DebugAssertWithMutCall, start, message.into(), Vec::new());
+                sink(Lint::DebugAssertWithMutCall, start, message.into(), Above::default());
             }
         });
     }
     if config.on.has(Lint::AssertionsOnResultStates) {
         metered("assertions_on_result_states", || {
             if let Some(message) = super::result_states::check(call, name, tree, config, own, outside) {
-                sink(Lint::AssertionsOnResultStates, head_start(call), message.into(), Vec::new());
+                sink(Lint::AssertionsOnResultStates, head_start(call), message.into(), Above::default());
             }
         });
     }
     if config.on.has(Lint::FloatCmpConst) {
         metered("float_consts", || {
             if super::float_consts::assertion(call, name, tree, config, own, outside) {
-                sink(Lint::FloatCmpConst, head_start(call), super::float_consts::MESSAGE.into(), Vec::new());
+                sink(Lint::FloatCmpConst, head_start(call), super::float_consts::MESSAGE.into(), Above::default());
             }
         });
     }

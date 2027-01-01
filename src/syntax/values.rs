@@ -13,7 +13,7 @@ use super::flow::peel_blocks;
 use super::idioms::{around, in_const, msrv_allows, peel_parens};
 use super::options::facts::facts;
 use super::options::ty::{Cx, Ty};
-use super::restrictions::{is_in_no_build, is_left_out, is_statement_left_out};
+use super::restrictions::{built_within, is_in_no_build, is_left_out, is_statement_left_out};
 use super::scan::{Demand, wanted};
 use super::scope::{import_of, in_scope, renames_one_of};
 use super::usages::late_start;
@@ -634,12 +634,13 @@ fn endless(node: &SyntaxNode, at: &At<'_, '_>, sink: &mut Sink<'_>) {
     let mut builds = [true; 2];
     if leaving.is_in(body.syntax(), label.clone()) {
         // What ends it may be in one of the builds alone.
-        if !leaving.differs.get() || outside.is_some() {
+        if !leaving.differs.get() {
             return;
         }
+        let is_known = built_within(node, config, outside).map(|built| built.is_some());
         builds = [false, true].map(|test| {
             leaving.build = Some(test);
-            !leaving.is_in(body.syntax(), label.clone())
+            is_known[usize::from(test)] && !leaving.is_in(body.syntax(), label.clone())
         });
     }
     let around = around(node, outside);

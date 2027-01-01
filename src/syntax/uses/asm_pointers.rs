@@ -1,6 +1,6 @@
 //! `pointers_in_nomem_asm_block`: a pointer that goes into an `asm!` whose options say that it touches no memory.
 
-use super::super::arguments::Inner;
+use super::super::arguments::{Above, Inner};
 use super::super::bare;
 use super::super::idioms::resolve::{Mode, Ns, resolve};
 use super::disallowed::{binding, starts_with_generic, type_of, written_type};
@@ -33,7 +33,7 @@ pub(super) fn check(call: &SyntaxNode, name: &SyntaxToken, tree: &SyntaxNode, ye
                 let message = "passing pointers to nomem asm block\n  \
                                = note: the option `nomem` means that no memory write or read happens inside the asm! block\n  \
                                = note: if this is intentional and no pointers are read or written to, consider allowing the lint";
-                sink(Lint::PointersInNomemAsmBlock, start, message.into(), Vec::new());
+                sink(Lint::PointersInNomemAsmBlock, start, message.into(), Above::default());
                 return;
             }
         }
