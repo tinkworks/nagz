@@ -23,6 +23,7 @@ use crate::source::{ByShared, Crates, LineIndex, lint_shared, lint_syntax};
 use crate::std_names::std_names;
 use crate::syntax::arguments::{OwnMacros, StdNames, may_rename_a_lint_s_macro};
 use crate::targets::{Builds, Found, built, look, places};
+use crate::trail::Trail;
 use crate::units::{Build, Units};
 use crate::work::metered;
 use crate::{Cache, Config, Finding, Lint, crate_lints, nesting, reexports, shared_macros};
@@ -511,7 +512,7 @@ fn test_file(path: &Path) -> bool {
 /// What a file inherits that no `mod` that nagz sees reaches: where it is says what it is for. It is test code to clippy
 /// only in the workspace's own `tests` directory, as a crate's root is ([`crate::modtree`]).
 fn unreached(path: &Path) -> Inherited {
-    Inherited { attrs: Vec::new(), test: test_file(path), test_code: path.starts_with("tests"), cfg_test: false }
+    Inherited { attrs: Trail::new(), test: test_file(path), test_code: path.starts_with("tests"), cfg_test: false }
 }
 
 /// What the files read say of others: a change may alter it where the file it is said of stays the same.
@@ -646,7 +647,7 @@ fn alone_as<'a>(path: &Path, root: &Path, (tree, guessed): (&ModTree, &Guessed),
     let above = unreached(path.strip_prefix(root).unwrap_or(path));
     let views = guessed.views(path);
     let by_itself = (views.is_empty() || guessed.is_open(path)).then(|| {
-        let view = |attrs: Vec<String>, of_mod: Option<usize>| View {
+        let view = |attrs: Trail, of_mod: Option<usize>| View {
             above: Inherited { attrs, ..above.clone() },
             builds: Builds::Plain,
             of_mod,
@@ -661,8 +662,8 @@ fn alone_as<'a>(path: &Path, root: &Path, (tree, guessed): (&ModTree, &Guessed),
             below: BTreeMap::new(),
         };
         let by_macro = tree.by_macros().get(path);
-        let views = by_macro.map(|mods| mods.iter().map(|levels| view(levels.clone(), Some(0))).collect());
-        Crates::new(package.0, views.unwrap_or_else(|| vec![view(Vec::new(), None)]), false)
+        let views = by_macro.map(|mods| mods.iter().map(|levels| view(levels.clone().into(), Some(0))).collect());
+        Crates::new(package.0, views.unwrap_or_else(|| vec![view(Trail::new(), None)]), false)
     });
     let mut out: Vec<View> = Vec::new();
     for (_, view) in views {
@@ -727,7 +728,7 @@ fn read_files(files: &[(PathBuf, usize)], source: &dyn Files, known: &Cache, thr
     on_threads(files, threads, |(path, _)| {
         let bytes = source.read(path)?;
         let key = Cache::bytes_key(&bytes);
-        if let Some(summary) = known.summary(&key) {
+        if let Some(summary) = known.kept_summary(&key) {
             return Some(Read { bytes, key, summary: summary.clone(), new: false, too_deep: false });
         }
         let (summary, too_deep) = nesting::watch(|| summarize(std::str::from_utf8(&bytes).unwrap_or("")));
@@ -921,7 +922,7 @@ fn write_modules(
         let others = (all.as_slice(), shared.handed.get(path.as_path()).map_or(&[][..], Vec::as_slice));
         let key = Cache::written_key(&r.key, year, others);
         let is_new = |summary: &Summary| summaries.get(path).unwrap_or(&none) != summary;
-        if let Some(had) = made.get(&key).or_else(|| cache.summary(&key)) {
+        if let Some(had) = made.get(&key).or_else(|| cache.kept_summary(&key)) {
             return is_new(had).then(|| (path.clone(), had.clone(), None));
         }
         let source = nesting::watch(|| nesting::tree_in(text, year)).0?;
@@ -1376,7 +1377,7 @@ fn by_the_lock(sides: [&Whole<'_>; 2], modules: &BTreeSet<String>, items: &BTree
 /// Put the summaries that are new in `cache`, those with what macros write among them.
 fn keep_summaries(read: &[Option<Read>], written: HashMap<String, Summary>, cache: &mut Cache) {
     for (key, summary) in written {
-        cache.insert_summary(key, summary);
+        cache.keep_summary(key, summary);
     }
     for r in read.iter().flatten() {
         // A file that the scan answers without a parse keeps no summary. One with the word `macro_rules` is parsed, whatever that finds. One that
@@ -1390,7 +1391,7 @@ fn keep_summaries(read: &[Option<Read>], written: HashMap<String, Summary>, cach
             && loaders.is_empty()
             && !r.summary.has_rules);
         if r.new && !r.too_deep && (says || std::str::from_utf8(&r.bytes).is_ok_and(may_say_of_its_mod)) {
-            cache.insert_summary(r.key.clone(), r.summary.clone());
+            cache.keep_summary(r.key.clone(), r.summary.clone());
         }
     }
 }

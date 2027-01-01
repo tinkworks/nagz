@@ -267,7 +267,7 @@ pub(crate) fn named_as_values(krate: &Crate<'_>, hidden: Option<Hidden>, texts: 
     for module in &krate.modules {
         let (_, above) = krate.may_have(module);
         let test = module.attrs.test.then(|| "cfg(test)".to_string());
-        let cfgs = module.attrs.cfg[above..].iter().map(|cfg| format!("cfg({cfg})"));
+        let cfgs = module.attrs.cfg.iter().skip(above).map(|cfg| format!("cfg({cfg})"));
         files.entry(module.file).or_default().insert(test.into_iter().chain(cfgs).collect());
     }
     let mut named = Values::default();

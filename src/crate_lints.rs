@@ -14,6 +14,7 @@ use crate::safety_doc::Site;
 use crate::source::predicate;
 use crate::targets::{Kind, Target, built};
 use crate::texts::{Texts, Wanted};
+use crate::trail::Trail;
 use crate::tree::on_threads;
 use crate::{
     Cache, Config, Finding, deprecated, duplicate_mod, exported_items, gated, item_names, metavars, module_files, nesting, private_items,
@@ -384,7 +385,7 @@ fn may_load_twice(
         for decl in s.mods.iter().filter(|d| d.path.is_none() && names.contains(OsStr::new(d.name.trim_start_matches("r#")))) {
             let name = decl.name.trim_start_matches("r#");
             for dir in dirs_of(s.path) {
-                let dir = decl.inline.iter().fold(dir, |d, m| d.join(m));
+                let dir = decl.inline.iter().fold(dir, |d, m| d.join(&m.name));
                 for file in [dir.join(format!("{name}.rs")), dir.join(name).join("mod.rs")] {
                     if let Some(&other) = loaded.get(&normalize(&file, files)) {
                         chosen.insert(other);
@@ -399,7 +400,7 @@ fn may_load_twice(
 
 /// What a target's root inherits: an integration test is test code, and a target that cargo leaves out is in no build.
 fn start(target: &Target, config: &Config) -> Attrs {
-    let cfg = if target.is_built(&config.features) { Vec::new() } else { vec![NEVER.to_string()] };
+    let cfg = if target.is_built(&config.features) { Trail::new() } else { vec![NEVER.to_string()].into() };
     Attrs { test: target.test, cfg, ..Attrs::default() }
 }
 

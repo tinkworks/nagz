@@ -11,6 +11,7 @@
 use super::bare;
 use super::impls::Written;
 use crate::syntax::walk::nodes;
+use crate::trail::Trail;
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
@@ -33,7 +34,7 @@ enum Entry {
     /// An item, or a type in an `extern` block.
     Here(SyntaxNode),
     /// `use a::b` (or `extern crate a`): where it leads, as written.
-    Use(Vec<String>),
+    Use(Trail),
 }
 
 /// The names a scope has: its items and its imports, in the namespace of types.
@@ -41,7 +42,7 @@ enum Entry {
 struct Table {
     types: HashMap<String, Vec<Entry>>,
     /// The paths of its globs.
-    globs: Vec<Vec<String>>,
+    globs: Vec<Trail>,
     /// The identifiers in the item-position macro calls of the scope, and in the macros of the file that they call: any
     /// of those may be an item with that name.
     from_macros: HashSet<String>,
@@ -207,7 +208,7 @@ pub(super) fn own(name: &str, at: &SyntaxNode) -> Own {
                 None if table.from_macros.contains(name) => return Own::InAMacro,
                 None => {}
             }
-            let of_std = |glob: &Vec<String>| matches!(glob.first().map(String::as_str), Some("std" | "core" | "alloc"));
+            let of_std = |glob: &Trail| matches!(glob.first().map(String::as_str), Some("std" | "core" | "alloc"));
             foreign_globs |= !table.globs.iter().all(of_std);
             if matches!(scope.kind(), SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE) {
                 break;
@@ -254,7 +255,7 @@ pub(super) fn import_of(name: &str, at: &SyntaxNode) -> Option<(SyntaxNode, Vec<
                 continue;
             }
             match table_of(memo, &scope).types.get(name).map(Vec::as_slice) {
-                Some([Entry::Use(path)]) => return Some((scope, path.clone())),
+                Some([Entry::Use(path)]) => return Some((scope, path.iter().cloned().collect())),
                 None if scope.kind() == SyntaxKind::STMT_LIST => {}
                 _ => return None,
             }
@@ -345,18 +346,20 @@ fn with_memo<R>(at: &SyntaxNode, f: impl FnOnce(&mut Memo) -> R) -> R {
     })
 }
 
-fn lookup_path(memo: &mut Memo, segments: &[String], at: &SyntaxNode, globs: bool, depth: usize) -> Name {
+fn lookup_path<S: AsRef<str>>(memo: &mut Memo, segments: &[S], at: &SyntaxNode, globs: bool, depth: usize) -> Name {
     let Some((first, rest)) = segments.split_first() else { return Name::Unknown };
+    let first = first.as_ref();
+    let rest = || rest.iter().map(|name| name.as_ref().to_string());
     if first.is_empty() {
         // `::std::cmp::PartialEq`: the first name after it is a crate's.
-        return Name::Foreign(rest.to_vec());
+        return Name::Foreign(rest().collect());
     }
-    if matches!(first.as_str(), "crate" | "self" | "super") {
+    if matches!(first, "crate" | "self" | "super") {
         return Name::Unknown;
     }
-    match find(memo, first, at, !rest.is_empty(), globs, depth) {
+    match find(memo, first, at, segments.len() > 1, globs, depth) {
         Name::Foreign(mut path) => {
-            path.extend(rest.iter().cloned());
+            path.extend(rest());
             Name::Foreign(path)
         }
         other => other,
@@ -415,7 +418,7 @@ fn meaning(memo: &mut Memo, name: &str, entries: &[Entry], scope: &SyntaxNode, d
     }
     let mut found = crate::work::counted(entries.iter()).map(|entry| match entry {
         Entry::Here(_) => Name::Here,
-        Entry::Use(path) => lookup_path(memo, path, scope, false, depth - 1),
+        Entry::Use(path) => lookup_path(memo, &path.names(), scope, false, depth - 1),
     });
     // Two entries of one name (under `cfg`s) that mean the same thing mean it.
     let first = found.next().unwrap_or(Name::Unknown);
@@ -432,7 +435,7 @@ fn globs_of(memo: &mut Memo, table: &Table, scope: &SyntaxNode, depth: usize) ->
     }
     let mut out = Globs::default();
     for glob in crate::work::counted(table.globs.iter()) {
-        match lookup_path(memo, glob, scope, false, depth - 1) {
+        match lookup_path(memo, &glob.names(), scope, false, depth - 1) {
             Name::Foreign(path) => {
                 // Two globs that give a name make it unknown, and more say no more.
                 if crate::syntax::std_items::has_items(&path) && out.std.iter().filter(|p| **p == path).count() < 2 {
@@ -519,13 +522,13 @@ fn build(scope: &SyntaxNode, macros: &HashMap<String, HashSet<String>>) -> Table
         match &item {
             ast::Item::Use(u) => {
                 if let Some(tree) = u.use_tree() {
-                    flatten(&tree, &[], &mut table);
+                    flatten(&tree, &Trail::new(), &mut table);
                 }
             }
             ast::Item::ExternCrate(c) => {
                 if let Some(of) = c.name_ref() {
                     let name = c.rename().and_then(|r| r.name()).map_or_else(|| of.text().to_string(), |n| n.text().to_string());
-                    table.types.entry(name).or_default().push(Entry::Use(vec![String::new(), of.text().to_string()]));
+                    table.types.entry(name).or_default().push(Entry::Use(vec![String::new(), of.text().to_string()].into()));
                 }
             }
             ast::Item::MacroCall(call) => {
@@ -564,26 +567,28 @@ fn named(item: &impl HasName) -> String {
 }
 
 /// `use a::{b as c, d::*}` as the entries `c` -> `a::b` and the glob of `a::d`.
-fn flatten(tree: &ast::UseTree, above: &[String], table: &mut Table) {
-    let mut path = above.to_vec();
+fn flatten(tree: &ast::UseTree, above: &Trail, table: &mut Table) {
+    let mut own = Vec::new();
     if let Some(p) = tree.path() {
         let Some(more) = segments(&p) else { return };
-        path.extend(more);
+        own = more;
     }
     if let Some(list) = tree.use_tree_list() {
+        let path = above.then(own);
         for inner in list.use_trees() {
             flatten(&inner, &path, table);
         }
         return;
     }
     if tree.star_token().is_some() {
-        table.globs.push(path);
+        table.globs.push(above.then(own));
         return;
     }
     // `a::{self}` is `a`.
-    if path.len() > 1 && path.last().is_some_and(|s| s == "self") {
-        path.pop();
+    if above.len() + own.len() > 1 && own.last().is_some_and(|s| s == "self") {
+        own.pop();
     }
+    let path = above.then(own);
     let name = match tree.rename() {
         Some(r) => match r.name() {
             Some(n) => n.text().to_string(),

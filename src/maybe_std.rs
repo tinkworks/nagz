@@ -397,13 +397,15 @@ pub(crate) fn given_by(text: &str, names: &BTreeSet<&str>) -> Vec<Given> {
     let read = || -> HashMap<String, Vec<String>> {
         let all = imports(text).flat_map(|import| outline(&format!("use{import};"), 2024).items);
         let named = all.filter_map(|item| match item {
-            Item::Use(Use { name: Some(name), path, .. }) if path != [name.as_str()] => Some((name, path)),
+            Item::Use(Use { name: Some(name), path, .. }) if path.names() != [name.as_str()] => {
+                Some((name, path.iter().cloned().collect()))
+            }
             _ => None,
         });
         named.collect()
     };
     let given = found.into_iter().filter_map(|item| match item {
-        Item::Use(Use { name, path, .. }) => Some((name, path)),
+        Item::Use(Use { name, path, .. }) => Some((name, path.iter().cloned().collect())),
         Item::Type { name, alias, .. } => Some((Some(name), alias)),
         _ => None,
     });

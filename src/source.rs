@@ -5,11 +5,13 @@ use crate::builds::{Having, surely_has};
 use crate::config::DisallowedPath;
 use crate::config::{Aside, Set, sets_a_level};
 use crate::lints::Within;
-use crate::modtree::{Inherited, View, attr_text};
+use crate::modtree::plain::Inherited;
+use crate::modtree::{View, attr_text};
 use crate::preview::LintSet;
 use crate::syntax::arguments::{OwnMacros, StdNames};
 use crate::syntax::walk;
 use crate::targets::Builds;
+use crate::trail::{NOTHING, Trail};
 #[cfg(feature = "types")]
 use crate::types::bodies::{Site, Verdict, named};
 #[cfg(feature = "types")]
@@ -75,6 +77,7 @@ pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Fi
 /// a clean file.
 #[must_use]
 pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<Finding> {
+    let above = &crate::modtree::Inherited::from(above);
     // A library's file, as far as anything says.
     let view = View {
         above: above.clone(),
@@ -1731,7 +1734,7 @@ fn levels(
         let of_mod = view.of_mod.unwrap_or(0);
         let expanded = above.len() + if view.of_mod.is_none() { *of_file } else { 0 };
         // Clippy hasn't read the module's file when it looks at its `mod` as that is written.
-        let below = if early { &[] } else { view.levels_below(node) };
+        let below = if early { &NOTHING } else { view.levels_below(node) };
         let of_crate = view.of_mod.map_or(above.len() + *of_file, |_| view.of_crate);
         let own_levels = if inner.of_what_loads && view.of_mod.is_some() { &[] } else { own.as_slice() };
         let attrs = above.iter().chain(own_levels).chain(below).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();
@@ -1760,7 +1763,7 @@ fn levels(
 /// The levels of a `lint` in the head of a crate's root, with `head` of its attributes `own` above it, in a build that one of those further down
 /// leaves the crate out of. rustc takes the items away then, and the attributes from that `cfg` on: clippy still has those above it
 /// (`expand_cfg_false` in rustc's `rustc_expand/src/expand.rs`), and no level that a later one sets.
-fn levels_in_a_head(lint: Lint, config: &Config, test: bool, (above, own): (&[String], &[String]), head: usize) -> BTreeSet<Level> {
+fn levels_in_a_head(lint: Lint, config: &Config, test: bool, (above, own): (&Trail, &[String]), head: usize) -> BTreeSet<Level> {
     let cut = own.iter().position(|a| config.leaves_out(test, std::iter::once(a.as_str())));
     let Some(kept) = cut.filter(|&cut| cut >= head).map(|cut| &own[..cut]) else { return BTreeSet::new() };
     let attrs: Vec<&str> = above.iter().chain(kept).map(String::as_str).collect();

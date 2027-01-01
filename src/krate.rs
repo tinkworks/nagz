@@ -6,8 +6,10 @@
 use crate::files::{Files, normalize};
 use crate::outline::{At, Attrs, Item, Mod, Outline};
 use crate::targets::Builds;
+use crate::work::step;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// A module, or a block with items in it.
 pub(crate) struct Module<'a> {
@@ -29,7 +31,7 @@ pub(crate) struct Module<'a> {
     /// The module each `mod` item is, by the item's index; several when a `cfg_attr` picks the file.
     pub(crate) children: HashMap<usize, Vec<usize>>,
     /// Where its `mod name;`s without a `#[path]` are looked for.
-    pub(crate) dir: PathBuf,
+    pub(crate) dir: Dir,
 }
 
 /// A file loaded as a module.
@@ -58,7 +60,7 @@ pub(crate) struct Crate<'a> {
     /// Files it loads that weren't in the outlines: it is whole when there are none.
     pub(crate) missing: BTreeSet<PathBuf>,
     /// Files it loads that are in more files than a walk follows, which it lacks, and files whose modules are in more
-    /// modules, which it lacks.
+    /// modules, which it lacks. Those that it loads in more ways than [`MOST_WAYS`] too, or that have a module in more.
     pub(crate) cut: BTreeSet<PathBuf>,
     /// Whether a macro that one of its files defines writes a glob.
     pub(crate) writes_globs: bool,
@@ -80,16 +82,65 @@ pub(crate) struct Crate<'a> {
     pub(crate) proc_macro: bool,
 }
 
-/// Where a module's `mod x;`s are looked for: `dir`, or `dir/<stem>` without a `#[path]`.
+/// Where a module's `mod x;`s are looked for: a directory, or the one called `stem` in it without a `#[path]`. Each module in braces has
+/// one, and the names of those around it are in the path of each: it is put together where it is asked for.
 #[derive(Clone)]
-struct Dir {
-    dir: PathBuf,
-    stem: Option<String>,
+pub(crate) struct Dir {
+    at: Arc<Step>,
+    stem: Option<Arc<str>>,
+}
+
+/// How a [`Dir`] is reached.
+enum Step {
+    /// The directory of a file.
+    File(PathBuf),
+    /// The one of this name in another.
+    Name(Arc<Step>, Arc<str>),
+    /// What a `#[path]` names from another.
+    Path(Arc<Step>, String),
+}
+
+impl Step {
+    fn path(&self, files: &dyn Files) -> PathBuf {
+        match self {
+            Step::File(dir) => dir.clone(),
+            Step::Name(above, name) => {
+                let mut dir = above.path(files);
+                dir.push(&**name);
+                dir
+            }
+            Step::Path(above, path) => normalize(&above.path(files).join(path), files),
+        }
+    }
 }
 
 impl Dir {
-    fn children(&self) -> PathBuf {
-        self.stem.as_ref().map_or_else(|| self.dir.clone(), |s| self.dir.join(s))
+    /// Beside `file`, or in the directory called `stem` there.
+    fn beside(file: &Path, stem: Option<&str>) -> Dir {
+        let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
+        Dir { at: Arc::new(Step::File(dir)), stem: stem.map(Arc::from) }
+    }
+
+    /// That of a module in braces in this one.
+    fn of_inline(&self, name: &str, path: Option<&String>) -> Dir {
+        let step = match (path, &self.stem) {
+            (Some(path), _) => Step::Path(Arc::clone(&self.at), path.clone()),
+            (None, None) => Step::Name(Arc::clone(&self.at), Arc::from(name)),
+            (None, Some(stem)) => Step::Name(Arc::new(Step::Name(Arc::clone(&self.at), Arc::clone(stem))), Arc::from(name)),
+        };
+        Dir { at: Arc::new(step), stem: None }
+    }
+
+    /// Where a `#[path]` starts.
+    fn path(&self, files: &dyn Files) -> PathBuf {
+        self.at.path(files)
+    }
+
+    /// Where the modules without a `#[path]` are.
+    pub(crate) fn children(&self, files: &dyn Files) -> PathBuf {
+        let mut dir = self.at.path(files);
+        dir.extend(self.stem.as_deref());
+        dir
     }
 }
 
@@ -98,6 +149,13 @@ const DEEPEST: usize = 64;
 
 /// How many modules and blocks a module may be in, over all the files around it: the walk recurses for each.
 const DEEPEST_MODULE: usize = 128;
+
+/// In how many ways a crate's file, or a module in braces, is walked. Each is a module of its own to rustc, and what has more is said to be
+/// cut.
+const MOST_WAYS: usize = 256;
+
+/// How many modules and items the ways after the first may add in all.
+const MOST_AGAIN: usize = 1 << 18;
 
 impl<'a> Crate<'a> {
     /// The crate of `root`, whose modules inherit `above`, from the outlines of its files.
@@ -110,8 +168,8 @@ impl<'a> Crate<'a> {
         out.deprecating.extend(outline.deprecates.then_some(root));
         out.writes_globs = outline.writes_globs;
         out.own_macros.extend(outline.own_macros.iter().map(String::as_str));
-        let dir = Dir { dir: root.parent().unwrap_or(Path::new("")).to_path_buf(), stem: None };
-        let mut walk = Walk { outlines, files, out, active: vec![root], around: 0, above: above.cfg.len() };
+        let dir = Dir::beside(root, None);
+        let mut walk = Walk { outlines, files, out, active: vec![root], around: 0, above: above.cfg.len(), ways: HashMap::new(), again: 0 };
         walk.module(
             Place { file: root, name: "", parent: None, block: false, late: false },
             &outline.items,
@@ -181,10 +239,40 @@ struct Walk<'a, 'f> {
     around: usize,
     /// How many `cfg`s are above the file being walked.
     above: usize,
+    /// How often the items of each file and module were walked, by where they are, and how many that is beyond the first time.
+    ways: HashMap<usize, usize>,
+    again: usize,
+}
+
+/// Whether one of `items` is a `mod name;`, or a macro that may write one.
+fn may_load(items: &[Item]) -> bool {
+    items.iter().any(|item| match item {
+        Item::Mod(Mod { items: None, .. }) | Item::Macro { .. } | Item::MacroDef { .. } => true,
+        Item::Mod(Mod { items: Some(items), .. }) | Item::Block { items, .. } => may_load(items),
+        _ => false,
+    })
 }
 
 impl<'a> Walk<'a, '_> {
+    /// Whether the items `items` of `file`, the whole file's or those of a module in braces, are walked once more. Else that is noted,
+    /// but where they load no file: one more way to have them says nothing new then.
+    fn may_walk(&mut self, file: &Path, items: &[Item]) -> bool {
+        // What has no items is only itself: as many as there are `mod`s of it, each in something that is counted.
+        let Some(first) = items.first() else { return true };
+        let ways = self.ways.entry(std::ptr::from_ref(first).addr()).or_default();
+        *ways += 1;
+        if *ways > 1 {
+            self.again += 1 + items.len();
+        }
+        let may = *ways <= MOST_WAYS && self.again <= MOST_AGAIN;
+        if !may && !self.out.cut.contains(file) && may_load(items) {
+            self.out.cut.insert(file.to_path_buf());
+        }
+        may
+    }
+
     fn module(&mut self, place: Place<'a>, items: &'a [Item], attrs: Attrs, dir: &Dir) -> usize {
+        step(1);
         let Place { file, name, parent, block, late } = place;
         let me = self.out.modules.len();
         let module = Module {
@@ -198,7 +286,7 @@ impl<'a> Walk<'a, '_> {
             block,
             late: if late { Some(me) } else { parent.and_then(|parent| self.out.modules[parent].late) },
             children: HashMap::new(),
-            dir: dir.children(),
+            dir: dir.clone(),
         };
         self.out.modules.push(module);
         let deeper = items.iter().any(|item| matches!(item, Item::Block { .. } | Item::Mod(_)));
@@ -228,18 +316,17 @@ impl<'a> Walk<'a, '_> {
     /// The modules that `m`, in the module `parent` of `file`, can be: one for each file a `cfg_attr` may pick.
     fn child(&mut self, file: &'a Path, m: &'a Mod, attrs: &Attrs, parent: usize, dir: &Dir) -> Vec<usize> {
         let mut children = Vec::new();
-        // The predicates of the paths before: the first one that is on wins.
-        let mut not: Vec<String> = Vec::new();
+        // With the predicates of the paths before: the first one that is on wins.
+        let mut cfg = attrs.cfg.clone();
         let paths = m.paths.iter().map(|(when, path)| (when.as_ref(), Some(path))).chain([(None, None)]);
         for (when, path) in paths {
-            let mut attrs = attrs.clone();
-            attrs.cfg.extend(not.iter().cloned());
-            attrs.cfg.extend(when.cloned());
+            step(1);
+            let attrs = || Attrs { cfg: cfg.then(when.cloned().into_iter().collect()), ..attrs.clone() };
             if let Some(items) = &m.items {
-                let dir = match path {
-                    Some(path) => Dir { dir: normalize(&dir.dir.join(path), self.files), stem: None },
-                    None => Dir { dir: dir.children().join(&m.name), stem: None },
-                };
+                if !self.may_walk(file, items) {
+                    break;
+                }
+                let (dir, attrs) = (dir.of_inline(&m.name, path), attrs());
                 children.push(self.module(
                     Place { file, name: &m.name, parent: Some(parent), block: false, late: m.late },
                     items,
@@ -250,7 +337,7 @@ impl<'a> Walk<'a, '_> {
                 children.extend(self.load(file, m, (&found, path.is_some()), attrs, parent, &inside));
             }
             match when {
-                Some(when) => not.push(format!("not({when})")),
+                Some(when) => cfg.push(format!("not({when})")),
                 None => break,
             }
         }
@@ -259,20 +346,19 @@ impl<'a> Walk<'a, '_> {
 
     /// The file of `mod name;`, and where its own `mod`s are.
     fn find(&self, name: &str, path: Option<&String>, dir: &Dir) -> Option<(PathBuf, Dir)> {
-        let beside = |file: &Path, stem: Option<String>| Dir { dir: file.parent().unwrap_or(Path::new("")).to_path_buf(), stem };
         if let Some(path) = path {
-            let file = normalize(&dir.dir.join(path), self.files);
-            let inside = beside(&file, None);
+            let file = normalize(&dir.path(self.files).join(path), self.files);
+            let inside = Dir::beside(&file, None);
             return self.files.has(&file).then_some((file, inside));
         }
-        let base = dir.children();
+        let base = dir.children(self.files);
         let at = |file: PathBuf| normalize(&file, self.files);
         let (flat, nested) = (at(base.join(format!("{name}.rs"))), at(base.join(name).join("mod.rs")));
         if self.files.has(&flat) {
-            let inside = beside(&flat, Some(name.to_string()));
+            let inside = Dir::beside(&flat, Some(name));
             return Some((flat, inside));
         }
-        let inside = beside(&nested, None);
+        let inside = Dir::beside(&nested, None);
         self.files.has(&nested).then_some((nested, inside))
     }
 
@@ -281,7 +367,7 @@ impl<'a> Walk<'a, '_> {
         from: &'a Path,
         m: &'a Mod,
         (file, by_path): (&Path, bool),
-        attrs: Attrs,
+        attrs: impl FnOnce() -> Attrs,
         parent: usize,
         dir: &Dir,
     ) -> Option<usize> {
@@ -296,6 +382,10 @@ impl<'a> Walk<'a, '_> {
             self.out.cut.insert(file.clone());
             return None;
         }
+        if !self.may_walk(file, &outline.items) {
+            return None;
+        }
+        let attrs = attrs();
         self.out.deprecating.extend(outline.deprecates.then_some(file.as_path()));
         self.out.writes_globs |= outline.writes_globs;
         self.out.own_macros.extend(outline.own_macros.iter().map(String::as_str));

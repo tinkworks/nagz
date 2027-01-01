@@ -4,6 +4,7 @@
 use super::super::bare;
 use super::mentions::Indirect;
 use super::unused_async::is_value_use;
+use crate::trail::Trail;
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, TextRange, TextSize};
 use std::cell::{OnceCell, RefCell};
@@ -14,7 +15,7 @@ use std::rc::Rc;
 pub(super) struct Import {
     /// What the `use` is an item of: the file, a module's items or a body.
     pub(super) scope: SyntaxNode,
-    pub(super) path: Vec<String>,
+    pub(super) path: Trail,
     /// The `use` itself.
     pub(super) item: SyntaxNode,
 }

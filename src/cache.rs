@@ -10,7 +10,7 @@
 //! Sets are dropped ([`Limits`]) as the bytes are made, so nothing goes that the run at hand still asks for.
 
 use crate::expansion::{Given, HandedOn};
-use crate::modtree::Summary;
+use crate::modtree::{Summary, plain};
 use crate::outline::Outline;
 use crate::source::ByShared;
 use crate::syntax::uses::mentions::Scan;
@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 /// Bumped when a lint's answer changes without its name or the configuration changing.
@@ -186,6 +186,27 @@ impl<T> DerefMut for Kept<T> {
     }
 }
 
+/// A summary, with what a caller of the library that asks for it gets.
+#[derive(Clone, Debug)]
+struct Module {
+    summary: Summary,
+    whole: OnceLock<Box<plain::Summary>>,
+}
+
+impl Module {
+    fn of(summary: Summary) -> Module {
+        Module { summary, whole: OnceLock::new() }
+    }
+}
+
+impl PartialEq for Module {
+    fn eq(&self, other: &Module) -> bool {
+        self.summary == other.summary
+    }
+}
+
+impl Eq for Module {}
+
 /// Findings by key. Two caches that hold the same are equal, whenever it was used.
 #[derive(Clone, Debug, Default)]
 pub struct Cache {
@@ -193,7 +214,7 @@ pub struct Cache {
     /// What files have by the macros of others, by their keys with those macros.
     shared: BTreeMap<String, Kept<Vec<ByShared>>>,
     /// Module-tree summaries, by the hash of the file's bytes alone.
-    modules: BTreeMap<String, Kept<Summary>>,
+    modules: BTreeMap<String, Kept<Module>>,
     /// File outlines, by the hash of the file's bytes alone.
     outlines: BTreeMap<String, Kept<Outline>>,
     /// Which names of a crate's `async fn`s a file uses as a value, by the hash of the file's bytes and that of the names.
@@ -408,14 +429,29 @@ impl Cache {
 
     /// The module summary kept under `key`.
     #[must_use]
-    pub fn summary(&self, key: &str) -> Option<&Summary> {
-        self.modules.get(key).map(Kept::touch)
+    pub fn summary(&self, key: &str) -> Option<&plain::Summary> {
+        self.modules.get(key).map(|kept| {
+            let kept = kept.touch();
+            kept.whole.get_or_init(|| Box::new(kept.summary.clone().into())).as_ref()
+        })
     }
 
     /// Keep a module summary under `key`.
-    pub fn insert_summary(&mut self, key: String, summary: Summary) {
-        self.added = true;
-        self.modules.insert(key, Kept::new(summary));
+    pub fn insert_summary(&mut self, key: String, summary: plain::Summary) {
+        self.keep_summary(key, summary.into());
+    }
+
+    /// [`Cache::summary`], for the crate itself.
+    pub(crate) fn kept_summary(&self, key: &str) -> Option<&Summary> {
+        self.modules.get(key).map(|kept| &kept.touch().summary)
+    }
+
+    /// [`Cache::insert_summary`], for the crate itself. One that can't be kept is made again by each run.
+    pub(crate) fn keep_summary(&mut self, key: String, summary: Summary) {
+        if summary.can_be_kept() {
+            self.added = true;
+            self.modules.insert(key, Kept::new(Module::of(summary)));
+        }
     }
 
     /// The outline kept under `key`.
@@ -503,7 +539,7 @@ impl Cache {
             } else if let Ok(set) = serde_json::from_slice::<Set>(json) {
                 put(&mut cache.entries, set.entries, used);
                 put(&mut cache.shared, set.shared, used);
-                put(&mut cache.modules, set.modules, used);
+                put(&mut cache.modules, set.modules.into_iter().map(|(key, summary)| (key, Module::of(summary))).collect(), used);
                 put(&mut cache.outlines, set.outlines, used);
                 put(&mut cache.scans, set.scans, used);
             }
@@ -536,7 +572,7 @@ impl Cache {
             mine.entry((levels_of(key), kept.used_at(now))).or_default().shared.insert(key, kept);
         }
         for (key, kept) in &self.modules {
-            mine.entry(("files", kept.used_at(now))).or_default().modules.insert(key, kept);
+            mine.entry(("files", kept.used_at(now))).or_default().modules.insert(key, &kept.summary);
         }
         for (key, kept) in &self.outlines {
             mine.entry(("files", kept.used_at(now))).or_default().outlines.insert(key, kept);

@@ -6,6 +6,7 @@
 
 use super::{Defined, Node};
 use crate::modtree::{Scoped, Summary, is_capital};
+use crate::trail::Trail;
 use crate::work::step;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -16,9 +17,23 @@ use std::rc::Rc;
 const DEEPEST: usize = 64;
 const MOST_WAYS: usize = 8;
 
+/// How many bytes the paths of a crate's modules may have together: each has the names of those around it.
+const MOST_NAMED: usize = 1 << 22;
+
 /// The module `name` in the module `above`, each by its path from the crate's root, which is empty.
 pub(crate) fn below(above: &str, name: &str) -> String {
     if above.is_empty() { name.to_string() } else { format!("{above}::{name}") }
+}
+
+/// The module that `path` leads to from the module `from`.
+pub(crate) fn along<S: AsRef<str>>(mut from: String, path: &[S]) -> String {
+    for name in path {
+        if !from.is_empty() {
+            from.push_str("::");
+        }
+        from.push_str(name.as_ref());
+    }
+    from
 }
 
 /// The module that `module` is in.
@@ -28,15 +43,15 @@ pub(crate) fn above(module: &str) -> Option<&str> {
 
 /// Where a path in `module` that starts with `crate`, `self` or `super` goes on from, and the rest of it. `None`: it starts with a name, or
 /// it leaves the crate.
-pub(crate) fn start<'p>(module: &str, path: &'p [String]) -> Option<(String, &'p [String])> {
+pub(crate) fn start<'p, S: AsRef<str>>(module: &str, path: &'p [S]) -> Option<(String, &'p [S])> {
     let (first, mut rest) = path.split_first()?;
-    let mut from = match first.as_str() {
+    let mut from = match first.as_ref() {
         "crate" => "",
         "self" => module,
         "super" => above(module)?,
         _ => return None,
     };
-    while let Some((_, after)) = rest.split_first().filter(|(next, _)| *next == "super") {
+    while let Some((_, after)) = rest.split_first().filter(|(next, _)| next.as_ref() == "super") {
         (from, rest) = (above(from)?, after);
     }
     Some((from.to_string(), rest))
@@ -47,7 +62,7 @@ pub(crate) fn start<'p>(module: &str, path: &'p [String]) -> Option<(String, &'p
 enum Entry<'a> {
     /// `None`: some macro, or not in each build.
     Macro(Option<Defined<'a>>),
-    Use(&'a [String]),
+    Use(&'a Trail),
 }
 
 #[derive(Default)]
@@ -55,7 +70,7 @@ struct Module<'a> {
     names: HashMap<&'a str, Vec<Entry<'a>>>,
     /// Those that a `use` without a visibility gives: what they are isn't known, and not what a `*` has by the name.
     hidden: HashSet<&'a str>,
-    globs: Vec<&'a [String]>,
+    globs: Vec<&'a Trail>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -194,17 +209,19 @@ fn reached<'a>(root: Node<'a>, read: &Read<'_, 'a>) -> HashSet<(usize, bool)> {
     out
 }
 
-/// The modules of the crate with the root `root`, and which its files are. `None` for one that has files in too many ways.
+/// The modules of the crate with the root `root`, and which its files are. `None` for one that has files in too many ways, or modules with too long paths.
 fn modules<'a>(root: Node<'a>, read: &Read<'_, 'a>) -> Option<(Modules<'a>, Vec<(&'a Path, String)>)> {
     let mut out = Modules::new();
     let mut homes = Vec::new();
     let mut ways: HashMap<Node<'_>, usize> = HashMap::new();
     let mut todo = vec![(root, String::new(), true, 0)];
+    let mut named = 0;
     while let Some((node, module, sure, depth)) = todo.pop() {
         step(1);
         let times = ways.entry(node).or_default();
         *times += 1;
-        if *times > MOST_WAYS || depth > DEEPEST {
+        named += module.len();
+        if *times > MOST_WAYS || depth > DEEPEST || named > MOST_NAMED {
             return None;
         }
         homes.push((node.0, module.clone()));
@@ -227,7 +244,7 @@ fn modules<'a>(root: Node<'a>, read: &Read<'_, 'a>) -> Option<(Modules<'a>, Vec<
                     let sure = *sure && here.1;
                     let Some(name) = name else {
                         // What isn't there in each build has no names that are sure, and hides none that are.
-                        module.globs.extend(sure.then_some(path.as_slice()));
+                        module.globs.extend(sure.then_some(path));
                         continue;
                     };
                     let entry = match read.named.get(&(node, at)) {
@@ -248,6 +265,10 @@ fn modules<'a>(root: Node<'a>, read: &Read<'_, 'a>) -> Option<(Modules<'a>, Vec<
                 }
                 Scoped::Open { name, sure, .. } => {
                     let inner = (below(&here.0, name), here.1 && *sure);
+                    named += inner.0.len();
+                    if named > MOST_NAMED {
+                        return None;
+                    }
                     out.entry(inner.0.clone()).or_default();
                     around.push(std::mem::replace(&mut here, inner));
                 }
@@ -269,7 +290,7 @@ fn look<'m, 'a>(modules: &'m Modules<'a>, module: &'m str, name: &'m str, within
     let found = if let Some(entries) = of.names.get(name) {
         let mut all = entries.iter().map(|entry| match entry {
             Entry::Macro(of) => of.map_or(Found::Unknown, Found::Is),
-            Entry::Use(path) => through(modules, module, path, within),
+            Entry::Use(path) => through(modules, module, &path.names(), within),
         });
         // Of two that differ, a `cfg` has one, or one is no macro.
         let first = all.next().unwrap_or(Found::Unknown);
@@ -279,7 +300,7 @@ fn look<'m, 'a>(modules: &'m Modules<'a>, module: &'m str, name: &'m str, within
     } else {
         let mut found = Found::Nothing;
         for path in &of.globs {
-            let Some(from) = module_at(modules, module, path) else {
+            let Some(from) = module_at(modules, module, &path.names()) else {
                 if found == Found::Nothing {
                     found = Found::Unknown;
                 }
@@ -302,16 +323,16 @@ fn look<'m, 'a>(modules: &'m Modules<'a>, module: &'m str, name: &'m str, within
 }
 
 /// What the `path` of a `use` in `module` names.
-fn through<'m, 'a>(modules: &'m Modules<'a>, module: &str, path: &'m [String], within: &mut Vec<(String, &'m str)>) -> Found<'a> {
-    let Some((name, of)) = path.split_last().filter(|(name, of)| *name != "self" && !of.is_empty()) else { return Found::Unknown };
+fn through<'m, 'a>(modules: &'m Modules<'a>, module: &str, path: &[&'m str], within: &mut Vec<(String, &'m str)>) -> Found<'a> {
+    let Some((name, of)) = path.split_last().filter(|(name, of)| **name != "self" && !of.is_empty()) else { return Found::Unknown };
     let Some((from, _)) = module_at(modules, module, of).and_then(|from| modules.get_key_value(&from)) else { return Found::Unknown };
     look(modules, from, name, within)
 }
 
 /// The module that `path` names in `module`, by the modules alone: not one that a `use` gives a name to.
-fn module_at(modules: &Modules<'_>, module: &str, path: &[String]) -> Option<String> {
+fn module_at(modules: &Modules<'_>, module: &str, path: &[&str]) -> Option<String> {
     let (from, rest) = start(module, path).unwrap_or_else(|| (module.to_string(), path));
-    let at = rest.iter().fold(from, |at, name| below(&at, name));
+    let at = along(from, rest);
     modules.contains_key(&at).then_some(at)
 }
 

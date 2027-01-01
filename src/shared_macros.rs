@@ -249,7 +249,7 @@ impl<'a> Walk<'a, '_> {
                     Rc::make_mut(&mut names).insert(name, of);
                 }
                 Scoped::Use { path, name, .. } => {
-                    if let ([own], Some(_)) = (path.as_slice(), name) {
+                    if let ([own], Some(_)) = (path.names().as_slice(), name) {
                         each(Passed::Use(place, own), &names);
                     }
                 }
