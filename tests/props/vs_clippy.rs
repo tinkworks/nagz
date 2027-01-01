@@ -684,12 +684,18 @@ fn a_primitive_type_is_no_use_of_an_import_that_gives_no_type() {
         "use self::x::u16;\npub fn g(x: u16) -> u16 { x }\n",
         "use self::x::up as f32;\npub fn g(x: f32) -> f32 { x }\n",
         "#[cfg(not(test))]\nuse self::x::f32;\n#[cfg(test)]\nuse self::x::up as f32;\npub fn g(x: f32) -> f32 { x }\n",
+        // Only tests, or a build that isn't here, use these.
+        "use self::x::u16;\n#[cfg(test)]\npub fn g(x: u16) -> u16 { x }\n",
+        "extern crate p;\nuse p::far::u16;\n#[cfg(test)]\nmod tests { use super::*; pub fn g(x: u16) -> u16 { x } }\n",
+        "use self::x::u16;\n#[cfg(all(test, not(test)))]\npub fn g(x: u16) -> u16 { x }\n",
+        "use self::x::u16;\n#[cfg(not(test))]\npub fn g(x: u16) -> u16 { x }\n",
     ];
     let levels = "#![allow(clippy::all)]\n#![warn(unused_imports)]\n";
     let of_it = |all: BTreeSet<Found>| all.into_iter().filter(|f| f.2 == "unused_imports").collect::<BTreeSet<_>>();
     for edition in ["2015", "2021"] {
         let mut files = vec![("Cargo.toml".to_string(), format!("{}[workspace]\n", MANIFEST_2021.replace("2021", edition)))];
-        files.push(("src/lib.rs".to_string(), levels.to_string()));
+        let lib = "pub mod far { pub struct u16; }\nuse crate::far::u16;\n#[cfg(test)]\nmod tests { use super::*; pub fn g(x: u16) -> u16 { x } }\n";
+        files.push(("src/lib.rs".to_string(), format!("{levels}{lib}")));
         for (n, case) in cases.iter().enumerate() {
             files.push((format!("examples/e{n}.rs"), format!("{levels}{x}{case}fn main() {{}}\n")));
             files.push((format!("tests/t{n}.rs"), format!("{levels}{x}{case}")));
@@ -705,10 +711,10 @@ fn a_primitive_type_is_no_use_of_an_import_that_gives_no_type() {
         assert_eq!(ours, theirs, "{edition}");
         for (n, case) in cases.iter().enumerate() {
             let is_found = |file: String| theirs.iter().any(|f| f.0 == file);
-            assert_eq!(is_found(format!("tests/t{n}.rs")), n < 12, "{edition}: {case}");
+            assert_eq!(is_found(format!("tests/t{n}.rs")), !(12..=19).contains(&n), "{edition}: {case}");
         }
         // An example has no build with `cfg(test)`, and a test none without it.
-        for file in ["examples/e17.rs", "examples/far/main.rs"] {
+        for file in ["src/lib.rs", "examples/e17.rs", "examples/e18.rs", "examples/e19.rs", "examples/e20.rs", "examples/far/main.rs"] {
             assert!(theirs.iter().any(|f| f.0 == file), "{edition}, {file}: {theirs:?}");
         }
     }

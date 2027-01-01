@@ -1300,14 +1300,14 @@ impl<'c, 'a> Names<'c, 'a> {
         let found = self.resolve(m, path, Space::Type, true);
         let is_none = found.places.is_empty() && found.elsewhere.is_empty() && !found.open && !found.more;
         let Some((of, _)) = self.only(m, path, true, true).filter(|_| is_none) else { return false };
-        // A macro beside it may write one.
+        // A macro beside it may write one, or in a module that a glob there leads to.
         let from = path.split_last().map_or(&[][..], |(_, from)| from);
         let mut modules = match self.start(m, from) {
             Some((at, used)) if used == from.len() => vec![at],
             _ => self.modules_at(m, from).into_iter().map(|(at, _)| at).collect(),
         };
         modules.push(of);
-        !modules.into_iter().any(|m| self.may_get_types(m))
+        self.given_from(&modules, crate::unused_imports::is_std).is_some()
     }
 
     /// May a macro that the module `m` calls write a `use` or a type there?
