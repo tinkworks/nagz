@@ -135,7 +135,9 @@ mod of_std_by_another_name {
     impl S { fn quit(&self) {} }
     fn ends() { loop { quit(); } }
     fn ends_in_a_macro() { loop { println!("{:?}", quit()); } }
+
     fn method(a: &S) { loop { a.quit(); } } //~ clippy::infinite_loop
+
     fn nearer() { fn quit() {} loop { quit(); } } //~ clippy::infinite_loop
     fn nearest() { fn quit() {} { use std::process::abort as quit; loop { quit(); } } }
 }
@@ -176,35 +178,43 @@ mod in_one_build_in_a_macro {
 mod given_to_a_macro {
     macro_rules! id { ($e:expr) => { $e }; }
     macro_rules! all { ($($t:tt)*) => { $($t)* }; }
+
     macro_rules! closes { ($e:expr) => { || $e }; }
     macro_rules! never_closes { ($e:expr) => { || -> ! { $e } }; }
     macro_rules! own { ($e:expr) => { loop { $e; } }; }
+
     macro_rules! block { ($l:tt $b:block) => { $l $b }; }
 
     fn a() {}
     fn by_itself() { id!(loop { a(); }) } //~ clippy::infinite_loop
     fn never_by_itself() -> ! { id!(loop { a(); }) }
     fn after_another() { all! { a(); loop { a(); } } } //~ clippy::infinite_loop
+
     fn twice() { id!(id!(loop { a(); })) } //~ clippy::infinite_loop
     fn never_twice() -> ! { id!(id!(loop { a(); })) }
 
     fn in_a_closure() -> ! { let b = || { id!(loop { a(); }) }; super::never() } //~ clippy::infinite_loop
     fn in_a_closure_of_the_macro() -> ! { let b = closes!(loop { a(); }); super::never() } //~ clippy::infinite_loop
+
     fn in_one_that_never_returns() { let b = never_closes!(loop { a(); }); }
 
     fn spawned() { let b = async { id!(loop { a(); }) }; }
     async fn awaited() { async { id!(loop { a(); }) }.await } //~ clippy::infinite_loop
+
     fn in_the_arguments() { all! { println!("{:?}", loop { a(); }); } } //~ clippy::infinite_loop
 
     fn returns() { id!(loop { return; }) }
     fn ends() { use std::process::abort as quit; id!(loop { quit(); }) }
+
     fn of_the_macro() { own!(a()) }
     fn of_both() { block!(loop { a(); }) }
 }
 
 mod of_std_by_another_name_in_a_body {
     fn ends() { use std::process::abort as quit; loop { quit(); } }
+
     fn beside_it() { { use std::process::abort as quit; } fn quit() {} loop { quit(); } } //~ clippy::infinite_loop
+
     mod own { pub fn exit() {} }
     fn of_the_crate() { use self::own::exit as stops; loop { stops(); } } //~ clippy::infinite_loop
 }
