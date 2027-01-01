@@ -1,0 +1,210 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::float_cmp_const)]
+
+const ONE: f32 = 1.0;
+const TWO: f64 = 2.0;
+const NONE: f64 = 0.0;
+const LESS: f64 = -1.5;
+const WORKED_OUT: f64 = TWO * 2.0 + 1.0;
+const ZEROED: f64 = TWO - 2.0;
+const ENDLESS: f64 = f64::INFINITY;
+const COPIED: f64 = TWO;
+const SMALL: f64 = f64::EPSILON;
+const WHOLE: f64 = 3f64;
+const NUMBER: u8 = 1;
+const LIST: [f64; 2] = [1.0, 2.0];
+static KEPT: f64 = 1.0;
+
+mod other {
+    pub const THREE: f64 = 3.0;
+}
+
+struct S(f64);
+
+impl S {
+    const HALF: f64 = 0.5;
+
+    fn eq(&self) -> bool {
+        self.0 == TWO
+    }
+
+    fn is_half(&self) -> bool {
+        self.0 == Self::HALF
+    }
+
+    fn is_two(&self) -> bool {
+        self.0 == TWO //~ clippy::float_cmp_const
+    }
+}
+
+fn sides(a: f32, b: f64) {
+    let _ = a == ONE; //~ clippy::float_cmp_const
+    let _ = ONE == a; //~ clippy::float_cmp_const
+    let _ = a != ONE; //~ clippy::float_cmp_const
+    let _ = b == TWO; //~ clippy::float_cmp_const
+    let _ = b == NONE;
+    let _ = b == LESS; //~ clippy::float_cmp_const
+    let _ = b == -TWO; //~ clippy::float_cmp_const
+    let _ = b == WORKED_OUT; //~ clippy::float_cmp_const
+    let _ = b == ZEROED;
+    let _ = b == ENDLESS;
+    let _ = b == COPIED; //~ clippy::float_cmp_const
+    let _ = b == SMALL; //~ clippy::float_cmp_const
+    let _ = b == WHOLE; //~ clippy::float_cmp_const
+    let _ = b == KEPT;
+    let _ = b == other::THREE;
+    let _ = b == LIST[0];
+    let _ = b == f64::EPSILON;
+    let _ = b == f64::MAX;
+    let _ = b == f64::NAN;
+    let _ = b == std::f64::consts::PI;
+    let _ = b == 1.0;
+    let _ = b < TWO;
+    let _ = b == TWO + 1.0; //~ clippy::float_cmp_const
+    let _ = b == (TWO); //~ clippy::float_cmp_const
+    let _ = b == { TWO };
+    let _ = b + 1.0 == TWO; //~ clippy::float_cmp_const
+    let _ = TWO == TWO; //~ clippy::float_cmp_const
+    let _ = TWO == 0.0;
+    let _ = TWO == 2.0; //~ clippy::float_cmp_const
+    let _ = TWO != f64::INFINITY;
+    let _ = TWO != f64::MAX;
+    let _ = NUMBER == 1;
+    let _ = 0.0 == TWO;
+    let _ = NONE == TWO;
+    let _ = !(b == TWO); //~ clippy::float_cmp_const
+}
+
+fn made() -> f64 {
+    1.0
+}
+
+fn values(list: &[f64], lent: &f64, s: &S, whole: u8) {
+    let _ = made() == TWO; //~ clippy::float_cmp_const
+    let _ = list[0] == TWO; //~ clippy::float_cmp_const
+    let _ = *lent == TWO; //~ clippy::float_cmp_const
+    let _ = lent == &TWO; //~ clippy::float_cmp_const
+    let _ = s.0 == TWO; //~ clippy::float_cmp_const
+    let _ = whole as f64 == TWO; //~ clippy::float_cmp_const
+    let _ = f64::from(whole) == TWO; //~ clippy::float_cmp_const
+    let _ = s.0.abs() == TWO; //~ clippy::float_cmp_const
+    let _ = s.0.sqrt() == TWO; //~ clippy::float_cmp_const
+    let _ = s.0.signum() == TWO.signum();
+    let _ = s.0.signum() == TWO; //~ clippy::float_cmp_const
+    let _ = "1".parse::<f64>().unwrap() == TWO;
+    let c = 1.0;
+    let _ = c == TWO; //~ clippy::float_cmp_const
+    let d: f32 = Default::default();
+    let _ = d == ONE; //~ clippy::float_cmp_const
+    let _ = if whole == 1 { 1.0 } else { 2.0 } == TWO;
+    if s.0 == TWO {} //~ clippy::float_cmp_const
+    while s.0 != TWO {} //~ clippy::float_cmp_const
+    let _ = list.iter().any(|a| *a == TWO);
+    let _ = list.iter().filter(|&&a| a == TWO).count();
+    let _ = list.iter().position(|a| a == &TWO);
+}
+
+fn eq_two(a: f64) -> bool {
+    a == TWO
+}
+
+fn is_eq(a: f64) -> bool {
+    a == TWO
+}
+
+fn equal(a: f64) -> bool {
+    a == TWO //~ clippy::float_cmp_const
+}
+
+fn ne(a: f64) -> bool {
+    (|| a == TWO)()
+}
+
+fn is_nan(a: f64) -> bool {
+    a == TWO
+}
+
+fn eq(a: f64) -> bool {
+    fn inner(a: f64) -> bool {
+        a == TWO //~ clippy::float_cmp_const
+    }
+    inner(a)
+}
+
+fn asserts(a: f64, lent: &f64) {
+    assert_eq!(a, TWO); //~ clippy::float_cmp_const
+    assert_eq!(TWO, a); //~ clippy::float_cmp_const
+    assert_ne!(a, TWO); //~ clippy::float_cmp_const
+    debug_assert_eq!(a, TWO); //~ clippy::float_cmp_const
+    debug_assert_ne!(a, TWO, "a"); //~ clippy::float_cmp_const
+    assert_eq!(a, NONE);
+    assert_eq!(TWO, 0.0); //~ clippy::float_cmp_const
+    assert_eq!(TWO, NONE); //~ clippy::float_cmp_const
+    assert_eq!(a, 1.0);
+    assert_eq!(a, TWO, "a {}", 1); //~ clippy::float_cmp_const
+    assert_eq!(a, TWO + 1.0); //~ clippy::float_cmp_const
+    assert_eq!(lent, &TWO); //~ clippy::float_cmp_const
+    assert_eq!(made(), TWO); //~ clippy::float_cmp_const
+    assert_eq!(a, ENDLESS);
+    assert_eq!(a, other::THREE);
+    assert_eq!(a, S::HALF);
+    assert_eq!(NUMBER, 1);
+    assert_eq!(a == TWO, true); //~ clippy::float_cmp_const
+    assert!(a == TWO); //~ clippy::float_cmp_const
+    assert!(a == TWO, "a"); //~ clippy::float_cmp_const
+    debug_assert!(a != TWO); //~ clippy::float_cmp_const
+    assert!(matches!(a, b if b == TWO));
+    let _ = vec![a == TWO]; //~ clippy::float_cmp_const
+    println!("{}", a == TWO); //~ clippy::float_cmp_const
+    std::assert_eq!(a, TWO); //~ clippy::float_cmp_const
+}
+
+fn eq_asserts(a: f64) {
+    assert_eq!(a, TWO); //~ clippy::float_cmp_const
+    assert!(a == TWO);
+}
+
+fn a_local_constant(a: f64) {
+    const HERE: f64 = 1.0;
+    let _ = a == HERE; //~ clippy::float_cmp_const
+    let kept = TWO;
+    let _ = a == kept;
+}
+
+fn a_type_of_its_own(a: Mine) {
+    let _ = a == TWO;
+}
+
+struct Mine;
+
+impl PartialEq<f64> for Mine {
+    fn eq(&self, other: &f64) -> bool {
+        *other == TWO
+    }
+}
+
+const COMPARED: bool = TWO == 1.0; //~ clippy::float_cmp_const
+static ALSO: bool = ONE == 1.0; //~ clippy::float_cmp_const
+
+macro_rules! compares {
+    ($a:expr, $b:expr) => {
+        $a == $b
+    };
+}
+
+macro_rules! two {
+    () => {
+        TWO
+    };
+}
+
+fn in_macros(a: f64) {
+    let _ = compares!(a, TWO);
+    let _ = a == two!();
+}
+
+#[allow(clippy::float_cmp_const)]
+fn allowed(a: f64) {
+    let _ = a == TWO;
+}

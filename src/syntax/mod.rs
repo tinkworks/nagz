@@ -12,6 +12,7 @@ pub(crate) mod around_calls;
 pub(crate) mod asm;
 pub(crate) mod assertions;
 mod attributes;
+mod binders;
 mod bindings;
 mod bit_masks;
 pub(crate) mod blocks;
@@ -28,6 +29,7 @@ pub(crate) mod doc_markdown;
 mod docs;
 mod empty_lines;
 mod expressions;
+pub(crate) mod float_consts;
 pub(crate) mod flops;
 pub(crate) mod flow;
 mod formatting;
@@ -56,9 +58,11 @@ mod patterns;
 mod pedantic_attrs;
 pub(crate) mod placeholders;
 pub(crate) mod pointers;
+pub(crate) mod provided_methods;
 pub(crate) mod pushes;
 pub(crate) mod raw_strings;
 pub(crate) mod restrictions;
+pub(crate) mod result_states;
 pub(crate) mod safe_comments;
 pub(crate) mod same_names;
 pub(crate) mod scan;
@@ -69,12 +73,14 @@ pub(crate) mod shadowing;
 pub(crate) mod shadows;
 pub(crate) mod shortcuts;
 pub(crate) mod single_imports;
+pub(crate) mod slice_asserts;
 mod std_items;
 pub(crate) mod std_values;
 pub(crate) mod tails;
 mod test_module;
 mod trait_impls;
 pub(crate) mod trait_names;
+pub(crate) mod tuple_arrays;
 pub(crate) mod typed;
 mod underscores;
 pub(crate) mod unexpected_cfgs;
@@ -495,6 +501,16 @@ static FAMILIES: &[Family] = {
             .of(same_names::LINTS),
         declared("wild_enums", wild_enums::wants, |node, at, sink| wild_enums::check(node, at.config, at.own, at.outside, sink))
             .of(wild_enums::LINTS),
+        declared("float_consts", float_consts::wants, |node, at, sink| float_consts::check(node, at.config, at.own, at.outside, sink))
+            .of(float_consts::LINTS),
+        declared("provided_methods", provided_methods::wants, |node, at, sink| {
+            provided_methods::check(node, at.config, at.own, at.outside, sink);
+        })
+        .of(provided_methods::LINTS),
+        declared("slice_asserts", slice_asserts::wants, |node, at, sink| slice_asserts::check(node, at.config, at.own, at.outside, sink))
+            .of(slice_asserts::LINTS),
+        declared("tuple_arrays", tuple_arrays::wants, |node, at, sink| tuple_arrays::check(node, at.config, at.own, at.outside, sink))
+            .of(tuple_arrays::LINTS),
         declared("implicit_return", tails::wants, |node, at, sink| tails::check(node, at.config, at.own, at.outside, sink))
             .of(tails::LINTS),
         declared("shadowing", shadowing::wants, |node, at, sink| shadowing::check(node, at.config, at.own, at.outside, sink))
