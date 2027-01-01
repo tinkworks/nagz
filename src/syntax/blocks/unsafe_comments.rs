@@ -52,6 +52,95 @@ pub(super) fn unsafe_impl(node: &SyntaxNode, config: &Config, outside: Option<&P
     }
 }
 
+/// Is there a `SAFETY:` comment for the `unsafe` that a macro writes from what is at `start` in `root`, a file or a definition? What a macro writes has no
+/// comments. This takes one in the lines right above, as clippy does, any one between there and the end of the statement or the item before, and one right
+/// after the block's `{`, so it may take one that clippy doesn't.
+pub(crate) fn may_be_explained(root: &SyntaxNode, start: TextSize) -> bool {
+    use SyntaxKind as K;
+    let Some(first) = root.token_at_offset(start).right_biased() else { return false };
+    let text = Text { root: root.clone(), accept_attributes: true };
+    if text.has_comment(start, &Floor::Start) {
+        return true;
+    }
+    let is_one = |t: &SyntaxToken| t.kind() == K::COMMENT && t.text().to_ascii_uppercase().contains("SAFETY:");
+    // What is in brackets that close before the `unsafe` is passed over.
+    let above = std::iter::successors(first.prev_token(), |t| opening(t).unwrap_or_else(|| t.clone()).prev_token());
+    let mut inside = std::iter::successors(first.next_token(), SyntaxToken::next_token).filter(|t| t.kind() != K::WHITESPACE);
+    crate::work::counted(above).take_while(|t| !ends_a_statement(t)).any(|t| is_one(&t))
+        || inside.next().is_some_and(|t| t.kind() == K::L_CURLY) && inside.next().is_some_and(|t| is_one(&t))
+}
+
+/// The bracket that `token` closes, if it is one that closes. Not that of a `$(..)`, which may hold statements that end.
+fn opening(token: &SyntaxToken) -> Option<SyntaxToken> {
+    use SyntaxKind as K;
+    let opens = match token.kind() {
+        K::R_PAREN => K::L_PAREN,
+        K::R_BRACK => K::L_BRACK,
+        K::R_CURLY => K::L_CURLY,
+        _ => return None,
+    };
+    token.parent()?.children_with_tokens().filter_map(NodeOrToken::into_token).find(|t| t.kind() == opens && !is_repeated(t))
+}
+
+/// Whether the bracket `token` is that of a `$(..)`.
+fn is_repeated(token: &SyntaxToken) -> bool {
+    token.prev_token().is_some_and(|t| t.kind() == SyntaxKind::DOLLAR)
+}
+
+/// Whether the statement or the item before ends with `token`, a `;` or a `}`. The one in `[u8; 4]` ends none, nor do those of
+/// `[unsafe { a }, unsafe { b }]` and of `S { a }.b`. Where it can't be told, as in `{ a } * b`, it is taken to end none.
+fn ends_a_statement(token: &SyntaxToken) -> bool {
+    use SyntaxKind as K;
+    match token.kind() {
+        K::SEMICOLON => token.parent().is_none_or(|n| is_in_statements(&n)),
+        K::R_CURLY => {
+            let goes_on = |t: SyntaxToken| {
+                matches!(
+                    t.kind(),
+                    K::AMP
+                        | K::AS_KW
+                        | K::BANG
+                        | K::CARET
+                        | K::COMMA
+                        | K::DOT
+                        | K::ELSE_KW
+                        | K::EQ
+                        | K::L_ANGLE
+                        | K::MINUS
+                        | K::PERCENT
+                        | K::PIPE
+                        | K::PLUS
+                        | K::QUESTION
+                        | K::R_ANGLE
+                        | K::SLASH
+                        | K::STAR
+                )
+            };
+            let mut after = std::iter::successors(token.next_token(), SyntaxToken::next_token);
+            !after.find(|t| !t.kind().is_trivia()).is_some_and(goes_on)
+                && token.parent().and_then(|n| n.parent()).is_none_or(|n| is_in_statements(&n))
+        }
+        _ => false,
+    }
+}
+
+/// Whether the nearest brackets around what is right in `node` may hold statements or items: braces, those of a macro's call or of a rule, and a `$(..)`.
+fn is_in_statements(node: &SyntaxNode) -> bool {
+    use SyntaxKind as K;
+    let opens = |n: &SyntaxNode| {
+        let first = n.first_child_or_token()?.kind();
+        matches!(first, K::L_PAREN | K::L_BRACK | K::L_CURLY).then(|| (n.clone(), first))
+    };
+    let Some((around, bracket)) = crate::work::counted(node.ancestors()).find_map(|n| opens(&n)) else { return true };
+    let is_of_a_macro = || {
+        let parent = around.parent();
+        let is_a_rule = |n: &SyntaxNode| n.parent().is_some_and(|n| matches!(n.kind(), K::MACRO_RULES | K::MACRO_DEF));
+        around.kind() == K::TOKEN_TREE
+            && (parent.is_some_and(|n| n.kind() == K::MACRO_CALL || is_a_rule(&n)) || around.first_token().is_some_and(|t| is_repeated(&t)))
+    };
+    bracket == K::L_CURLY || is_of_a_macro()
+}
+
 /// Where the text that may have the comment starts: the lines after the one that this is on.
 pub(in crate::syntax) enum Floor {
     /// The first line of the file is one of them.

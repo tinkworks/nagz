@@ -427,6 +427,8 @@ pub(crate) enum Within {
     /// As `Given`, where what is right around it is of the call too, or of the code around the call: clippy says nothing of a `print!` that is
     /// a definition's `drop($e)` or `{ $e }`.
     Kept,
+    /// What the definition wrote, for a lint on docs, where all the docs that are around it are the definition's too: clippy reads those of a call another way.
+    Defined,
     /// Not looked at.
     Nothing,
 }
@@ -2054,11 +2056,15 @@ impl Lint {
             Lint::CollectionIsNeverRead => &["Option", "String", "Vec"],
             Lint::EquatableIfLet | Lint::OptionOption | Lint::ReturnAndThen | Lint::SingleOptionMap => &["Option"],
             Lint::Exit => &["std"],
+            Lint::FromOverInto => &["Into"],
+            Lint::InherentToStringShadowDisplay => &["Display", "String"],
             Lint::LegacyNumericConstants => &["core", "std"],
             Lint::RcBuffer | Lint::RcMutex => &["String", "Vec", "alloc", "std"],
             Lint::ManualCStrLiterals => &["CStr"],
             Lint::ReadZeroByteVec => &["Vec"],
+            Lint::SameNameMethod => &["Clone", "Debug", "Default", "Display", "Drop", "Hash", "Iterator", "PartialEq", "PartialOrd"],
             Lint::StringAdd | Lint::StringAddAssign => &["String"],
+            Lint::WildcardEnumMatchArm => &["Bound", "Component", "ErrorKind", "FpCategory", "Ordering", "core", "std"],
             _ => &[],
         }
     }
@@ -2078,6 +2084,7 @@ impl Lint {
             | Lint::LegacyNumericConstants
             | Lint::LetUnderscoreUntyped
             | Lint::NeedlessLifetimes
+            | Lint::MixedReadWriteInExpression
             | Lint::NonZeroSuggestions
             | Lint::SuboptimalFlops
             | Lint::SuspiciousXorUsedAsPow
@@ -2088,6 +2095,7 @@ impl Lint {
             | Lint::AsUnderscore
             | Lint::BigEndianBytes
             | Lint::BuiltinTypeShadow
+            | Lint::CfgNotTest
             | Lint::CmpNull
             | Lint::CreateDir
             | Lint::DbgMacro
@@ -2104,6 +2112,7 @@ impl Lint {
             | Lint::EmptyStructsWithBrackets
             | Lint::FieldScopedVisibilityModifiers
             | Lint::FnToNumericCastAny
+            | Lint::FromOverInto
             | Lint::HostEndianBytes
             | Lint::IgnoreWithoutReason
             | Lint::ImplHashBorrowWithStrAndBytes
@@ -2141,6 +2150,7 @@ impl Lint {
             | Lint::PartialPubFields
             | Lint::PartialeqNeImpl
             | Lint::PathbufInitThenPush
+            | Lint::PointersInNomemAsmBlock
             | Lint::PossibleMissingComma
             | Lint::PossibleMissingElse
             | Lint::PubUnderscoreFields
@@ -2152,6 +2162,7 @@ impl Lint {
             | Lint::RedundantPattern
             | Lint::ReprPackedWithoutAbi
             | Lint::ReserveAfterInitialization
+            | Lint::SameNameMethod
             | Lint::SelfAssignment
             | Lint::SelfNamedConstructors
             | Lint::SeparatedLiteralSuffix
@@ -2170,6 +2181,7 @@ impl Lint {
             | Lint::ToplevelRefArg
             | Lint::TrailingEmptyArray
             | Lint::TryErr
+            | Lint::UndocumentedUnsafeBlocks
             | Lint::UnicodeNotNfc
             | Lint::UnnecessarySelfImports
             | Lint::UnneededFieldPattern
@@ -2214,6 +2226,7 @@ impl Lint {
             | Lint::InconsistentDigitGrouping
             | Lint::InfallibleDestructuringMatch
             | Lint::InitNumberedFields
+            | Lint::InherentToStringShadowDisplay
             | Lint::InlineAlways
             | Lint::InvisibleCharacters
             | Lint::IterOnEmptyCollections
@@ -2248,6 +2261,7 @@ impl Lint {
             | Lint::ReadZeroByteVec
             | Lint::RedundantFieldNames
             | Lint::RedundantTestPrefix
+            | Lint::RedundantTypeAnnotations
             | Lint::RefPatterns
             | Lint::RenamedFunctionParams
             | Lint::RestPatInFullyBoundStructs
@@ -2274,11 +2288,13 @@ impl Lint {
             | Lint::VerboseFileReads
             | Lint::WhileFloat
             | Lint::WhileTrue
+            | Lint::WildcardEnumMatchArm
             | Lint::WildcardImports => Within::Given,
             Lint::DebugAssertWithMutCall
             | Lint::ManualCStrLiterals
             | Lint::MissingAssertMessage
             | Lint::Panic
+            | Lint::PointerFormat
             | Lint::PrintStderr
             | Lint::PrintStdout
             | Lint::PrintWithNewline
@@ -2290,16 +2306,32 @@ impl Lint {
             | Lint::UseDebug
             | Lint::WriteWithNewline
             | Lint::WritelnEmptyString => Within::Kept,
+            Lint::DocBrokenLink
+            | Lint::DocLazyContinuation
+            | Lint::DocLinkCode
+            | Lint::DocLinkWithQuotes
+            | Lint::DocMarkdown
+            | Lint::DocNestedRefdefs
+            | Lint::DocOverindentedListItems
+            | Lint::DocParagraphsMissingPunctuation
+            | Lint::DocSuspiciousFootnotes
+            | Lint::EmptyDocs
+            | Lint::NeedlessDoctestMain
+            | Lint::SuspiciousDocComments
+            | Lint::TestAttrInDoctest => Within::Defined,
             Lint::CollectionIsNeverRead | Lint::Exit => Within::OfFunction,
             Lint::ItemsAfterStatements => Within::InBlock,
             Lint::NeedlessReturn => Within::InFunction,
             Lint::AsPointerUnderscore | Lint::TooManyArguments | Lint::UnusedAsyncTraitImpl => Within::GivenWhole,
             Lint::InfiniteLoop
+            | Lint::NeedlessTypeCast
             | Lint::OnlyUsedInRecursion
             | Lint::SelfOnlyUsedInRecursion
             | Lint::ShadowReuse
             | Lint::ShadowSame
-            | Lint::ShadowUnrelated => Within::InGivenFunction,
+            | Lint::ShadowUnrelated
+            | Lint::UnnecessaryStructInitialization
+            | Lint::UnusedPeekable => Within::InGivenFunction,
             _ => Within::Nothing,
         }
     }

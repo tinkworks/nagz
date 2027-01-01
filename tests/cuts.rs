@@ -80,6 +80,7 @@ fn pieces() -> Vec<String> {
 /// The five on comments, reads, pointers, names and enums (#112), of 1,628 lines, left it 48 cuts: 3.3% more.
 /// The five on assertions, floats, indices, traits and tuples (#112), of 1,400 lines of short functions, left it 48 cuts: 2.4% more.
 /// Their fixtures beside those of the third one of what macros write (#109) left it 49 cuts: 1% more.
+/// The fourth one of what macros write (#109), of 190 lines, left it 49 cuts: 1.3% more.
 /// The four on where an item is among the crate's modules (#112), of 890 lines of short items, left it 49 cuts: 1.3% more.
 const BUDGET: u64 = 39_900_000;
 

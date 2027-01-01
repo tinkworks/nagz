@@ -32,7 +32,7 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
 
 /// Run the lints of this module on `node`.
 pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    if !wants(node.kind()) || !ANY.is_there() || own.is_within() {
+    if !wants(node.kind()) || !ANY.is_there() {
         return;
     }
     // Most have no type and no iterator, and their green tree says so.

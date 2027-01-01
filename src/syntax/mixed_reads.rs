@@ -4,7 +4,6 @@
 //! Ported from the file of its name in clippy (rust-clippy at `rust-1.100.0`), a late pass. It goes up from each assignment to a variable, through the expressions that
 //! evaluate all of their parts, and looks for the variable in the other parts.
 
-use super::arguments::OwnMacros;
 use super::constructs::is_checked;
 use super::handling::{Names, Use, names_of};
 use super::idioms::peel_parens;
@@ -27,8 +26,8 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
 }
 
 /// Run the lint on `node`. In a macro's arguments what is around it isn't known, and it isn't looked at.
-pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    if !wants(node.kind()) || !wanted(LINT) || outside.is_some() || own.is_within() {
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    if !wants(node.kind()) || !wanted(LINT) || outside.is_some() {
         return;
     }
     // Its green tree first: most operators set nothing.
@@ -56,6 +55,12 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, out
             _ => {}
         }
     }
+}
+
+/// The innermost statement that has both the assignment `set` and the read of its variable at `read`.
+pub(crate) fn statement(set: &SyntaxNode, read: TextSize) -> Option<SyntaxNode> {
+    let is_statement = |n: &SyntaxNode| n.parent().is_some_and(|around| around.kind() == SyntaxKind::STMT_LIST);
+    counted(set.ancestors()).find(|n| is_statement(n) && n.text_range().contains(read))
 }
 
 /// `variable` is set by the assignment `node`: what reads it beside that?

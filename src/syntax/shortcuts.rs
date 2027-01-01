@@ -452,7 +452,8 @@ impl<'a> At<'a> {
         let is_one = is_one_path(&start, &end);
         let from = ast::Expr::PathExpr(start);
         if is_one && self.cx().expr(&from) == Ty::Iter(false) && self.can_stand_here(&from) {
-            self.report(Lint::UnnecessaryStructInitialization, "unnecessary struct building", sink);
+            // Without the parentheses around it, which are no part of what rustc makes of it.
+            sink(Lint::UnnecessaryStructInitialization, self.node, head_start(self.node), "unnecessary struct building".into());
         }
     }
 
