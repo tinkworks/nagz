@@ -794,6 +794,9 @@ pub(crate) struct Scope {
     pub(crate) by_library: bool,
     /// The files linted; the others read only give the module tree its summaries.
     pub(crate) lint: HashSet<PathBuf>,
+    /// What [`crate::cargo_metadata`] says may be another: it is of all members, by the levels of all packages. When not, it is asked on
+    /// neither side.
+    pub(crate) members: bool,
 }
 
 /// The packages of `source`, with the workspace's configuration last, and the Rust files that `in_scope` names with their
@@ -1532,8 +1535,7 @@ pub(crate) fn lint_scoped(
     let (in_crates, is_linted): (Vec<bool>, Vec<bool>) = work.iter().map(|w| (w.in_crates, w.lint)).unzip();
     let mut done = lint_all(&work, &libraries, cache, threads);
     let outlines = take_outlines(&mut done, &read);
-    let package_levels: Vec<crate_lints::Package<'_>> =
-        packages.dirs.iter().filter_map(|d| Some((d.as_path(), &configs[packages.by_dir.get(d).copied()??]))).collect();
+    let package_levels = levels_of(&packages);
     let sources: Vec<crate_lints::Source<'_>> = files
         .iter()
         .zip(&read)
@@ -1590,6 +1592,7 @@ pub(crate) fn lint_scoped(
         if used { &mut report.too_deep } else { &mut report.skipped }.push(shown(path));
     }
     add_crate_wide(source, &mut report.findings, crate_wide, &package_levels, (&tree, &summaries));
+    add_of_members(source, base, &mut report.findings, scope, (&packages, &package_levels), &summaries);
     let unseen = files.iter().zip(&in_crates).filter(|((path, _), known)| !**known && !tree.is_empty() && linted(path));
     note_unseen(&mut report, &guessed, unseen.map(|((path, _), _)| path).collect(), root);
     let counted: Vec<&PathBuf> = files.iter().map(|(path, _)| path).filter(|p| !packages.skip.is_empty() && counts(p)).collect();
@@ -1968,8 +1971,38 @@ fn add_crate_wide(
     }
     crate::module_paths::settle(findings, tree, summaries, source);
     crate::cargo_lints::add(source, findings, || crate_levels(Lint::LintGroupsPriority, source, packages));
-    let attrs: Vec<&String> = summaries.values().flat_map(|summary| &summary.inner.attrs).collect();
-    crate::cargo_metadata::add(source, findings, packages, &attrs, |lint| crate_levels(lint, source, packages));
+}
+
+/// The findings of [`crate::cargo_metadata`]. One package that turns a lint on has those of all members, so a run on a part of the tree asks
+/// the levels of every package, and not of the ones in `packages` alone.
+fn add_of_members(
+    source: &Whole<'_>,
+    base: &Config,
+    findings: &mut Vec<(String, Finding)>,
+    scope: Option<&Scope>,
+    (packages, levels): (&Packages<'_>, &[crate_lints::Package<'_>]),
+    summaries: &HashMap<PathBuf, Summary>,
+) {
+    let mut add = |packages: &[crate_lints::Package<'_>], attrs: &[&String]| {
+        crate::cargo_metadata::add(source, findings, packages, attrs, |lint| crate_levels(lint, source, packages));
+    };
+    let Some(scope) = scope.filter(|s| !s.all) else {
+        let attrs: Vec<&String> = summaries.values().flat_map(|summary| &summary.inner.attrs).collect();
+        return add(levels, &attrs);
+    };
+    if !scope.members || !crate::cargo_metadata::LINTS.iter().any(|&lint| packages.workspace.on.has(lint)) {
+        return;
+    }
+    let (every, _) = files_of(source, base, &|_| true);
+    let levels = levels_of(&every);
+    let roots = levels.iter().flat_map(|(dir, _)| built(dir, source)).filter_map(|target| source.text(&target.root));
+    let attrs: Vec<String> = roots.flat_map(|text| crate::source::crate_attrs(&text).0).collect();
+    add(&levels, &attrs.iter().collect::<Vec<_>>());
+}
+
+/// The packages found, each with its configuration.
+fn levels_of<'a>(packages: &'a Packages<'_>) -> Vec<crate_lints::Package<'a>> {
+    packages.dirs.iter().filter_map(|d| Some((d.as_path(), &packages.configs[packages.by_dir.get(d).copied()??]))).collect()
 }
 
 /// The levels of `lint` in each crate that clippy compiles, for what is a finding of each: with the attributes of that crate's own
