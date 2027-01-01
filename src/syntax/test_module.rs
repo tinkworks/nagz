@@ -8,7 +8,7 @@
 use super::empty_lines::{Kind, kind};
 use super::{Place, Sink};
 use crate::builds::{Features, may_have, surely_has};
-use crate::source::{head_start, own_attrs};
+use crate::source::{cfg_attr, head_start, own_attrs};
 use crate::{Config, Level, Lint};
 use ra_ap_syntax::ast::{self, HasModuleItem};
 use ra_ap_syntax::{AstNode, Direction, SyntaxKind, SyntaxNode};
@@ -27,7 +27,12 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         SyntaxKind::MODULE => ast::Module::cast(node.clone()).and_then(|m| m.item_list()).map_or_default(|l| l.items().collect()),
         _ => return,
     };
-    let Some(at) = items.iter().position(is_test_module) else { return };
+    // Where it isn't known whether one is, that isn't known of what is after it either.
+    let first = items.iter().enumerate().find_map(|(at, item)| match is_test_module(item, config) {
+        Some(false) => None,
+        known => Some(known.map(|_| at)),
+    });
+    let Some(Some(at)) = first else { return };
     let on = &config.features;
     let after = items[at + 1..].iter().filter(|i| !left_out(i, on));
     // A module that is left out is judged below, with more care.
@@ -45,9 +50,33 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     sink(Lint::ItemsAfterTestModule, test_module, head_start(test_module), "items after a test module".into());
 }
 
-/// `#[cfg(test)] mod tests { .. }`: written in this file, with the attribute itself.
-fn is_test_module(item: &ast::Item) -> bool {
-    matches!(item, ast::Item::Module(m) if m.item_list().is_some()) && own_attrs(item.syntax()).any(|a| a == "cfg(test)")
+/// `#[cfg(test)] mod tests { .. }`: written in this file, with the attribute itself, which a `cfg_attr` may give. `None` where that isn't known.
+fn is_test_module(item: &ast::Item, config: &Config) -> Option<bool> {
+    if !matches!(item, ast::Item::Module(m) if m.item_list().is_some()) {
+        return Some(false);
+    }
+    one_of(own_attrs(item.syntax()).map(|a| gives_cfg_test(&a, config)))
+}
+
+/// Is the attribute `text` `cfg(test)` in the build here with `cfg(test)`?
+fn gives_cfg_test(text: &str, config: &Config) -> Option<bool> {
+    let Some((when, given)) = cfg_attr(text) else { return Some(text == "cfg(test)") };
+    match one_of(given.into_iter().map(|a| gives_cfg_test(a, config))) {
+        Some(false) => Some(false),
+        gives => config.built_here(when, true).and_then(|holds| if holds { gives } else { Some(false) }),
+    }
+}
+
+/// Is one of `all` true, as far as that is known?
+fn one_of(all: impl Iterator<Item = Option<bool>>) -> Option<bool> {
+    let mut is_known = true;
+    for one in all {
+        if one == Some(true) {
+            return one;
+        }
+        is_known &= one.is_some();
+    }
+    is_known.then_some(false)
 }
 
 /// An item after the test module that makes clippy say nothing: a module, or what may be written by a macro (its own
@@ -68,7 +97,7 @@ fn says_nothing(item: &ast::Item, config: &Config) -> bool {
 fn may_write(text: &str, config: &Config) -> bool {
     let (on, target) = (&config.features, config.build_target.as_deref());
     let may_hold = |when: &str| may_have(when, true, on) && crate::cfg::holds_here(when, true, on, target) != Some(false);
-    match crate::source::cfg_attr(text) {
+    match cfg_attr(text) {
         Some((when, given)) => may_hold(when) && given.into_iter().any(|a| may_write(a, config)),
         None => kind(text) != Kind::Kept,
     }
@@ -247,6 +276,22 @@ mod tests {
         for when in ["feature = \"off\"", "any(not(test), feature = \"off\")", "all(test, feature = \"off\")", "not(feature = \"on\")"] {
             assert!(after(when), "{when}");
         }
+    }
+
+    /// clippy 1.100.1 has the attribute that a `cfg_attr` gives (`cargo clippy --all-targets`, 2026-12-31).
+    #[test]
+    fn a_cfg_attr_may_give_the_cfg_of_a_test_module() {
+        let (off, here) = if cfg!(windows) { ("unix", "windows") } else { ("windows", "unix") };
+        let first = |attr: &str| at(&format!("{attr}\nmod tests {{}}\nfn b() {{}}\n"));
+        assert_eq!(first(&format!("#[cfg_attr({here}, cfg(test))]")), [(2, 1)]);
+        assert_eq!(first(&format!("#[cfg_attr({here}, cfg_attr(test, cfg(test)))]")), [(2, 1)]);
+        assert_eq!(first(&format!("#[cfg_attr({off}, cfg(test))]")), []);
+        assert_eq!(first("#[cfg_attr(feature = \"a\", cfg(test))]"), []);
+        // The second module is an item after the first, where that is a test module.
+        let second = |attr: &str| at(&format!("{attr}\nmod a {{}}\n#[cfg(test)]\nmod b {{}}\nfn c() {{}}\n"));
+        assert_eq!(second(&format!("#[cfg_attr({here}, cfg(test))]")), []);
+        assert_eq!(second("#[cfg_attr(target_feature = \"neon\", cfg(test))]"), []);
+        assert_eq!(second(&format!("#[cfg_attr({off}, cfg(test))]")), [(4, 1)]);
     }
 
     #[test]

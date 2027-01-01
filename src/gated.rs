@@ -754,6 +754,14 @@ pub(crate) fn levels_in(
     config.levels_at(lint, &builds, &cfgs, &levels)
 }
 
+/// Whether one of `lints` is reported in `module`, by [`levels_of`]. Its builds are the same for each lint, and are worked out once.
+pub(crate) fn reports_one(krate: &Crate<'_>, config: &Config, lints: &[Lint], module: &Module<'_>) -> bool {
+    let builds = builds_of(krate, config, module, &Attrs::default());
+    let cfgs: Vec<&str> = module.attrs.cfg.iter().map(String::as_str).collect();
+    let levels: Vec<&str> = module.attrs.levels.iter().map(String::as_str).collect();
+    lints.iter().any(|&lint| !config.levels_at(lint, &builds, &cfgs, &levels).is_empty())
+}
+
 /// The builds of the crate that have a node with the attributes `own` in `module`, each by whether it has `cfg(test)`.
 pub(crate) fn builds_of(krate: &Crate<'_>, config: &Config, module: &Module<'_>, own: &Attrs) -> Vec<bool> {
     let (builds, above) = krate.may_have(module);

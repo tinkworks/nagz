@@ -9,7 +9,7 @@ use super::attributes::meta::{Attr, Meta};
 use super::impls::{built_in, has_a_macro, is_no_macro};
 use super::items::{is_no_item, visibility};
 use super::literals::{decimal, float, is_expression};
-use super::restrictions::{gives_a_cfg, has_attributes, is_built, is_kept, is_statement_left_out};
+use super::restrictions::{Whole, gives_a_cfg, has_attributes, is_built, is_kept, is_statement_left_out};
 use super::scan::{Demand, has_ident, wanted};
 use super::{OneBuild, Place, Sink};
 use crate::source::{cfg_attr, head_start, may_have, own_attr_nodes, own_attrs, predicate};
@@ -58,7 +58,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         K::ATTR if wanted(Lint::CfgNotTest) => cfg_not_test(node, config, one_build, sink),
         K::CAST_EXPR if ON_CASTS.is_there() => cast(node, sink),
         K::EXPR_STMT if ON_BLOCKS.is_there() => block(node, config, outside, one_build, sink),
-        K::FN => function(node, config, sink),
+        K::FN => function(&Whole { node, config, outside, one_build }, sink),
         K::IDENT_PAT if wanted(Lint::RefPatterns) => {
             if ast::IdentPat::cast(node.clone()).is_some_and(|p| p.ref_token().is_some() && p.mut_token().is_none()) {
                 sink(Lint::RefPatterns, node, head_start(node), "usage of ref pattern".into());
@@ -204,27 +204,31 @@ fn looks_made(cast: &SyntaxNode) -> bool {
     name.is_some_and(|n| matches!(n.text(), "column" | "file" | "line"))
 }
 
-fn function(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
+fn function(whole: &Whole<'_>, sink: &mut Sink<'_>) {
+    let Whole { node, config, .. } = *whole;
     let Some(function) = ast::Fn::cast(node.clone()) else { return };
     if wanted(Lint::InlineTraitBounds) {
-        bounds(node, &function, config, sink);
+        bounds(whole, &function, sink);
     }
     if wanted(Lint::ImplTraitInParams) && has_reported_params(node, &function, config) {
         for param in function.param_list().into_iter().flat_map(|l| l.params()) {
-            let Some(ty) = param.ty().filter(|_| is_kept(param.syntax(), node, config)) else { continue };
+            let Some(ty) = param.ty() else { continue };
             if !super::any_token(ty.syntax(), |kind, _| kind == SyntaxKind::IMPL_KW as u16) {
                 continue;
             }
+            let has = whole.has(param.syntax());
             for found in counted(ty.syntax().descendants()).filter(|n| n.kind() == SyntaxKind::IMPL_TRAIT_TYPE) {
                 let message = "`impl Trait` used as a function parameter";
-                sink(Lint::ImplTraitInParams, node, found.text_range().start(), message.into());
+                let said = || (Lint::ImplTraitInParams, node.clone(), found.text_range().start(), message.into());
+                whole.report(has.map(|h| (h == Some(true)).then(said)), sink);
             }
         }
     }
 }
 
 /// `fn f<T: A>()`, reported at the `<`.
-fn bounds(node: &SyntaxNode, function: &ast::Fn, config: &Config, sink: &mut Sink<'_>) {
+fn bounds(whole: &Whole<'_>, function: &ast::Fn, sink: &mut Sink<'_>) {
+    let Whole { node, config, .. } = *whole;
     let Some(generics) = function.generic_param_list() else { return };
     let has_bounds = |param: &ast::GenericParam| {
         let list = match param {
@@ -232,15 +236,18 @@ fn bounds(node: &SyntaxNode, function: &ast::Fn, config: &Config, sink: &mut Sin
             ast::GenericParam::TypeParam(p) => p.type_bound_list(),
             ast::GenericParam::ConstParam(_) => None,
         };
-        list.is_some_and(|l| l.bounds().next().is_some()) && is_kept(param.syntax(), node, config)
+        list.is_some_and(|l| l.bounds().next().is_some())
     };
-    if !counted(generics.generic_params()).any(|p| has_bounds(&p))
+    let with_bounds: Vec<_> = counted(generics.generic_params()).filter(has_bounds).map(|p| whole.has(p.syntax())).collect();
+    if with_bounds.is_empty()
         || node.parent().is_some_and(|p| p.kind() == SyntaxKind::EXTERN_ITEM_LIST)
         || node.ancestors().any(|a| may_have(&a, "automatically_derived", config))
     {
         return;
     }
-    sink(Lint::InlineTraitBounds, node, generics.syntax().text_range().start(), "inline trait bounds used".into());
+    let said = || (Lint::InlineTraitBounds, node.clone(), generics.syntax().text_range().start(), "inline trait bounds used".into());
+    let in_build = |build: usize| with_bounds.iter().any(|has| has[build] == Some(true)).then(said);
+    whole.report([0, 1].map(in_build), sink);
 }
 
 /// Is `function` one whose `impl Trait`s are reported: `pub` by its own word, or a `pub` trait's when `avoid-breaking-exported-api`
@@ -390,7 +397,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::ImplTraitInParams | Lint::InlineTraitBounds => {
             "a function under a `cfg` in its file that isn't known to be on here, a parameter under one of \
-             those or under one that `test` decides, and bounds in what a `cfg_attr` may give `automatically_derived` where nagz can't tell whether the run here has it, which \
+             those, or in a macro's arguments under one that `test` decides, and bounds in what a `cfg_attr` may give `automatically_derived` where nagz can't tell whether the run here has it, which \
              are left alone; a function in a file whose `mod` has a `cfg` that nagz can't tell to be \
              off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an attribute \
              macro rewrites, which is reported as it is written"

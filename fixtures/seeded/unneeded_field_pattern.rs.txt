@@ -61,3 +61,9 @@ fn in_macros(s: &S) {
 fn gone(s: S) {
     let S { a: _, .. } = s;
 }
+
+fn in_one_build(s: S) {
+    let S { #[cfg(test)] a: _, b, .. } = s; //~ clippy::unneeded_field_pattern
+    let S { a: _, #[cfg(test)] b, .. } = s; //~ clippy::unneeded_field_pattern
+    let S { #[cfg(any())] a: _, b, .. } = s;
+}

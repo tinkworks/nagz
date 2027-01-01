@@ -5,10 +5,10 @@
 //! turns one of the lints on has its files outlined again, with them ([`crate::outline::demanded`]).
 
 use crate::expansion::{self, Expanded, HandedOn, defined};
-use crate::gated::{Candidate, Via, When, exportable_method, levels_of};
+use crate::gated::{Candidate, Via, When, exportable_method, reports_one};
 use crate::krate::Crate;
 use crate::nesting;
-use crate::outline::{Attrs, Outline, demanded, type_path};
+use crate::outline::{Outline, demanded, type_path};
 use crate::private_items;
 use crate::source::{cfg_attr, head_start, own_attrs};
 use crate::syntax::arguments::{OwnMacros, StdNames};
@@ -36,11 +36,9 @@ pub(crate) fn outlines(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>) ->
     if on.is_empty() {
         return None;
     }
-    let own = Attrs::default();
-    let reported = |lint: &Lint| krate.modules.iter().any(|m| !levels_of(krate, config, *lint, m, &own).is_empty());
     let files: BTreeSet<&Path> = krate.modules.iter().map(|m| m.file).collect();
     let is_named = || files.iter().any(|file| texts.read(file).is_some_and(|text| names_one(&text, config)));
-    if !on.iter().any(reported) && !is_named() {
+    if !krate.modules.iter().any(|m| reports_one(krate, config, &on, m)) && !is_named() {
         return None;
     }
     let others = handed_on(&files, texts);
