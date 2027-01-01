@@ -1285,6 +1285,13 @@ impl<'c, 'a> Names<'c, 'a> {
         places.first().copied().filter(|_| places.len() == 1)
     }
 
+    /// Has the module `m` nothing by the name of the type or trait `name`, in any build, so that it is what each module has without an import?
+    /// A glob of another crate's may give one.
+    pub(crate) fn has_nothing_called(&self, m: usize, name: &String) -> bool {
+        let found = self.resolve(m, std::slice::from_ref(name), Space::Type, false);
+        found.places.is_empty() && found.elsewhere.is_empty() && !found.open && !found.more
+    }
+
     /// The one type of the crate that `path` names from `m` in the build that `known` is of, through type aliases: none also when that can't
     /// be told, as for [`Names::only`].
     pub(crate) fn only_type_in(&self, m: usize, path: &[String], known: Known<'_>) -> Option<Place> {

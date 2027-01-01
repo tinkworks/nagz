@@ -514,7 +514,7 @@ pub(crate) fn inception_in_a_body(node: &SyntaxNode, config: &Config, sink: &mut
 }
 
 /// Is the module `m` declared `pub`? The root is.
-fn is_public(krate: &Crate<'_>, m: usize) -> bool {
+pub(crate) fn is_public(krate: &Crate<'_>, m: usize) -> bool {
     let Some(parent) = krate.modules[m].parent else { return true };
     krate.modules[parent]
         .children

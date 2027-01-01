@@ -16,8 +16,8 @@ use crate::targets::{Kind, Target, built};
 use crate::texts::{Texts, Wanted};
 use crate::tree::on_threads;
 use crate::{
-    Cache, Config, Finding, deprecated, duplicate_mod, exported_items, gated, item_names, metavars, module_files, nesting, safety_doc,
-    unused_imports,
+    Cache, Config, Finding, deprecated, duplicate_mod, exported_items, gated, item_names, metavars, module_files, nesting, private_items,
+    safety_doc, unused_imports,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -228,7 +228,7 @@ pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &C
     let root = PathBuf::from("lib.rs");
     let one = crate::outline::outline_of(text, file);
     let demands = || {
-        exported_items::LINTS.iter().any(|&lint| config.on.has(lint) && config.may_report(lint, above.attrs.iter()))
+        exported_items::every().any(|lint| config.on.has(lint) && config.may_report(lint, above.attrs.iter()))
             || exported_items::may_name_one(text)
     };
     if !may_need_safety_docs(text) && !waits_for_the_crate(&one.items) && !one.deprecates && !demands() {
@@ -291,6 +291,7 @@ fn lint_crate<'w>(
         again.proc_macro = krate.proc_macro;
         again.elsewhere = again.modules.iter().map(|m| m.file).filter(|file| krate.elsewhere.contains(file)).collect();
         gated::check(&again, config, texts, tree, wanted, Some(exported_items::LINTS), &mut duplicates, &mut by_macro);
+        crate::work::metered("private_items", || private_items::check(&again, config, texts, &mut duplicates));
     });
     crate::work::metered("module_files", || module_files::check(krate, config, texts, tree.root(), &mut duplicates));
     crate::work::metered("macro_metavars", || metavars::check(krate, config, texts, &mut duplicates));

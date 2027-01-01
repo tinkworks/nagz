@@ -237,6 +237,10 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
     ("clippy::misrefactored_assign_op", "pub fn f_N(mut a: u8, b: u8) -> u8 {\n    a += a + b;\n    a\n}"),
     ("clippy::missing_assert_message", "pub fn f_N(x: u8) {\n    assert!(x > 1);\n}"),
     ("clippy::missing_errors_doc", "pub fn f_N() -> Result<(), ()> {\n    Ok(())\n}"),
+    ("clippy::missing_docs_in_private_items", "fn f_N() {}"),
+    ("clippy::module_name_repetitions", "pub mod m_N {\n    pub fn m_N_a() {}\n}"),
+    ("clippy::multiple_inherent_impl", "pub struct S_N;\n---\nimpl S_N {}\n---\nimpl S_N {}"),
+    ("clippy::redundant_pub_crate", "mod m_N {\n    pub(crate) fn a() {}\n}"),
     (
         "clippy::missing_inline_in_public_items",
         "struct S_N;\n---\nimpl From<S_N> for u8 {\n    fn from(_: S_N) -> u8 {\n        1\n    }\n}",
