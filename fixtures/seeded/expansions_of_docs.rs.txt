@@ -91,8 +91,38 @@ fn comments() {
         let b = unsafe { danger() }; //~ clippy::undocumented_unsafe_blocks
         // SAFETY: over the statement.
         let c = 1 + unsafe { danger() };
+        // SAFETY: over a type with a `;`.
+        let a: [u8; 1] = unsafe { [danger()] };
+        // SAFETY: over two on a line.
+        let b = [unsafe { danger() }, unsafe { danger() }];
+        // SAFETY: over a struct and a block.
+        let c = (Wrapped(1), Point { x: 1, name: String::new() }, || { 1 }, unsafe { danger() });
+        // SAFETY: over a statement of more lines.
+        let d: [u8; 1] =
+            unsafe { [danger()] };
+        // SAFETY: over the statement before.
+        let e: [u8; 1] = [1];
+        let f = unsafe { danger() }; //~ clippy::undocumented_unsafe_blocks
     }
 }
+
+// The same in a definition.
+macro_rules! brackets {
+    ($name:ident) => {
+        fn $name() {
+            // SAFETY: over a type with a `;`.
+            let a: [u8; 1] = unsafe { [danger()] };
+            // SAFETY: over two on a line.
+            let b = [unsafe { danger() }, unsafe { danger() }];
+            // SAFETY: over a struct and a block.
+            let c = (Wrapped(1), Point { x: 1, name: String::new() }, || { 1 }, unsafe { danger() });
+            // SAFETY: over the statement before.
+            let e: [u8; 1] = [1];
+            let f = unsafe { danger() }; //~ clippy::undocumented_unsafe_blocks
+        }
+    };
+}
+brackets!(bracketed);
 
 macro_rules! untested {
     ($name:ident) => {

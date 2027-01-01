@@ -1620,7 +1620,7 @@
     "clippy_only": 0
   },
   "clippy::undocumented_unsafe_blocks": {
-    "both": 119,
+    "both": 121,
     "nagz_only": 0,
     "clippy_only": 3
   },
@@ -1880,7 +1880,7 @@
     "clippy_only": 0
   },
   "unsafe_code": {
-    "both": 130,
+    "both": 139,
     "nagz_only": 0,
     "clippy_only": 0
   },

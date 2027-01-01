@@ -636,6 +636,27 @@ fn a_safety_comment_counts_in_a_definition_and_in_a_call() {
     assert_eq!(given("m!(unsafe { g() });"), [3]);
     assert_eq!(given("// SAFETY: a\nm!(unsafe { g() });"), [0; 0]);
     assert_eq!(given("m!(\n// SAFETY: a\nunsafe { g() });"), [0; 0]);
+    // A `;` or a `}` of the statement that the `unsafe` is in doesn't end it, and one of the statement before does.
+    let explained = [
+        "let b: [u8; 4] = unsafe { g() };",
+        "let b = [unsafe { g() }, unsafe { g() }];",
+        "let b = S { c: 1 }.d(unsafe { g() });",
+        "let b = c(|| { d(); 1 }, unsafe { g() });",
+        "let b: [u8; 4] =\nunsafe { g() };",
+        "let b = [\nunsafe { g() },\nunsafe { g() },\n];",
+        "let b = S { c: 1 }\n.d(unsafe { g() });",
+        "let b = c(\n|| { d(); 1 },\nunsafe { g() },\n);",
+    ];
+    for code in explained {
+        assert_eq!(given(&format!("m! {{\n// SAFETY: a\n{code}\n}}")), [0; 0], "{code}");
+        assert_eq!(defined(&format!("fn $n() {{\n// SAFETY: a\n{code}\n}}")), [0; 0], "{code}");
+    }
+    for before in ["let b: [u8; 4] = c;", "if b { c(); }", "S { c: 1 }.d();"] {
+        assert_eq!(defined(&format!("fn $n() {{\n// SAFETY: a\n{before}\nunsafe {{ g() }}\n}}")), [5], "{before}");
+    }
+    let repeated = "fn f() {\n// SAFETY: a\n$($n();)*\nunsafe { g() }\n}";
+    assert_eq!(lines(&format!("macro_rules! m {{ ($($n:ident)*) => {{\n{repeated}\n}} }}\nm!(a b);\n")), [5]);
+    assert_eq!(given("m!(\n// SAFETY: a\nh();\nunsafe { g() });"), [6]);
 }
 
 /// A name that a definition has isn't the same name in a call.
