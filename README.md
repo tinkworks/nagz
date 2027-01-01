@@ -3262,7 +3262,7 @@ unused when nothing in reach of it has its name.
   (`src/std-types.txt`, by `scripts/std-types.sh`) or an item of the crate. So `use serde::Deserialize;` and `use std::io::Read;` are left to `cargo check`, and so is an `as _`.
 - **A `pub use`** counts where nothing exports it, as in rustc: it is in a body, or in a module that no `pub mod` and no `pub use` leads other crates to (`Names::open_modules`).
 - **A glob** counts when it is of a module in braces in the same file, whose names are seen there: it is unused when all of them are. One that may give what isn't seen (a trait, a macro's call, a `use` that isn't private), or more than 64 names, is left to `cargo check`. So is one before a `pub` glob that may give the same and that other crates see, as rustc takes the first for exported then. A `pub` glob of std's or of a dependency in the manifest doesn't.
-- **What only tests use** is unused in the build without them, as rustc says, with a message for each build where the first name differs.
+- **What only tests use** is unused in the build without them, as rustc says, with a message for each build. The one with tests has none when it would start at the same name and say nothing that the other doesn't.
 - The message has the names that nagz is sure of. rustc's has those that may be traits too.
 
 Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-30, Linux, 4 vCPU, toolchain 1.100.1), against the rustc in clippy's driver, with every lint on in each:
