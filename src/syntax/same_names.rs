@@ -13,7 +13,7 @@ use super::{Place, Sink, bare, leading};
 use crate::source::{head_start, own_attrs};
 use crate::work::counted;
 use crate::{Config, Lint};
-use ra_ap_syntax::ast::{self, AstNode, HasGenericParams, HasName};
+use ra_ap_syntax::ast::{self, AstNode, HasName};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -70,10 +70,12 @@ fn type_of(imp: &ast::Impl, facts: &Facts) -> Option<Type> {
     }
     let ast::Type::PathType(path) = ty else { return None };
     let names = path_names(&path.path()?)?;
+    // `impl<T> Trait for T` is for no type by the name `T`, of this file or imported.
+    if names.len() == 1 && declares_parameter(imp.syntax(), &names[0]) {
+        return None;
+    }
     if facts.adt_at(&names, imp.syntax()).is_some() {
-        // `impl<T> Trait for T` is for no type of the file by the name `T`.
-        let is_a_parameter = names.len() == 1 && imp.generic_param_list().is_some() && declares_parameter(imp.syntax(), &names[0]);
-        return (!is_a_parameter).then(|| (None, names[names.len() - 1].clone()));
+        return Some((None, names[names.len() - 1].clone()));
     }
     let is_a_scope = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE);
     let module = counted(imp.syntax().ancestors()).find(is_a_scope);
@@ -170,6 +172,9 @@ mod tests {
     #[test]
     fn a_parameter_is_no_type_of_the_file() {
         assert_eq!(lines("struct A;\nimpl A {\n fn bar() {}\n}\nimpl<A> T for A {}"), Vec::<u32>::new());
+        // The type is in another file.
+        assert_eq!(lines("use crate::m::A;\nimpl A {\n fn bar() {}\n}\nimpl<A> T for A { fn foo() {} }"), Vec::<u32>::new());
+        assert_eq!(lines("use crate::m::A;\nimpl A {\n fn bar() {}\n}\nimpl T for A { fn foo() {} }"), [3]);
     }
 
     #[test]
