@@ -170,7 +170,9 @@ pub(crate) fn lint_packages(
     // Two crates that share a file find the same thing in it, perhaps at two levels.
     let mut known = BTreeSet::new();
     for (path, f) in safety_doc::settle(sites).into_iter().chain(duplicates) {
-        if known.insert((path.clone(), f.line, f.column, f.lint, f.level)) {
+        // The names in this one's message are those that a build doesn't use, which another may use some of.
+        let says = (f.lint == crate::Lint::UnusedImports).then(|| f.message.clone());
+        if known.insert((path.clone(), f.line, f.column, f.lint, f.level, says)) {
             out.push((path, f));
         }
     }
@@ -467,7 +469,7 @@ fn load(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use crate::{Cache, Config, Level, Lint, Memory, lint_files};
+    use crate::{Cache, Config, Finding, Level, Lint, Memory, lint_files};
     use std::path::PathBuf;
 
     /// `lint`'s findings in a package of `files`, as `path:line`, on every machine: also in code that a `cfg` leaves out here.
@@ -485,7 +487,16 @@ pub(crate) mod tests {
         found_in(files, links, lint, true)
     }
 
+    /// What the findings of [`found_here`] say.
+    pub(crate) fn messages_here(files: &[(&str, &str)], lint: Lint) -> Vec<String> {
+        findings_in(files, &[], lint, false).into_iter().map(|(_, f)| f.message).collect()
+    }
+
     fn found_in(files: &[(&str, &str)], links: &[(&str, &str)], lint: Lint, check_cfg_off: bool) -> Vec<String> {
+        findings_in(files, links, lint, check_cfg_off).into_iter().map(|(path, f)| format!("{path}:{}", f.line)).collect()
+    }
+
+    fn findings_in(files: &[(&str, &str)], links: &[(&str, &str)], lint: Lint, check_cfg_off: bool) -> Vec<(String, Finding)> {
         let manifest = ("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n");
         let all = files.iter().chain(if files.iter().any(|f| f.0 == "Cargo.toml") { None } else { Some(&manifest) });
         let links = links.iter().map(|(p, to)| (PathBuf::from(p), PathBuf::from(to)));
@@ -498,7 +509,7 @@ pub(crate) mod tests {
         let again = lint_files(&memory, &config, &mut Cache::from_bytes(&cache.to_bytes()), 1);
         assert_eq!(first.findings, again.findings);
         assert_eq!(again.hits, again.files);
-        first.findings.into_iter().filter(|(_, f)| f.lint == lint).map(|(path, f)| format!("{path}:{}", f.line)).collect()
+        first.findings.into_iter().filter(|(_, f)| f.lint == lint).collect()
     }
 
     #[test]

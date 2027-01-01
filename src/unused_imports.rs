@@ -2208,16 +2208,21 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree:
                 None => leaves.push((leaf, named(leaf))),
             }
         }
-        let mut last = None;
-        // A build without `cfg(test)` may have more of them than the one with it: rustc has a warning in each.
+        let mut said: Vec<&Leaf> = Vec::new();
+        // Each of the two builds may have some that the other one lacks: rustc has a warning in each. The one with `cfg(test)` says
+        // nothing new when it starts at the same place and all of its names are in the other's.
         for test in [false, true] {
             let unused: Vec<&Leaf> = leaves.iter().filter(|(_, named)| named.lacks(test)).map(|(leaf, _)| *leaf).collect();
-            let Some(at) = unused.iter().map(|leaf| leaf.at).min().filter(|at| last != Some(*at)) else { continue };
+            let Some(at) = unused.iter().map(|leaf| leaf.at).min() else { continue };
+            let is_said = said.iter().map(|leaf| leaf.at).min() == Some(at)
+                && unused.iter().all(|leaf| said.iter().any(|other| std::ptr::eq(*leaf, *other)));
+            if is_said {
+                continue;
+            }
             let levels = levels_in(krate, config, lint, module, &found.attrs, &|t| t == test);
             if levels.is_empty() {
                 continue;
             }
-            last = Some(at);
             crate::work::found(lint);
             let (At { line, column }, message) =
                 (at, if found.kind.is_use() { message(&unused) } else { found.kind.message(&unused[0].text) });
@@ -2225,6 +2230,7 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree:
                 let finding = Finding { lint, level, line, column, message: message.clone(), suggestion: None };
                 (module.file.to_path_buf(), finding)
             }));
+            said = unused;
         }
     }
 }
@@ -2713,7 +2719,7 @@ fn loads_more(module: &crate::krate::Module<'_>, is_off: &dyn Fn(&[String]) -> b
 #[cfg(test)]
 mod tests {
     use super::{Code, Covered, Rename, Written, is_a_type_of_std, renames, words, written_after, written_in_a_use};
-    use crate::crate_lints::tests::{found, found_here};
+    use crate::crate_lints::tests::{found, found_here, messages_here};
     use crate::{Config, Level, Lint, lint_source};
 
     /// Where a crate of `files` has the finding.
@@ -3338,6 +3344,22 @@ mod tests {
         // Each of the two has a warning of its own when they start at other names.
         let two = "use std::{fmt, path::Path};\n#[cfg(test)]\nmod a {\n    use super::*;\n    fn f(_: fmt::Error) {}\n}\n";
         assert_eq!(messages(two), ["unused imports: `fmt` and `path::Path`", "unused import: `path::Path`"]);
+    }
+
+    #[test]
+    fn what_is_unused_in_the_build_with_tests_alone_is_named() {
+        let said = |text: &str| messages_here(&[("src/lib.rs", text)], Lint::UnusedImports);
+        // Both start at `fmt`, and only the build with tests has no use of `io`.
+        let more = "use std::{fmt, io};\n#[cfg(not(test))]\npub fn g(_: io::Error) {}\n";
+        assert_eq!(said(more), ["unused import: `fmt`", "unused imports: `fmt` and `io`"]);
+        // Each has a name that the other one lacks.
+        let each = "use std::{fmt, io, rc};\n#[cfg(not(test))]\npub fn g(_: io::Error) {}\n#[cfg(test)]\npub fn g(_: rc::Rc<u8>) {}\n";
+        assert_eq!(said(each), ["unused imports: `fmt` and `rc`", "unused imports: `fmt` and `io`"]);
+        // Those of the build with tests are all in the other's, which starts at the same place: one finding.
+        let fewer = "use std::{fmt, io};\n#[cfg(test)]\npub fn g(_: io::Error) {}\n";
+        assert_eq!(said(fewer), ["unused imports: `fmt` and `io`"]);
+        let same = "use std::{fmt, io};\npub fn g(_: io::Error) {}\n";
+        assert_eq!(said(same), ["unused import: `fmt`"]);
     }
 
     #[test]
