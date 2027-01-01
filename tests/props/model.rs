@@ -88,6 +88,7 @@ pub(crate) const LINTS: &[&str] = &[
 /// `no_clippy` holds that nagz finds each.
 pub(crate) const GENERATED: &[&str] = &[
     "clippy::absolute_paths",
+    "clippy::alloc_instead_of_core",
     "clippy::allow_attributes",
     "clippy::allow_attributes_without_reason",
     "clippy::almost_complete_range",
@@ -325,6 +326,8 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::single_char_lifetime_names",
     "clippy::single_element_loop",
     "clippy::single_option_map",
+    "clippy::std_instead_of_alloc",
+    "clippy::std_instead_of_core",
     "clippy::str_to_string",
     "clippy::string_add",
     "clippy::string_add_assign",

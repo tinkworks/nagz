@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub enum Lint {
     AbsolutePaths,
     AbsurdExtremeComparisons,
+    AllocInsteadOfCore,
     AllowAttributes,
     AllowAttributesWithoutReason,
     AlmostCompleteRange,
@@ -307,6 +308,8 @@ pub enum Lint {
     SingleElementLoop,
     SingleOptionMap,
     SomeFilter,
+    StdInsteadOfAlloc,
+    StdInsteadOfCore,
     StrToString,
     StringAdd,
     StringAddAssign,
@@ -440,6 +443,7 @@ impl Lint {
     pub const ALL: &'static [Lint] = &[
         Lint::AbsolutePaths,
         Lint::AbsurdExtremeComparisons,
+        Lint::AllocInsteadOfCore,
         Lint::AllowAttributes,
         Lint::AllowAttributesWithoutReason,
         Lint::AlmostCompleteRange,
@@ -739,6 +743,8 @@ impl Lint {
         Lint::SingleElementLoop,
         Lint::SingleOptionMap,
         Lint::SomeFilter,
+        Lint::StdInsteadOfAlloc,
+        Lint::StdInsteadOfCore,
         Lint::StrToString,
         Lint::StringAdd,
         Lint::StringAddAssign,
@@ -835,6 +841,7 @@ impl Lint {
         match self {
             Lint::AbsolutePaths => "clippy::absolute_paths",
             Lint::AbsurdExtremeComparisons => "clippy::absurd_extreme_comparisons",
+            Lint::AllocInsteadOfCore => "clippy::alloc_instead_of_core",
             Lint::AllowAttributes => "clippy::allow_attributes",
             Lint::AllowAttributesWithoutReason => "clippy::allow_attributes_without_reason",
             Lint::AlmostCompleteRange => "clippy::almost_complete_range",
@@ -1134,6 +1141,8 @@ impl Lint {
             Lint::SingleElementLoop => "clippy::single_element_loop",
             Lint::SingleOptionMap => "clippy::single_option_map",
             Lint::SomeFilter => "clippy::some_filter",
+            Lint::StdInsteadOfAlloc => "clippy::std_instead_of_alloc",
+            Lint::StdInsteadOfCore => "clippy::std_instead_of_core",
             Lint::StrToString => "clippy::str_to_string",
             Lint::StringAdd => "clippy::string_add",
             Lint::StringAddAssign => "clippy::string_add_assign",
@@ -1269,6 +1278,7 @@ impl Lint {
     pub fn default_level(self) -> Level {
         match self {
             Lint::AbsolutePaths
+            | Lint::AllocInsteadOfCore
             | Lint::AllowAttributes
             | Lint::AllowAttributesWithoutReason
             | Lint::ArbitrarySourceItemOrdering
@@ -1418,6 +1428,8 @@ impl Lint {
             | Lint::SimilarNames
             | Lint::SingleCharLifetimeNames
             | Lint::SingleOptionMap
+            | Lint::StdInsteadOfAlloc
+            | Lint::StdInsteadOfCore
             | Lint::StrToString
             | Lint::StringAdd
             | Lint::StringAddAssign
@@ -1836,6 +1848,7 @@ impl Lint {
             | Lint::UnnecessaryClippyCfg => &["clippy::all", "clippy::suspicious"],
             Lint::BoxCollection => &["clippy::all", "clippy::perf"],
             Lint::AbsolutePaths
+            | Lint::AllocInsteadOfCore
             | Lint::AllowAttributes
             | Lint::AllowAttributesWithoutReason
             | Lint::ArbitrarySourceItemOrdering
@@ -1934,6 +1947,8 @@ impl Lint {
             | Lint::ShadowSame
             | Lint::ShadowUnrelated
             | Lint::SingleCharLifetimeNames
+            | Lint::StdInsteadOfAlloc
+            | Lint::StdInsteadOfCore
             | Lint::StrToString
             | Lint::StringAdd
             | Lint::StringLitCharsAny
@@ -2104,7 +2119,8 @@ impl Lint {
             | Lint::UnusedDocComments
             | Lint::UpperCaseAcronyms
             | Lint::UselessConcat => Within::OneOf,
-            Lint::AlmostCompleteRange
+            Lint::AllocInsteadOfCore
+            | Lint::AlmostCompleteRange
             | Lint::ApproxConstant
             | Lint::AsPtrCastMut
             | Lint::AsUnderscore
@@ -2193,6 +2209,8 @@ impl Lint {
             | Lint::ShouldPanicWithoutExpect
             | Lint::SingleCharLifetimeNames
             | Lint::SingleOptionMap
+            | Lint::StdInsteadOfAlloc
+            | Lint::StdInsteadOfCore
             | Lint::StringAdd
             | Lint::StringAddAssign
             | Lint::StringSlice
@@ -2876,6 +2894,7 @@ impl Lint {
             Lint::FiletypeIsFile | Lint::MutexAtomic | Lint::MutexInteger | Lint::VerboseFileReads => crate::syntax::std_values::gap(self),
             Lint::ShadowReuse | Lint::ShadowSame | Lint::ShadowUnrelated => crate::syntax::shadowing::GAP,
             Lint::AbsolutePaths => crate::syntax::absolute_paths::GAP,
+            Lint::AllocInsteadOfCore | Lint::StdInsteadOfAlloc | Lint::StdInsteadOfCore => crate::syntax::std_crates::GAP,
             Lint::InlineAsmX86AttSyntax | Lint::InlineAsmX86IntelSyntax => crate::syntax::asm::GAP,
             Lint::SuspiciousOperationGroupings => crate::syntax::groupings::GAP,
             Lint::ExhaustiveEnums | Lint::ExhaustiveStructs | Lint::MissingErrorsDoc | Lint::MissingInlineInPublicItems => {

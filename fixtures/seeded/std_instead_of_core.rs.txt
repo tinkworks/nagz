@@ -1,0 +1,287 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, deprecated, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::std_instead_of_core)]
+
+extern crate alloc;
+extern crate std as renamed;
+
+use std::any::Any; //~ clippy::std_instead_of_core
+use ::std::marker::PhantomData; //~ clippy::std_instead_of_core
+use core::cell::Cell;
+use std as other;
+
+mod imports_of_one_item {
+    use std::any; //~ clippy::std_instead_of_core
+    use std::arch::x86_64::__m128i; //~ clippy::std_instead_of_core
+    use std::cmp::Ordering::*; //~ clippy::std_instead_of_core
+    use std::cmp::Ordering::Less; //~ clippy::std_instead_of_core
+    use std::env;
+    use std::error::Error; //~ clippy::std_instead_of_core
+    use std::io;
+    use std::io::Read;
+    use std::iter::*; //~ clippy::std_instead_of_core
+    use std::mem::swap as exchange; //~ clippy::std_instead_of_core
+    use std::net::IpAddr; //~ clippy::std_instead_of_core
+    use std::os::raw::c_char;
+    use std::prelude::v1::*;
+    use std::process::exit;
+    use std::ptr::{null}; //~ clippy::std_instead_of_core
+    use std::result::{self};
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool; //~ clippy::std_instead_of_core
+}
+
+mod imports_of_several_that_core_has {
+    use std::fmt::{Debug, Display}; //~ clippy::std_instead_of_core
+    use std::{fmt::{Formatter, Write as _}, mem}; //~ clippy::std_instead_of_core
+    use std::{ //~ clippy::std_instead_of_core
+        cell::RefCell,
+        num::{NonZeroU8, NonZeroU16},
+    };
+}
+
+mod imports_of_several_from_two_crates {
+    use std::borrow::{Borrow, Cow}; //~ clippy::std_instead_of_core
+    use std::ffi::{OsStr, c_int}; //~ clippy::std_instead_of_core
+    use std::fmt::{self, LowerHex}; //~ clippy::std_instead_of_core
+    use std::{
+        cell::UnsafeCell, //~ clippy::std_instead_of_core
+        collections::HashMap,
+        ops::{Add, Sub}, //~ clippy::std_instead_of_core
+        rc::Rc,
+    };
+    use std::{
+        hash::{DefaultHasher, Hash, Hasher}, //~ clippy::std_instead_of_core
+        time::{Duration, Instant}, //~ clippy::std_instead_of_core
+    };
+    use std::{env, mem::take}; //~ clippy::std_instead_of_core
+    use std::{
+        self,
+        pin::Pin, //~ clippy::std_instead_of_core
+    };
+}
+
+mod imports_with_what_clippy_passes_over {
+    use std::{iter::once, println}; //~ clippy::std_instead_of_core
+    use std::{io::Write, option}; //~ clippy::std_instead_of_core
+    use std::{convert::*, default::Default as D}; //~ clippy::std_instead_of_core
+    use std::{io, task::{Context, ready}}; //~ clippy::std_instead_of_core
+    use std::{arch::asm, primitive::u8 as byte, str::Chars}; //~ clippy::std_instead_of_core
+    use std::{mem::{}, str::Bytes}; //~ clippy::std_instead_of_core
+    use std::{hash::*};
+}
+
+mod imports_in_braces {
+    use {std::any::TypeId, std::io::Seek}; //~ clippy::std_instead_of_core
+    use ::{std::clone::Clone as C, std::process::Command}; //~ clippy::std_instead_of_core
+    use {
+        ::std::array::from_fn, //~ clippy::std_instead_of_core
+        std::char::from_u32, //~ clippy::std_instead_of_core
+    };
+}
+
+fn calls() {
+    std::mem::drop(1); //~ clippy::std_instead_of_core
+    ::std::mem::drop(1); //~ clippy::std_instead_of_core
+    core::mem::drop(1);
+    renamed::mem::drop(1);
+    other::mem::drop(1);
+    any_of(std::ptr::null::<u8>()); //~ clippy::std_instead_of_core
+    std::process::abort;
+    std::env::args();
+    let _ = std::cell::Cell::new(1); //~ clippy::std_instead_of_core
+    let _ = std::cmp::Ord::max(1, 2); //~ clippy::std_instead_of_core
+    let _ = std::iter::Iterator::next(&mut std::iter::empty::<u8>()); //~ clippy::std_instead_of_core
+    let _ = std::num::NonZeroU8::MIN.get(); //~ clippy::std_instead_of_core
+    let _: u8 = std::default::Default::default(); //~ clippy::std_instead_of_core
+    let _ = <u8 as std::convert::From<u8>>::from(1); //~ clippy::std_instead_of_core
+    let _ = <std::time::Duration>::from_secs(1); //~ clippy::std_instead_of_core
+    let _ = <str as std::borrow::ToOwned>::to_owned("a");
+    let _ = std::string::String::new();
+    let _ = std::thread::current();
+    unsafe { std::arch::x86_64::_mm_pause() }; //~ clippy::std_instead_of_core
+    unsafe { std::intrinsics::copy(&1_u8, &mut 1_u8, 1) }; //~ clippy::std_instead_of_core
+}
+
+fn any_of<T>(a: T) {}
+
+fn constants() {
+    let _ = std::f64::consts::PI; //~ clippy::std_instead_of_core
+    let _ = std::f32::EPSILON; //~ clippy::std_instead_of_core
+    let _ = std::u32::MAX; //~ clippy::std_instead_of_core
+    let _ = std::primitive::u32::MAX;
+    let _ = std::sync::atomic::Ordering::SeqCst; //~ clippy::std_instead_of_core
+    let _ = std::option::Option::<u8>::None; //~ clippy::std_instead_of_core
+    let _ = std::env::consts::OS;
+    let _ = std::path::MAIN_SEPARATOR;
+}
+
+fn patterns(a: Option<u8>, b: core::ops::Range<u8>) {
+    match a {
+        std::option::Option::Some(1) => {} //~ clippy::std_instead_of_core
+        std::option::Option::Some(_) //~ clippy::std_instead_of_core
+        | std::option::Option::None => {} //~ clippy::std_instead_of_core
+    }
+    let std::ops::Range { start, .. } = b; //~ clippy::std_instead_of_core
+    let _ = std::ops::Range { start: 1, end: start }; //~ clippy::std_instead_of_core
+}
+
+fn types<T: std::fmt::Debug>( //~ clippy::std_instead_of_core
+    a: &dyn std::any::Any, //~ clippy::std_instead_of_core
+    b: std::option::Option<T>, //~ clippy::std_instead_of_core
+    c: std::vec::Vec<T>,
+    d: std::io::Result<u8>,
+    e: fn(std::time::Duration) -> std::time::Instant, //~ clippy::std_instead_of_core
+    f: *const std::ffi::c_void, //~ clippy::std_instead_of_core
+    g: [u8; std::mem::size_of::<u8>()], //~ clippy::std_instead_of_core
+) -> impl std::iter::Iterator<Item = std::cell::Cell<u8>> //~ clippy::std_instead_of_core
+where
+    T: std::clone::Clone, //~ clippy::std_instead_of_core
+{
+    core::iter::empty()
+}
+
+struct Fields<T: std::cmp::Eq> { //~ clippy::std_instead_of_core
+    a: std::num::Wrapping<T>, //~ clippy::std_instead_of_core
+    b: std::path::PathBuf,
+}
+
+enum Variants {
+    A(std::fmt::Error), //~ clippy::std_instead_of_core
+    B { c: std::io::Error },
+}
+
+type Alias = std::result::Result<u8, std::fmt::Error>; //~ clippy::std_instead_of_core
+const LENGTH: usize = std::mem::size_of::<u8>(); //~ clippy::std_instead_of_core
+static ONE: std::sync::Once = std::sync::Once::new();
+
+impl std::default::Default for Variants { //~ clippy::std_instead_of_core
+    fn default() -> Self {
+        Self::A(std::fmt::Error) //~ clippy::std_instead_of_core
+    }
+}
+
+trait Of: std::marker::Send { //~ clippy::std_instead_of_core
+    type A: std::hash::Hash; //~ clippy::std_instead_of_core
+    fn b(&self) -> std::pin::Pin<&u8>; //~ clippy::std_instead_of_core
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Derived(u8);
+
+fn macros_of_std_s() {
+    println!("{}", std::mem::size_of::<u8>()); //~ clippy::std_instead_of_core
+    assert_eq!(std::cmp::max(1, 2), 2); //~ clippy::std_instead_of_core
+    let _ = vec![std::cell::Cell::new(1)]; //~ clippy::std_instead_of_core
+    std::println!("a");
+    let _ = std::env!("PATH");
+    let _ = matches!(Some(1), std::option::Option::Some(_)); //~ clippy::std_instead_of_core
+}
+
+thread_local! {
+    static LOCAL: std::cell::Cell<u8> = //~ clippy::std_instead_of_core
+        const { ::std::cell::Cell::new(1) }; //~ clippy::std_instead_of_core
+    static OTHER: std::sync::Mutex<u8> = std::sync::Mutex::new(1);
+    static RETURNS: Option<fn() -> ::std::cell::Cell<u8>> = //~ clippy::std_instead_of_core
+        const { None };
+    #[allow(clippy::std_instead_of_core)]
+    static ALLOWED: std::cell::Cell<u8> = const { std::cell::Cell::new(1) };
+    #[cfg(windows)]
+    static ELSEWHERE: std::cell::Cell<u8> = const { std::cell::Cell::new(1) };
+}
+
+macro_rules! writes {
+    ($e:expr) => {
+        std::mem::drop($e) //~ clippy::std_instead_of_core
+    };
+}
+
+macro_rules! of_types {
+    ($t:ty) => {
+        impl std::ops::Deref for Wraps<$t> { //~ clippy::std_instead_of_core
+            type Target = $t;
+            fn deref(&self) -> &$t {
+                &self.0
+            }
+        }
+    };
+}
+
+macro_rules! uses {
+    () => {
+        use std::{cell::Cell, mem}; //~ clippy::std_instead_of_core
+    };
+}
+
+macro_rules! nobody_calls {
+    () => {
+        std::mem::drop(1)
+    };
+}
+
+macro_rules! puts_together {
+    ($a:ident) => {
+        $a::mem::drop(1)
+    };
+}
+
+struct Wraps<T>(T);
+
+of_types!(u8);
+
+fn macros_of_the_file() {
+    writes!(1);
+    writes!(
+        std::mem::align_of::<u8>() //~ clippy::std_instead_of_core
+    );
+    uses!();
+    puts_together!(std);
+}
+
+mod what_has_the_name_of_a_crate {
+    mod std {
+        pub mod mem {
+            pub fn drop(a: u8) {}
+        }
+    }
+
+    mod imports {
+        use super::{std::mem::drop};
+        use super::{std::{mem}, f};
+    }
+
+    fn f() {
+        std::mem::drop(1);
+        ::std::mem::drop(1); //~ clippy::std_instead_of_core
+    }
+}
+
+mod a_module_of_std_s {
+    use std::mem; //~ clippy::std_instead_of_core
+
+    fn f() {
+        mem::drop(1);
+        self::mem::drop(1);
+    }
+}
+
+#[cfg(any())]
+mod off {
+    use std::mem;
+}
+
+#[cfg(unix)]
+mod on {
+    use std::mem; //~ clippy::std_instead_of_core
+}
+
+#[cfg_attr(all(), doc = "std::mem::drop")]
+#[doc = "std::mem::drop"]
+/// [std::mem::drop]
+pub(in crate) fn no_paths() {}
+
+#[allow(clippy::std_instead_of_core)]
+fn allowed() {
+    std::mem::drop(1);
+}
