@@ -640,6 +640,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::repr_packed_without_abi` | preview | gap |
 | `clippy::reserve_after_initialization` | preview | gap |
 | `clippy::rest_pat_in_fully_bound_structs` | preview | a corpus compared without it; gap |
+| `clippy::rest_pattern_accessible_field` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::return_and_then` | preview | a corpus compared without it; gap |
 | `clippy::reversed_empty_ranges` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::same_functions_in_if_condition` | preview | gap |
@@ -705,6 +706,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::unicode_not_nfc` | preview | gap; nothing generated |
 | `clippy::unimplemented` | preview | gap |
 | `clippy::unnecessary_literal_bound` | preview | gap; nothing generated |
+| `clippy::unnecessary_rest_pattern` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::unnecessary_safety_comment` | preview | a corpus compared without it; gap |
 | `clippy::unnecessary_safety_doc` | preview | a corpus compared without it; gap |
 | `clippy::unnecessary_self_imports` | preview | gap; nothing generated |
@@ -737,6 +739,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::unwrap_used` | preview | a difference on a corpus; gap; known: unwrap:user-type |
 | `clippy::upper_case_acronyms` | preview | gap |
 | `clippy::use_debug` | preview | a corpus compared without it; gap |
+| `clippy::use_self` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::useless_attribute` | preview | gap |
 | `clippy::useless_concat` | preview | gap |
 | `clippy::useless_let_if_seq` | preview | a corpus compared without it; gap |
@@ -1758,7 +1761,7 @@ the root, or from the directory `CLIPPY_CONF_DIR` when the environment sets it (
 `avoid-breaking-exported-api`, `accept-comment-above-statement`, `accept-comment-above-attributes`,
 `literal-representation-threshold`, `semicolon-inside-block-ignore-singleline`, `semicolon-outside-block-ignore-multiline`,
 `min-ident-chars-threshold`, `allowed-idents-below-min-chars`, `min-ident-chars-lint-trait-impl`, `absolute-paths-max-segments`, `absolute-paths-allowed-crates`,
-`allow-renamed-params-for`, and for `arbitrary_source_item_ordering` `source-item-ordering`, `module-item-order-groupings`,
+`allow-renamed-params-for`, `recursive-self-in-type-definitions`, and for `arbitrary_source_item_ordering` `source-item-ordering`, `module-item-order-groupings`,
 `module-items-ordered-within-groupings`, `trait-assoc-item-kinds-order` and `trait-impl-item-order` (#112) and
 `disallowed-methods` (paths, tables with `reason` and `replacement`, and `allow-invalid`, which is ignored: nagz can't tell that a path names nothing;
 a path through the `pub use` of a library that the package depends on by a `path` in the tree counts as std's own),
@@ -2999,6 +3002,54 @@ The one that is missed is in a `std::pin::pin!`. `alloc_instead_of_core` has no 
 
 **Time**, against main at 5ce9813 with the lints off (2027-01-01, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 8368ee1 takes 5,067.0 M instructions before and 5,066.2 M after (-0.01%,
 `valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`). The findings are the same.
+
+### Twentieth batch of #112: 3 lints on a type's own name and on what a `..` stands for
+
+`use_self` of clippy's `nursery` group, in `src/syntax/self_names.rs`, and `rest_pattern_accessible_field` and `unnecessary_rest_pattern` of its `restriction` group, in `src/syntax/rest_patterns.rs`, ported from
+clippy's source at 1.100.0. They are off, as clippy's are, until something turns one on, and in preview. They have no suggestion yet, though clippy gives one for each.
+
+- `use_self` compares names, where clippy compares types: a path is of the type when it has the name that the head of the `impl` has, or leads to the same item of the file, and is given the same arguments. Where a generic type's
+  arguments are left out (`Node { .. }`), the code around says whether it is the same: a pattern for `self`, or what the function returns. A type with a lifetime is never the same in a body to clippy, which has no lifetimes there.
+- What the head of a function has in an `impl` of a trait is left alone where the trait names the type there too, and where the file doesn't show the trait, unless it is std's or another crate's.
+  `recursive-self-in-type-definitions` is read.
+- The other two need the fields of the type, so they look only at types that the file defines (`src/syntax/definitions.rs`, which follows the modules of a file, its `use`s and its aliases).
+- `rest_pat_in_fully_bound_structs` finds types by that now too, and so those of another module of the file.
+- `unneeded_wildcard_pattern` says nothing of a struct's pattern where `rest_pattern_accessible_field` is on, as in clippy: the two ask for the opposite.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2027-01-01, Linux, 4 vCPU, toolchain 1.100.1; with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::rest_pattern_accessible_field` | 54 | 0 | 5 |
+| `clippy::unnecessary_rest_pattern` | 37 | 0 | 3 |
+| `clippy::use_self` | 332 | 0 | 3 |
+
+**On this repository and on waaagh** at 8368ee1 (`cargo clippy --workspace --all-targets` with the three on, 2027-01-01), by line and column:
+
+| lint | both | nagz only: behind the feature `types`, which that run doesn't build | nagz only: the rest | clippy only |
+|---|--:|--:|--:|--:|
+| `rest_pattern_accessible_field`, here | 74 | 43 | 0 | 264 |
+| `use_self`, here | 3479 | 188 | 0 | 1 |
+| `rest_pattern_accessible_field`, waaagh | 9 | 0 | 0 | 9 |
+| `use_self`, waaagh | 200 | 0 | 0 | 0 |
+
+**`rest_pattern_accessible_field` misses most here**: nearly all of the 264 are patterns of a type that another file defines. To find those it would have to ask the crate's outline for the fields. `unnecessary_rest_pattern` has no finding in either.
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints <the 3> --work DIR --target DIR --out result.json`, then `table`, on the 204 crates of a local cargo registry
+(2027-01-01, Linux, 4 vCPU, clippy 1.100.1); 119 of them build offline. nagz ran again on them, with clippy's findings kept, after the false positives below were fixed.
+
+| lint | both | nagz only: `cfg` off | nagz only: test code | nagz only: file not read | nagz only: unexplained | clippy only |
+|---|--:|--:|--:|--:|--:|--:|
+| `rest_pattern_accessible_field` | 81 | 0 | 0 | 1 | 0 | 73 |
+| `unnecessary_rest_pattern` | 1 | 0 | 0 | 0 | 0 | 0 |
+| `use_self` | 2468 | 153 | 43 | 357 | 15 | 288 |
+
+- **The 15 that the script can't explain** are 14 in mio, in modules that a macro puts under a feature, as in the seventeenth batch, and one in lazy_static, in a file that a feature picks.
+- What `use_self` misses is mostly a generic type whose arguments only inference gives (`let mut v = SmallVec::new();`), and an `impl` of an alias (rowan).
+- This showed four false positives, which are fixed and in the tests: an `impl<T> A for T`; `a.map(A::V4)`, which has the function and not a value; a lifetime in an `impl Trait` that a function returns; and a type given a `dyn`.
+
+**Time**, against main at a51078f with the lints off (2027-01-01, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 8368ee1 takes 5,085.6 M instructions before and 5,086.2 M after (+0.01%; two runs of one build
+differ by more; `valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`).
 
 ### First batch of #113: 8 of rustc's own lints
 

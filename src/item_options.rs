@@ -1,7 +1,7 @@
 //! The `clippy.toml` options of the lints that read the names of things: `absolute-paths-max-segments`, `absolute-paths-allowed-crates`, `disallowed-names`,
 //! `allowed-idents-below-min-chars` and the two beside it, `enum-variant-name-threshold`, `upper-case-acronyms-aggressive`, `avoid-breaking-exported-api`,
 //! `allow-private-module-inception`, `allow-renamed-params-for`, `missing-docs-in-crate-items`, `missing-docs-allow-unused`,
-//! `allow-exact-repetitions`, `allowed-prefixes`, `inherent-impl-lint-scope`, `warn-unsafe-macro-metavars-in-private-macros` and `msrv`, read as clippy 1.100.1's `conf.rs` does.
+//! `allow-exact-repetitions`, `allowed-prefixes`, `inherent-impl-lint-scope`, `recursive-self-in-type-definitions`, `warn-unsafe-macro-metavars-in-private-macros` and `msrv`, read as clippy 1.100.1's `conf.rs` does.
 
 use crate::private_items::ImplScope;
 
@@ -57,6 +57,8 @@ pub(crate) struct ItemOptions {
     pub(crate) allowed_prefixes: Vec<String>,
     /// `inherent-impl-lint-scope`.
     pub(crate) inherent_impl_scope: ImplScope,
+    /// `recursive-self-in-type-definitions`: `use_self` looks at what a struct or an enum says of itself too.
+    pub(crate) recursive_self_in_type_definitions: bool,
     /// The options of `arbitrary_source_item_ordering`.
     pub(crate) order: crate::order_options::OrderOptions,
 }
@@ -82,6 +84,7 @@ impl Default for ItemOptions {
             allow_exact_repetitions: true,
             allowed_prefixes: DEFAULT_ALLOWED_PREFIXES.iter().map(ToString::to_string).collect(),
             inherent_impl_scope: ImplScope::Crate,
+            recursive_self_in_type_definitions: true,
             order: crate::order_options::OrderOptions::default(),
         }
     }
@@ -138,6 +141,9 @@ impl ItemOptions {
         }
         if let Some(b) = flag("missing-docs-allow-unused") {
             self.missing_docs_allow_unused = b;
+        }
+        if let Some(b) = flag("recursive-self-in-type-definitions") {
+            self.recursive_self_in_type_definitions = b;
         }
         if let Some(b) = flag("allow-exact-repetitions") {
             self.allow_exact_repetitions = b;
