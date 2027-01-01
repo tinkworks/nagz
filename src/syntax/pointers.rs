@@ -87,7 +87,7 @@ pub(super) fn found(
     config: &Config,
     own: &OwnMacros<'_>,
 ) -> Vec<TextSize> {
-    if own.is_within() || is_hidden(call, place.outside) {
+    if is_hidden(call, place.outside) {
         return Vec::new();
     }
     let is_a_pointer = |ty: Ty, cx: &Cx<'_>| writes_a_pointer(&ty, cx, config, &mut Vec::new());

@@ -2,7 +2,6 @@
 //!
 //! Ported from the file of its name in clippy (rust-clippy at `rust-1.100.0`), which looks at a whole crate. This looks at the `impl`s of one file.
 
-use super::arguments::OwnMacros;
 use super::constructs::is_checked;
 use super::options::facts::{Facts, facts};
 use super::options::ty::path_names;
@@ -31,8 +30,8 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
 }
 
 /// Run the lint on `node`.
-pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    if !wants(node.kind()) || !wanted(LINT) || outside.is_some() || own.is_within() {
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    if !wants(node.kind()) || !wanted(LINT) || outside.is_some() {
         return;
     }
     let Some(this) = ast::Impl::cast(node.clone()).filter(|i| i.for_token().is_none()) else { return };

@@ -496,13 +496,13 @@ static FAMILIES: &[Family] = {
             .of(ordering::LINTS),
         declared("placeholders", placeholders::wants, |node, at, sink| placeholders::check(node, at.config, at.own, at.outside, sink))
             .of(placeholders::LINTS),
-        declared("mixed_reads", mixed_reads::wants, |node, at, sink| mixed_reads::check(node, at.config, at.own, at.outside, sink))
+        declared("mixed_reads", mixed_reads::wants, |node, at, sink| mixed_reads::check(node, at.config, at.outside, sink))
             .of(mixed_reads::LINTS),
         declared("safe_comments", safe_comments::wants, |node, at, sink| {
             safe_comments::check(node, at.config, at.own, at.outside, sink);
         })
         .of(safe_comments::LINTS),
-        declared("same_names", same_names::wants, |node, at, sink| same_names::check(node, at.config, at.own, at.outside, sink))
+        declared("same_names", same_names::wants, |node, at, sink| same_names::check(node, at.config, at.outside, sink))
             .of(same_names::LINTS),
         declared("wild_enums", wild_enums::wants, |node, at, sink| wild_enums::check(node, at.config, at.own, at.outside, sink))
             .of(wild_enums::LINTS),

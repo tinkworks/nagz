@@ -382,8 +382,28 @@ impl Expanded {
                 let is_named = self.piece(node.text_range().start().into()).is_some_and(|p| p.is_name);
                 self.is_given(node) && !is_named && around.is_none_or(|n| !self.writes(&n) || self.is_given(&n))
             }
+            Within::Defined => !self.nested && self.is_defined(node),
             Within::Nothing => false,
         }
+    }
+
+    /// Whether the definition alone wrote the docs of `node`, or those that `node` is one of. Of an attribute with docs it isn't known what they say.
+    fn is_defined(&self, node: &SyntaxNode) -> bool {
+        use SyntaxKind as K;
+        let owner = if matches!(node.kind(), K::ATTR | K::DOC_COMMENT) { node.parent() } else { Some(node.clone()) };
+        // The docs with a `!` are inside, in the block of a function or the list of a module.
+        let is_inside = |n: &SyntaxNode| matches!(n.kind(), K::ASSOC_ITEM_LIST | K::BLOCK_EXPR | K::ITEM_LIST | K::STMT_LIST);
+        let of = std::iter::successors(owner, |n| n.children().find(is_inside));
+        let mut any = false;
+        let all = crate::work::counted(of.flat_map(|n| n.children().collect::<Vec<_>>())).all(|n| match n.kind() {
+            K::ATTR => !crate::syntax::any_token(&n, |kind, text| kind == K::IDENT as u16 && text == "doc"),
+            K::DOC_COMMENT => {
+                any = true;
+                self.is_of_one(&n) && !self.is_given(&n)
+            }
+            _ => true,
+        });
+        any && all
     }
 
     /// Whether the definition goes on with the value that `first`, a token of what `given` puts there, begins, as in `$a / 8`, so that a finding of
