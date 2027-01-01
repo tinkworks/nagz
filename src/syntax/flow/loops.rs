@@ -137,6 +137,12 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
     }
 }
 
+/// Does the loop that a finding of `single_element_loop` at `node` is about, which is the loop or its iterable, call a macro that isn't std's?
+pub(crate) fn calls_a_macro(node: &SyntaxNode) -> bool {
+    let body = node.ancestors().find_map(ast::ForExpr::cast).and_then(|f| f.loop_body());
+    body.is_some_and(|body| !Jumps::of(body.syntax()).calls_in(body.syntax()).is_empty())
+}
+
 /// Where `text` may have a `for` over one element: the `[` of `for x in &mut [a]`. A scan that may say yes for nothing.
 pub(crate) fn over_one(text: &str) -> impl Iterator<Item = usize> {
     let is_word = |c: char| c.is_alphanumeric() || c == '_';

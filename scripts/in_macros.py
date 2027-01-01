@@ -15,8 +15,8 @@ are `body, shared` and so on, and with it in a library (`lib/`, a package that t
 With `--parts` a definition and a call write a fixture's items together instead: parts of it, picked at random by SEED, are what the call gives (`parts`: one macro has
 the rest, and takes them as `$e:expr`, `$t:ty`, `$x:tt` and so on; `parts, library`: the same with the macro in a library; `alone`: each part is a call of its own, which is
 given it or has it in its definition, and the rest of the file is as it was, so its names and locals are outside of the calls). Parts that rustc refuses are left out, round by round.
-A fixture that has a `$`, a `macro_rules!`, a module in another file or a `//!` further down is left out, and so is one that doesn't
-compile so. A `clippy::msrv` is taken out of it, as nagz expands nothing in a file with one. Each is a crate of its own for the pinned clippy, with and without `--test`, and for nagz, every ported lint at warn.
+Of a fixture that has a `$`, a `macro_rules!`, a module in another file or a `//!` further down, the items with those are left out, with those that call such a
+macro and those that don't compile without them. A fixture that doesn't compile even so is left out. A `clippy::msrv` is taken out of it, as nagz expands nothing in a file with one. Each is a crate of its own for the pinned clippy, with and without `--test`, and for nagz, every ported lint at warn.
 
 It prints, for each lint (or each LINT, by its name with or without `clippy::`) and each way, the findings both give, those only nagz
 gives and those only clippy gives, by line and column. It exits 1 when nagz gives one that clippy doesn't, and names those. What a lint
@@ -39,8 +39,23 @@ LIBRARY = ", library"
 
 
 def source(fixture):
-    """The text of `fixture` without its `clippy::msrv`s, each line where it was: nagz expands nothing in a file that has the word."""
-    return re.sub(r"^([ \t]*)#\[clippy::msrv *= *\"[^\"\n]*\"\]", r"\1", fixture.read_text(), flags=re.M).replace("msrv", "m_rv")
+    """The text of `fixture` without its `clippy::msrv`s, each line where it was: nagz expands nothing in a file that has the word. Nor has it its items with a
+    macro of its own, or that call one (`without_macros`)."""
+    text = re.sub(r"^([ \t]*)#\[clippy::msrv *= *\"[^\"\n]*\"\]", r"\1", fixture.read_text(), flags=re.M).replace("msrv", "m_rv")
+    text = re.sub(r"^#!\[[^\]]*\]", lambda m: m[0].replace("\n", " ") + "\n" * m[0].count("\n"), text, flags=re.M)
+    return without_macros(text)
+
+
+def chunks(text, most=1500):
+    """`text` in parts of whole items, each of `most` tokens or fewer where its items are."""
+    out, count, start = [], 0, 0
+    for first, end in items(text) or []:
+        size = sum(1 for m in TOKEN.finditer(text, first, end) if not m["space"])
+        if count and count + size > most:
+            out.append(text[start:first])
+            start, count = first, 0
+        count += size
+    return [*out, text[start:]]
 
 
 def wrapped(text, way):
@@ -57,6 +72,10 @@ def wrapped(text, way):
     top = "".join(line + "\n" for line in lines[:head])
     first, second, third = WAYS[way.removesuffix(SHARED).removesuffix(LIBRARY)]
     of_body = way.startswith("body")
+    if not of_body:
+        # nagz leaves a call alone that is given more than some thousand tokens, so a long text is in several.
+        between = f"{third.rstrip()} {'outside::' if way.endswith(LIBRARY) else ''}wrapped! {{ "
+        rest = between.join(chunks(rest))
     if way.endswith(LIBRARY):
         definition, call = (first + rest + second, third) if of_body else (first, second + rest + third)
         return {"src/lib.rs": top + "outside::" + call, "lib/src/lib.rs": "#[macro_export] " + definition + "\n"}
@@ -81,6 +100,58 @@ CLOSES = {"(": ")", "[": "]", "{": "}"}
 # No `$a:ident`, though `$a:tt` may be one: a path or a keyword of its own.
 NO_NAMES = {"as", "break", "const", "continue", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
             "ref", "return", "static", "struct", "trait", "true", "type", "unsafe", "use", "where", "while", "async", "await", "crate", "self", "super", "Self", "dyn", "_"}
+
+
+def items(text):
+    """The items at the top of `text`, as (start, end), each with its attributes and the comments before it; None when its brackets don't match."""
+    out, depth, first, head = [], [], re.match(HEAD, text).end(), []
+    for m in TOKEN.finditer(text, first):
+        if m["space"]:
+            continue
+        word = m[0] if m["sign"] or m["word"] else ""
+        if m["sign"] and word in CLOSES:
+            depth.append(CLOSES[word])
+        elif m["sign"] and word in CLOSES.values():
+            if not depth or depth.pop() != word:
+                return None
+        elif not depth:
+            head.append(word)
+        if depth or word not in (";", "}"):
+            continue
+        # A value or a `use` goes on after its braces.
+        words = [w for w in head if re.match(r"\w", w) and w not in ("pub", "unsafe", "r#")]
+        if word == ";" or not words or words[0] not in ("use", "const", "static", "type") or "fn" in words[:4]:
+            out.append((first, m.end()))
+            first, head = m.end(), []
+    return None if depth else out
+
+
+def without_macros(text):
+    """`text` without the items that have a `macro_rules!`, a `$` or a line with an attribute or docs of what is around it (`#![..]`, `//!`), load a file or call one
+    of those macros, each line where it was. A `$` would be of the macro that the text is put into. The comments before such an item go with it."""
+    if (found := items(text)) is None:
+        return text
+    names = set(re.findall(r"macro_rules!\s*(\w+)", text))
+    of_macros = re.compile(r"\$|macro_rules|^\s*(?:pub )?mod \w+;|^\s*#!\[|^\s*//!" + "".join(rf"|\b{n}\s*!|\buse\b[^;]*\b{n}\b" for n in sorted(names)), re.M)
+    for start, end in found:
+        if of_macros.search(text, start, end):
+            text = text[:start] + re.sub(r"[^\n]", " ", text[start:end]) + text[end:]
+    return text
+
+
+def compiled(crate, text):
+    """`text` without the items that rustc refuses, as what they name is in another file or went with [`without_macros`]."""
+    for _ in range(8):
+        write(crate, {"src/lib.rs": text})
+        refused = []
+        if clippy(crate, [], refused) is not None or (found := items(text)) is None:
+            break
+        bad = [(s, e) for s, e in found if any(len(text[:s].encode()) <= a and b <= len(text[:e].encode()) for a, b, _ in refused)]
+        if not bad:
+            break
+        for start, end in bad:
+            text = text[:start] + re.sub(r"[^\n]", " ", text[start:end]) + text[end:]
+    return text
 
 
 def parts(text):
@@ -344,14 +415,15 @@ def main():
     ways = [way + at for at in ("", SHARED, LIBRARY) for way in WAYS]
     if args.parts is not None:
         ways = ["parts", "parts" + LIBRARY, "alone"]
-    with tempfile.TemporaryDirectory() as d:
-        crates = []
-        for f in sorted((sb.REPO / "fixtures").rglob("*.rs.txt")):
-            name = str(f.relative_to(sb.REPO / "fixtures")).removesuffix(".rs.txt")
+    with tempfile.TemporaryDirectory() as d, concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        crates, fixtures = [], sorted((sb.REPO / "fixtures").rglob("*.rs.txt"))
+        names = [str(f.relative_to(sb.REPO / "fixtures")).removesuffix(".rs.txt") for f in fixtures]
+        folders = [pathlib.Path(d) / name.replace("/", "-") for name in names]
+        for name, folder, text in zip(names, folders, pool.map(lambda f, folder: compiled(folder, source(f)), fixtures, folders)):
             for way in ways:
-                files = None if args.parts is not None else wrapped(source(f), way)
+                files = None if args.parts is not None else wrapped(text, way)
                 if args.parts is not None or files is not None:
-                    crates.append((name, way, pathlib.Path(d) / f"{name.replace('/', '-')}-{way.replace(', ', '-')}", files, source(f)))
+                    crates.append((name, way, pathlib.Path(d) / f"{name.replace('/', '-')}-{way.replace(', ', '-')}", files, text))
 
         def asked_clippy(crate):
             """The crate's files and what clippy says of it."""
@@ -367,10 +439,9 @@ def main():
             return (settled[1], settled[0]) if settled else ({}, None)
 
         # nagz is asked last: clippy-driver reads the levels of no `Cargo.toml`, and shouldn't find one that differs.
-        with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-            answers = list(pool.map(asked_clippy, crates))
-            theirs = [clip for _, clip in answers]
-            ours = list(pool.map(lambda c: nagz(c[0][2], ported, binary) if c[1][1] is not None else set(), zip(crates, answers)))
+        answers = list(pool.map(asked_clippy, crates))
+        theirs = [clip for _, clip in answers]
+        ours = list(pool.map(lambda c: nagz(c[0][2], ported, binary) if c[1][1] is not None else set(), zip(crates, answers)))
     crates = [(name, way, folder, {path: text.split("\n") for path, text in files.items()}) for (name, way, folder, *_), (files, _) in zip(crates, answers)]
     counts, wrong, compared = collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0, 0])), [], set()
     for (name, way, _, files), clip, ngz in zip(crates, theirs, ours):

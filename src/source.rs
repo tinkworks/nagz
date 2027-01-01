@@ -1072,23 +1072,21 @@ fn lint_expansions(
                     || lint == Lint::ExpectUsed && *has_expect
                     || lint == Lint::ManualCStrLiterals && made.calls.iter().any(is_for_from_ptr)
                     || is_the_file_s()
+                    // Of `f(($e))` the parentheses around what the call gives are nobody's in the expansion.
+                    || lint == Lint::DoubleParens && !made.gives(node)
+                    || lint == Lint::NeedlessElse && has_comment_before_else(file, made, node)
+                    // All of it is of one of them: clippy has nothing for a definition's `a + $b == ONE` and `(a[0], a[$b])`.
+                    || matches!(lint, Lint::FloatCmpConst | Lint::TupleArrayConversions) && !made.has(node, Within::OneOf)
                     // Among the tokens that a definition gives a macro of std's, the `+` may be the call's: clippy has nothing there.
                     || lint == Lint::StringAdd && node.kind() == SyntaxKind::MACRO_CALL && !given(node)
                     || crate::syntax::around_calls::hides(lint, node, start, &made.calls, config)
             };
-            // The finding on a `write!(..).unwrap()` comes with the `write!` alone.
-            let is_whole = |n: &SyntaxNode| lint == Lint::ExplicitWrite && n.kind() == SyntaxKind::METHOD_CALL_EXPR;
-            // By rustc's hygiene a definition's `x` isn't the call's: what reads one and what sets it are both of one of them.
-            let whole = if lint == Lint::MixedReadWriteInExpression {
-                crate::syntax::mixed_reads::statement(node, start)
-            } else {
-                node.ancestors().find(is_whole)
-            };
+            let whole = compared_whole(lint, node, start);
             if !made.has(whole.as_ref().unwrap_or(node), lint.within()) || hidden() {
                 return;
             }
             let inside = start;
-            let Some(start) = made.place(node, start, lint) else { return };
+            let Some(start) = place_in(file, made, node, start, lint) else { return };
             if lint == Lint::UndocumentedUnsafeBlocks && is_explained(start) {
                 return;
             }
@@ -1131,6 +1129,54 @@ fn lint_expansions(
             }
         });
     });
+}
+
+/// The code around `node` that a finding of `lint` at `start` is about, where that is more than `node`: what has to be of the part that [`Lint::within`] says.
+fn compared_whole(lint: Lint, node: &SyntaxNode, start: TextSize) -> Option<SyntaxNode> {
+    let around = |kind| node.ancestors().find(|n| n.kind() == kind);
+    match lint {
+        // The finding on a `write!(..).unwrap()` comes with the `write!` alone.
+        Lint::ExplicitWrite => around(SyntaxKind::METHOD_CALL_EXPR),
+        // By rustc's hygiene a definition's `x` isn't the call's: what reads one and what sets it are both of one of them.
+        Lint::MixedReadWriteInExpression => crate::syntax::mixed_reads::statement(node, start),
+        // Clippy has nothing on the names in a type where the call gives its name alone, or one of them, and rustc has a `$e;` in the definition.
+        Lint::EnumVariantNames => around(SyntaxKind::ENUM),
+        Lint::PathStatements => around(SyntaxKind::EXPR_STMT),
+        Lint::StructFieldNames => around(SyntaxKind::STRUCT),
+        _ => None,
+    }
+}
+
+/// May the file have a comment between the block of the `if` at `node`, which a call gives, and the end of its `else`? A call that gives its tokens one by one
+/// leaves the comments out of what is written.
+fn has_comment_before_else(file: &SourceFile, made: &crate::expansion::Expanded, node: &SyntaxNode) -> bool {
+    let between = || {
+        let then = ast::IfExpr::cast(node.clone())?.then_branch()?;
+        // The last byte of each, as what is after it may be of something else.
+        let last = |node: &SyntaxNode| made.in_file(node.text_range().end().checked_sub(TextSize::from(1))?);
+        let (from, to) = (last(then.syntax())?, last(node)?);
+        (from <= to).then(|| file.syntax().text().slice(from..to))
+    };
+    between().is_none_or(|text| text.contains_char('/'))
+}
+
+/// [`Expanded::place`](crate::expansion::Expanded::place) in `file`, for `unused_unit` too: that starts with the space before the arrow, which an
+/// expansion has in its own way.
+fn place_in(
+    file: &SourceFile,
+    made: &crate::expansion::Expanded,
+    node: &SyntaxNode,
+    start: TextSize,
+    lint: Lint,
+) -> Option<(crate::expansion::Source, TextSize)> {
+    let text = &made.text[usize::from(start)..];
+    let space = if lint == Lint::UnusedUnit { text.len() - text.trim_start().len() } else { 0 };
+    let (of, at) = made.place(node, start + TextSize::try_from(space).ok()?, lint)?;
+    if space == 0 || of != 0 {
+        return Some((of, at));
+    }
+    let before = file.syntax().token_at_offset(at).right_biased().and_then(|arrow| arrow.prev_token());
+    Some((of, before.filter(|t| t.kind() == SyntaxKind::WHITESPACE).map_or(at, |t| t.text_range().start())))
 }
 
 /// Is the macro call `call` what a `CStr::from_ptr` is given? Clippy has its finding on a literal in there at that alone.

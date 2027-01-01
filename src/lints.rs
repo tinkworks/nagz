@@ -2054,17 +2054,23 @@ impl Lint {
             Lint::IfThenSomeElseNone => &["None", "Option", "Some"],
             Lint::BoxCollection => &["Box", "String", "Vec", "std"],
             Lint::CollectionIsNeverRead => &["Option", "String", "Vec"],
-            Lint::EquatableIfLet | Lint::OptionOption | Lint::ReturnAndThen | Lint::SingleOptionMap => &["Option"],
+            Lint::EquatableIfLet | Lint::OptionOption | Lint::RefOptionRef | Lint::ReturnAndThen | Lint::SingleOptionMap => &["Option"],
             Lint::Exit => &["std"],
             Lint::FromOverInto => &["Into"],
             Lint::InherentToStringShadowDisplay => &["Display", "String"],
-            Lint::LegacyNumericConstants => &["core", "std"],
+            Lint::ErrorImplError | Lint::FloatCmpConst | Lint::LegacyNumericConstants => &["core", "std"],
             Lint::RcBuffer | Lint::RcMutex => &["String", "Vec", "alloc", "std"],
             Lint::ManualCStrLiterals => &["CStr"],
             Lint::ReadZeroByteVec => &["Vec"],
             Lint::SameNameMethod => &["Clone", "Debug", "Default", "Display", "Drop", "Hash", "Iterator", "PartialEq", "PartialOrd"],
             Lint::StringAdd | Lint::StringAddAssign => &["String"],
             Lint::WildcardEnumMatchArm => &["Bound", "Component", "ErrorKind", "FpCategory", "Ordering", "core", "std"],
+            Lint::AssertionsOnResultStates | Lint::MapUnwrapOr => &["Err", "None", "Ok", "Option", "Result", "Some", "std"],
+            Lint::CharsLastCmp | Lint::CharsNextCmp => &["Some"],
+            Lint::IneffectiveOpenOptions | Lint::NonsensicalOpenOptions | Lint::SuspiciousOpenOptions => {
+                &["File", "OpenOptions", "fs", "std"]
+            }
+            Lint::PermissionsSetReadonlyFalse => &["File", "Metadata", "Permissions", "fs", "std"],
             _ => &[],
         }
     }
@@ -2079,21 +2085,29 @@ impl Lint {
             Lint::AllowAttributes
             | Lint::AllowAttributesWithoutReason
             | Lint::CheckedConversions
+            | Lint::EnumVariantNames
             | Lint::ExplicitWrite
             | Lint::ImpreciseFlops
             | Lint::LegacyNumericConstants
             | Lint::LetUnderscoreUntyped
-            | Lint::NeedlessLifetimes
+            | Lint::LetWithTypeUnderscore
             | Lint::MixedReadWriteInExpression
+            | Lint::NeedlessLifetimes
             | Lint::NonZeroSuggestions
+            | Lint::PathStatements
+            | Lint::StructFieldNames
             | Lint::SuboptimalFlops
             | Lint::SuspiciousXorUsedAsPow
-            | Lint::UpperCaseAcronyms => Within::OneOf,
+            | Lint::UnusedAttributes
+            | Lint::UnusedDocComments
+            | Lint::UpperCaseAcronyms
+            | Lint::UselessConcat => Within::OneOf,
             Lint::AlmostCompleteRange
             | Lint::ApproxConstant
             | Lint::AsPtrCastMut
             | Lint::AsUnderscore
             | Lint::BigEndianBytes
+            | Lint::BlanketClippyRestrictionLints
             | Lint::BuiltinTypeShadow
             | Lint::CfgNotTest
             | Lint::CmpNull
@@ -2110,6 +2124,8 @@ impl Lint {
             | Lint::EmptyEnumVariantsWithBrackets
             | Lint::EmptyEnums
             | Lint::EmptyStructsWithBrackets
+            | Lint::ErrorImplError
+            | Lint::ExtraUnusedTypeParameters
             | Lint::FieldScopedVisibilityModifiers
             | Lint::FnToNumericCastAny
             | Lint::FromOverInto
@@ -2150,6 +2166,7 @@ impl Lint {
             | Lint::PartialPubFields
             | Lint::PartialeqNeImpl
             | Lint::PathbufInitThenPush
+            | Lint::PermissionsSetReadonlyFalse
             | Lint::PointersInNomemAsmBlock
             | Lint::PossibleMissingComma
             | Lint::PossibleMissingElse
@@ -2160,6 +2177,7 @@ impl Lint {
             | Lint::QuestionMarkUsed
             | Lint::RedundantAtRestPattern
             | Lint::RedundantPattern
+            | Lint::RefOptionRef
             | Lint::ReprPackedWithoutAbi
             | Lint::ReserveAfterInitialization
             | Lint::SameNameMethod
@@ -2183,6 +2201,7 @@ impl Lint {
             | Lint::TryErr
             | Lint::UndocumentedUnsafeBlocks
             | Lint::UnicodeNotNfc
+            | Lint::UnnecessarySafetyDoc
             | Lint::UnnecessarySelfImports
             | Lint::UnneededFieldPattern
             | Lint::UnneededWildcardPattern
@@ -2190,6 +2209,7 @@ impl Lint {
             | Lint::UnsafeCode
             | Lint::UnsafeRemovedFromName
             | Lint::UnseparatedLiteralSuffix
+            | Lint::UnusedLabels
             | Lint::UnusedResultOk
             | Lint::UnusedRounding
             | Lint::UselessLetIfSeq
@@ -2201,6 +2221,8 @@ impl Lint {
             | Lint::BlocksInConditions
             | Lint::BorrowedBox
             | Lint::BoxCollection
+            | Lint::CharsLastCmp
+            | Lint::CharsNextCmp
             | Lint::ClearWithDrain
             | Lint::CloneOnRefPtr
             | Lint::CognitiveComplexity
@@ -2211,22 +2233,28 @@ impl Lint {
             | Lint::DefaultUnionRepresentation
             | Lint::DerefBySlicing
             | Lint::DisallowedNames
+            | Lint::DoubleParens
+            | Lint::DuplicatedAttributes
             | Lint::ElidableLifetimeNames
             | Lint::EmptyLoop
             | Lint::EnumGlobUse
             | Lint::EquatableIfLet
             | Lint::ExpectUsed
+            | Lint::ExtraUnusedLifetimes
             | Lint::FallibleImplFrom
             | Lint::FiletypeIsFile
             | Lint::FloatArithmetic
+            | Lint::FnParamsExcessiveBools
             | Lint::FormatPushString
             | Lint::GetUnwrap
             | Lint::IfNotElse
+            | Lint::IfSameThenElse
             | Lint::IfThenSomeElseNone
             | Lint::InconsistentDigitGrouping
+            | Lint::IneffectiveOpenOptions
             | Lint::InfallibleDestructuringMatch
-            | Lint::InitNumberedFields
             | Lint::InherentToStringShadowDisplay
+            | Lint::InitNumberedFields
             | Lint::InlineAlways
             | Lint::InvisibleCharacters
             | Lint::IterOnEmptyCollections
@@ -2240,26 +2268,35 @@ impl Lint {
             | Lint::ManualAsyncFn
             | Lint::ManySingleCharNames
             | Lint::MapErrIgnore
+            | Lint::MapUnwrapOr
             | Lint::MapWithUnusedArgumentOverRanges
             | Lint::MatchSingleBinding
+            | Lint::MixedAttributesStyle
             | Lint::ModuloArithmetic
+            | Lint::MustUseUnit
             | Lint::MutexAtomic
             | Lint::MutexInteger
             | Lint::NeedlessArbitrarySelfType
             | Lint::NeedlessBool
             | Lint::NeedlessBoolAssign
             | Lint::NeedlessBorrowedReference
+            | Lint::NeedlessElse
             | Lint::NeedlessIfs
             | Lint::NeedlessParensOnRangeLiterals
             | Lint::NoMangleWithRustAbi
             | Lint::NonAsciiLiteral
+            | Lint::NonsensicalOpenOptions
             | Lint::OptionOption
             | Lint::PanicInResultFn
             | Lint::PathBufPushOverwrite
+            | Lint::Precedence
+            | Lint::PrecedenceBits
             | Lint::RcBuffer
             | Lint::RcMutex
             | Lint::ReadZeroByteVec
             | Lint::RedundantFieldNames
+            | Lint::RedundantSemicolons
+            | Lint::RedundantStaticLifetimes
             | Lint::RedundantTestPrefix
             | Lint::RedundantTypeAnnotations
             | Lint::RefPatterns
@@ -2271,14 +2308,18 @@ impl Lint {
             | Lint::SemicolonOutsideBlock
             | Lint::SetContainsOrInsert
             | Lint::SimilarNames
+            | Lint::SingleElementLoop
             | Lint::SomeFilter
             | Lint::StrToString
             | Lint::StringLitAsBytes
             | Lint::StringLitCharsAny
+            | Lint::StructExcessiveBools
+            | Lint::SuspiciousOpenOptions
             | Lint::SuspiciousOperationGroupings
             | Lint::TraitDuplicationInBounds
             | Lint::TypeComplexity
             | Lint::TypeRepetitionInBounds
+            | Lint::UnnecessaryLiteralBound
             | Lint::UnreadableLiteral
             | Lint::UnusedBraces
             | Lint::UnusedSelf
@@ -2295,6 +2336,7 @@ impl Lint {
             | Lint::MissingAssertMessage
             | Lint::Panic
             | Lint::PointerFormat
+            | Lint::PrintLiteral
             | Lint::PrintStderr
             | Lint::PrintStdout
             | Lint::PrintWithNewline
@@ -2304,6 +2346,7 @@ impl Lint {
             | Lint::Unimplemented
             | Lint::Unreachable
             | Lint::UseDebug
+            | Lint::WriteLiteral
             | Lint::WriteWithNewline
             | Lint::WritelnEmptyString => Within::Kept,
             Lint::DocBrokenLink
@@ -2318,12 +2361,15 @@ impl Lint {
             | Lint::EmptyDocs
             | Lint::NeedlessDoctestMain
             | Lint::SuspiciousDocComments
+            | Lint::TabsInDocComments
             | Lint::TestAttrInDoctest => Within::Defined,
-            Lint::CollectionIsNeverRead | Lint::Exit => Within::OfFunction,
+            Lint::CollectionIsNeverRead | Lint::Exit | Lint::FloatCmpConst | Lint::TupleArrayConversions => Within::OfFunction,
             Lint::ItemsAfterStatements => Within::InBlock,
             Lint::NeedlessReturn => Within::InFunction,
             Lint::AsPointerUnderscore | Lint::TooManyArguments | Lint::UnusedAsyncTraitImpl => Within::GivenWhole,
-            Lint::InfiniteLoop
+            Lint::AssertionsOnResultStates
+            | Lint::InfiniteLoop
+            | Lint::NeedlessRangeLoop
             | Lint::NeedlessTypeCast
             | Lint::OnlyUsedInRecursion
             | Lint::SelfOnlyUsedInRecursion
@@ -2331,7 +2377,8 @@ impl Lint {
             | Lint::ShadowSame
             | Lint::ShadowUnrelated
             | Lint::UnnecessaryStructInitialization
-            | Lint::UnusedPeekable => Within::InGivenFunction,
+            | Lint::UnusedPeekable
+            | Lint::UnusedUnit => Within::InGivenFunction,
             _ => Within::Nothing,
         }
     }
