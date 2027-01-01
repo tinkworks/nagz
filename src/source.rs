@@ -1074,6 +1074,7 @@ fn lint_expansions(
                     || is_the_file_s()
                     // Of `f(($e))` the parentheses around what the call gives are nobody's in the expansion.
                     || lint == Lint::DoubleParens && !made.gives(node)
+                    || lint == Lint::NeedlessElse && has_comment_before_else(file, made, node)
                     // All of it is of one of them: clippy has nothing for a definition's `a + $b == ONE` and `(a[0], a[$b])`.
                     || matches!(lint, Lint::FloatCmpConst | Lint::TupleArrayConversions) && !made.has(node, Within::OneOf)
                     // Among the tokens that a definition gives a macro of std's, the `+` may be the call's: clippy has nothing there.
@@ -1139,6 +1140,19 @@ fn compared_whole(lint: Lint, node: &SyntaxNode, start: TextSize) -> Option<Synt
         Lint::StructFieldNames => around(SyntaxKind::STRUCT),
         _ => None,
     }
+}
+
+/// May the file have a comment between the block of the `if` at `node`, which a call gives, and the end of its `else`? A call that gives its tokens one by one
+/// leaves the comments out of what is written.
+fn has_comment_before_else(file: &SourceFile, made: &crate::expansion::Expanded, node: &SyntaxNode) -> bool {
+    let between = || {
+        let then = ast::IfExpr::cast(node.clone())?.then_branch()?;
+        // The last byte of each, as what is after it may be of something else.
+        let last = |node: &SyntaxNode| made.in_file(node.text_range().end().checked_sub(TextSize::from(1))?);
+        let (from, to) = (last(then.syntax())?, last(node)?);
+        (from <= to).then(|| file.syntax().text().slice(from..to))
+    };
+    between().is_none_or(|text| text.contains_char('/'))
 }
 
 /// [`Expanded::place`](crate::expansion::Expanded::place) in `file`, for `unused_unit` too: that starts with the space before the arrow, which an

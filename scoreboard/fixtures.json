@@ -1035,7 +1035,7 @@
     "clippy_only": 0
   },
   "clippy::needless_else": {
-    "both": 10,
+    "both": 11,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1455,7 +1455,7 @@
     "clippy_only": 0
   },
   "clippy::single_element_loop": {
-    "both": 30,
+    "both": 31,
     "nagz_only": 0,
     "clippy_only": 0
   },

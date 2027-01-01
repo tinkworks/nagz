@@ -775,3 +775,39 @@ fn a_name_that_is_used_after_the_call_is_left_alone() {
         assert_eq!(found(&[lint], &format!("{rules}fn f(v: Vec<u8>) {{ m! {{ {code} }} }}\n")), [], "{code}");
     }
 }
+
+/// The jump of a macro that the loop calls is in no text of the expansion (#396).
+#[test]
+fn a_loop_that_a_macro_may_jump_out_of_is_left_alone() {
+    let rules = "macro_rules! stop { () => { break }; }\nmacro_rules! m { ($($t:tt)*) => { $($t)* } }\n";
+    let of = |iterable: &str, body: &str| {
+        let text = format!("{rules}m! {{ fn f(a: u8) {{ for x in {iterable} {{ {body} }} }} }}\n");
+        found(&[Lint::SingleElementLoop], &text).len()
+    };
+    assert_eq!(of("&[a]", "g(x); println!(\"{x}\");"), 1);
+    assert_eq!(of("&[a]", "if x > 1 { stop!(); }"), 0);
+    // One of another file, which isn't known here.
+    assert_eq!(of("&[a]", "if x > 1 { crate::other!(); }"), 0);
+    assert_eq!(of("&[a]", "vec![stop!()];"), 0);
+    // The finding is on the array.
+    assert_eq!(of("&[0..a]", "g(x);"), 1);
+    assert_eq!(of("&[0..a]", "stop!();"), 0);
+    // A jump in a closure isn't the loop's.
+    assert_eq!(of("&[a]", "g(|| loop { stop!() });"), 1);
+}
+
+/// A call that gives its tokens one by one leaves out the comments between them (#396).
+#[test]
+fn a_comment_before_an_else_is_read_in_the_file() {
+    let of = |code: &str| {
+        let text = format!("macro_rules! m {{ ($($t:tt)*) => {{ $($t)* }} }}\nfn f(a: bool) {{ m! {{ {code} }} }}\n");
+        found(&[Lint::NeedlessElse], &text).len()
+    };
+    assert_eq!(of("if a { g() } else {}"), 1);
+    assert_eq!(of("/* a */ if a { g(1 / 2) } else {} // b\n"), 1);
+    assert_eq!(of("if a { g() } /* why */ else {}"), 0);
+    assert_eq!(of("if a { g() } else /* why */ {}"), 0);
+    assert_eq!(of("if a { g() } // why\n else {}"), 0);
+    assert_eq!(of("if a { g() } else { /* why */ }"), 0);
+    assert_eq!(of("{ if a { g() } /* why */ else {} }"), 0);
+}

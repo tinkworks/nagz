@@ -148,6 +148,21 @@ same! {
     }
 }
 
+// What the call gives, where what takes the finding away isn't in what it writes: a macro's jump, and a comment.
+macro_rules! stop {
+    () => { break };
+}
+same! {
+    fn stops(a: u8) {
+        for one in [a] { if one > 1 { stop!(); } }
+        for one in [a] { println!("{one}"); } //~ clippy::single_element_loop
+    }
+}
+fn explained(a: bool) {
+    same! { if a { drop(1) } /* why */ else {} }
+    same! { if a { drop(1) } else {} } //~ clippy::needless_else
+}
+
 macro_rules! written {
     ($name:ident) => {
         fn $name(a: u8, b: u8, s: &str, o: Option<u8>, v: Vec<u8>, c: bool) -> u8 {
