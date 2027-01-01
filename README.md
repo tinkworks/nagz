@@ -709,7 +709,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::undocumented_unsafe_blocks` | preview | a difference in the fixtures; a difference on a corpus; gap |
 | `unexpected_cfgs` | preview | a corpus compared without it; gap |
 | `clippy::unicode_not_nfc` | preview | gap; nothing generated |
-| `clippy::uninhabited_references` | preview | a corpus compared without it; a difference in the fixtures; gap |
+| `clippy::uninhabited_references` | preview | a corpus compared without it; gap |
 | `clippy::unimplemented` | preview | gap |
 | `clippy::unnecessary_literal_bound` | preview | gap; nothing generated |
 | `clippy::unnecessary_rest_pattern` | preview | a corpus compared without it; a difference in the fixtures; gap |
