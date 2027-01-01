@@ -3120,6 +3120,9 @@ unused when nothing in reach of it has its name.
   One in another body, or in a module inside, gives the name nothing: a variable there that is called as the import is no use of it.
   So it is for another module in braces of the import's own file, unless that has a `use super::*;` that leads straight to the import. Beside the call of a macro the name counts as a use too, where a macro of the crate writes a glob.
   A macro of another crate that writes one isn't read, one of a package in the same tree or of the package's own library for its tests and binaries neither: a name that only such a glob gives is taken for unused.
+- **In a body** rustc looks from the inside out (`src/unused_imports/locals.rs`): a name that a `let` before it, a parameter, a pattern around it or an item among the statements has is no use of an import called so, in the arguments of std's macros too.
+  A `match` or an `if let` may compare with a constant of the crate, so a pattern there counts as a use but for an import of std's. So does any name under an attribute that may be a macro: rstest calls the function that a parameter is named as.
+  A glob in a body nearer than that may give the import, so the name counts there, and where a macro is called nearer and one of the crate writes a glob. So does one in a macro's arguments that may be a type: after a `&` or an open `<`, say.
 - **Never what may be a trait**, as its methods are used without its name. An import counts when it is seen to be something else: a module, a function, a constant or a variant by how it is written, a type of std's
   (`src/std-types.txt`, by `scripts/std-types.sh`) or an item of the crate. So `use serde::Deserialize;` and `use std::io::Read;` are left to `cargo check`, and so is an `as _`.
 - **A `pub use`** counts where nothing exports it, as in rustc: it is in a body, or in a module that no `pub mod` and no `pub use` leads other crates to (`Names::open_modules`).
