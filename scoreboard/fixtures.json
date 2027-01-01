@@ -690,7 +690,7 @@
     "clippy_only": 0
   },
   "clippy::items_after_test_module": {
-    "both": 11,
+    "both": 12,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1450,7 +1450,7 @@
     "clippy_only": 0
   },
   "clippy::single_component_path_imports": {
-    "both": 10,
+    "both": 11,
     "nagz_only": 0,
     "clippy_only": 0
   },

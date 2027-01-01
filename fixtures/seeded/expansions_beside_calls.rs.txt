@@ -15,6 +15,10 @@ macro_rules! and_more {
     ($($i:item)*) => { $($i)* fn more() {} };
 }
 
+macro_rules! and_more_around_a_call {
+    ($($i:item)*) => { items! { $($i)* } fn more() {} };
+}
+
 // The items after a test module are those of the call and of the file around it, and none of a definition's.
 mod last {
     all! {
@@ -65,6 +69,23 @@ mod written_after {
         fn after() {}
     }
 }
+mod written_after_a_call {
+    and_more_around_a_call! {
+        #[cfg(test)]
+        mod tests {}
+        fn after() {}
+    }
+}
+mod given_after_a_call {
+    items! {
+        items! {
+            #[cfg(test)]
+            mod tests {} //~ clippy::items_after_test_module
+            fn after() {}
+        }
+        fn more() {}
+    }
+}
 items! {
     mod whole {
         #[cfg(test)]
@@ -106,6 +127,19 @@ macro_rules! in_a_module {
     ($($t:tt)*) => { mod of_the_definition { $($t)* } };
 }
 in_a_module! { use core; }
+mod around_a_call {
+    macro_rules! in_a_module_around_a_call {
+        ($($i:item)*) => { mod of_the_definition { items! { $($i)* } } };
+    }
+    in_a_module_around_a_call! { use core; }
+}
+mod given_around_a_call {
+    items! {
+        mod given {
+            items! { use core; } //~ clippy::single_component_path_imports
+        }
+    }
+}
 mod in_a_list {
     items! {
         use {core, std::fmt}; //~ clippy::single_component_path_imports

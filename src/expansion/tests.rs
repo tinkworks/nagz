@@ -891,6 +891,35 @@ fn the_items_around_a_call_say_whether_a_test_module_is_last() {
     assert_eq!(beside(Lint::ItemsAfterTestModule, written), 0);
 }
 
+/// What an outer macro's definition writes around a call counts as what the inner one's does, and what the outer call gives is the file's.
+#[test]
+fn a_call_in_what_another_writes_is_judged_by_who_wrote_what_is_around_it() {
+    let rules = "macro_rules! and_more { ($($i:item)*) => { all! { $($i)* } fn more() {} } }
+macro_rules! twice { ($($i:item)*) => { and_more! { $($i)* } } }
+macro_rules! in_a_module { ($($i:item)*) => { mod a { all! { $($i)* } } } }";
+    let of = |lint: Lint, code: &str| beside(lint, &format!("{rules}\n{code}"));
+    let tests = "#[cfg(test)] mod tests {} fn after() {}";
+    for (code, count) in [
+        (format!("and_more! {{ {tests} }}"), 0),
+        (format!("twice! {{ {tests} }}"), 0),
+        (format!("all! {{ all! {{ {tests} }} fn more() {{}} }}"), 1),
+        (format!("in_a_module! {{ {tests} }}"), 1),
+        // In a module of its own there is nothing else.
+        (format!("and_more! {{ mod m {{ {tests} }} }}"), 1),
+    ] {
+        assert_eq!(of(Lint::ItemsAfterTestModule, &code), count, "{code}");
+    }
+    for (code, count) in [
+        ("in_a_module! { use core; }", 0),
+        ("in_a_module! { mod m { use core; } }", 0),
+        ("all! { in_a_module! { use core; } }", 0),
+        ("all! { all! { use core; } }", 1),
+        ("all! { mod b { all! { use core; } } }", 1),
+    ] {
+        assert_eq!(of(Lint::SingleComponentPathImports, code), count, "{code}");
+    }
+}
+
 /// An import that the file needs, one in a `pub` module and one in a module of the definition's are no findings.
 #[test]
 fn an_import_is_judged_in_its_module() {
