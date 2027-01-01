@@ -42,7 +42,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::MultipleInherentImpl => {
             "an `impl` in a body, and one that a macro writes, which may be the first of its type; one under a `cfg` that isn't known here and that the first isn't under; \
              two in different modules that name another crate's type or trait in their arguments or bounds, but for those of std's prelude where no glob \
-             of another crate may give another; two that say one thing in other words (an alias in an \
+             of another crate and no macro may give another; two that say one thing in other words (an alias in an \
              argument, a default, a lifetime that is left out)"
         }
         Lint::RedundantPubCrate => {
@@ -1001,6 +1001,12 @@ mod tests {
             ("mod m { pub struct String; impl super::A<String> {} } mod n { impl super::A<String> {} }", 0),
             ("mod m { use std::fmt::Result; impl super::A<Result> {} } mod n { type Result = u8; impl super::A<Result> {} }", 0),
             ("mod m { use super::o::*; impl super::A<String> {} } mod n { impl super::A<String> {} } mod o { pub struct String; }", 0),
+            // So may a glob of another crate's, where the crate has nothing by the name, and a macro.
+            ("mod m { use std::io::*; impl super::A<Result<u8>> {} } mod n { use std::thread::*; impl super::A<Result<u8>> {} }", 0),
+            ("mod m { use std::io::*; impl super::A<Result<u8>> {} impl super::A<Result<u8>> {} }", 1),
+            ("mod m { use super::o::*; impl super::A<String> {} } mod n { impl super::A<String> {} } mod o { pub use std::io::*; }", 0),
+            ("mod m { use super::o::*; impl super::A<String> {} } mod n { impl super::A<String> {} } mod o { pub struct B; }", 1),
+            ("mod m { other::types!(); impl super::A<String> {} } mod n { impl super::A<String> {} }", 0),
             ("mod m { trait Copy {} impl<T: Copy> super::A<T> {} } mod n { impl<T: Copy> super::A<T> {} }", 0),
             ("impl<T> Clone for A<T> { fn clone(&self) -> A<T> { loop {} } } impl<T> A<T> {}", 0),
         ] {

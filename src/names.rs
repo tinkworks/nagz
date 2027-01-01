@@ -1316,10 +1316,11 @@ impl<'c, 'a> Names<'c, 'a> {
     }
 
     /// Has the module `m` nothing by the name of the type or trait `name`, in any build, so that it is what each module has without an import?
-    /// A glob of another crate's may give one.
+    /// A glob of another crate's may give one, and a macro may write one, there or in a module that a glob leads to. Those are asked for
+    /// apart: [`Names::lookup`] looks at no glob for a name that no module of the crate has.
     pub(crate) fn has_nothing_called(&self, m: usize, name: &String) -> bool {
         let found = self.resolve(m, std::slice::from_ref(name), Space::Type, false);
-        found.places.is_empty() && found.elsewhere.is_empty() && !found.open && !found.more
+        found.places.is_empty() && found.elsewhere.is_empty() && !found.open && !found.more && self.given_from(&[m], |_| false).is_some()
     }
 
     /// The one type of the crate that `path` names from `m` in the build that `known` is of, through type aliases: none also when that can't
