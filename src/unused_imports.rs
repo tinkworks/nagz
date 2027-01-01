@@ -439,7 +439,7 @@ const ALL: u8 = TYPES | VALUES | MACROS;
 
 /// The namespaces that `item` has its name in. A `macro_rules!` is left out: it is there only for what comes after it.
 fn spaces_of(item: &SyntaxNode) -> u8 {
-    spaces_of_green(&item.green())
+    spaces_of_green(item.green())
 }
 
 /// [`spaces_of`], with no node made.
@@ -1608,8 +1608,6 @@ pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(S
         let is_a_primitive = spot.is_a_primitive();
         open.retain(|&i| {
             let c = &found[i];
-            let seen = Seen::Own(&c.scope, &c.own);
-            let is_a_macro = c.kind == Kind::Macro;
             let import = Import {
                 name: word,
                 path: &c.path,
@@ -1617,12 +1615,11 @@ pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(S
                 is_alike: false,
                 std_around: 0,
                 is_root: false,
-                is_a_macro,
+                is_a_macro: c.kind == Kind::Macro,
                 spaces: c.spaces,
                 gives_no_type: false,
-                seen,
+                seen: Seen::Own(&c.scope, &c.own),
             };
-            // Nothing that the crate says makes a variable the import.
             if code.is_a_local(&spot, &import) {
                 return true;
             }

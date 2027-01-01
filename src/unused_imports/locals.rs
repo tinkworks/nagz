@@ -102,7 +102,7 @@ fn has(pat: &GreenNodeData, name: &str) -> bool {
 }
 
 fn binds(pat: Option<ast::Pat>, name: &str) -> bool {
-    pat.is_some_and(|pat| has(&pat.syntax().green(), name))
+    pat.is_some_and(|pat| has(pat.syntax().green(), name))
 }
 
 /// Whether a parameter of the function or the closure `of` is `name`. One with an attribute may be in some builds alone.
@@ -197,20 +197,17 @@ fn is_of_a_pattern(kind: SyntaxKind) -> bool {
 fn is_a_value_in_tokens(token: &SyntaxToken) -> bool {
     let mut trees = token.parent_ancestors().filter(|a| a.kind() == SyntaxKind::TOKEN_TREE).peekable();
     while let Some(tree) = trees.next() {
-        let name = match trees.peek() {
-            Some(_) => {
-                // Brackets in the arguments, which may be of another call.
-                let bang = tree.first_token().and_then(|open| before(&open)).filter(|t| t.text() == "!");
-                let Some(name) = bang.and_then(|t| before(&t)).filter(|t| t.kind() == SyntaxKind::IDENT) else { continue };
-                name.text().to_string()
-            }
-            None => {
-                let path = tree.parent().and_then(ast::MacroCall::cast).and_then(|call| call.path());
-                match path.and_then(|path| segments(&path)).as_deref() {
-                    Some([name]) => name.clone(),
-                    _ => return false,
-                }
-            }
+        let name = if trees.peek().is_some() {
+            // Brackets in the arguments, which may be of another call.
+            let bang = tree.first_token().and_then(|open| before(&open)).filter(|t| t.text() == "!");
+            let Some(name) = bang.and_then(|t| before(&t)).filter(|t| t.kind() == SyntaxKind::IDENT) else { continue };
+            name.text().to_string()
+        } else {
+            let path = tree.parent().and_then(ast::MacroCall::cast).and_then(|call| call.path());
+            let Some([name]) = path.and_then(|path| segments(&path)).and_then(|names| <[String; 1]>::try_from(names).ok()) else {
+                return false;
+            };
+            name
         };
         if !keeps_arguments(&name) {
             return false;
