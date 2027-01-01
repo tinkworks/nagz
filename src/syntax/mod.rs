@@ -494,7 +494,7 @@ static FAMILIES: &[Family] = {
         declared("locals", locals::wants, |node, at, sink| locals::check(node, at.config, at.own, at.outside, sink)).of(locals::LINTS),
         declared("ordering", ordering::wants, |node, at, sink| ordering::check(node, at.config, at.own, at.outside, &at.one_build, sink))
             .of(ordering::LINTS),
-        declared("placeholders", placeholders::wants, |node, at, sink| placeholders::check(node, at.config, at.own, at.outside, sink))
+        declared("placeholders", placeholders::wants, |node, at, sink| placeholders::check(node, at.config, at.outside, sink))
             .of(placeholders::LINTS),
         declared("mixed_reads", mixed_reads::wants, |node, at, sink| mixed_reads::check(node, at.config, at.outside, sink))
             .of(mixed_reads::LINTS),
@@ -509,7 +509,7 @@ static FAMILIES: &[Family] = {
         declared("float_consts", float_consts::wants, |node, at, sink| float_consts::check(node, at.config, at.own, at.outside, sink))
             .of(float_consts::LINTS),
         declared("provided_methods", provided_methods::wants, |node, at, sink| {
-            provided_methods::check(node, at.config, at.own, at.outside, sink);
+            provided_methods::check(node, at.config, at.outside, sink);
         })
         .of(provided_methods::LINTS),
         declared("slice_asserts", slice_asserts::wants, |node, at, sink| slice_asserts::check(node, at.config, at.own, at.outside, sink))

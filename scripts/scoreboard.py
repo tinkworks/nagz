@@ -84,7 +84,7 @@ RUSTC_LINTS = {
 }
 # The fixtures whose module isn't `pub`: clippy doesn't look for `single_component_path_imports` in a `pub` one. A
 # `pub use` exports their items all the same, which `missing_safety_doc` needs.
-PRIVATE = {"single_component_path_imports", "violations"}
+PRIVATE = {"expansions_beside_calls", "single_component_path_imports", "violations"}
 
 
 def env():

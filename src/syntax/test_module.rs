@@ -141,6 +141,26 @@ pub(super) fn passes_over_a_module(test_module: &SyntaxNode, config: &Config) ->
     after.any(|i| !left_out(&i, &config.features) && a_module_left_out_here(&i, config)) || before.any(|i| is_passed_over(&i, config))
 }
 
+/// May what is around one of `calls`, each in what the one before it writes, take the finding on `test_module` away? That may be a test module before
+/// it, or an item after it that makes clippy say nothing: any but one without an attribute that is neither a module nor a macro's. In a module that
+/// the call writes too there is nothing of those.
+pub(super) fn depends_on_what_is_around(test_module: &SyntaxNode, calls: &[SyntaxNode]) -> bool {
+    if test_module.ancestors().skip(1).any(|n| n.kind() == SyntaxKind::MODULE) {
+        return false;
+    }
+    let is_plain = |item: &ast::Item| match item {
+        ast::Item::Module(_) | ast::Item::MacroCall(_) | ast::Item::ExternBlock(_) => false,
+        _ => own_attrs(item.syntax()).next().is_none(),
+    };
+    let may_be_one =
+        |item: &ast::Item| matches!(item, ast::Item::Module(m) if m.item_list().is_some() && own_attrs(item.syntax()).next().is_some());
+    calls.iter().any(|call| {
+        let mut after = crate::work::counted(call.siblings(Direction::Next).skip(1)).filter_map(ast::Item::cast);
+        let mut before = crate::work::counted(call.siblings(Direction::Prev).skip(1)).filter_map(ast::Item::cast);
+        !after.all(|i| is_plain(&i)) || before.any(|i| may_be_one(&i))
+    })
+}
+
 /// Is `item` known to be in clippy's build with `cfg(test)` here, as far as its own attributes say?
 fn is_here(item: &ast::Item, config: &Config) -> bool {
     let attrs: Vec<String> = own_attrs(item.syntax()).collect();

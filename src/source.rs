@@ -23,7 +23,7 @@ use crate::{Config, Level, Lint, Suggestion, cfg, nesting, tokens, work};
 #[cfg(feature = "types")]
 use ra_ap_syntax::SyntaxElement;
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasName};
-use ra_ap_syntax::{AstNode, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::{AstNode, Direction, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::{Cell, LazyCell, RefCell};
@@ -1010,6 +1010,49 @@ fn asks_for_expansions(config: &Config) -> bool {
 /// What takes a finding with the text that has it and its place there.
 type Placed<'a> = dyn FnMut(Lint, Level, (crate::expansion::Source, TextSize), &str) + 'a;
 
+/// The inline modules that `node` is in, as far as its tree goes.
+fn modules_around(node: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> + use<> {
+    node.ancestors().skip(1).filter(|n| n.kind() == SyntaxKind::MODULE)
+}
+
+/// What comes after `node` in its list.
+fn after(node: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> + use<> {
+    crate::work::counted(node.siblings(Direction::Next).skip(1))
+}
+
+/// Has a definition a part in one of the nodes that `beside` has for a call which `made` is in and another call writes? `written` is what the calls of
+/// the file write. One that isn't among them may be a definition's.
+fn a_definition_has<I: Iterator<Item = SyntaxNode>>(
+    made: &crate::expansion::Expanded,
+    written: &[crate::expansion::Expanded],
+    beside: impl Fn(&SyntaxNode) -> I,
+) -> bool {
+    made.calls.iter().skip(1).any(|call| {
+        let root = call.ancestors().last();
+        let outer = LazyCell::new(|| written.iter().find(|outer| root.as_ref() == Some(&outer.root)));
+        beside(call).any(|node| outer.is_none_or(|outer| !outer.has(&node, Within::Given)))
+    })
+}
+
+/// Does what a definition writes around `node`, in `made` or in what the calls around that write, take the finding of `lint` away?
+fn is_beside_a_definition_s(
+    lint: Lint,
+    node: &SyntaxNode,
+    made: &crate::expansion::Expanded,
+    written: &[crate::expansion::Expanded],
+) -> bool {
+    let is_given = |node: SyntaxNode| made.has(&node, Within::Given);
+    match lint {
+        // Clippy doesn't look in a module of the definition's for it.
+        Lint::SingleComponentPathImports => !modules_around(node).all(is_given) || a_definition_has(made, written, modules_around),
+        // An item of the definition's after the test module makes clippy say nothing. In a module that the call writes too there are no others.
+        Lint::ItemsAfterTestModule => {
+            !after(node).all(is_given) || modules_around(node).next().is_none() && a_definition_has(made, written, after)
+        }
+        _ => false,
+    }
+}
+
 /// Give `found` what the lints find in `written`, the code that macros write in `file`, for the crates at `at` in `crates`: each with its
 /// place in the text that has it. One that two calls give is there twice.
 fn lint_expansions(
@@ -1033,6 +1076,7 @@ fn lint_expansions(
     });
     // Kept here, as `single_option_map` asks for the names of the expansion each time.
     let declares = LazyCell::new(|| crate::syntax::declared_in(file.syntax()));
+    let has_a_glob = LazyCell::new(|| crate::syntax::provided_methods::has_a_glob_import(file.syntax()));
     // The definitions of other files that have an `unsafe`, as trees. What a macro writes doesn't have the comments of its text.
     let definitions: RefCell<BTreeMap<usize, Option<SyntaxNode>>> = RefCell::default();
     let is_explained = |(of, at): (crate::expansion::Source, TextSize)| {
@@ -1074,9 +1118,13 @@ fn lint_expansions(
                     || is_the_file_s()
                     // Of `f(($e))` the parentheses around what the call gives are nobody's in the expansion.
                     || lint == Lint::DoubleParens && !made.gives(node)
+                    || lint == Lint::UnusedParens && !made.gives_parentheses(start)
                     || lint == Lint::NeedlessElse && has_comment_before_else(file, made, node)
                     // All of it is of one of them: clippy has nothing for a definition's `a + $b == ONE` and `(a[0], a[$b])`.
                     || matches!(lint, Lint::FloatCmpConst | Lint::TupleArrayConversions) && !made.has(node, Within::OneOf)
+                    || lint == Lint::MissingTraitMethods
+                        && crate::syntax::provided_methods::may_be_of_another_trait(node, &made.calls, &|name| declares(name), &|| *has_a_glob)
+                    || is_beside_a_definition_s(lint, node, made, written)
                     // Among the tokens that a definition gives a macro of std's, the `+` may be the call's: clippy has nothing there.
                     || lint == Lint::StringAdd && node.kind() == SyntaxKind::MACRO_CALL && !given(node)
                     || crate::syntax::around_calls::hides(lint, node, start, &made.calls, config)
