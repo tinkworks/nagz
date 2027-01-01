@@ -317,6 +317,34 @@ fn a_display_in_another_module_or_a_body_is_shadowed() {
 }
 
 #[test]
+fn a_to_string_in_an_impl_for_an_alias_is_the_type_s() {
+    let of = |aliases: &str, on: &str, other: &str| {
+        let lib = format!("mod m;\n{aliases}\n{}", TO_STRING.replace("impl S", &format!("impl {on}")));
+        [Lint::InherentToString, Lint::InherentToStringShadowDisplay]
+            .map(|lint| in_crate(&[("src/lib.rs", &lib), ("src/m.rs", other)], lint).len())
+    };
+    for (aliases, on) in [("type B = S;", "B"), ("type C = B; type B = (S);", "(C)")] {
+        assert_eq!(of(aliases, on, ""), [1, 0], "{aliases}");
+        assert_eq!(of(aliases, on, DISPLAY), [0, 1], "{aliases}");
+    }
+    // The crate has the alias wherever it has the `impl`, or rustc refuses it.
+    assert_eq!(of("#[cfg(target_feature = \"avx\")] type B = S;", "B", ""), [1, 0]);
+    // An alias with parameters, one in a circle, one of another module's type, and one whose name is something else in the other build.
+    for aliases in [
+        "type B<T> = S;",
+        "type B = B;",
+        "type B = m::T;",
+        "#[cfg(target_feature = \"avx\")] type B = S;\n#[cfg(not(target_feature = \"avx\"))] use m::T as B;",
+        "#[cfg(target_feature = \"avx\")] type B = S;\n#[cfg(not(target_feature = \"avx\"))] type B = m::T;",
+    ] {
+        assert_eq!(of(aliases, "B", "pub struct T;"), [0, 0], "{aliases}");
+    }
+    let body = format!("fn f() {{\ntype B = S;\n{}}}\n", TO_STRING.replace("impl S", "impl B"));
+    let said = |lint, text: &str| found(lint, text).into_iter().map(|(.., message)| message).collect::<Vec<_>>();
+    assert_eq!(said(Lint::InherentToString, &body), ["implementation of inherent method `to_string(&self) -> String` for type `f::S`"]);
+}
+
+#[test]
 fn a_to_string_of_a_type_whose_name_is_an_import_in_the_other_build_is_found() {
     for other in ["use m::T as S;", "use std::string::String as S;", "type S = m::T;"] {
         let lib = |display: &str| {

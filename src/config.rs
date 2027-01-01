@@ -729,6 +729,12 @@ impl Config {
         [false, true].iter().any(|&test| predicates.clone().all(|p| self.built_here(p, test) == Some(true)))
     }
 
+    /// Whether the attribute `attr`, as [`crate::modtree::attr_text`] gives it, leaves what it is on in the build here with `cfg(test)` or without
+    /// it, by [`Config::built_here`]: only a `cfg` may leave it out, also one that a `cfg_attr` gives. `None` where that isn't known.
+    pub(crate) fn keeps(&self, attr: &str, test: bool) -> Option<bool> {
+        crate::source::keeps(attr, &|when| self.built_here(when, test))
+    }
+
     /// Whether that build is known to have what is under all of `attrs`. Where [`Config::leaves_out`] says no too, that isn't known.
     pub(crate) fn surely_has<'a>(&self, test: bool, mut attrs: impl Iterator<Item = &'a str>) -> bool {
         let known = |when: &str| self.surely_here(when, test);

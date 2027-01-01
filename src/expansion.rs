@@ -851,7 +851,9 @@ impl<'a> Expander<'a> {
             name_std_s_alone(&mut expansion, &exports);
         }
         self.written += expansion.text.len();
-        if self.written > self.most || expansion.segments.is_empty() {
+        // That a call writes none of the items around it says what is before the next one. A library may have another version.
+        let is_nothing = expansion.segments.is_empty() && !(known_as.library.is_none() && is_in_a_list(call.node));
+        if self.written > self.most || is_nothing {
             return None;
         }
         let (before, after) = around(call.node)?;
@@ -935,6 +937,11 @@ pub(crate) fn of_libraries(
     } else {
         Vec::new()
     }
+}
+
+/// Whether the call `node` stands where a module, a trait or an `impl` has its items.
+fn is_in_a_list(node: &SyntaxNode) -> bool {
+    is_among_items(node) || node.parent().is_some_and(|p| p.kind() == SyntaxKind::ASSOC_ITEM_LIST)
 }
 
 /// Whether the call `node` stands where a module has its items.

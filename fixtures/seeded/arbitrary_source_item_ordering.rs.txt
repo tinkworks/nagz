@@ -184,6 +184,28 @@ impl Calling {
     fn a() {} //~ clippy::arbitrary_source_item_ordering
 }
 
+macro_rules! nothing { //~ clippy::arbitrary_source_item_ordering
+    () => {};
+}
+
+mod given_a_cfg { //~ clippy::arbitrary_source_item_ordering
+    #[cfg_attr(unix, cfg(windows))]
+    fn off() {}
+    struct A;
+    #[cfg_attr(unix, cfg(not(windows)))]
+    fn on() {}
+    struct B; //~ clippy::arbitrary_source_item_ordering
+    // Passed over, like the other tests.
+    #[cfg_attr(all(), cfg(test))]
+    const C: u8 = 1;
+}
+
+mod nothing_written {
+    fn first() {}
+    nothing!();
+    struct A; //~ clippy::arbitrary_source_item_ordering
+}
+
 fn main() {
     struct Local {
         b: u8,

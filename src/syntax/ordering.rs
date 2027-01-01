@@ -8,7 +8,7 @@ use super::scan::wanted;
 use super::{BuildSink, OneBuild, Place, Sink, bare, leading};
 use crate::expansion::Expanded;
 use crate::order_options::OrderOptions;
-use crate::source::{head_start, is_test_attr, own_attrs, predicate};
+use crate::source::{head_start, is_test_attr, keeps, may_give, own_attrs, predicate};
 use crate::syntax::arguments::{OwnMacros, is_known_std};
 use crate::syntax::constructs::is_checked;
 use crate::syntax::restrictions::gives_a_cfg;
@@ -310,7 +310,8 @@ impl At<'_> {
         }
     }
 
-    /// Which builds have `child` of `list`, of those that this is in?
+    /// Which builds have `child` of `list`, of those that this is in? Clippy passes over an item of a module that has a `cfg(test)`, by a
+    /// `cfg_attr` too: that is as if it weren't there.
     fn presence(&self, child: Child<'_>, list: &SyntaxNode) -> InBuilds {
         // Most attributes say nothing of it, and a test's says it by its name: no node is made for these.
         if !child.has_an_attribute_with(|word| matches!(word, "cfg" | "cfg_attr")) {
@@ -323,17 +324,25 @@ impl At<'_> {
             };
         }
         let Some(node) = child.node(list) else { return [Presence::Unknown; 2] };
+        let is_passed_over =
+            child.kind != SyntaxKind::MACRO_CALL && matches!(self.node.kind(), SyntaxKind::MODULE | SyntaxKind::SOURCE_FILE);
+        let here = |when: &str| self.config.surely_here(when, true);
         let mut all = THERE;
         for attribute in own_attrs(&node) {
+            if is_passed_over && may_give(&attribute, "cfg(test)", &|when| here(when) == Some(false)) {
+                // It is only known to be passed over where each predicate is known to hold.
+                let is_given = may_give(&attribute, "cfg(test)", &|when| here(when) != Some(true));
+                all = within(all, [Presence::There, if is_given { Presence::Gone } else { Presence::Unknown }]);
+            }
             let is = if attribute == "test" {
                 A_TEST
-            } else if let Some(when) = predicate(&attribute) {
-                [false, true].map(|test| match self.config.surely_here(when, test) {
+            } else if predicate(&attribute).is_some() || gives_a_cfg(&attribute) {
+                [false, true].map(|test| match keeps(&attribute, &|when| self.config.surely_here(when, test)) {
                     Some(true) => Presence::There,
                     Some(false) => Presence::Gone,
                     None => Presence::Unknown,
                 })
-            } else if gives_a_cfg(&attribute) || is_test_attr(&attribute) {
+            } else if is_test_attr(&attribute) {
                 [Presence::Unknown; 2]
             } else {
                 continue;
@@ -352,11 +361,10 @@ impl At<'_> {
         };
         for child in Child::all(list.green(), list.text_range().start()) {
             let Some(node) = child.node(&list).filter(|node| made.writes(node)) else { continue };
-            let is = within(is, self.presence(child, &list));
             if child.kind == SyntaxKind::MACRO_CALL {
-                self.written_by(&node, is, out);
+                self.written_by(&node, within(is, self.presence(child, &list)), out);
             } else if let Some(item) = self.read(child, &list) {
-                out.push((Some(item.owned()), is));
+                out.push((Some(item.owned()), within(is, self.presence(child, &list))));
             }
         }
     }
@@ -425,7 +433,7 @@ impl At<'_> {
     /// What `child` of `list` is compared by, where that is one of the node's items; `None` for one that clippy doesn't look at.
     fn read<'g>(&self, child: Child<'g>, list: &SyntaxNode) -> Option<Item<'g>> {
         match self.node.kind() {
-            SyntaxKind::MODULE | SyntaxKind::SOURCE_FILE => self.item_of_module(child, list),
+            SyntaxKind::MODULE | SyntaxKind::SOURCE_FILE => self.item(child, list),
             _ => self.associated_item(child),
         }
     }
@@ -459,7 +467,7 @@ impl At<'_> {
                 }
                 continue;
             }
-            let Some(item) = self.item_of_module(child, &list) else { continue };
+            let Some(item) = self.item(child, &list) else { continue };
             let is = self.presence(child, &list);
             let wrong = before.say(is, |b: &Item<'_>| match b.group.cmp(&item.group) {
                 Ordering::Greater => Some("incorrect ordering of items (module item groupings specify another order)"),
@@ -473,14 +481,6 @@ impl At<'_> {
             }
             before.then(Some(item), is);
         }
-    }
-
-    /// [`At::item`], but for the tests, which clippy passes over.
-    fn item_of_module<'g>(&self, child: Child<'g>, list: &SyntaxNode) -> Option<Item<'g>> {
-        let item = self.item(child, list)?;
-        let is_for_tests =
-            child.has_an_attribute_with(|word| word == "cfg") && child.node(list).is_some_and(|n| own_attrs(&n).any(|a| a == "cfg(test)"));
-        (!is_for_tests).then_some(item)
     }
 
     fn is_thread_local(&self, call: &ast::MacroCall) -> bool {
@@ -569,7 +569,7 @@ fn implemented(node: &SyntaxNode) -> Option<String> {
 
 /// What the lint gets wrong ([`Lint::gap`]).
 pub(crate) const GAP: &str = "an item, a field or a variant under a `cfg` that isn't known to be on or off here has no finding itself, and one after it has one only where it has one with it and \
-     without it; what is after a macro's call that isn't std's, of a library's macro, of one that isn't known or of one that writes nothing, is compared with nothing; where `trait-impl-item-order` \
+     without it; what is after a macro's call that isn't std's, of a library's macro or of one that isn't known, is compared with nothing; where `trait-impl-item-order` \
      allows the order of the trait, an `impl` of one is left alone; the items that a macro writes have no finding themselves, nor have those in a macro's arguments, and those that an attribute macro \
      writes or takes away";
 
@@ -668,6 +668,18 @@ mod tests {
             ("struct S { #[cfg(test)] c: u8, b: u8, #[cfg(not(test))] a: u8 }", vec![32, 57]),
             ("enum E { #[cfg(not(test))] C, B, #[cfg(test)] A }", vec![31, 47]),
             ("impl S { #[cfg(test)] fn c() {} fn b() {} #[cfg(not(test))] fn a() {} const Z: u8 = 1; }", vec![36, 64, 71]),
+            // By a `cfg_attr`.
+            ("#[cfg_attr(unix, cfg(windows))] fn f() {} struct S;", vec![]),
+            ("#[cfg_attr(unix, cfg(not(windows)))] fn f() {} struct S;", vec![55]),
+            ("#[cfg_attr(test, cfg(any()))] fn f() {} struct S;", vec![48]),
+            ("#[cfg_attr(target_feature = \"avx\", cfg(any()))] fn f() {} struct S;", vec![]),
+            // Clippy passes over the tests of a module, in the build where they are marked.
+            ("fn f() {} #[cfg_attr(all(), cfg(test))] struct S; fn e() {}", vec![]),
+            ("fn f() {} #[cfg_attr(test, cfg(test))] struct S;", vec![47]),
+            // It isn't known whether this one is marked.
+            ("fn f() {} #[cfg_attr(target_feature = \"avx\", cfg(test))] struct S; struct T;", vec![]),
+            ("fn f() {} #[cfg_attr(all(), cfg_attr(target_feature = \"avx\", cfg(test)))] struct S; struct T;", vec![]),
+            ("struct S { b: u8, #[cfg_attr(all(), cfg(test))] a: u8 }", vec![49]),
             // No build has both.
             ("#[cfg(test)] mod m { #[cfg(not(test))] fn f() {} struct S; }", vec![]),
             ("#[cfg(not(test))] fn f() {} #[cfg(any(test, windows))] struct S;", vec![]),
@@ -680,7 +692,8 @@ mod tests {
     fn what_a_macro_writes_is_before_what_comes_after_its_call() {
         const MACROS: &str = "macro_rules! f { ($n:ident) => { fn $n() {} }; } macro_rules! s { () => { struct G; }; } \
                               macro_rules! fs { () => { fn g() {} s!(); }; } macro_rules! i { ($i:item) => { $i }; } \
-                              macro_rules! t { () => { #[cfg(not(test))] fn g() {} }; } macro_rules! d { () => { fn b(); }; }";
+                              macro_rules! t { () => { #[cfg(not(test))] fn g() {} }; } macro_rules! d { () => { fn b(); }; } \
+                              macro_rules! n { () => {}; } macro_rules! nn { () => { n!(); n!(); }; }";
         for (text, at) in [
             ("mod m { f!(g); struct S; }", vec![23]),
             ("mod m { fn f() {} s!(); struct T; }", vec![]),
@@ -694,6 +707,10 @@ mod tests {
             ("mod m { fn f() {} #[cfg(windows)] s!(); const A: u8 = 1; }", vec![47]),
             ("struct S; impl S { f!(b); fn a() {} }", vec![30]),
             ("trait T { d!(); fn a(); }", vec![20]),
+            // One that writes nothing.
+            ("mod m { fn f() {} n!(); struct S; }", vec![32]),
+            ("mod m { fn f() {} nn!(); struct S; }", vec![33]),
+            ("struct S; impl S { fn b() {} n!(); fn a() {} }", vec![39]),
             // One that isn't known.
             ("mod m { f!(g); other!(); struct S; }", vec![]),
         ] {

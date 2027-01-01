@@ -164,3 +164,23 @@ pub mod its_nested {
         }
     }
 }
+
+pub struct ItsAliased;
+type ItsAlias = ItsAliased;
+type ItsAliasAgain = ItsAlias;
+
+impl ItsAliasAgain {
+    fn to_string(&self) -> String { //~ clippy::inherent_to_string
+        String::new()
+    }
+}
+
+pub fn body_with_an_alias() {
+    struct ItsInnerAliased<T>(T);
+    type ItsInnerAlias = ItsInnerAliased<u8>;
+    impl ItsInnerAlias {
+        fn to_string(&self) -> String { //~ clippy::inherent_to_string
+            String::new()
+        }
+    }
+}

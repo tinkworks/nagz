@@ -4,7 +4,9 @@
 use super::super::std_items::Std;
 use super::super::{OneBuild, Sink};
 use super::conversions::candidate;
-use super::types::{Holds, aliased_adt_in, holds_self, may_be_given_impls, own_adt, own_adt_in, own_adts, parameters, std_type, unparen};
+use super::types::{
+    Holds, aliased_adt_in, aliased_adts, aliased_in, holds_self, may_be_given_impls, own_adt, parameters, std_type, unparen,
+};
 use super::{bare, built_in, implements, may_be_rewritten, scope};
 use crate::gated::{Candidate, Implemented, Via, When, in_modules};
 use crate::modtree::squeeze;
@@ -104,7 +106,7 @@ pub(super) fn to_string(imp: &ast::Impl, out: &mut Vec<Candidate>) {
     }
     for function in methods(imp) {
         let Some(self_ty) = imp.self_ty().map(unparen) else { continue };
-        let adts = own_adts(imp, &self_ty);
+        let (adts, self_ty) = aliased_adts(imp, self_ty);
         let Some(adt) = adts.first() else { continue };
         // One that is there whenever the method is settles it.
         if displays(imp, adt).iter().any(|d| super::cfgs(d.syntax()).is_empty()) {
@@ -138,16 +140,16 @@ fn built_with_tests(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
 pub(super) fn to_string_here(imp: &ast::Impl, config: &Config, one_build: &OneBuild, sink: &mut Sink<'_>) {
     for function in methods(imp) {
         let Some(self_ty) = imp.self_ty().map(unparen) else { continue };
-        let (adts, has) = (own_adt_in(&self_ty, config), built_with_tests(function.syntax(), config));
+        let (adts, has) = (aliased_in(&self_ty, config), built_with_tests(function.syntax(), config));
         let in_build = |build: usize| {
-            let adt = adts[build].as_ref().filter(|_| has[build] == Some(true))?;
+            let (adt, self_ty) = adts[build].as_ref().filter(|_| has[build] == Some(true))?;
             let said = |lint, message: String| Some((lint, function.syntax().clone(), head_start(function.syntax()), message.into()));
             let is_there = |d: &ast::Impl| built_with_tests(d.syntax(), config)[build] == Some(true);
             if displays(imp, adt).iter().any(is_there)
                 || scope::displays_in_bodies(imp.syntax()).iter().any(|d| is_there(d) && is_display_of(d, adt, config, build))
             {
                 // With parameters, whether these are such as `Display` is for isn't known.
-                return parameters(adt).is_empty().then(|| said(Lint::InherentToStringShadowDisplay, shadows_a_display(&self_ty)))?;
+                return parameters(adt).is_empty().then(|| said(Lint::InherentToStringShadowDisplay, shadows_a_display(self_ty)))?;
             }
             if in_modules(imp.syntax()) || may_be_given_impls(adt) {
                 return None;
@@ -157,7 +159,7 @@ pub(super) fn to_string_here(imp: &ast::Impl, config: &Config, one_build: &OneBu
             let body = scope::written(&list);
             let under = body.under("Display", bare(name.text()), &super::Renamed::new());
             let is_there = under.iter().any(|cfgs| super::may_be_there(cfgs, build == 1, config));
-            if is_there { None } else { said(Lint::InherentToString, lacks_a_display(&self_ty)) }
+            if is_there { None } else { said(Lint::InherentToString, lacks_a_display(self_ty)) }
         };
         one_build.report([0, 1].map(in_build), sink);
     }

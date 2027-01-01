@@ -9,9 +9,10 @@
 use super::arguments::{self, CALL_AT, OwnMacros};
 use super::bindings::names_a_constant;
 use super::constructs::is_checked;
+use super::restrictions::may_leave_out;
 use super::scan::{Demand, wanted};
 use super::{Place, Sink, bare, leading};
-use crate::source::{cfg_attr, own_attrs, predicate};
+use crate::source::own_attrs;
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasGenericArgs, HasLoopBody, HasName};
@@ -245,17 +246,11 @@ impl Walk<'_, '_> {
         if leading(node).next().is_none() {
             return true;
         }
-        let mut predicates = Vec::new();
-        for attribute in own_attrs(node) {
-            if cfg_attr(&attribute).is_some_and(|(_, given)| given.iter().any(|a| a.starts_with("cfg"))) {
-                return false;
-            }
-            predicates.extend(predicate(&attribute).map(str::to_string));
-        }
-        if predicates.is_empty() {
+        let cfgs: Vec<String> = own_attrs(node).filter(|a| may_leave_out(a)).collect();
+        if cfgs.is_empty() {
             return true;
         }
-        let has = |test: bool| predicates.iter().all(|p| self.config.built_here(p, test) == Some(true));
+        let has = |test: bool| cfgs.iter().all(|a| self.config.keeps(a, test) == Some(true));
         let (here, there) = (has(self.test), has(!self.test));
         self.differs |= here != there;
         here
