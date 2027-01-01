@@ -284,6 +284,7 @@ pub enum Lint {
     ReprPackedWithoutAbi,
     ReserveAfterInitialization,
     RestPatInFullyBoundStructs,
+    RestPatternAccessibleField,
     ReturnAndThen,
     ReversedEmptyRanges,
     SameFunctionsInIfCondition,
@@ -350,6 +351,7 @@ pub enum Lint {
     Unimplemented,
     UnnecessaryClippyCfg,
     UnnecessaryLiteralBound,
+    UnnecessaryRestPattern,
     UnnecessarySafetyComment,
     UnnecessarySafetyDoc,
     UnnecessarySelfImports,
@@ -382,6 +384,7 @@ pub enum Lint {
     UnwrapUsed,
     UpperCaseAcronyms,
     UseDebug,
+    UseSelf,
     UselessAttribute,
     UselessConcat,
     UselessLetIfSeq,
@@ -719,6 +722,7 @@ impl Lint {
         Lint::ReprPackedWithoutAbi,
         Lint::ReserveAfterInitialization,
         Lint::RestPatInFullyBoundStructs,
+        Lint::RestPatternAccessibleField,
         Lint::ReturnAndThen,
         Lint::ReversedEmptyRanges,
         Lint::SameFunctionsInIfCondition,
@@ -785,6 +789,7 @@ impl Lint {
         Lint::Unimplemented,
         Lint::UnnecessaryClippyCfg,
         Lint::UnnecessaryLiteralBound,
+        Lint::UnnecessaryRestPattern,
         Lint::UnnecessarySafetyComment,
         Lint::UnnecessarySafetyDoc,
         Lint::UnnecessarySelfImports,
@@ -817,6 +822,7 @@ impl Lint {
         Lint::UnwrapUsed,
         Lint::UpperCaseAcronyms,
         Lint::UseDebug,
+        Lint::UseSelf,
         Lint::UselessAttribute,
         Lint::UselessConcat,
         Lint::UselessLetIfSeq,
@@ -1117,6 +1123,7 @@ impl Lint {
             Lint::ReprPackedWithoutAbi => "clippy::repr_packed_without_abi",
             Lint::ReserveAfterInitialization => "clippy::reserve_after_initialization",
             Lint::RestPatInFullyBoundStructs => "clippy::rest_pat_in_fully_bound_structs",
+            Lint::RestPatternAccessibleField => "clippy::rest_pattern_accessible_field",
             Lint::ReturnAndThen => "clippy::return_and_then",
             Lint::ReversedEmptyRanges => "clippy::reversed_empty_ranges",
             Lint::SameFunctionsInIfCondition => "clippy::same_functions_in_if_condition",
@@ -1183,6 +1190,7 @@ impl Lint {
             Lint::UnexpectedCfgs => "unexpected_cfgs",
             Lint::UnnecessaryClippyCfg => "clippy::unnecessary_clippy_cfg",
             Lint::UnnecessaryLiteralBound => "clippy::unnecessary_literal_bound",
+            Lint::UnnecessaryRestPattern => "clippy::unnecessary_rest_pattern",
             Lint::UnnecessarySafetyComment => "clippy::unnecessary_safety_comment",
             Lint::UnnecessarySafetyDoc => "clippy::unnecessary_safety_doc",
             Lint::UnnecessarySelfImports => "clippy::unnecessary_self_imports",
@@ -1216,6 +1224,7 @@ impl Lint {
             Lint::UnusualByteGroupings => "clippy::unusual_byte_groupings",
             Lint::UnwrapUsed => "clippy::unwrap_used",
             Lint::UpperCaseAcronyms => "clippy::upper_case_acronyms",
+            Lint::UseSelf => "clippy::use_self",
             Lint::UselessAttribute => "clippy::useless_attribute",
             Lint::UselessConcat => "clippy::useless_concat",
             Lint::UselessLetIfSeq => "clippy::useless_let_if_seq",
@@ -1411,6 +1420,7 @@ impl Lint {
             | Lint::RefPatterns
             | Lint::RenamedFunctionParams
             | Lint::RestPatInFullyBoundStructs
+            | Lint::RestPatternAccessibleField
             | Lint::ReturnAndThen
             | Lint::SameFunctionsInIfCondition
             | Lint::SameNameMethod
@@ -1453,6 +1463,7 @@ impl Lint {
             | Lint::UndocumentedUnsafeBlocks
             | Lint::UnicodeNotNfc
             | Lint::Unimplemented
+            | Lint::UnnecessaryRestPattern
             | Lint::UnnecessaryLiteralBound
             | Lint::UnnecessarySafetyComment
             | Lint::UnnecessarySafetyDoc
@@ -1473,6 +1484,7 @@ impl Lint {
             | Lint::UnwrapInResult
             | Lint::UnwrapUsed
             | Lint::UseDebug
+            | Lint::UseSelf
             | Lint::UselessLetIfSeq
             | Lint::VerboseBitMask
             | Lint::VerboseFileReads
@@ -1937,6 +1949,7 @@ impl Lint {
             | Lint::RefPatterns
             | Lint::RenamedFunctionParams
             | Lint::RestPatInFullyBoundStructs
+            | Lint::RestPatternAccessibleField
             | Lint::ReturnAndThen
             | Lint::SameNameMethod
             | Lint::SelfNamedModuleFiles
@@ -1959,6 +1972,7 @@ impl Lint {
             | Lint::TryErr
             | Lint::UndocumentedUnsafeBlocks
             | Lint::Unimplemented
+            | Lint::UnnecessaryRestPattern
             | Lint::UnnecessarySafetyComment
             | Lint::UnnecessarySafetyDoc
             | Lint::UnnecessarySelfImports
@@ -1991,6 +2005,7 @@ impl Lint {
             | Lint::SearchIsSome
             | Lint::SetContainsOrInsert
             | Lint::SingleOptionMap
+            | Lint::UseSelf
             | Lint::StringLitAsBytes
             | Lint::SuboptimalFlops
             | Lint::SuspiciousOperationGroupings
@@ -2566,8 +2581,8 @@ impl Lint {
             Lint::SingleComponentPathImports => "a `self::name` in a macro's tokens counts as a use of the import",
             Lint::TabsInDocComments => "docs under an attribute that may be a macro, or in a macro's arguments",
             Lint::UnneededWildcardPattern => {
-                "a struct's pattern where `rest_pattern_accessible_field` is on; code that a macro of another file writes, which clippy \
-                 reports where it is written"
+                "a struct's pattern in a file below a module that turns `rest_pattern_accessible_field` on, of which clippy says nothing; code that a \
+                 macro of another file writes, which clippy reports where it is written"
             }
             Lint::UnsafeRemovedFromName => "an import that a macro writes",
             Lint::BoxCollection
@@ -2894,6 +2909,8 @@ impl Lint {
             Lint::FiletypeIsFile | Lint::MutexAtomic | Lint::MutexInteger | Lint::VerboseFileReads => crate::syntax::std_values::gap(self),
             Lint::ShadowReuse | Lint::ShadowSame | Lint::ShadowUnrelated => crate::syntax::shadowing::GAP,
             Lint::AbsolutePaths => crate::syntax::absolute_paths::GAP,
+            Lint::RestPatternAccessibleField | Lint::UnnecessaryRestPattern => crate::syntax::rest_patterns::GAP,
+            Lint::UseSelf => crate::syntax::self_names::GAP,
             Lint::AllocInsteadOfCore | Lint::StdInsteadOfAlloc | Lint::StdInsteadOfCore => crate::syntax::std_crates::GAP,
             Lint::InlineAsmX86AttSyntax | Lint::InlineAsmX86IntelSyntax => crate::syntax::asm::GAP,
             Lint::SuspiciousOperationGroupings => crate::syntax::groupings::GAP,

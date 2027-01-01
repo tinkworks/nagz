@@ -687,6 +687,8 @@ pub(super) fn check(
     let walk = points_within
         || may_find(tree, takes, config)
         || has_a_placeholder(tree, takes)
+        || super::self_names::may_find(tree, outside)
+        || super::rest_patterns::may_find(tree)
         || super::flow::may_find(name.text(), tree, config)
         || super::uses::may_find(tree, config, own, outside.is_none());
     if depth >= DEEPEST || !(walk || printing || points) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {

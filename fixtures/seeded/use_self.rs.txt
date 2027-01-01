@@ -1,0 +1,464 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::use_self)]
+
+use std::collections::HashMap;
+use std::ops::{Add, Mul};
+use std::rc::Rc;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Plain {
+    x: u8,
+}
+
+impl Plain {
+    const ONE: Plain = //~ clippy::use_self
+        Plain { x: 1 }; //~ clippy::use_self
+    const ALL: [Self; 1] = [Plain { x: 1 }]; //~ clippy::use_self
+
+    fn new() -> Plain { //~ clippy::use_self
+        Plain { x: 0 } //~ clippy::use_self
+    }
+
+    fn head(
+        a: &Plain, //~ clippy::use_self
+        b: Vec<Plain>, //~ clippy::use_self
+        c: impl Fn(Plain) -> u8, //~ clippy::use_self
+        d: fn(Plain), //~ clippy::use_self
+    ) -> Option<Self> {
+        let Plain { x } = *a; //~ clippy::use_self
+        let y: Plain; //~ clippy::use_self
+        y = Plain::new(); //~ clippy::use_self
+        let f = Plain::new; //~ clippy::use_self
+        let size = std::mem::size_of::<Plain>(); //~ clippy::use_self
+        Some(Plain::ONE) //~ clippy::use_self
+    }
+
+    fn by_reference(self: &Plain) {} //~ clippy::use_self
+
+    fn bound<T: Into<Plain>>() {} //~ clippy::use_self
+
+    fn in_macros() -> u8 {
+        let all = vec![Plain::new()]; //~ clippy::use_self
+        println!("{:?}", Plain { x: 1 }); //~ clippy::use_self
+        assert_eq!(Plain::ONE.x, 1); //~ clippy::use_self
+        1
+    }
+
+    fn in_a_closure() {
+        let f = |p: &Plain| p.x; //~ clippy::use_self
+        f(&Plain { x: 1 }); //~ clippy::use_self
+    }
+
+    fn items_of_a_body() {
+        fn inner(p: Plain) -> Plain {
+            Plain { x: 1 }
+        }
+        struct Holder(Plain);
+        static ONE: Option<Plain> = None;
+        impl Holder {
+            fn new(p: Plain) -> Holder { //~ clippy::use_self
+                Self(p)
+            }
+        }
+    }
+
+    fn another_of_the_name() {
+        struct Plain;
+        let p = Plain;
+        let q: Plain = p;
+    }
+
+    fn said() -> Self {
+        Self { x: 1 }
+    }
+
+    async fn later() -> Plain { //~ clippy::use_self
+        Self::new()
+    }
+
+    fn iter() -> impl Iterator<Item = Plain> { //~ clippy::use_self
+        std::iter::empty()
+    }
+
+    #[allow(clippy::use_self)]
+    fn allowed() -> Plain {
+        Plain::new()
+    }
+}
+
+// The head of an `impl` beside its type.
+impl Add<Plain> for Plain { //~ clippy::use_self
+    type Output = Plain; //~ clippy::use_self
+
+    fn add(self, other: Plain) -> Self { //~ clippy::use_self
+        <Self as Clone>::clone(&other)
+    }
+}
+
+impl Mul<u8> for Plain {
+    type Output = Self;
+
+    fn mul(self, by: u8) -> <Plain as Mul<u8>>::Output { //~ clippy::use_self
+        <Plain>::new() //~ clippy::use_self
+    }
+}
+
+impl From<Plain> for u8 {
+    fn from(a: Plain) -> u8 { //~ clippy::use_self
+        u8::MAX //~ clippy::use_self
+    }
+}
+
+impl From<u8> for Plain
+where
+    Plain: Clone, //~ clippy::use_self
+{
+    fn from(x: u8) -> Self {
+        Self { x }
+    }
+}
+
+impl PartialEq<Plain> for bool {
+    fn eq(&self, other: &Plain) -> bool {
+        let same: bool = *self; //~ clippy::use_self
+        same
+    }
+}
+
+impl PartialEq<Plain> for str {
+    fn eq(&self, other: &Plain) -> bool {
+        str::len(self) == 1 //~ clippy::use_self
+    }
+}
+
+// What a trait has in the head of a function is left to it.
+pub trait Names {
+    type Of;
+
+    fn same(a: Plain, b: Self) -> Plain;
+    fn all() -> Vec<Plain>;
+    fn by_key() -> HashMap<u8, u16>;
+}
+
+impl Names for Plain {
+    type Of = Plain; //~ clippy::use_self
+
+    fn same(
+        a: Plain,
+        b: Plain, //~ clippy::use_self
+    ) -> Plain {
+        let c: Plain = b; //~ clippy::use_self
+        c
+    }
+
+    fn all() -> Vec<Plain> {
+        Vec::new()
+    }
+
+    fn by_key() -> HashMap<u8, u16> {
+        HashMap::new()
+    }
+}
+
+impl Names for Vec<u8> {
+    type Of = Vec<u8>; //~ clippy::use_self
+
+    fn same(
+        a: Plain,
+        b: Vec<u8>, //~ clippy::use_self
+    ) -> Plain {
+        let c: Vec<u8> = b; //~ clippy::use_self
+        let d: Vec<u16> = Vec::new();
+        Plain::new()
+    }
+
+    fn all() -> Vec<Plain> {
+        Vec::new()
+    }
+
+    fn by_key() -> HashMap<u8, u16> {
+        HashMap::new()
+    }
+}
+
+impl<T> Names for Rc<T> {
+    type Of = T;
+
+    fn same(a: Plain, b: Self) -> Plain {
+        a
+    }
+
+    fn all() -> Vec<Plain> {
+        Vec::new()
+    }
+
+    fn by_key() -> HashMap<u8, u16> {
+        HashMap::new()
+    }
+}
+
+// Variants.
+#[derive(PartialEq)]
+pub enum Kind {
+    Unit,
+    Tuple(u8),
+    Named { a: u8 },
+    Nested(Box<Kind>), //~ clippy::use_self
+    Path(Option<Box<self::Kind>>), //~ clippy::use_self
+}
+
+use Kind::{Nested, Unit as Alone};
+
+impl Kind {
+    fn change(&self) -> Self {
+        match self {
+            Kind::Unit => Self::Unit, //~ clippy::use_self
+            Kind::Tuple(_) => Self::Unit, //~ clippy::use_self
+            Kind::Named { .. } => Self::Unit, //~ clippy::use_self
+            Self::Path(_) => Kind::Tuple(1), //~ clippy::use_self
+            Nested(_) => Alone,
+        }
+    }
+
+    fn is_unit(&self) -> bool {
+        matches!(self, Kind::Unit) //~ clippy::use_self
+    }
+
+    fn functions() -> Vec<Self> {
+        let f = Kind::Tuple;
+        vec![1_u8].into_iter().map(Kind::Tuple).collect()
+    }
+
+    fn first() -> Option<Self> {
+        Some(Kind::Unit) //~ clippy::use_self
+    }
+}
+
+pub struct Pair(u8, u8);
+
+impl Pair {
+    fn swap(self) -> Self {
+        let Pair(a, b) = self; //~ clippy::use_self
+        let f = Pair;
+        Pair(b, a) //~ clippy::use_self
+    }
+}
+
+pub struct Nothing;
+
+impl Nothing {
+    fn get() -> Self {
+        Nothing //~ clippy::use_self
+    }
+
+    fn take(self) {
+        match self {
+            Nothing => {} //~ clippy::use_self
+        }
+    }
+}
+
+// What a type with parameters is given.
+pub struct Generic<T, const N: usize> {
+    t: [T; N],
+}
+
+impl<T, const N: usize> Generic<T, N> {
+    fn new(t: [T; N]) -> Generic<T, N> { //~ clippy::use_self
+        Generic { t } //~ clippy::use_self
+    }
+
+    fn named(t: [T; N]) -> Self {
+        Generic::<T, N> { t } //~ clippy::use_self
+    }
+
+    fn by_call(t: [T; N]) -> Self {
+        Generic::new(t) //~ clippy::use_self
+    }
+
+    fn by_call_with_all(t: [T; N]) {
+        let g = Generic::<T, N>::new(t); //~ clippy::use_self
+    }
+
+    fn maybe(t: [T; N], early: bool) -> Result<Option<Self>, u8> {
+        if early {
+            return Ok(Some(Generic { t })); //~ clippy::use_self
+        }
+        unsafe { Ok(Some(Generic { t })) } //~ clippy::use_self
+    }
+
+    fn change<U>(self, t: [U; N]) -> Generic<U, N> {
+        let Generic { .. } = self; //~ clippy::use_self
+        Generic { t }
+    }
+
+    fn other(
+        &self,
+        other: &Self,
+        bytes: &Generic<u8, N>,
+    ) {
+        let Generic { t } = other; //~ clippy::use_self
+        let Generic { t } = bytes;
+        match (self, other) {
+            (Generic { .. }, Self { .. }) => {} //~ clippy::use_self
+        }
+    }
+}
+
+pub enum Either<T> {
+    None,
+    Some(T),
+}
+
+impl<T> Either<T> {
+    fn is_none(&self) -> bool {
+        match self {
+            Either::None => true, //~ clippy::use_self
+            Either::Some(_) => false, //~ clippy::use_self
+        }
+    }
+
+    fn of(t: Option<T>) -> Self {
+        match t {
+            Some(t) => Either::Some(t), //~ clippy::use_self
+            None => Either::None, //~ clippy::use_self
+        }
+    }
+
+    fn of_another(other: Either<u8>) -> u8 {
+        match other {
+            Either::None => 1,
+            Either::Some(a) => a,
+        }
+    }
+}
+
+impl<T> Default for Either<T> {
+    fn default() -> Either<T> { //~ clippy::use_self
+        Self::None
+    }
+}
+
+impl Either<Rc<dyn Fn() -> u8>> {
+    fn object(&self) -> u8 {
+        match self {
+            Either::None => 1,
+            Either::Some(_) => 2,
+        }
+    }
+}
+
+// A lifetime is the same only where it has a name, and in no body.
+pub struct Borrowed<'a> {
+    text: &'a str,
+}
+
+impl<'a> Borrowed<'a> {
+    fn new(text: &'a str) -> Borrowed<'a> { //~ clippy::use_self
+        Borrowed { text }
+    }
+
+    fn short(text: &str) -> Borrowed<'_> {
+        Borrowed { text }
+    }
+
+    fn fixed(
+        a: Borrowed<'static>,
+        b: Borrowed<'a>, //~ clippy::use_self
+    ) {
+        let c: Borrowed<'a> = b;
+        let Borrowed { text } = c;
+    }
+
+    fn iter(text: &'a str) -> impl Iterator<Item = Borrowed<'a>> {
+        std::iter::once(Borrowed { text })
+    }
+
+    async fn later(
+        a: Borrowed<'a>, //~ clippy::use_self
+    ) -> Borrowed<'a> {
+        a
+    }
+}
+
+impl Clone for Borrowed<'_> {
+    fn clone(&self) -> Self {
+        Borrowed { text: self.text }
+    }
+}
+
+// A definition names itself too.
+pub struct Node<T> {
+    next: Option<Box<Node<T>>>, //~ clippy::use_self
+    other: Option<Box<Node<u8>>>,
+    t: T,
+}
+
+pub struct Chain<'a> {
+    next: Option<&'a Chain<'a>>, //~ clippy::use_self
+    last: Option<&'static Chain<'static>>,
+}
+
+// An alias, a primitive type, and a blanket `impl`.
+type Alias = Plain;
+
+pub trait Width {
+    const WIDTH: usize;
+
+    fn widest() -> u32;
+}
+
+impl Width for u16 {
+    const WIDTH: usize = u16::BITS as usize; //~ clippy::use_self
+
+    fn widest() -> u32 {
+        u32::from(u16::MAX) //~ clippy::use_self
+    }
+}
+
+impl<T: Names> Width for T {
+    const WIDTH: usize = std::mem::size_of::<T>();
+
+    fn widest() -> u32 {
+        1
+    }
+}
+
+mod inner {
+    pub struct Plain(u8);
+
+    impl super::Plain {
+        fn of_the_other() -> super::Plain { //~ clippy::use_self
+            let p = Plain(1);
+            super::Plain { x: 1 } //~ clippy::use_self
+        }
+    }
+}
+
+macro_rules! written {
+    ($name:ident) => {
+        pub struct $name;
+
+        impl $name {
+            fn new() -> $name {
+                $name
+            }
+        }
+    };
+}
+
+written!(Written);
+
+#[clippy::msrv = "1.36"]
+mod old {
+    pub enum Old {
+        A,
+    }
+
+    impl Old {
+        fn new() -> Old {
+            Old::A
+        }
+    }
+}
