@@ -238,7 +238,9 @@ fn may_be_a_type(token: &SyntaxToken) -> bool {
         return true;
     }
     let begins_one = |t: &SyntaxToken| {
-        t.kind() == SyntaxKind::LIFETIME_IDENT || matches!(t.text(), ":" | "::" | "as" | "->" | "dyn" | "const" | "mut" | "&" | "&&")
+        t.kind() == SyntaxKind::LIFETIME_IDENT
+            || matches!(t.text(), ":" | "::" | "as" | "dyn" | "const" | "mut" | "&" | "&&")
+            || ends_an_arrow(t)
     };
     // A tuple or an array is a type where it is in the place of one. A call's arguments and what is in braces are not.
     let brackets = token.parent_ancestors().take_while(|a| {
@@ -255,6 +257,11 @@ fn may_be_a_type(token: &SyntaxToken) -> bool {
     })
 }
 
+/// Whether `token` is the `>` of a `->`, which the parser leaves as two tokens in the arguments of a macro.
+fn ends_an_arrow(token: &SyntaxToken) -> bool {
+    token.text() == ">" && token.prev_token().is_some_and(|t| t.text() == "-")
+}
+
 /// Whether a `<` is open before `part` among the tokens beside it. That may be a comparison too: nothing in tokens tells.
 fn is_after_an_open_angle(part: &NodeOrToken<SyntaxNode, SyntaxToken>) -> bool {
     let (list, at) = match part {
@@ -265,7 +272,7 @@ fn is_after_an_open_angle(part: &NodeOrToken<SyntaxNode, SyntaxToken>) -> bool {
     let open = beside.filter_map(NodeOrToken::into_token).fold(0_usize, |open, t| match t.text() {
         "<" => open + 1,
         "<<" => open + 2,
-        ">" => open.saturating_sub(1),
+        ">" if !ends_an_arrow(&t) => open.saturating_sub(1),
         ">>" => open.saturating_sub(2),
         _ => open,
     });
