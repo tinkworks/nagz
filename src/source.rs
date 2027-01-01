@@ -23,7 +23,7 @@ use crate::{Config, Level, Lint, Suggestion, cfg, nesting, tokens, work};
 #[cfg(feature = "types")]
 use ra_ap_syntax::SyntaxElement;
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasName};
-use ra_ap_syntax::{AstNode, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::{AstNode, Direction, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::{Cell, LazyCell, RefCell};
@@ -1074,9 +1074,15 @@ fn lint_expansions(
                     || is_the_file_s()
                     // Of `f(($e))` the parentheses around what the call gives are nobody's in the expansion.
                     || lint == Lint::DoubleParens && !made.gives(node)
+                    || lint == Lint::UnusedParens && !made.gives_parentheses(start)
                     || lint == Lint::NeedlessElse && has_comment_before_else(file, made, node)
                     // All of it is of one of them: clippy has nothing for a definition's `a + $b == ONE` and `(a[0], a[$b])`.
                     || matches!(lint, Lint::FloatCmpConst | Lint::TupleArrayConversions) && !made.has(node, Within::OneOf)
+                    // Clippy doesn't look in a module of the definition's for it.
+                    || lint == Lint::SingleComponentPathImports
+                        && node.ancestors().any(|n| n.kind() == SyntaxKind::MODULE && !given(&n))
+                    // An item of the definition's after the test module makes clippy say nothing.
+                    || lint == Lint::ItemsAfterTestModule && !node.siblings(Direction::Next).all(|item| given(&item))
                     // Among the tokens that a definition gives a macro of std's, the `+` may be the call's: clippy has nothing there.
                     || lint == Lint::StringAdd && node.kind() == SyntaxKind::MACRO_CALL && !given(node)
                     || crate::syntax::around_calls::hides(lint, node, start, &made.calls, config)

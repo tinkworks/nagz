@@ -3,7 +3,6 @@
 //! Ported from the file of its name in clippy (rust-clippy at `rust-1.100.0`), a late pass. It needs the trait: one of the file, or one of std's by
 //! `provided-by-std.txt`, the stable methods that each has a body for in the source of Rust 1.100.1, with the version that made it stable.
 
-use super::arguments::OwnMacros;
 use super::constructs::is_checked;
 use super::idioms::msrv_allows;
 use super::restrictions::is_built;
@@ -30,8 +29,8 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
 }
 
 /// Run the lint on `node`.
-pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    if !wants(node.kind()) || !ON.is_there() || outside.is_some() || own.is_within() {
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    if !wants(node.kind()) || !ON.is_there() || outside.is_some() {
         return;
     }
     let Some(this) = ast::Impl::cast(node.clone()).filter(|i| i.for_token().is_some()) else { return };
@@ -68,6 +67,29 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, out
     }
 }
 
+/// May the trait of the `impl` `node` be another one than what it is taken for, by what is around one of `calls`, each in what the one before it writes: does
+/// the file give its name to something, or may a glob there bring it in, where no function of the `impl` tells?
+pub(super) fn may_be_of_another_trait(node: &SyntaxNode, calls: &[SyntaxNode]) -> bool {
+    let Some(this) = ast::Impl::cast(node.clone()) else { return true };
+    // One that the call writes beside it.
+    if matches!(provider_of(&this), Some(Provider::OfTheFile(_))) {
+        return false;
+    }
+    let Some(ast::Type::PathType(of)) = this.trait_() else { return true };
+    let Some(path) = of.path().and_then(|path| crate::outline::segments(&path)) else { return true };
+    let (Some(first), Some(last)) = (path.first(), path.last()) else { return true };
+    let has_functions = this.assoc_item_list().is_some_and(|l| counted(l.syntax().children()).any(|n| n.kind() == SyntaxKind::FN));
+    calls.iter().any(|call| {
+        let Some(root) = call.ancestors().last() else { return true };
+        let facts = super::options::facts::facts(&root, None);
+        let has_a_glob = || {
+            crate::syntax::walk::nodes(&root, |kind| kind == SyntaxKind::USE_TREE)
+                .any(|n| ast::UseTree::cast(n).is_some_and(|t| t.star_token().is_some()))
+        };
+        facts.declares(first) || facts.declares(last) || !has_functions && path.len() == 1 && has_a_glob()
+    })
+}
+
 /// The methods that the trait of std's `path`, which is as `cmp::Ord`, has a body for, and the minor version of the Rust that made each stable.
 pub(super) fn methods_of(path: &str) -> impl Iterator<Item = (&'static str, u32)> {
     let line = PROVIDED.lines().find(|line| line.strip_prefix(path).is_some_and(|rest| rest.starts_with(' ')));
@@ -78,7 +100,7 @@ pub(super) fn methods_of(path: &str) -> impl Iterator<Item = (&'static str, u32)
 }
 
 /// What the lint gets wrong ([`Lint::gap`]).
-pub(crate) const GAP: &str = "a trait of another file or crate is missed, but for std's public stable ones; so is an `impl` that a macro writes or that has a macro's call in it, a method that the `impl` has \
+pub(crate) const GAP: &str = "a trait of another file or crate is missed, but for std's public stable ones; so is an `impl` in what a macro writes whose trait is one of the file around the call, or that has a macro's call in it, a method that the `impl` has \
      under a `cfg`, and code under a `cfg` that nagz can't tell to be on here";
 
 #[cfg(test)]

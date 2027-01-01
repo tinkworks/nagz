@@ -310,6 +310,14 @@ impl Expanded {
         std::iter::successors(Some(node.clone()), inside).find(|n| self.gives(n)).unwrap_or_else(|| node.clone())
     }
 
+    /// Whether the parentheses at `start` are the call's: of a `($e)` where the call gave `(a)` it has those, and where it gave `a` nobody has.
+    pub(crate) fn gives_parentheses(&self, start: TextSize) -> bool {
+        let first = self.root.token_at_offset(start).right_biased().filter(|t| t.kind() == SyntaxKind::L_PAREN);
+        let Some(around) = first.and_then(|t| t.parent()) else { return false };
+        let value = self.peeled(&around);
+        value.first_token().is_some_and(|t| t.kind() == SyntaxKind::L_PAREN && t.parent().as_ref() == Some(&value)) && self.gives(&value)
+    }
+
     /// The value that the call gives, where it is an expression.
     pub(crate) fn value(&self) -> Option<ast::Expr> {
         if self.of.parent()?.kind() != SyntaxKind::MACRO_EXPR {

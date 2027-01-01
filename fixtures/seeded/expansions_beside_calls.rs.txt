@@ -1,0 +1,203 @@
+// What a file's own macros write, for the lints that ask what is beside a call or how its text is laid out: `Lint::within` got them after `expansions_by_place.rs.txt`.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::restriction)]
+#![warn(clippy::empty_line_after_outer_attr, clippy::four_forward_slashes, clippy::items_after_test_module, clippy::literal_string_with_formatting_args, clippy::missing_asserts_for_indexing, clippy::missing_trait_methods, clippy::single_component_path_imports, clippy::suspicious_else_formatting, unused_parens)]
+
+macro_rules! all {
+    ($($t:tt)*) => { $($t)* };
+}
+macro_rules! items {
+    ($($i:item)*) => { $($i)* };
+}
+macro_rules! value {
+    ($e:expr) => { $e };
+}
+macro_rules! and_more {
+    ($($i:item)*) => { $($i)* fn more() {} };
+}
+
+// The items after a test module are those of the call and of the file around it, and none of a definition's.
+mod last {
+    all! {
+        #[cfg(test)]
+        mod tests {} //~ clippy::items_after_test_module
+        fn after() {}
+    }
+}
+mod before_a_function {
+    fn before() {}
+    items! {
+        #[cfg(test)]
+        mod tests {} //~ clippy::items_after_test_module
+        fn after() {}
+    }
+    fn more() {}
+}
+mod before_a_module {
+    all! {
+        #[cfg(test)]
+        mod tests {}
+        fn after() {}
+    }
+    mod other {}
+}
+mod before_a_derive {
+    all! {
+        #[cfg(test)]
+        mod tests {}
+        fn after() {}
+    }
+    #[derive(Debug)]
+    struct More;
+}
+mod after_another {
+    #[cfg(test)]
+    mod first {}
+    all! {
+        #[cfg(test)]
+        mod tests {}
+        fn after() {}
+    }
+}
+mod written_after {
+    and_more! {
+        #[cfg(test)]
+        mod tests {}
+        fn after() {}
+    }
+}
+items! {
+    mod whole {
+        #[cfg(test)]
+        mod tests {} //~ clippy::items_after_test_module
+        fn after() {}
+    }
+}
+fn after_the_whole() {}
+
+// `self::core` needs the import, and clippy doesn't look in a `pub` module.
+mod imported {
+    all! { use core; } //~ clippy::single_component_path_imports
+}
+mod by_self {
+    all! { use core; }
+    fn f() -> u8 {
+        self::core::primitive::u8::MAX
+    }
+}
+mod by_self_in_an_import {
+    all! { use core; }
+    use self::core::fmt;
+}
+mod by_self_in_the_call {
+    all! {
+        use core;
+        fn f() -> u8 {
+            self::core::primitive::u8::MAX
+        }
+    }
+}
+pub mod exported_imports {
+    items! { use core; }
+    mod inner {
+        items! { use core; }
+    }
+}
+macro_rules! in_a_module {
+    ($($t:tt)*) => { mod of_the_definition { $($t)* } };
+}
+in_a_module! { use core; }
+mod in_a_list {
+    items! {
+        use {core, std::fmt}; //~ clippy::single_component_path_imports
+    }
+}
+
+// The parentheses around the value of a block are found, and those of a statement are not.
+fn parentheses(a: bool, b: u8) -> u8 {
+    all! {
+        if (a) {} //~ unused_parens
+        let c = (b + 1); //~ unused_parens
+        for i in (0..3) {} //~ unused_parens
+    }
+    value!((b + 1));
+    all!((b + 1));
+    all! { let c = 1; (b + 1) };
+    if value!(a) { return b; }
+    value!((b + 1)) //~ unused_parens
+}
+fn no_parentheses(b: u8) -> u8 {
+    value!(b + 1)
+}
+all! {
+    fn in_types(a: (u8), (b): u8) -> (u8) { //~ unused_parens
+        return (a); //~ unused_parens
+    }
+}
+
+trait Own {
+    fn a() {}
+    fn b() {}
+}
+mod own {
+    pub trait Eq {}
+}
+struct S;
+struct T;
+all! {
+    trait Written {
+        fn a() {}
+    }
+    impl Written for S {} //~ clippy::missing_trait_methods
+    impl PartialEq for S { //~ clippy::missing_trait_methods
+        fn eq(&self, _: &S) -> bool { true }
+    }
+}
+macro_rules! equal {
+    ($t:ty) => {
+        impl PartialEq for $t { //~ clippy::missing_trait_methods
+            fn eq(&self, _: &$t) -> bool { true }
+        }
+    };
+}
+equal!(T);
+mod by_a_glob {
+    use super::own::*;
+    struct S;
+    items! { impl Eq for S {} }
+}
+
+all! {
+    fn strings(y: u8) -> &'static str {
+        let a = "{y:?}"; //~ clippy::literal_string_with_formatting_args
+        "a {y}" //~ clippy::literal_string_with_formatting_args
+    }
+    fn indices(v: &[u8]) -> u8 {
+        v[0] + v[1] + v[2] //~ clippy::missing_asserts_for_indexing
+    }
+    fn asserted(v: &[u8]) -> u8 {
+        assert!(v.len() > 2);
+        v[0] + v[1] + v[2]
+    }
+    fn formatted(a: bool) {
+        if a {
+        } else
+        { //~^ clippy::suspicious_else_formatting
+            let b = 1;
+        }
+    }
+}
+// What is around the call may assert it.
+fn asserted_before(v: &[u8]) -> u8 {
+    assert!(v.len() > 2);
+    value!(v[0] + v[1] + v[2])
+}
+
+items! {
+    #[inline] //~ clippy::empty_line_after_outer_attr
+
+    fn after_a_gap() {}
+    mod inside {
+        //// Not docs. //~ clippy::four_forward_slashes
+        fn after_slashes() {}
+    }
+}

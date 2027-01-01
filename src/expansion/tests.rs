@@ -866,3 +866,95 @@ fn a_comment_before_an_else_is_read_in_the_file() {
     assert_eq!(of("if a { g() } else { /* why */ }"), 0);
     assert_eq!(of("{ if a { g() } /* why */ else {} }"), 0);
 }
+
+/// How many findings of `lint` a file has with `all!`, which writes what it is given, and `value!`, which takes an expression. The answers in the tests
+/// that use it are clippy 1.100.1's (2027-01-01), but for a call after the test module and a glob, where nagz can't tell.
+fn beside(lint: Lint, code: &str) -> usize {
+    let rules = "macro_rules! all { ($($t:tt)*) => { $($t)* } }\nmacro_rules! value { ($e:expr) => { $e } }\n";
+    found(&[lint], &format!("{rules}{code}\n")).len()
+}
+
+/// What follows a test module counts, whether the call or the file has it.
+#[test]
+fn the_items_around_a_call_say_whether_a_test_module_is_last() {
+    let of = |before: &str, after: &str| {
+        beside(Lint::ItemsAfterTestModule, &format!("{before}\nall! {{ #[cfg(test)] mod tests {{}} fn a() {{}} }}\n{after}"))
+    };
+    assert_eq!(of("fn b() {}", "fn c() {}"), 1);
+    for after in ["mod c {}", "all! { fn c() {} }", "#[derive(Debug)] struct C;"] {
+        assert_eq!(of("", after), 0, "{after}");
+    }
+    assert_eq!(of("#[cfg(test)] mod first {}", ""), 0);
+    // In a module of its own there is nothing else.
+    assert_eq!(beside(Lint::ItemsAfterTestModule, "all! { mod m { #[cfg(test)] mod tests {} fn a() {} } } mod c {}"), 1);
+    let written = "macro_rules! m { ($($i:item)*) => { $($i)* fn b() {} } }\nm! { #[cfg(test)] mod tests {} fn a() {} }";
+    assert_eq!(beside(Lint::ItemsAfterTestModule, written), 0);
+}
+
+/// An import that the file needs, one in a `pub` module and one in a module of the definition's are no findings.
+#[test]
+fn an_import_is_judged_in_its_module() {
+    let of = |code: &str| beside(Lint::SingleComponentPathImports, code);
+    assert_eq!(of("all! { use core; }"), 1);
+    assert_eq!(of("mod a { all! { use core; } } mod b { use self::core::fmt; }"), 1);
+    assert_eq!(of("all! { use core; } fn f() -> u8 { self::core::primitive::u8::MAX }"), 0);
+    assert_eq!(of("all! { use core; } use self::core::fmt;"), 0);
+    assert_eq!(of("all! { use core; fn f() -> u8 { self::core::primitive::u8::MAX } }"), 0);
+    assert_eq!(of("pub mod a { mod b { all! { use core; } } }"), 0);
+    assert_eq!(of("macro_rules! m { ($($t:tt)*) => { mod a { $($t)* } } }\nm! { use core; }"), 0);
+    assert_eq!(of("macro_rules! m { ($($t:tt)*) => { mod a { $($t)* } } }\nm! { mod b { use core; } }"), 0);
+}
+
+/// Those that are put around a `$e` to keep it in one are nobody's, and a `;` after the call makes its value a statement.
+#[test]
+fn parentheses_are_those_that_the_call_has() {
+    let of = |code: &str| beside(Lint::UnusedParens, &format!("fn f(a: u8) -> u8 {{ {code} }}"));
+    assert_eq!(of("value!((a + 1))"), 1);
+    assert_eq!(of("value!(a + 1)"), 0);
+    assert_eq!(of("value!({ a })"), 0);
+    assert_eq!(of("value!((a + 1)); a"), 0);
+    assert_eq!(of("all! { let b = 1; (a + b) }; a"), 0);
+    assert_eq!(of("all! { let b = 1; (a + b) }"), 1);
+    assert_eq!(of("all! { if (a > 1) {} } a"), 1);
+    let braces = |code: &str| beside(Lint::UnusedBraces, &format!("fn f(a: u8) {{ {code} }}"));
+    assert_eq!(braces("all!({ a });"), 0);
+}
+
+/// A trait of the file may have the name of one of std's.
+#[test]
+fn a_trait_of_the_file_is_not_std_s() {
+    let of = |code: &str| beside(Lint::MissingTraitMethods, &format!("struct S;\n{code}"));
+    let equal = "all! { impl PartialEq for S { fn eq(&self, _: &S) -> bool { true } } }";
+    assert_eq!(of(equal), 1);
+    assert_eq!(of(&format!("trait PartialEq {{ fn eq(&self, _: &S) -> bool; }}\n{equal}")), 0);
+    assert_eq!(of("all! { impl Eq for S {} }"), 1);
+    assert_eq!(of("use other::*;\nall! { impl Eq for S {} }"), 0);
+    assert_eq!(of("all! { trait T { fn a() {} } impl T for S {} }"), 1);
+}
+
+/// What is before a call may assert the length, so only a function that is all of the call's has findings.
+#[test]
+fn a_function_that_the_call_gives_is_read_by_itself() {
+    let sum = "v[0] + v[1] + v[2]";
+    let indices = |code: &str| beside(Lint::MissingAssertsForIndexing, code);
+    assert_eq!(indices(&format!("all! {{ fn f(v: &[u8]) -> u8 {{ {sum} }} }}")), 1);
+    assert_eq!(indices(&format!("all! {{ fn f(v: &[u8]) -> u8 {{ assert!(v.len() > 2); {sum} }} }}")), 0);
+    assert_eq!(indices(&format!("fn f(v: &[u8]) -> u8 {{ assert!(v.len() > 2); value!({sum}) }}")), 0);
+    let text = |code: &str| beside(Lint::LiteralStringWithFormattingArgs, code);
+    assert_eq!(text("all! { fn f(y: u8) -> &'static str { \"{y}\" } }"), 1);
+    assert_eq!(text("all! { fn f(z: u8) -> &'static str { \"{y}\" } }"), 0);
+}
+
+/// The lines, the gaps and the comments in what a call gives whole are those of the file.
+#[test]
+fn the_layout_of_what_a_call_gives_is_the_file_s() {
+    let body = "    let _ = 1;\n\n    // a\n".repeat(101);
+    assert_eq!(beside(Lint::TooManyLines, &format!("all! {{ fn f() {{\n{body}}} }}")), 1);
+    assert_eq!(beside(Lint::TooManyLines, &format!("all! {{ fn f() {{\n{}}} }}", &body[..body.len() / 2])), 0);
+    let items = "macro_rules! items { ($($i:item)*) => { $($i)* } }\n";
+    assert_eq!(beside(Lint::EmptyLineAfterOuterAttr, &format!("{items}items! {{ #[inline]\n\nfn f() {{}} }}")), 1);
+    assert_eq!(beside(Lint::EmptyLineAfterOuterAttr, &format!("{items}items! {{ #[inline]\nfn f() {{}} }}")), 0);
+    assert_eq!(beside(Lint::FourForwardSlashes, "all! { mod m {\n//// a\nfn f() {}\n} }"), 1);
+    assert_eq!(beside(Lint::SuspiciousElseFormatting, "all! { fn f(a: bool) { if a {} else\n\nif a {} } }"), 1);
+    assert_eq!(beside(Lint::SuspiciousElseFormatting, "all! { fn f(a: bool) { if a {} else if a {} } }"), 0);
+}

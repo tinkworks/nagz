@@ -373,7 +373,7 @@ fn names_in(place: &ast::Expr, outside: Option<&Place<'_>>) -> Vec<(String, Opti
 
 /// What the lint gets wrong ([`Lint::gap`]).
 pub(crate) const GAP: &str = "a slice is known by a written type, a function of the file or what of std's gives slices to a closure or a `for`: one from another file, a pattern or `split_at` is missed, and so is one \
-     that a macro which isn't std's is given, a `static`, a comparison of a length in a function's own `if` whose block ends in a call, and code under a `cfg` that nagz can't tell to be on here";
+     that a macro which isn't std's is given or writes, but for a function that is all in its arguments, a `static`, a comparison of a length in a function's own `if` whose block ends in a call, and code under a `cfg` that nagz can't tell to be on here";
 
 #[cfg(test)]
 mod tests {
