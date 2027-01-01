@@ -111,6 +111,7 @@ fn every_lint_is_in_the_fixture() {
 /// `src/syntax/restrictions.rs`, `src/syntax/usages.rs`, `src/syntax/constructs.rs`, `src/syntax/calls.rs`, `src/syntax/shadowing.rs` and `src/syntax/naming.rs`, and those of rustc's in `src/syntax/cases.rs` and `src/syntax/leftovers.rs`, each with its seeded fixture, whose marks real clippy agrees with.
 const SEEDED: &[(Lint, &str)] = &[
     (Lint::AbsolutePaths, include_str!("../fixtures/seeded/absolute_paths.rs.txt")),
+    (Lint::AllocInsteadOfCore, include_str!("../fixtures/seeded/alloc_instead_of_core.rs.txt")),
     (Lint::ArbitrarySourceItemOrdering, include_str!("../fixtures/seeded/arbitrary_source_item_ordering.rs.txt")),
     (Lint::AsConversions, include_str!("../fixtures/seeded/as_conversions.rs.txt")),
     (Lint::AsPointerUnderscore, include_str!("../fixtures/seeded/as_pointer_underscore.rs.txt")),
@@ -234,6 +235,8 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::SingleCharLifetimeNames, include_str!("../fixtures/seeded/single_char_lifetime_names.rs.txt")),
     (Lint::SingleOptionMap, include_str!("../fixtures/seeded/single_option_map.rs.txt")),
     (Lint::StrToString, include_str!("../fixtures/seeded/str_to_string.rs.txt")),
+    (Lint::StdInsteadOfAlloc, include_str!("../fixtures/seeded/std_instead_of_alloc.rs.txt")),
+    (Lint::StdInsteadOfCore, include_str!("../fixtures/seeded/std_instead_of_core.rs.txt")),
     (Lint::StringAdd, include_str!("../fixtures/seeded/string_add.rs.txt")),
     (Lint::StringAddAssign, include_str!("../fixtures/seeded/string_add_assign.rs.txt")),
     (Lint::StringLitAsBytes, include_str!("../fixtures/seeded/string_lit_as_bytes.rs.txt")),

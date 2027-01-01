@@ -73,6 +73,7 @@ for line in open(sys.argv[1]):
 # What a mark names is compared, and the lints this list names: clippy's other lints in a fixture are not this script's business.
 wanted = {m[2] for m in marks} | {
     "clippy::absolute_paths",
+    "clippy::alloc_instead_of_core",
     "clippy::allow_attributes",
     "clippy::allow_attributes_without_reason",
     "clippy::almost_complete_range",
@@ -309,6 +310,8 @@ wanted = {m[2] for m in marks} | {
     "clippy::single_element_loop",
     "clippy::single_option_map",
     "clippy::some_filter",
+    "clippy::std_instead_of_alloc",
+    "clippy::std_instead_of_core",
     "clippy::str_to_string",
     "clippy::string_add",
     "clippy::string_add_assign",

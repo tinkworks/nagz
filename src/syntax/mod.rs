@@ -74,6 +74,7 @@ pub(crate) mod shadows;
 pub(crate) mod shortcuts;
 pub(crate) mod single_imports;
 pub(crate) mod slice_asserts;
+pub(crate) mod std_crates;
 mod std_items;
 pub(crate) mod std_values;
 pub(crate) mod tails;
@@ -523,6 +524,8 @@ static FAMILIES: &[Family] = {
         declared("naming", naming::wants, |node, at, sink| naming::check(node, at.config, at.outside, sink)).of(naming::LINTS),
         declared("absolute_paths", absolute_paths::wants, |node, at, sink| absolute_paths::check(node, at.config, at.outside, sink))
             .of(absolute_paths::LINTS),
+        declared("std_crates", std_crates::wants, |node, at, sink| std_crates::check(node, at.config, at.own, at.outside, sink))
+            .of(std_crates::LINTS),
         declared("groupings", groupings::wants, |node, at, sink| groupings::check(node, at.config, at.outside, sink)).of(groupings::LINTS),
         declared("cases", cases::wants, |node, at, sink| cases::check(node, at.config, at.own, at.outside, sink)).of(cases::LINTS),
         declared("leftovers", leftovers::wants, |node, at, sink| leftovers::check(node, at.config, sink)).of(leftovers::LINTS),

@@ -939,6 +939,7 @@ fn lint_for(
 /// them are off by default. Where one is on, no call is skipped by what it is given ([`crate::expansion::Wanted::values`]).
 const OF_ANY_CALL: &[Lint] = &[
     Lint::AbsolutePaths,
+    Lint::AllocInsteadOfCore,
     Lint::AsConversions,
     Lint::AsPtrCastMut,
     Lint::AsUnderscore,
@@ -971,6 +972,8 @@ const OF_ANY_CALL: &[Lint] = &[
     Lint::QuestionMarkUsed,
     Lint::RcBuffer,
     Lint::RcMutex,
+    Lint::StdInsteadOfAlloc,
+    Lint::StdInsteadOfCore,
     Lint::StrToString,
     Lint::StringLitAsBytes,
     Lint::StringSlice,
@@ -1053,6 +1056,12 @@ fn is_beside_a_definition_s(
     }
 }
 
+/// Which lints that are off by default the crates `here` may report in `file`, as [`lint_for`] asks: what its macros write has the levels of their calls.
+fn demand_of(file: &SourceFile, here: &Crates<'_>, config: &Config) -> crate::syntax::scan::Demand {
+    let above = || here.views.iter().flat_map(|v| v.above.attrs.iter().chain(v.below.values().flatten()));
+    crate::syntax::scan::Demand::in_file(file.syntax(), |lint| config.may_report(lint, above()))
+}
+
 /// Give `found` what the lints find in `written`, the code that macros write in `file`, for the crates at `at` in `crates`: each with its
 /// place in the text that has it. One that two calls give is there twice.
 fn lint_expansions(
@@ -1089,10 +1098,12 @@ fn lint_expansions(
             .as_ref()
             .is_none_or(|root| crate::syntax::blocks::may_be_explained(root, at))
     };
+    let of_the_file = demand_of(file, &crates[at], config);
     for made in written {
         let given = |node: &SyntaxNode| made.has(node, Within::Given);
         let own = own.within(&made.text, &made.root, &given);
-        crate::syntax::scan::enter(&made.root, crates[at].seen_as(), |lint| config.on.has(lint));
+        let there = if made.attrs.is_empty() { of_the_file } else { of_the_file.and(|lint| config.may_report(lint, made.attrs.iter())) };
+        crate::syntax::scan::enter_with(&made.root, crates[at].seen_as(), there);
         let mut shadow = crate::syntax::shadows::Shadow::default();
         lint_nodes(&made.root, config, &own, &mut |lint, node, start, message, inner| {
             crate::work::found(lint);

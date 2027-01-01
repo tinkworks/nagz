@@ -979,6 +979,7 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
     let names = super::naming::is_on();
     let sequences = super::groupings::is_on();
     let paths = super::absolute_paths::is_on();
+    let crates = super::std_crates::is_on();
     let (mut operations, mut colons) = (0, 0);
     // A name that is too short, and what may bind it.
     let (mut short, mut pattern) = (false, matches!(takes, Takes::Pattern));
@@ -1050,7 +1051,8 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
             || of_a_family(families, &token, last, solid, config)
             || (names && super::naming::may_matter(kind, solid))
             || (sequences && operations >= super::groupings::FEWEST)
-            || (paths && super::absolute_paths::may_matter(colons, config));
+            || (paths && super::absolute_paths::may_matter(colons, config))
+            || (crates && kind == K::IDENT && super::std_crates::may_matter(text));
         if found
             || (short && pattern)
             || ((shift || bits > 0) && arithmetic)
