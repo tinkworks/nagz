@@ -58,3 +58,7 @@ fn allowed() {
 fn gap_other() -> ! {
     loop {} //~ clippy::empty_loop
 }
+
+fn in_one_build_in_a_macro() {
+    println!("{:?}", { loop { #[cfg(test)] break; } }); //~ clippy::empty_loop
+}

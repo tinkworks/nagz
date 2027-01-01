@@ -6,7 +6,7 @@
 //! writes one is what clippy knows.
 
 use super::empty_lines::{Kind, kind};
-use super::{Place, Sink};
+use super::{Place, Sink, leading};
 use crate::builds::{Features, may_have, surely_has};
 use crate::source::{cfg_attr, head_start, own_attrs};
 use crate::{Config, Level, Lint};
@@ -28,12 +28,17 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         _ => return,
     };
     // Where it isn't known whether one is, that isn't known of what is after it either.
-    let first = items.iter().enumerate().find_map(|(at, item)| match is_test_module(item, config) {
+    let mut tests = items.iter().enumerate().filter_map(|(at, item)| match is_test_module(item, config) {
         Some(false) => None,
         known => Some(known.map(|_| at)),
     });
-    let Some(Some(at)) = first else { return };
+    let Some(Some(first)) = tests.next() else { return };
     let on = &config.features;
+    // One that is left out here isn't the first to clippy, if there is another.
+    let is_gone = |at: usize| has_more_attributes(&items[at]) && (left_out(&items[at], on) || a_module_left_out_here(&items[at], config));
+    let here = if is_gone(first) { tests.find(|at| at.is_none_or(|at| !is_gone(at))) } else { Some(Some(first)) };
+    let Some(at) = here.unwrap_or(Some(first)) else { return };
+    let passed = at != first && items[..at].iter().any(|i| is_passed_over(i, config));
     let after = items[at + 1..].iter().filter(|i| !left_out(i, on));
     // A module that is left out is judged below, with more care.
     let after = after.filter(|i| matches!(i, ast::Item::Module(_)) || !left_out_here(i, config)).collect::<Vec<_>>();
@@ -43,7 +48,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     }
     // Without the module that is left out here there is a finding, if clippy's build has the rest: one of the items here, and the
     // test module as [`passes_over_a_module`] says.
-    if !off.is_empty() && !after.iter().any(|i| is_here(i, config)) {
+    if (passed || !off.is_empty()) && !after.iter().any(|i| is_here(i, config)) {
         return;
     }
     let test_module = items[at].syntax();
@@ -114,11 +119,26 @@ fn a_module_left_out_here(item: &ast::Item, config: &Config) -> bool {
             || own_attrs(item.syntax()).filter_map(|a| a.strip_prefix("cfg(")?.strip_suffix(')').map(str::to_string)).any(by_the_target))
 }
 
-/// Is a module after `test_module` one that [`check`] passed over because the build here leaves it out? The finding is only one then
-/// where the build here is known to have the test module.
+/// Has `item` an attribute beside one? That makes it a test module, so that another has to leave it out.
+fn has_more_attributes(item: &ast::Item) -> bool {
+    // The green tree says so without a node made.
+    leading(item.syntax()).filter(|kind| *kind == SyntaxKind::ATTR).nth(1).is_some()
+}
+
+/// Is `item` a test module before the one that clippy's build here has first, which that build leaves out?
+fn is_passed_over(item: &ast::Item, config: &Config) -> bool {
+    has_more_attributes(item)
+        && is_test_module(item, config) == Some(true)
+        && !left_out(item, &config.features)
+        && a_module_left_out_here(item, config)
+}
+
+/// Is a module after `test_module`, or a test module before it, one that [`check`] passed over because the build here leaves it out? The
+/// finding is only one then where the build here is known to have the test module.
 pub(super) fn passes_over_a_module(test_module: &SyntaxNode, config: &Config) -> bool {
     let mut after = test_module.siblings(Direction::Next).skip(1).filter_map(ast::Item::cast);
-    after.any(|i| !left_out(&i, &config.features) && a_module_left_out_here(&i, config))
+    let mut before = test_module.siblings(Direction::Prev).skip(1).filter_map(ast::Item::cast);
+    after.any(|i| !left_out(&i, &config.features) && a_module_left_out_here(&i, config)) || before.any(|i| is_passed_over(&i, config))
 }
 
 /// Is `item` known to be in clippy's build with `cfg(test)` here, as far as its own attributes say?
@@ -276,6 +296,22 @@ mod tests {
         for when in ["feature = \"off\"", "any(not(test), feature = \"off\")", "all(test, feature = \"off\")", "not(feature = \"on\")"] {
             assert!(after(when), "{when}");
         }
+    }
+
+    /// clippy 1.100.1 reports the first test module that the build has (`cargo clippy --all-targets`, 2027-01-01).
+    #[test]
+    fn a_test_module_that_is_left_out_here_is_not_the_first() {
+        let (off, here) = if cfg!(windows) { ("unix", "windows") } else { ("windows", "unix") };
+        let gone = format!("#[cfg({off})]\n#[cfg(test)]\nmod a {{}}\n");
+        let tests = "#[cfg(test)]\nmod b {}\n";
+        assert_eq!(at(&format!("{gone}{tests}fn f() {{}}\n")), [(5, 1)]);
+        assert_eq!(at(&format!("{gone}{gone}{tests}fn f() {{}}\n")), [(8, 1)]);
+        assert_eq!(at(&format!("#[cfg(any())]\n#[cfg(test)]\nmod a {{}}\n{tests}fn f() {{}}\n")), [(5, 1)]);
+        // One that is here is, and the other is a module after it.
+        assert_eq!(at(&format!("#[cfg({here})]\n#[cfg(test)]\nmod a {{}}\n{tests}fn f() {{}}\n")), []);
+        assert_eq!(at(&format!("{gone}{tests}")), []);
+        assert_eq!(at(&format!("{gone}{tests}#[cfg({off})]\nfn f() {{}}\n")), []);
+        assert_eq!(at(&format!("{gone}{tests}mod c {{}}\nfn f() {{}}\n")), []);
     }
 
     /// clippy 1.100.1 has the attribute that a `cfg_attr` gives (`cargo clippy --all-targets`, 2026-12-31).

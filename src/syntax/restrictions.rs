@@ -95,11 +95,14 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
 
 /// Is `node` known to be in a build here, with the macro calls that it is in the arguments of?
 pub(super) fn is_built(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>) -> bool {
+    built_within(node, config, outside).contains(&Some(true))
+}
+
+/// Is `node` in the build here without `cfg(test)`, and in the one with it, as far as its file says, with the macro calls that it is in the
+/// arguments of? `None` where that isn't known.
+pub(super) fn built_within(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>) -> [Option<bool>; 2] {
     let calls = std::iter::successors(outside, |p| p.outside).map(|p| p.call);
-    std::iter::once(node).chain(calls).all(|n| {
-        let cfgs: Vec<String> = n.ancestors().flat_map(|a| own_attrs(&a)).filter(|a| may_leave_out(a)).collect();
-        [false, true].iter().any(|&test| cfgs.iter().all(|a| config.keeps(a, test) == Some(true)))
-    })
+    super::impls::built_under(std::iter::once(node).chain(calls), config)
 }
 
 /// Can the attribute leave out what it is on? A `cfg` may, also one that a `cfg_attr` gives.
@@ -195,11 +198,6 @@ fn number(node: &SyntaxNode, sink: &mut Sink<'_>) {
     sink(lint, node, token.text_range().start(), message.into());
 }
 
-/// Is a field of `node` always there when `node` is?
-pub(super) fn is_kept(field: &SyntaxNode, node: &SyntaxNode, config: &Config) -> bool {
-    !own_attrs(field).any(|a| may_leave_out(&a)) || super::impls::is_there_with(field, node, config)
-}
-
 /// What a lint looks at the parts of: a `cfg` on one may leave it out of one build alone.
 pub(super) struct Whole<'a> {
     pub(super) node: &'a SyntaxNode,
@@ -215,14 +213,10 @@ impl Whole<'_> {
         if leading(part).next().is_none() { [Some(true); 2] } else { super::impls::there_with_in(part, self.node, self.config) }
     }
 
-    /// Report what each build has to say of the whole, as [`OneBuild::report`] does. One that hasn't the whole says nothing, nor does one
-    /// alone in a macro's arguments.
+    /// Report what each build has to say of the whole, as [`OneBuild::report`] does. One that hasn't the whole says nothing.
     pub(super) fn report(&self, mut said: [Option<Said>; 2], sink: &mut Sink<'_>) {
         if said[0] != said[1] {
-            if self.outside.is_some() {
-                return;
-            }
-            let built = super::impls::built_in(self.node, self.config);
+            let built = built_within(self.node, self.config, self.outside);
             for (said, built) in said.iter_mut().zip(built) {
                 said.take_if(|_| built != Some(true));
             }
@@ -350,18 +344,17 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
             "code that a macro writes, and that in the arguments of a macro that isn't std's; code under a `cfg` that nagz can't tell to be off here, which is reported"
         }
         Lint::FieldScopedVisibilityModifiers => {
-            "a field or a struct under a `cfg` in its file that isn't known to be on here, and a \
-             field in a macro's arguments under one that `test` decides, which are left alone; a struct in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an attribute macro \
+            "a field or a struct under a `cfg` in its file that isn't known to be on here, which is left alone; a struct in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an attribute macro \
              rewrites, which is reported as it is written"
         }
         Lint::PartialPubFields => {
             "a struct that is under a `cfg` in its file that isn't known to be on here, or that has \
-             a field under one of those, or in a macro's arguments under one that `test` decides, which is left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an \
+             a field under one of those, which is left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an \
              attribute macro rewrites, which is reported as it is written"
         }
         Lint::UnneededFieldPattern => {
             "a pattern that is under a `cfg` in its file that isn't known to be on here, or that has \
-             a field under one of those, or in a macro's arguments under one that `test` decides, which is left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's"
+             a field under one of those, which is left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         _ => {
             "code under a `cfg` in its file that isn't known to be on here, which is left alone; code \
@@ -418,7 +411,7 @@ mod tests {
         assert_eq!(fields("#[cfg(test)]\nstruct S { a: u8, #[cfg(not(test))] pub b: u8 }"), []);
         assert_eq!(fields("struct S { #[cfg(test)] a: u8, #[cfg(not(test))] pub b: u8 }"), []);
         assert_eq!(fields("struct S { a: u8, pub b: u8, #[cfg(target_feature = \"neon\")] c: u8 }"), []);
-        assert_eq!(fields("fn f() { assert!({ struct S { a: u8, #[cfg(test)] pub b: u8 } true }); }"), []);
+        assert_eq!(fields("fn f() { assert!({ struct S { a: u8, #[cfg(test)] pub b: u8 } true }); }"), [(1, 51)]);
         let scoped = "struct S { #[cfg(test)] pub(crate) a: u8, #[cfg(any())] pub(crate) b: u8 }";
         assert_eq!(places(Lint::FieldScopedVisibilityModifiers, scoped), [(1, 25)]);
         let pattern = |text: &str| places(Lint::UnneededFieldPattern, &format!("fn f() {{\nlet {text} = s; }}"));
