@@ -177,7 +177,7 @@ pub(crate) fn lint_syntax(
         out.extend(lint_for(text, file, crates, at, (&lines, &attrs, &own)));
         if asks_for_expansions(crates[at].config) {
             let mut known: BTreeSet<_> = out.iter().map(|f| (f.lint, f.level, f.line, f.column)).collect();
-            lint_expansions(file, crates, at, (&attrs, &own), &written, &mut |lint, level, (_, start), message| {
+            lint_expansions(file, crates, at, (&attrs, &own), &written, &[], &mut |lint, level, (_, start), message| {
                 let (line, column) = lines.position(text, start);
                 if known.insert((lint, level, line, column)) {
                     out.push(Finding { lint, level, line, column, message: message.to_string(), suggestion: None });
@@ -249,7 +249,7 @@ pub(crate) fn lint_shared(
     let there: BTreeSet<_> = found.iter().map(|f| (f.lint, f.level, f.line, f.column)).collect();
     let mut known = BTreeSet::new();
     for at in 0..crates.len() {
-        lint_expansions(file, crates, at, (&attrs, &own), &written, &mut |lint, level, (of, start), message| {
+        lint_expansions(file, crates, at, (&attrs, &own), &written, given, &mut |lint, level, (of, start), message| {
             let (line, column) = if of == 0 { lines.position(text, start) } else { (0, 0) };
             if (of != 0 || !there.contains(&(lint, level, line, column))) && known.insert((of, start, lint, level)) {
                 let finding = Finding { lint, level, line, column, message: message.to_string(), suggestion: None };
@@ -1018,6 +1018,7 @@ fn lint_expansions(
     at: usize,
     (attrs, own): (&AttrsAbove, &OwnMacros<'_>),
     written: &[crate::expansion::Expanded],
+    given: &[crate::expansion::Given<'_>],
     found: &mut Placed<'_>,
 ) {
     if written.is_empty() {
@@ -1032,6 +1033,18 @@ fn lint_expansions(
     });
     // Kept here, as `single_option_map` asks for the names of the expansion each time.
     let declares = LazyCell::new(|| crate::syntax::declared_in(file.syntax()));
+    // The definitions of other files that have an `unsafe`, as trees. What a macro writes doesn't have the comments of its text.
+    let definitions: RefCell<BTreeMap<usize, Option<SyntaxNode>>> = RefCell::default();
+    let is_explained = |(of, at): (crate::expansion::Source, TextSize)| {
+        let Some(of) = of.checked_sub(1) else { return crate::syntax::blocks::may_be_explained(file.syntax(), at) };
+        let read = || Some(nesting::parse(given.get(of)?.text?, nesting::edition(config.edition))?.tree().syntax().clone());
+        definitions
+            .borrow_mut()
+            .entry(of)
+            .or_insert_with(read)
+            .as_ref()
+            .is_none_or(|root| crate::syntax::blocks::may_be_explained(root, at))
+    };
     for made in written {
         let given = |node: &SyntaxNode| made.has(node, Within::Given);
         let own = own.within(&made.text, &made.root, &given);
@@ -1065,11 +1078,19 @@ fn lint_expansions(
             };
             // The finding on a `write!(..).unwrap()` comes with the `write!` alone.
             let is_whole = |n: &SyntaxNode| lint == Lint::ExplicitWrite && n.kind() == SyntaxKind::METHOD_CALL_EXPR;
-            let whole = node.ancestors().find(is_whole);
+            // By rustc's hygiene a definition's `x` isn't the call's: what reads one and what sets it are both of one of them.
+            let whole = if lint == Lint::MixedReadWriteInExpression {
+                crate::syntax::mixed_reads::statement(node, start)
+            } else {
+                node.ancestors().find(is_whole)
+            };
             if !made.has(whole.as_ref().unwrap_or(node), lint.within()) || hidden() {
                 return;
             }
             let Some(start) = made.place(node, start, lint) else { return };
+            if lint == Lint::UndocumentedUnsafeBlocks && is_explained(start) {
+                return;
+            }
             let around = made.attrs.iter().cloned().chain(attrs_within(node)).chain(inner.attrs.iter().cloned());
             // A build may have another file's definition without this call: only one that is sure to be in a build counts for it.
             let sure = inner.sure || start.0 != 0;

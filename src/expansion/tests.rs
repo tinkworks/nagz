@@ -599,3 +599,68 @@ fn a_test_may_print_for_debug_by_the_macro_that_prints() {
         assert_eq!(lines(true, name, writes), [3], "{name}");
     }
 }
+
+/// Clippy reads the docs of a definition where they are written. Those that a call has a part in it reads another way, and nothing is said of them.
+#[test]
+fn docs_are_looked_at_where_the_definition_alone_has_them() {
+    let docs = |rules: &str, call: &str| {
+        let text = format!("macro_rules! m {{ ($(#[$m:meta])* $n:ident) => {{ {rules} }} }}\n{call}\n");
+        found(&[Lint::DocMarkdown], &text).into_iter().map(|(_, line, _)| line).collect::<Vec<_>>()
+    };
+    let own = "$(#[$m])*\n/// Of foo_bar.\npub struct $n;";
+    assert_eq!(docs(own, "m!(A);"), [2]);
+    assert_eq!(docs(own, "m!(A); m!(B);"), [2]);
+    assert_eq!(docs(own, "m!(#[derive(Debug)] A);"), [2]);
+    assert_eq!(docs(own, "m!(#[allow(clippy::doc_markdown)] A);"), [0; 0]);
+    assert_eq!(docs(own, "m!(#[doc = \"More.\"] A);"), [0; 0]);
+    assert_eq!(docs(own, "m!(\n/// Of baz_qux.\nA);"), [0; 0]);
+    assert_eq!(docs("/// Of foo_bar.\n#[doc = stringify!($n)]\npub struct $n;", "m!(A);"), [0; 0]);
+    assert_eq!(docs("pub mod a {\n//! Of foo_bar.\n}", "m!(A);"), [2]);
+    assert_eq!(docs("$(#[$m])* pub struct $n;", "m!(\n/// Of foo_bar.\nA);"), [0; 0]);
+}
+
+/// What a macro writes has no comments, so that one is looked for where the `unsafe` is written.
+#[test]
+fn a_safety_comment_counts_in_a_definition_and_in_a_call() {
+    let lint = Lint::UndocumentedUnsafeBlocks;
+    let lines = |text: &str| found(&[lint], text).into_iter().map(|(_, line, _)| line).collect::<Vec<_>>();
+    let defined = |body: &str| lines(&format!("macro_rules! m {{ ($n:ident) => {{\n{body}\n}} }}\n// SAFETY: at the call.\nm!(a);\n"));
+    assert_eq!(defined("fn $n() { unsafe { g() } }"), [2]);
+    assert_eq!(defined("fn $n() {\n// SAFETY: a\nunsafe { g() } }"), [0; 0]);
+    assert_eq!(defined("fn $n() {\n// SAFETY: a\nlet b = 1 + unsafe { g() }; }"), [0; 0]);
+    assert_eq!(defined("fn $n() { unsafe {\n// SAFETY: a\ng() } }"), [0; 0]);
+    assert_eq!(defined("fn $n() {\n// SAFETY: a\nh();\nunsafe { g() } }"), [5]);
+    assert_eq!(defined("struct $n;\nunsafe impl Send for $n {}"), [3]);
+    assert_eq!(defined("struct $n;\n// SAFETY: a\nunsafe impl Send for $n {}"), [0; 0]);
+    let given = |call: &str| lines(&format!("macro_rules! m {{ ($($t:tt)*) => {{ $($t)* }} }}\nfn f() {{\n{call}\n}}\n"));
+    assert_eq!(given("m!(unsafe { g() });"), [3]);
+    assert_eq!(given("// SAFETY: a\nm!(unsafe { g() });"), [0; 0]);
+    assert_eq!(given("m!(\n// SAFETY: a\nunsafe { g() });"), [0; 0]);
+}
+
+/// A name that a definition has isn't the same name in a call.
+#[test]
+fn a_read_and_a_write_that_two_have_a_part_in_are_left_alone() {
+    let lint = Lint::MixedReadWriteInExpression;
+    let of = |body: &str| {
+        found(&[lint], &format!("macro_rules! m {{ ($e:expr) => {{\n{{ let mut x = 0; {body} }}\n}} }}\nfn f(x: u8) {{ m!(x); }}\n"))
+    };
+    assert_eq!(of("let a = { x = 1; 1 } + x; $e").len(), 1);
+    assert_eq!(of("let a = { x = 1; 1 } + $e; a"), []);
+}
+
+/// These are of the call: a name that the file has may be another thing than std's, and what is after the call may use a variable.
+#[test]
+fn what_the_call_leaves_open_is_left_alone() {
+    let rules = "macro_rules! m { ($($t:tt)*) => { $($t)* } }\n";
+    let count = |lint, code: &str| found(&[lint], &format!("{rules}{code}\n")).len();
+    let which = "m! { fn f(a: std::cmp::Ordering) -> u8 { match a { std::cmp::Ordering::Less => 1, _ => 2 } } }";
+    assert_eq!(count(Lint::WildcardEnumMatchArm, which), 1);
+    assert_eq!(count(Lint::WildcardEnumMatchArm, &format!("{which}\nmod std {{}}")), 0);
+    let turn = "struct S(u8);\nm! { impl Into<S> for u8 { fn into(self) -> S { S(self) } } }";
+    assert_eq!(count(Lint::FromOverInto, turn), 1);
+    assert_eq!(count(Lint::FromOverInto, &format!("{turn}\ntrait Into<T> {{ fn into(self) -> T; }}")), 0);
+    let peeks = "let a = b.iter().peekable();";
+    assert_eq!(count(Lint::UnusedPeekable, &format!("m! {{ fn f(b: Vec<u8>) {{ {peeks} for c in a {{}} }} }}")), 1);
+    assert_eq!(count(Lint::UnusedPeekable, &format!("fn f(b: Vec<u8>) {{ m! {{ {peeks} }} for c in a {{}} }}")), 0);
+}

@@ -78,7 +78,8 @@ fn pieces() -> Vec<String> {
 /// The six on how a value is handled (#112), of 650 lines, left it 49 cuts: 1.1% more.
 /// The five on the order of items, on `let`s and on strings (#112), of 790 lines, left it 49 cuts: 1.4% more.
 /// The five on comments, reads, pointers, names and enums (#112), of 1,628 lines, left it 48 cuts: 3.3% more.
-const BUDGET: u64 = 38_100_000;
+/// The third one of what macros write (#109), of 190 lines, left it 49 cuts: 1.3% more.
+const BUDGET: u64 = 38_600_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a

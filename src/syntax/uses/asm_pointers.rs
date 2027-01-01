@@ -53,9 +53,10 @@ fn is_nomem(piece: &[SyntaxElement]) -> bool {
     name.text() == "options" && list.children_with_tokens().filter_map(NodeOrToken::into_token).any(|t| t.text() == "nomem")
 }
 
-/// The place and the text of the value that `piece` puts in, when it is an operand that does.
+/// The place of `piece`, its name if it has one, and the text of the value that it puts in, when it is an operand that does.
 fn operand(piece: &[SyntaxElement]) -> Option<(TextSize, String)> {
     let named = matches!(piece, [_, equals, ..] if equals.kind() == SyntaxKind::EQ);
+    let start = piece.first()?.text_range().start();
     let piece = if named { &piece[2..] } else { piece };
     let [NodeOrToken::Token(direction), NodeOrToken::Node(_), value @ ..] = piece else { return None };
     if !matches!(direction.text(), "in" | "inout" | "inlateout") {
@@ -71,7 +72,7 @@ fn operand(piece: &[SyntaxElement]) -> Option<(TextSize, String)> {
     let text = std::iter::successors(Some(first.clone()), SyntaxElement::next_sibling_or_token);
     let end = last.text_range().end();
     let text = text.take_while(|t| t.text_range().end() <= end).map(|t| t.to_string()).collect();
-    Some((direction.text_range().start(), text))
+    Some((start, text))
 }
 
 /// Is the value written `text` a pointer? `None` when it doesn't say.
@@ -145,7 +146,7 @@ mod tests {
         {
             assert_eq!(found("p: *const u8", &format!("asm!(\"\", {operand}, options(nomem))")), [(3, 10)], "{operand}");
         }
-        assert_eq!(found("p: fn()", "asm!(\"\", x = in(reg) p, options(nostack), options(pure, nomem))"), [(3, 14)]);
+        assert_eq!(found("p: fn()", "asm!(\"\", x = in(reg) p, options(nostack), options(pure, nomem))"), [(3, 10)]);
         assert_eq!(found("p: *mut u8", "std::arch::asm!(\"\", in(reg) 1,\n in(reg) p, options(nomem))"), [(4, 2)]);
     }
 

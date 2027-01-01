@@ -52,6 +52,19 @@ pub(super) fn unsafe_impl(node: &SyntaxNode, config: &Config, outside: Option<&P
     }
 }
 
+/// Is there a `SAFETY:` comment for the `unsafe` that a macro writes from what is at `start` in `root`, a file or a definition? What a macro writes has no
+/// comments. This takes any one between there and the end of the statement or the item before, and one right after the block's `{`, so it may take
+/// one that clippy doesn't.
+pub(crate) fn may_be_explained(root: &SyntaxNode, start: TextSize) -> bool {
+    use SyntaxKind as K;
+    let Some(first) = root.token_at_offset(start).right_biased() else { return false };
+    let is_one = |t: &SyntaxToken| t.kind() == K::COMMENT && t.text().to_ascii_uppercase().contains("SAFETY:");
+    let above = std::iter::successors(first.prev_token(), SyntaxToken::prev_token);
+    let mut inside = std::iter::successors(first.next_token(), SyntaxToken::next_token).filter(|t| t.kind() != K::WHITESPACE);
+    crate::work::counted(above).take_while(|t| !matches!(t.kind(), K::SEMICOLON | K::R_CURLY)).any(|t| is_one(&t))
+        || inside.next().is_some_and(|t| t.kind() == K::L_CURLY) && inside.next().is_some_and(|t| is_one(&t))
+}
+
 /// Where the text that may have the comment starts: the lines after the one that this is on.
 pub(in crate::syntax) enum Floor {
     /// The first line of the file is one of them.
