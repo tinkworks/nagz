@@ -95,3 +95,14 @@ pub struct NotThere {
     #[cfg(not(test))]
     pub b: u8,
 }
+
+fn in_a_macro() {
+    println!("{:?}", {
+        pub struct S {
+            a: u8,
+            #[cfg(test)]
+            pub b: u8, //~ clippy::partial_pub_fields
+        }
+        1
+    });
+}

@@ -71,3 +71,13 @@ pub fn in_one_build(
     #[cfg_attr(test, cfg(any()))] c: impl Debug, //~ clippy::impl_trait_in_params
 ) {
 }
+
+#[cfg_attr(not(any()), cfg(test))]
+pub fn by_a_cfg_attr(a: impl Debug) {} //~ clippy::impl_trait_in_params
+
+fn in_a_macro() {
+    println!("{:?}", {
+        pub fn f(#[cfg(test)] a: impl Debug) {} //~ clippy::impl_trait_in_params
+        1
+    });
+}

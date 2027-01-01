@@ -94,7 +94,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
             branches::block_scrutinee(node, config, outside, sink);
         }
         K::LET_EXPR => branches::block_scrutinee(node, config, outside, sink),
-        K::LOOP_EXPR => loops::empty_loop(node, config, outside, one_build, sink),
+        K::LOOP_EXPR => loops::empty_loop(node, config, one_build, sink),
         K::FOR_EXPR => loops::single_element_loop(node, config, sink),
         K::FN => units::return_type(node, config, sink),
         K::RETURN_EXPR | K::BREAK_EXPR => units::returned_unit(node, sink),
@@ -253,10 +253,32 @@ mod tests {
         ] {
             assert_eq!(count(body), 0, "{body}");
         }
-        // In a macro's arguments one build alone doesn't count.
-        for (cfg, want) in [("target_os = \"none\"", 1), ("test", 0)] {
-            let text = format!("fn f() {{ let _a = vec![{{ loop {{ #[cfg({cfg})] a(); }} }}]; }}\n");
-            assert_eq!(places(Lint::EmptyLoop, &text).len(), want, "{cfg}");
+        // In a macro's arguments too, unless the build that has the finding hasn't the macro's call.
+        for (around, cfg, want) in
+            [("", "target_os = \"none\"", 1), ("", "test", 1), ("#[cfg(test)]", "test", 0), ("#[cfg(test)]", "not(test)", 1)]
+        {
+            let text = format!("fn f() {{ {around} println!(\"{{}}\", {{ loop {{ #[cfg({cfg})] a(); }} }}); }}\n");
+            assert_eq!(places(Lint::EmptyLoop, &text).len(), want, "{around} {cfg}");
+        }
+    }
+
+    /// clippy 1.100.1 has the `cfg` that a `cfg_attr` gives a macro's call, and no level that it gives (`cargo clippy --all-targets`, 2027-01-01).
+    #[test]
+    fn a_cfg_that_a_cfg_attr_gives_a_macro_s_call_leaves_it_out() {
+        let count = |attribute: &str| {
+            let text = format!("fn f() {{ #[cfg_attr(not(any()), {attribute})] println!(\"{{}}\", {{ loop {{}} }}); }}\n");
+            places_with(Lint::EmptyLoop, &text, |c| c.only_built = true).len()
+        };
+        for (attribute, want) in [
+            ("cfg(any())", 0),
+            ("cfg(target_os = \"none\")", 0),
+            ("cfg_attr(not(any()), cfg(any()))", 0),
+            ("allow(clippy::empty_loop), cfg(any())", 0),
+            ("cfg(test)", 1),
+            ("allow(clippy::empty_loop)", 1),
+            ("allow(clippy::empty_loop), cfg(test)", 1),
+        ] {
+            assert_eq!(count(attribute), want, "{attribute}");
         }
     }
 

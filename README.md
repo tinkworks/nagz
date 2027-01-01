@@ -2843,7 +2843,7 @@ Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2027-01-01, Linux
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) |
 |---|--:|--:|--:|
-| `clippy::missing_docs_in_private_items` | 5514 | 3 | 31 |
+| `clippy::missing_docs_in_private_items` | 5523 | 3 | 31 |
 | `clippy::module_name_repetitions` | 38 | 0 | 1 |
 | `clippy::multiple_inherent_impl` | 58 | 0 | 4 |
 | `clippy::redundant_pub_crate` | 53 | 0 | 4 |

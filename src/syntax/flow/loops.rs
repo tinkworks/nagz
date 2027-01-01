@@ -1,7 +1,7 @@
 //! `empty_loop` and `single_element_loop`.
 
 use super::super::restrictions::{has_attributes, is_statement_left_out};
-use super::{OneBuild, Place, Sink, bare, is_empty_block, peel_parens};
+use super::{OneBuild, Sink, bare, is_empty_block, peel_parens};
 use crate::gated::{Call, Candidate, Via, When};
 use crate::outline::before_lines;
 use crate::source::head_start;
@@ -34,10 +34,10 @@ fn is_a_semicolon(node: &SyntaxNode) -> bool {
 }
 
 /// `loop {}`, but not in a `#[panic_handler]`, where it is what the function is for.
-pub(super) fn empty_loop(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, one_build: &OneBuild, sink: &mut Sink<'_>) {
+pub(super) fn empty_loop(node: &SyntaxNode, config: &Config, one_build: &OneBuild, sink: &mut Sink<'_>) {
     let Some(body) = ast::LoopExpr::cast(node.clone()).and_then(|l| l.loop_body()) else { return };
     let builds = is_empty_in(&body, config);
-    if builds == [false; 2] || (outside.is_some() && builds != [true; 2]) {
+    if builds == [false; 2] {
         return;
     }
     let function = node.ancestors().find_map(ast::Fn::cast);
