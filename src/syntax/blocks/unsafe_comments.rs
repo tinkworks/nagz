@@ -95,6 +95,8 @@ fn ends_a_statement(token: &SyntaxToken) -> bool {
     match token.kind() {
         K::SEMICOLON => token.parent().is_none_or(|n| is_in_statements(&n)),
         K::R_CURLY => {
+            // A token tree has the `::` of a path as two `:`, and a path starts a statement. The `:` of `S { a }: S` is one alone.
+            let is_a_type_s = |t: &SyntaxToken| t.kind() == K::COLON && t.next_token().is_none_or(|n| n.kind() != K::COLON);
             let goes_on = |t: SyntaxToken| {
                 matches!(
                     t.kind(),
@@ -102,7 +104,6 @@ fn ends_a_statement(token: &SyntaxToken) -> bool {
                         | K::AS_KW
                         | K::BANG
                         | K::CARET
-                        | K::COLON
                         | K::COMMA
                         | K::DOT
                         | K::ELSE_KW
@@ -119,7 +120,7 @@ fn ends_a_statement(token: &SyntaxToken) -> bool {
                 )
             };
             let mut after = std::iter::successors(token.next_token(), SyntaxToken::next_token);
-            !after.find(|t| !t.kind().is_trivia()).is_some_and(goes_on)
+            !after.find(|t| !t.kind().is_trivia()).is_some_and(|t| is_a_type_s(&t) || goes_on(t))
                 && token.parent().and_then(|n| n.parent()).is_none_or(|n| is_in_statements(&n))
         }
         _ => false,

@@ -726,6 +726,7 @@ fn a_safety_comment_counts_in_a_definition_and_in_a_call() {
         "let b = c(|| { d(); 1 }, unsafe { g() });",
         "let b: [u8; 4] =\nunsafe { g() };",
         "let S { c }: S =\nunsafe { g() };",
+        "let S { c }: ::a::S =\nunsafe { g() };",
         "let b = [\nunsafe { g() },\nunsafe { g() },\n];",
         "let b = S { c: 1 }\n.d(unsafe { g() });",
         "let b = c(\n|| { d(); 1 },\nunsafe { g() },\n);",
@@ -737,6 +738,10 @@ fn a_safety_comment_counts_in_a_definition_and_in_a_call() {
     for before in ["let b: [u8; 4] = c;", "if b { c(); }", "S { c: 1 }.d();"] {
         assert_eq!(defined(&format!("fn $n() {{\n// SAFETY: a\n{before}\nunsafe {{ g() }}\n}}")), [5], "{before}");
     }
+    // A path that starts with `::` starts a statement, and its first `:` isn't that of a type.
+    let path = "// SAFETY: a\nif b { c(); }\n::h(unsafe { g() });";
+    assert_eq!(defined(&format!("fn $n() {{\n{path}\n}}")), [5]);
+    assert_eq!(given(&format!("m! {{\n{path}\n}}")), [6]);
     let repeated = "fn f() {\n// SAFETY: a\n$($n();)*\nunsafe { g() }\n}";
     assert_eq!(lines(&format!("macro_rules! m {{ ($($n:ident)*) => {{\n{repeated}\n}} }}\nm!(a b);\n")), [5]);
     assert_eq!(given("m!(\n// SAFETY: a\nh();\nunsafe { g() });"), [6]);
