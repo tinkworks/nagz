@@ -431,7 +431,7 @@ pub(super) fn debugs(call: &SyntaxNode, wrapper: &ast::CallExpr, place: &Place<'
 pub(super) const DEBUG: &str = "use of `Debug`-based formatting";
 
 /// Is there an `impl Debug` around `node`? One whose trait the file doesn't show is by its name.
-fn is_in_debug(node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
+pub(super) fn is_in_debug(node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
     around(node, outside).into_iter().filter_map(ast::Impl::cast).any(|imp| {
         let Some(ast::Type::PathType(of)) = imp.trait_() else { return false };
         let Some(path) = of.path() else { return false };
@@ -461,7 +461,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code that a macro that nagz can't expand writes or gets"
         }
         Lint::UseDebug => {
-            "a format string that a macro writes, such as `concat!`; a call that a macro writes or that is in the arguments of a macro that isn't std's; \
+            "a format string that a macro writes, such as `concat!`; a call that a definition writes, or one of a macro that nagz can't expand; \
              with `allow-print-in-tests`, one of a test in the arguments of another macro; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone"
         }
         _ => {

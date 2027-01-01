@@ -413,6 +413,9 @@ pub(crate) enum Within {
     GivenWhole,
     /// The same, in a function, a closure or an `async` block that is given whole too: what comes after the call isn't in the expansion.
     InFunction,
+    /// The same, on an `fn` or in one, which is given whole: what a closure or an `async` block of the call is in isn't in the expansion, nor are the
+    /// names around it.
+    InGivenFunction,
     /// All of it, where the function around it is written by the call too: what comes after the call isn't in the expansion.
     OfFunction,
     /// All of it, where the block around it is of the same as it: clippy stops at an item that is of another.
@@ -2027,11 +2030,15 @@ impl Lint {
     pub(crate) fn names_of_std(self) -> &'static [&'static str] {
         match self {
             Lint::IfThenSomeElseNone => &["None", "Option", "Some"],
+            Lint::BoxCollection => &["Box", "String", "Vec", "std"],
             Lint::CollectionIsNeverRead => &["Option", "String", "Vec"],
             Lint::EquatableIfLet | Lint::OptionOption | Lint::ReturnAndThen | Lint::SingleOptionMap => &["Option"],
+            Lint::Exit => &["std"],
             Lint::LegacyNumericConstants => &["core", "std"],
+            Lint::RcBuffer | Lint::RcMutex => &["String", "Vec", "alloc", "std"],
             Lint::ManualCStrLiterals => &["CStr"],
             Lint::ReadZeroByteVec => &["Vec"],
+            Lint::StringAdd | Lint::StringAddAssign => &["String"],
             _ => &[],
         }
     }
@@ -2053,7 +2060,8 @@ impl Lint {
             | Lint::NeedlessLifetimes
             | Lint::NonZeroSuggestions
             | Lint::SuboptimalFlops
-            | Lint::SuspiciousXorUsedAsPow => Within::OneOf,
+            | Lint::SuspiciousXorUsedAsPow
+            | Lint::UpperCaseAcronyms => Within::OneOf,
             Lint::AlmostCompleteRange
             | Lint::ApproxConstant
             | Lint::AsPtrCastMut
@@ -2102,6 +2110,7 @@ impl Lint {
             | Lint::MultipleBoundLocations
             | Lint::MutFromRef
             | Lint::NeedlessPubSelf
+            | Lint::NeedlessRawStringHashes
             | Lint::NeedlessRawStrings
             | Lint::NewRetNoSelf
             | Lint::NonCamelCaseTypes
@@ -2129,6 +2138,7 @@ impl Lint {
             | Lint::ShouldPanicWithoutExpect
             | Lint::SingleCharLifetimeNames
             | Lint::SingleOptionMap
+            | Lint::StringAdd
             | Lint::StringAddAssign
             | Lint::StringSlice
             | Lint::SuspiciousArithmeticImpl
@@ -2140,6 +2150,7 @@ impl Lint {
             | Lint::ToplevelRefArg
             | Lint::TrailingEmptyArray
             | Lint::TryErr
+            | Lint::UnicodeNotNfc
             | Lint::UnnecessarySelfImports
             | Lint::UnneededFieldPattern
             | Lint::UnneededWildcardPattern
@@ -2153,9 +2164,11 @@ impl Lint {
             | Lint::VerboseBitMask
             | Lint::ZeroPrefixedLiteral
             | Lint::ZeroPtr => Within::Written,
-            Lint::AsConversions
+            Lint::AbsolutePaths
+            | Lint::AsConversions
             | Lint::BlocksInConditions
             | Lint::BorrowedBox
+            | Lint::BoxCollection
             | Lint::ClearWithDrain
             | Lint::CloneOnRefPtr
             | Lint::CognitiveComplexity
@@ -2210,6 +2223,8 @@ impl Lint {
             | Lint::OptionOption
             | Lint::PanicInResultFn
             | Lint::PathBufPushOverwrite
+            | Lint::RcBuffer
+            | Lint::RcMutex
             | Lint::ReadZeroByteVec
             | Lint::RedundantFieldNames
             | Lint::RedundantTestPrefix
@@ -2232,6 +2247,7 @@ impl Lint {
             | Lint::TypeRepetitionInBounds
             | Lint::UnreadableLiteral
             | Lint::UnusedBraces
+            | Lint::UnusedSelf
             | Lint::UnusualByteGroupings
             | Lint::UnwrapInResult
             | Lint::UnwrapUsed
@@ -2251,12 +2267,19 @@ impl Lint {
             | Lint::Todo
             | Lint::Unimplemented
             | Lint::Unreachable
+            | Lint::UseDebug
             | Lint::WriteWithNewline
             | Lint::WritelnEmptyString => Within::Kept,
-            Lint::CollectionIsNeverRead => Within::OfFunction,
+            Lint::CollectionIsNeverRead | Lint::Exit => Within::OfFunction,
             Lint::ItemsAfterStatements => Within::InBlock,
             Lint::NeedlessReturn => Within::InFunction,
-            Lint::AsPointerUnderscore | Lint::TooManyArguments => Within::GivenWhole,
+            Lint::AsPointerUnderscore | Lint::TooManyArguments | Lint::UnusedAsyncTraitImpl => Within::GivenWhole,
+            Lint::InfiniteLoop
+            | Lint::OnlyUsedInRecursion
+            | Lint::SelfOnlyUsedInRecursion
+            | Lint::ShadowReuse
+            | Lint::ShadowSame
+            | Lint::ShadowUnrelated => Within::InGivenFunction,
             _ => Within::Nothing,
         }
     }

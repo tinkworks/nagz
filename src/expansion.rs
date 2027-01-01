@@ -50,16 +50,18 @@ const FOR_A_FILE_OF_LIBRARIES: usize = 1 << 16;
 const MOST_CALLS: usize = 1 << 12;
 
 /// The lints of [`Within::Written`] on a literal, and on a call of `option_env!`: a definition that goes on after one changes nothing for them.
-const ON_ONE_VALUE: [Lint; 11] = [
+const ON_ONE_VALUE: [Lint; 13] = [
     Lint::ApproxConstant,
     Lint::DecimalLiteralRepresentation,
     Lint::LossyFloatLiteral,
     Lint::MistypedLiteralSuffixes,
     Lint::MixedCaseHexLiterals,
+    Lint::NeedlessRawStringHashes,
     Lint::NeedlessRawStrings,
     Lint::OctalEscapes,
     Lint::OptionEnvUnwrap,
     Lint::SeparatedLiteralSuffix,
+    Lint::UnicodeNotNfc,
     Lint::UnseparatedLiteralSuffix,
     Lint::ZeroPrefixedLiteral,
 ];
@@ -367,6 +369,10 @@ impl Expanded {
                 let is_function = |n: &SyntaxNode| n.kind() == K::FN || crate::returns::is_a_body(n);
                 self.is_given(node) && node.ancestors().skip(1).find(is_function).is_some_and(|n| self.writes(&n) && self.is_given(&n))
             }
+            Within::InGivenFunction => {
+                let function = node.ancestors().find(|n| n.kind() == K::FN);
+                self.is_given(node) && function.is_some_and(|n| self.writes(&n) && self.is_given(&n))
+            }
             Within::OfFunction => node.ancestors().skip(1).find(|n| n.kind() == K::FN).is_some_and(|n| self.writes(&n)),
             Within::InBlock => self.is_of_its_block(node),
             Within::Kept => {
@@ -425,7 +431,11 @@ impl Expanded {
         let at = usize::from(start);
         // A parenthesis of the definition's before what the call gave isn't where that starts.
         let first = self.piece(at).filter(|first| !first.outside).filter(|first| {
-            first.by == 0 || !matches!(lint.within(), Within::Given | Within::GivenWhole | Within::InFunction | Within::Kept)
+            first.by == 0
+                || !matches!(
+                    lint.within(),
+                    Within::Given | Within::GivenWhole | Within::InFunction | Within::InGivenFunction | Within::Kept
+                )
         })?;
         // What starts there: the node, or a part of it such as a field. Where a lint is about the visibility that one starts with,
         // only that is meant.
@@ -452,7 +462,9 @@ impl Expanded {
         // the functions that it writes return.
         let is_function = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::FN | SyntaxKind::CLOSURE_EXPR);
         let function = || node.ancestors().find(is_function).filter(|_| lint == Lint::ImplicitReturn);
-        if whole.as_ref().is_some_and(|n| self.is_a_library_s(n)) || function().is_some_and(|n| self.is_a_library_s(&n)) {
+        // Nor does it look at the names in such an `enum`.
+        let of_names = || node.ancestors().find(|n| n.kind() == SyntaxKind::ENUM).filter(|_| lint == Lint::UpperCaseAcronyms);
+        if whole.as_ref().is_some_and(|n| self.is_a_library_s(n)) || function().or_else(of_names).is_some_and(|n| self.is_a_library_s(&n)) {
             return None;
         }
         let is_known = whole
