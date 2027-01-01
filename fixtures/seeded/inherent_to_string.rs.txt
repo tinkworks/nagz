@@ -222,6 +222,25 @@ impl ItsAliasElsewhere {
     }
 }
 
+pub mod its_beside_a_macro {
+    pub mod made {
+        macro_rules! its_function {
+            () => {
+                pub fn its_made() {}
+            };
+        }
+        its_function!();
+    }
+    use self::made::*;
+    pub struct ItsBesideAMacro;
+
+    impl ItsBesideAMacro {
+        fn to_string(&self) -> String { //~ clippy::inherent_to_string
+            String::new()
+        }
+    }
+}
+
 pub mod its_glob {
     use super::its_elsewhere::*;
 
