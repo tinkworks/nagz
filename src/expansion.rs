@@ -412,9 +412,18 @@ impl Expanded {
         use SyntaxKind as K;
         let own: &[&str] = match lint {
             Lint::AlmostCompleteRange => &[".."],
+            Lint::DoubleComparisons => &["&&", "||"],
             Lint::IntPlusOne => &["<=", ">="],
+            // Not the `&`: `$e == 0` is about both when the call gives `a & 15`.
+            Lint::VerboseBitMask => &["=="],
             _ => &[],
         };
+        // The parentheses that the call gives around all of the value: what is in them is the value's own too.
+        let is_around = |t: &SyntaxToken| {
+            t.kind() == K::L_PAREN && t.parent().is_some_and(|group| usize::from(group.text_range().end()) == given.at.end)
+        };
+        let next = |t: &SyntaxToken| std::iter::successors(t.next_token(), SyntaxToken::next_token).find(|t| !t.kind().is_trivia());
+        let around = std::iter::successors(Some(first.clone()), next).take_while(is_around).count();
         let mut depth = 0_usize;
         for token in std::iter::successors(Some(first.clone()), SyntaxToken::next_token).filter(|t| !t.kind().is_trivia()) {
             let at = usize::from(token.text_range().start());
@@ -423,7 +432,7 @@ impl Expanded {
                     K::L_PAREN | K::L_BRACK | K::L_CURLY => depth += 1,
                     K::R_PAREN | K::R_BRACK | K::R_CURLY if depth == 0 => return false,
                     K::R_PAREN | K::R_BRACK | K::R_CURLY => depth -= 1,
-                    _ if depth == 0 && own.iter().any(|operator| self.text[at..].starts_with(operator)) => return false,
+                    _ if depth == around && own.iter().any(|operator| self.text[at..].starts_with(operator)) => return false,
                     _ => {}
                 }
             } else if let Some(piece) = self.piece(at) {
@@ -432,6 +441,19 @@ impl Expanded {
             }
         }
         false
+    }
+
+    /// `start`, or where what a `$e` gives starts when that is a parenthesis which is put around it in the arguments of a macro of std's, to keep
+    /// it in one: those are nobody's, and each call that hands it on has its own.
+    fn in_put_parentheses(&self, node: &SyntaxNode, start: TextSize) -> TextSize {
+        if self.piece(start.into()).is_some() || !node.text_range().contains(start) {
+            return start;
+        }
+        let first = node.token_at_offset(start).right_biased();
+        let in_arguments = first.filter(|t| t.parent().is_some_and(|group| group.kind() == SyntaxKind::TOKEN_TREE));
+        let is_put = |t: &SyntaxToken| t.kind() == SyntaxKind::L_PAREN && self.piece(t.text_range().start().into()).is_none();
+        let inside = std::iter::successors(in_arguments, SyntaxToken::next_token).find(|t| !is_put(t)).map(|t| t.text_range().start());
+        inside.filter(|&at| self.piece(at.into()).is_some_and(|p| p.by == 0)).unwrap_or(start)
     }
 
     /// Where the file, or the definition of another one, has a finding on `node` that starts at `start`. What a definition begins is there, whatever `$name` it has in
@@ -446,7 +468,7 @@ impl Expanded {
             let around = node.ancestors().skip(1).take_while(|n| n.kind() == SyntaxKind::PAREN_EXPR);
             around.filter(|n| self.gives(n)).last().map_or(own, |n| n.text_range().start())
         } else {
-            start
+            self.in_put_parentheses(node, start)
         };
         let at = usize::from(start);
         // A parenthesis of the definition's before what the call gave isn't where that starts.
