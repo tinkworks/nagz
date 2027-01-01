@@ -261,7 +261,7 @@ pub(crate) fn has_a_macro(node: &SyntaxNode) -> bool {
 }
 
 /// Is `attribute` one of the compiler's or a tool's, or what a derive of serde's reads? `#[unsafe(..)]` holds only the compiler's.
-fn is_no_macro(attribute: &str) -> bool {
+pub(crate) fn is_no_macro(attribute: &str) -> bool {
     let name = attribute.split(['(', '=']).next().unwrap_or_default();
     matches!(name, "derive" | "repr" | "serde" | "macro_use" | "path" | "unsafe")
         || ["clippy::", "rustfmt::", "diagnostic::"].iter().any(|tool| name.starts_with(tool))

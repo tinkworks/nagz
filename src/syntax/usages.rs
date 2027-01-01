@@ -6,13 +6,13 @@
 //! whether anything does ([`Demand`]), as those of [`super::restrictions`] do.
 
 use super::attributes::meta::{Attr, Meta};
-use super::impls::{built_in, has_a_macro};
+use super::impls::{built_in, has_a_macro, is_no_macro};
 use super::items::{is_no_item, visibility};
 use super::literals::{decimal, float, is_expression};
 use super::restrictions::{gives_a_cfg, has_attributes, is_built, is_kept, is_statement_left_out};
-use super::scan::{Demand, wanted};
+use super::scan::{Demand, has_ident, wanted};
 use super::{OneBuild, Place, Sink};
-use crate::source::{cfg_attr, head_start, may_have, own_attr_nodes, predicate};
+use crate::source::{cfg_attr, head_start, may_have, own_attr_nodes, own_attrs, predicate};
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasGenericParams, HasTypeBounds};
@@ -104,7 +104,7 @@ fn cfg_not_test(node: &SyntaxNode, config: &Config, one_build: &OneBuild, sink: 
         return;
     }
     // Nor has an item them that such a macro wrote anew. One on a field is a derive's.
-    let is_rewritten = || ast::Item::can_cast(item.kind()) && has_a_macro(&item);
+    let is_rewritten = || ast::Item::can_cast(item.kind()) && has_a_macro(&item) && !has_only_helpers(&item);
     let Some(attr) = ast::Attr::cast(node.clone()) else { return };
     let text = crate::modtree::attr_text(&attr);
     if predicate(&text).is_some_and(crate::cfg::excludes_tests) && !is_rewritten() {
@@ -127,6 +127,19 @@ fn cfg_not_test(node: &SyntaxNode, config: &Config, one_build: &OneBuild, sink: 
         let said = || (Lint::CfgNotTest, node.clone(), start, MESSAGE.into());
         one_build.report([false, true].map(|test| is_there(test).then(said)), sink);
     }
+}
+
+/// Is each attribute on `item` that may be a macro a derive's helper instead? That is a bare name after a `derive` which no `use` around
+/// the item may bring in, as one of a macro would.
+fn has_only_helpers(item: &SyntaxNode) -> bool {
+    let imports = || counted(item.ancestors()).flat_map(|n| counted(n.children())).filter(|n| n.kind() == SyntaxKind::USE);
+    let is_imported = |name: &str| imports().any(|u| has_ident(&u, name) || u.text().contains_char('*'));
+    let mut is_derived = false;
+    own_attrs(item).all(|attribute| {
+        is_derived |= attribute.starts_with("derive(");
+        let name = attribute.split(['(', '=']).next().unwrap_or_default();
+        is_no_macro(&attribute) || (is_derived && !name.contains("::") && !is_imported(name))
+    })
 }
 
 /// The `cfg`s without the tests that the `cfg_attr` `text`, which `meta` is too, gives: the conditions that each is under, and where it is.
@@ -372,7 +385,7 @@ fn block(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, one_bu
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::CfgNotTest => {
-            "one with another predicate, or that a `cfg_attr` gives under one, that isn't known to be on here, or on an item with an attribute that may be a macro, which are left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; \
+            "one with another predicate, or that a `cfg_attr` gives under one, that isn't known to be on here, or on an item with an attribute that may be a macro (after a `derive`, one with a name that a `use` may bring in), which are left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; \
              one that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         Lint::ImplTraitInParams | Lint::InlineTraitBounds => {
@@ -473,6 +486,15 @@ mod tests {
             ("#[test] #[cfg(any(unix, not(test)))] fn f() {}", vec![(1, 9)]),
             ("#[a::b] mod m { #[cfg(not(test))] fn f() {} }", vec![(1, 17)]),
             ("struct S { #[arg(long)] #[cfg(not(test))] a: u8 }", vec![(1, 25)]),
+            // A derive's helper doesn't either. One that a `use` may bring in can be a macro, also after a derive.
+            ("#[derive(P)] #[command(version)] #[cfg(not(test))] struct A;", vec![(1, 34)]),
+            ("#[derive(P)] #[cfg(not(test))] #[command(version)] struct A;", vec![(1, 14)]),
+            ("#[cfg(not(test))] #[derive(P)] #[command(version)] struct A;", vec![(1, 1)]),
+            ("#[derive(P)] #[command(version)] #[cfg_attr(unix, cfg(not(test)))] struct A;", vec![(1, 51)]),
+            ("#[command(version)] #[derive(P)] #[cfg(not(test))] struct A;", vec![]),
+            ("#[derive(P)] #[a::b] #[cfg(not(test))] struct A;", vec![]),
+            ("use a::b; #[derive(P)] #[b] #[cfg(not(test))] struct A;", vec![]),
+            ("use a::*; mod m { #[derive(P)] #[b] #[cfg(not(test))] struct A; }", vec![]),
             // It names another attribute's `cfg`.
             ("#[cfg_attr(unix, doc(cfg(not(test))))] fn f() {}", vec![]),
         ] {

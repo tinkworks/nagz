@@ -326,11 +326,13 @@ impl At<'_> {
         let Some(node) = child.node(list) else { return [Presence::Unknown; 2] };
         let is_passed_over =
             child.kind != SyntaxKind::MACRO_CALL && matches!(self.node.kind(), SyntaxKind::MODULE | SyntaxKind::SOURCE_FILE);
-        let is_out = |when: &str| self.config.surely_here(when, true) == Some(false);
+        let here = |when: &str| self.config.surely_here(when, true);
         let mut all = THERE;
         for attribute in own_attrs(&node) {
-            if is_passed_over && may_give(&attribute, "cfg(test)", &is_out) {
-                all[1] = Presence::Gone;
+            if is_passed_over && may_give(&attribute, "cfg(test)", &|when| here(when) == Some(false)) {
+                // It is only known to be passed over where each predicate is known to hold.
+                let is_given = may_give(&attribute, "cfg(test)", &|when| here(when) != Some(true));
+                all = within(all, [Presence::There, if is_given { Presence::Gone } else { Presence::Unknown }]);
             }
             let is = if attribute == "test" {
                 A_TEST
@@ -674,6 +676,9 @@ mod tests {
             // Clippy passes over the tests of a module, in the build where they are marked.
             ("fn f() {} #[cfg_attr(all(), cfg(test))] struct S; fn e() {}", vec![]),
             ("fn f() {} #[cfg_attr(test, cfg(test))] struct S;", vec![47]),
+            // It isn't known whether this one is marked.
+            ("fn f() {} #[cfg_attr(target_feature = \"avx\", cfg(test))] struct S; struct T;", vec![]),
+            ("fn f() {} #[cfg_attr(all(), cfg_attr(target_feature = \"avx\", cfg(test)))] struct S; struct T;", vec![]),
             ("struct S { b: u8, #[cfg_attr(all(), cfg(test))] a: u8 }", vec![49]),
             // No build has both.
             ("#[cfg(test)] mod m { #[cfg(not(test))] fn f() {} struct S; }", vec![]),
