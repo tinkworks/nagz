@@ -1099,7 +1099,7 @@ fn lint_expansions(
             .as_ref()
             .is_none_or(|root| crate::syntax::blocks::may_be_explained(root, at))
     };
-    let of_the_file = demand_of(file, &crates[at], config);
+    let (of_the_file, mut bodies) = (demand_of(file, &crates[at], config), crate::syntax::tails::Bodies::default());
     for made in written {
         let given = |node: &SyntaxNode| made.has(node, Within::Given);
         let own = own.within(&made.text, &made.root, &given);
@@ -1168,7 +1168,7 @@ fn lint_expansions(
         });
         // What it gives may be the value of a body of the file.
         metered("implicit_return", || {
-            crate::syntax::tails::in_a_call(made, written, config, &own, &mut |node, start| {
+            crate::syntax::tails::in_a_call(made, written, config, &own, &mut bodies, &mut |node, start| {
                 let lint = Lint::ImplicitReturn;
                 crate::work::found(lint);
                 let around = made.attrs.iter().cloned().chain(attrs_within(node).0);

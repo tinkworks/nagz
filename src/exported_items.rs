@@ -169,7 +169,7 @@ pub(crate) fn written(text: &str, file: &SyntaxNode, config: &Config, others: &B
     }
     let names = StdNames::default();
     let handing = nodes(file, |kind| kind == SyntaxKind::MODULE).filter(|m| !others.is_empty() && expansion::is_in_a_file(m));
-    let scopes = handing.filter_map(|m| Some(m.text_range().end().into()..m.parent()?.text_range().end().into()));
+    let scopes = handing.filter_map(|m| expansion::scope_after(&m)).map(|scope| scope.start.into()..scope.end.into());
     let handed: Vec<HandedOn> =
         scopes.flat_map(|scope| others.iter().map(move |name| HandedOn { name: name.clone(), scope: scope.clone() })).collect();
     crate::work::metered("exported_items", || expansion::of_file(text, file, &OwnMacros::new(text, file, &names, config.edition), &handed))
