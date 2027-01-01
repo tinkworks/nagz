@@ -225,10 +225,12 @@ impl At<'_> {
                 of.map(|of| TextRange::new(pattern.text_range().end(), of.text_range().end()))
             }
             K::LET_EXPR => {
-                let of = counted(holder.ancestors()).find(|n| matches!(n.kind(), K::IF_EXPR | K::WHILE_EXPR));
-                let then = of
-                    .and_then(|n| n.children().find(|c| c.kind() == K::BLOCK_EXPR && c.text_range().start() > holder.text_range().start()));
-                then.map(|then| TextRange::new(holder.text_range().end(), then.text_range().end()))
+                let of = counted(holder.ancestors()).find(|n| matches!(n.kind(), K::MATCH_ARM | K::IF_EXPR | K::WHILE_EXPR));
+                // Clippy has no finding on what the guard of an arm binds.
+                let Some(of) = of.filter(|n| n.kind() != K::MATCH_ARM) else { return false };
+                let then = of.children().find(|c| c.kind() == K::BLOCK_EXPR && c.text_range().start() > holder.text_range().start());
+                let Some(then) = then else { return false };
+                Some(TextRange::new(holder.text_range().end(), then.text_range().end()))
             }
             K::LET_STMT => None,
             _ => return false,
@@ -354,6 +356,18 @@ mod tests {
         assert_eq!(count("let (x, y) = t; [x, y]; drop(x);"), 0);
         assert_eq!(count("let (x, y) = t; [x, y]; println!(\"{x}\");"), 0);
         assert_eq!(count("let (x, y) = t; [x, y]; let x = 1; drop(x);"), 1);
+    }
+
+    #[test]
+    fn what_a_guard_binds_has_none() {
+        for body in ["[x, y]", "drop(x); [x, y]"] {
+            let arm = format!("match 1 {{ _ if let Some((x, y)) = o => {{ {body} }} _ => [0, 0] }}");
+            assert_eq!(count(&format!("let z = {arm};")), 0, "{body}");
+            assert_eq!(count(&format!("let z = if true {{ {arm} }} else {{ [0, 0] }};")), 0, "{body}");
+        }
+        // One that the arm's own pattern binds, or an `if` in the arm, has.
+        assert_eq!(count("match o { Some((x, y)) if true => [x, y], _ => [0, 0] };"), 1);
+        assert_eq!(count("match 1 { _ if true => { if let Some((x, y)) = o { [x, y]; } } _ => {} }"), 1);
     }
 
     #[test]

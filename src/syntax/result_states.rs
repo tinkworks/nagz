@@ -157,6 +157,11 @@ impl<'a> Types<'a> {
                 if let Some(functions) = self.called(call) {
                     return self.of_functions(&functions, false, depth);
                 }
+                // The error of an `Ok(a)`, an `Err(a)` or a closure's body is the caller's, and needs no `Debug`.
+                let ast::Expr::PathExpr(callee) = peel_parens(call.expr()?)? else { return None };
+                if path_names(&callee.path()?)?.last().is_none_or(|name| matches!(name.as_str(), "Ok" | "Err")) {
+                    return None;
+                }
                 // What is left that is known is std's own, and each error of std's has a `Debug`.
                 match cx().expr(e) {
                     Ty::Result(ok) => Some(Sides { ok: of_std(&ok), err: Side::SHOWN, is_lent: false }),
@@ -439,6 +444,18 @@ mod tests {
         ] {
             assert_eq!(count(&format!("fn g() -> Result<P, {side}> {{ todo!() }} assert!(g().is_ok());")), found, "{side}");
             assert_eq!(count(&format!("fn g() -> Result<{side}, P> {{ todo!() }} assert!(g().is_err());")), found, "{side}");
+        }
+    }
+
+    #[test]
+    fn the_error_of_a_value_that_is_made_there_is_its_own() {
+        for body in [
+            "assert!(Ok::<u8, P>(1).is_ok());",
+            "let r = Ok::<u8, P>(1); assert!(r.is_ok());",
+            "assert!(Err::<P, u8>(1).is_err());",
+            "assert!((|| Ok::<u8, P>(1))().is_ok());",
+        ] {
+            assert_eq!(count(body), 0, "{body}");
         }
     }
 

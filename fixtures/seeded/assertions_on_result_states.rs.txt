@@ -275,6 +275,14 @@ async fn waits_too() -> Result<u8, Shown> {
     Ok(1)
 }
 
+fn made_there() {
+    assert!(Ok::<u8, Plain>(1).is_ok());
+    let r = Ok::<u8, Plain>(1);
+    assert!(r.is_ok());
+    assert!(Err::<Plain, u8>(1).is_err());
+    assert!((|| Ok::<u8, Plain>(1))().is_ok());
+}
+
 #[allow(clippy::assertions_on_result_states)]
 fn allowed() {
     assert!(made().is_ok());
