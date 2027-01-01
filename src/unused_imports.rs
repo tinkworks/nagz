@@ -1702,16 +1702,22 @@ pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(S
                 return true;
             }
             // The crate says whether a build here has what is under a `cfg`, unless the candidate is under the same.
-            let around: &Vec<String> = if named == Named::Yes { cfgs.get_or_init(|| code.cfgs_around(&spot.node)) } else { &Vec::new() };
+            let around: &Vec<String> = if named == Named::No { &Vec::new() } else { cfgs.get_or_init(|| code.cfgs_around(&spot.node)) };
+            // That only tests have it is what `named` says.
+            let is_said = |cfg: &String| named == Named::Tests && cfg == "cfg(test)";
             let under = if if_a_type { &c.if_a_type } else { &c.under };
-            let is_told = around.is_empty() || under.len() == MOST_UNDER_A_CFG || {
+            let is_told = around.iter().all(is_said) || under.len() == MOST_UNDER_A_CFG || {
                 let own = code.cfgs_around(&c.of);
-                around.iter().all(|cfg| own.contains(cfg))
+                around.iter().all(|cfg| is_said(cfg) || own.contains(cfg))
             };
+            // A `#[test]` has no `cfg` of its own.
+            let of_tests = (!is_told && named == Named::Tests && !around.iter().any(is_said))
+                .then(|| around.iter().cloned().chain(["cfg(test)".to_string()]).collect());
+            let around = of_tests.as_ref().unwrap_or(around);
             if if_a_type {
                 match named {
                     Named::No => {}
-                    Named::Tests => found[i].tests_if_a_type = true,
+                    Named::Tests if is_told => found[i].tests_if_a_type = true,
                     // Every build has this one: the others say nothing more.
                     _ if is_told => found[i].if_a_type = vec![Vec::new()],
                     _ if under.iter().any(|cfgs| cfgs.is_empty() || cfgs == around) => {}
