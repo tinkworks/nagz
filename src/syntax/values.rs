@@ -226,11 +226,12 @@ fn is_eager(e: &ast::IfExpr, config: &Config, own: &OwnMacros<'_>, outside: Opti
     let mut todo = vec![e.syntax().clone()];
     while let Some(node) = todo.pop() {
         crate::work::step(1);
-        if is_in_no_build(&node, config) {
+        // With `--check-cfg-off` what is off is looked at too.
+        if config.only_built && is_in_no_build(&node, config) {
             continue;
         }
         let is_statement = |n: &SyntaxNode| matches!(n.kind(), K::EXPR_STMT | K::LET_STMT) || ast::Item::can_cast(n.kind());
-        let is_off = |n: &SyntaxNode| [false, true].iter().all(|&test| is_statement_left_out(n, config, test));
+        let is_off = |n: &SyntaxNode| config.only_built && [false, true].iter().all(|&test| is_statement_left_out(n, config, test));
         if node.kind() == K::STMT_LIST && counted(node.children()).any(|n| is_statement(&n) && !is_off(&n)) {
             return false;
         }
@@ -379,14 +380,17 @@ fn text_of(label: Option<ast::Lifetime>) -> Option<String> {
 }
 
 impl Leaving<'_, '_> {
-    /// Has the build that is asked nothing of `node`, by a `cfg` on it?
+    /// Has the build that is asked nothing of `node`, by a `cfg` on it? With `--check-cfg-off` what neither build has is looked at too.
     fn leaves_out(&self, node: &SyntaxNode) -> bool {
-        if let Some(test) = self.build {
-            return is_left_out(node, self.config, test);
+        let lacks @ [without, with] = [false, true].map(|test| is_left_out(node, self.config, test));
+        if without && with {
+            return self.config.only_built;
         }
-        let [without, with] = [false, true].map(|test| is_left_out(node, self.config, test));
+        if let Some(test) = self.build {
+            return lacks[usize::from(test)];
+        }
         self.differs.set(self.differs.get() || without != with);
-        without && with
+        false
     }
 
     /// May something in `block`, the body of the loop with the label `label`, leave? This is clippy's walk over the code: a `break` of a loop
@@ -804,6 +808,13 @@ mod tests {
 
     // The places and the answers in these tests are clippy 1.100.1's (2026-12-30).
 
+    /// The configuration of a run that passes over what no build here has: one without `--check-cfg-off`.
+    fn only_built() -> Config {
+        let mut config = Config::default();
+        config.only_built = true;
+        config
+    }
+
     /// The places of `lint` in `text`, and what it says there.
     fn lines(lint: Lint, text: &str) -> Vec<String> {
         findings(lint, text).into_iter().map(|(line, column, message)| format!("{line}:{column} {message}")).collect()
@@ -882,11 +893,13 @@ mod tests {
 
     #[test]
     fn what_may_not_be_worked_out_before_is_left_for_later() {
-        let says = |condition: &str, value: &str| {
+        let says_with = |condition: &str, value: &str, mut config: Config| {
             let text = format!("fn f(b: u8, s: &str, v: &[u8]) {{ if {condition} {{ Some({value}) }} else {{ None }}; }}");
-            let found = lines(Lint::IfThenSomeElseNone, &text);
-            found.first().and_then(|l| l.split("bool::").nth(1)).map_or_default(|m| m.trim_end_matches('`').to_string())
+            config.set(Lint::IfThenSomeElseNone, Level::Warn);
+            let found = lint_source(&text, &config).into_iter().find(|f| f.lint == Lint::IfThenSomeElseNone);
+            found.and_then(|f| Some(f.message.split("bool::").nth(1)?.trim_end_matches('`').to_string())).unwrap_or_default()
         };
+        let says = |condition: &str, value: &str| says_with(condition, value, Config::default());
         for value in [
             "b", "&s.b", "-1", "1 + 1", "a + 1.0", "b << 1", "b / 2", "b as u16", "(b, [1])", "|| a()", "v.len()", "b == 2", "S(b)",
             "0..b", "*b",
@@ -912,15 +925,24 @@ mod tests {
         ] {
             assert_eq!(says("a", value), "then", "{value}");
         }
-        // A statement that no build here has is none.
-        for (value, want) in [
-            ("{ #[cfg(any())] a(); 1 }", "then_some"),
-            ("{ #[cfg(any())] let c = a(); #[cfg(any())] fn d() {} 1 }", "then_some"),
-            ("{ #[cfg(all())] a(); 1 }", "then"),
-            ("{ #[cfg(test)] a(); 1 }", "then"),
+        // A statement that no build here has is none, but for a run that checks what is off too.
+        for (value, built, whole) in [
+            ("{ #[cfg(any())] a(); 1 }", "then_some", "then"),
+            ("{ #[cfg(any())] let c = a(); #[cfg(any())] fn d() {} 1 }", "then_some", "then"),
+            ("(1, #[cfg(any())] a())", "then_some", "then"),
+            ("{ #[cfg(all())] a(); 1 }", "then", "then"),
+            ("{ #[cfg(test)] a(); 1 }", "then", "then"),
         ] {
-            assert_eq!(says("a", value), want, "{value}");
+            assert_eq!(says_with("a", value, only_built()), built, "{value}");
+            assert_eq!(says("a", value), whole, "{value}");
         }
+        // The same of an `if` that is off itself.
+        let off = "fn f(x: bool) { #[cfg(any())] if x { Some(g()) } else { None }; }";
+        assert_eq!(lines(Lint::IfThenSomeElseNone, off), ["1:31 this could be simplified with `bool::then`"]);
+        // And of what leaves the function.
+        let leaves = "fn f(x: bool) { if x { #[cfg(any())] return; Some(1) } else { None }; }";
+        assert_eq!(places(Lint::IfThenSomeElseNone, leaves), []);
+        assert_eq!(places_with(Lint::IfThenSomeElseNone, leaves, only_built()), [(1, 17)]);
         assert_eq!(says("a()", "1"), "then");
         assert_eq!(says("matches!(b, 1 | 2) && !v.is_empty()", "1"), "then_some");
         for path in ["std::matches", "core::matches", "::std::matches", "r#matches"] {
@@ -964,15 +986,21 @@ mod tests {
             "loop { let c = || { return 1; }; async { return 1; }; fn d() { return; } }",
             "loop { println!(\"{}?\", a()); info!(\"a\"); }",
             "loop { a.await; }",
-            // What no build here has ends nothing.
-            "loop { #[cfg(target_os = \"none\")] break; }",
             // One of the two builds has no end, or each lacks one.
             "loop { #[cfg(test)] break; }",
             "loop { #[cfg(not(test))] a?; }",
             "loop { #[cfg(test)] { #[cfg(not(test))] break; } }",
-            "loop { match a { #[cfg(target_os = \"none\")] 1 => return, _ => {} } #[cfg(any())] { break; } }",
         ] {
             assert_eq!(columns(body), [1], "{body}");
+        }
+        // What no build here has ends nothing, but for a run that checks what is off too.
+        for body in [
+            "loop { #[cfg(target_os = \"none\")] break; }",
+            "loop { match a { #[cfg(target_os = \"none\")] 1 => return, _ => {} } #[cfg(any())] { break; } }",
+            "loop { #[cfg(test)] break; #[cfg(any())] return; }",
+        ] {
+            assert_eq!(places_with(Lint::InfiniteLoop, &format!("fn f() {{ {body} }}"), only_built()), [(1, 10)], "{body}");
+            assert_eq!(columns(body), NONE, "{body}");
         }
         for body in [
             "loop { break; }",
