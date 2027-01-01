@@ -183,6 +183,12 @@ thread_local! {
     static LOCAL: std::cell::Cell<u8> = //~ clippy::std_instead_of_core
         const { ::std::cell::Cell::new(1) }; //~ clippy::std_instead_of_core
     static OTHER: std::sync::Mutex<u8> = std::sync::Mutex::new(1);
+    static RETURNS: Option<fn() -> ::std::cell::Cell<u8>> = //~ clippy::std_instead_of_core
+        const { None };
+    #[allow(clippy::std_instead_of_core)]
+    static ALLOWED: std::cell::Cell<u8> = const { std::cell::Cell::new(1) };
+    #[cfg(windows)]
+    static ELSEWHERE: std::cell::Cell<u8> = const { std::cell::Cell::new(1) };
 }
 
 macro_rules! writes {

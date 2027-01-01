@@ -2951,7 +2951,7 @@ until something turns one on, and in preview. They have no suggestion yet, thoug
   A new toolchain needs a run of it, which a test says.
 - What one `std` of a `use` brings in is looked at together: one finding on `std` when another crate has all of it, and else one on each item that another crate has. What is unstable where it is from (`std::io::Read`), a
   macro, `{}` and a `*` in braces don't count. `self` in braces counts as an item that no other crate has, as in clippy.
-- The paths in a `thread_local!` are read too, by their tokens. nagz's other lints don't look there.
+- The paths in a `thread_local!` are read too, by their tokens. nagz's other lints don't look there. A static there that has an `allow`, an `expect` or a `cfg`, on it or in it, is left alone.
 - Clippy gives a finding the level of the path that it looks at next. So an `#[allow]` on an item holds for the last path of the item before it, and not for the last of its own. Here the level is that of the code itself.
 
 Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2027-01-01, Linux, 4 vCPU, toolchain 1.100.1; with every lint on in each):
@@ -2960,7 +2960,7 @@ Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2027-01-01, Linux
 |---|--:|--:|--:|
 | `clippy::alloc_instead_of_core` | 21 | 0 | 0 |
 | `clippy::std_instead_of_alloc` | 168 | 0 | 0 |
-| `clippy::std_instead_of_core` | 534 | 0 | 1 |
+| `clippy::std_instead_of_core` | 535 | 0 | 1 |
 
 What is missed is a path that a definition and a call write together (`$a::mem::drop`).
 

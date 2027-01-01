@@ -74,6 +74,12 @@ impl std::string::ToString for Fields<'_> { //~ clippy::std_instead_of_alloc
 thread_local! {
     static LOCAL: core::cell::RefCell<std::vec::Vec<u8>> = //~ clippy::std_instead_of_alloc
         core::cell::RefCell::new(alloc::vec::Vec::new());
+    #[allow(clippy::std_instead_of_alloc)]
+    static ALLOWED: core::cell::RefCell<std::vec::Vec<u8>> =
+        const { core::cell::RefCell::new(std::vec::Vec::new()) };
+    #[cfg(windows)]
+    static ELSEWHERE: core::cell::RefCell<std::vec::Vec<u8>> =
+        const { core::cell::RefCell::new(std::vec::Vec::new()) };
 }
 
 macro_rules! writes {

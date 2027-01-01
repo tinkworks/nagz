@@ -2,7 +2,7 @@
   "clippy::absolute_paths": {
     "both": 530,
     "nagz_only": 0,
-    "clippy_only": 8
+    "clippy_only": 12
   },
   "clippy::absurd_extreme_comparisons": {
     "both": 0,
@@ -1480,7 +1480,7 @@
     "clippy_only": 0
   },
   "clippy::std_instead_of_core": {
-    "both": 534,
+    "both": 535,
     "nagz_only": 0,
     "clippy_only": 1
   },

@@ -9,7 +9,7 @@
 use super::absolute_paths::starts_at;
 use super::arguments::{OwnMacros, is_std};
 use super::idioms::msrv_allows;
-use super::restrictions::is_built;
+use super::restrictions::{is_built, may_leave_out};
 use super::scan::wanted;
 use super::walk::nodes;
 use super::{Place, Sink, bare, segments};
@@ -18,6 +18,7 @@ use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use rowan::GreenNodeData;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 /// The lints of this module.
@@ -146,10 +147,21 @@ fn in_a_thread_local(call: &ast::MacroCall, config: &Config, outside: Option<&Pl
     let at = outside.map_or(node, |p| p.outermost());
     let tokens: Vec<_> =
         tree.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| !t.kind().is_trivia()).collect();
+    let quiet = quiet_statics(tree.syntax(), &tokens);
     for (i, krate) in tokens.iter().enumerate().filter(|(_, t)| t.kind() == K::IDENT && may_matter(t.text())) {
+        if quiet.iter().any(|at| at.contains(&i)) {
+            continue;
+        }
         let colons = |at: usize| tokens.get(at..at + 2).is_some_and(|two| two.iter().all(|t| t.kind() == K::COLON));
-        // `a::std::b`, and not `a: ::std::b`; what another macro is given isn't known to be a path.
-        let goes_on = i >= 3 && colons(i - 2) && matches!(tokens[i - 3].kind(), K::IDENT | K::R_ANGLE);
+        // `a::std::b` and `<T>::std::b`, and not `a: ::std::b`, `-> ::std::b` or `=> ::std::b`.
+        let goes_on = i >= 3
+            && colons(i - 2)
+            && match tokens[i - 3].kind() {
+                K::IDENT => true,
+                K::R_ANGLE => i < 4 || !matches!(tokens[i - 4].kind(), K::MINUS | K::EQ),
+                _ => false,
+            };
+        // What another macro is given isn't known to be a path.
         let is_given = krate.parent_ancestors().take_while(|t| t != tree.syntax()).any(|t| is_after_a_bang(&t));
         if goes_on || is_given {
             continue;
@@ -169,6 +181,26 @@ fn in_a_thread_local(call: &ast::MacroCall, config: &Config, outside: Option<&Pl
             sink(lint, node, krate.text_range().start(), message(lint).into());
         }
     }
+}
+
+/// Where in `tokens`, those of the arguments `tree` of a `thread_local!`, the statics are that have an `allow`, an `expect` or a `cfg`, on them or in
+/// them. What is under one may have another level, or be in no build.
+fn quiet_statics(tree: &SyntaxNode, tokens: &[SyntaxToken]) -> Vec<Range<usize>> {
+    use SyntaxKind as K;
+    let ends = tokens.iter().enumerate().filter(|(_, t)| t.kind() == K::SEMICOLON && t.parent().as_ref() == Some(tree));
+    let mut start = 0;
+    let mut out = Vec::new();
+    for end in ends.map(|(i, _)| i + 1).chain([tokens.len()]) {
+        let is_quiet = tokens[start..end].windows(3).any(|three| {
+            let name = three[2].text();
+            three[0].kind() == K::POUND && three[1].kind() == K::L_BRACK && (matches!(name, "allow" | "expect") || may_leave_out(name))
+        });
+        if is_quiet {
+            out.push(start..end);
+        }
+        start = end;
+    }
+    out
 }
 
 /// Is `tree` what a macro is given?
@@ -293,9 +325,9 @@ fn message(lint: Lint) -> &'static str {
 /// What these lints get wrong, which [`Lint::gap`] says.
 pub(crate) const GAP: &str = "which crate an item is from is known for what std's docs of Rust 1.100 have on Linux, and for all of `std::arch`, whose items have no version here: with an \
      `msrv` before 1.100 nagz says nothing of them. A path whose parts a definition and a call write together, one that a macro of another crate or a `pin!` writes or gets, and one in a call inside \
-     of `thread_local!` aren't seen. Clippy gives a finding the level of the path after it, so that an `#[allow]` on an item (not in a body) doesn't hold for \
-     the last path there and does for the one before the item; here it is the level of the code itself. A name that a glob or a macro of the file may give to something else than the crate, \
-     and code under a `cfg` that isn't known to be on here, are left alone";
+     of `thread_local!` aren't seen, nor is one in a static there that has an `allow`, an `expect` or a `cfg`. Clippy gives a finding the level of the path after it, so that an `#[allow]` on an item (not in a body) doesn't hold for \
+     the last path there and does for the one before the item; here it is the level of the code itself. `std` and `alloc` are taken for the crates also where a glob or a macro may \
+     give a module of that name, which is wrong where one does. Code under a `cfg` that isn't known to be on here is left alone";
 
 #[cfg(test)]
 mod tests {
@@ -374,7 +406,29 @@ mod tests {
         let of = |items: &str| core(&format!("thread_local! {{ {items} }}"));
         assert_eq!(of("static A: std::cell::Cell<u8> = ::std::cell::Cell::new(1);"), [27, 51]);
         assert_eq!(of("static A: a::std::cell::Cell<u8> = a!(std::mem::drop);"), NONE);
+        assert_eq!(of("static A: Option<fn() -> ::std::cell::Cell<u8>> = const { None };"), [44]);
+        assert_eq!(of("static A: u8 = match 1 { _ => ::std::mem::take(&mut 1) };"), [49]);
+        assert_eq!(of("static A: <T>::std::cell::Cell = 1;"), NONE);
         assert_eq!(core("macro_rules! thread_local { ($($t:tt)*) => {} } thread_local! { std::cell::Cell }"), NONE);
+    }
+
+    #[test]
+    fn a_static_of_a_thread_local_with_a_level_or_a_cfg_is_left_alone() {
+        let of = |items: &str| core(&format!("thread_local! {{ {items} }}"));
+        for attribute in
+            ["allow(clippy::std_instead_of_core)", "expect(clippy::restriction)", "cfg(windows)", "cfg_attr(unix, allow(warnings))"]
+        {
+            assert_eq!(of(&format!("#[{attribute}] static A: std::any::TypeId = a();")), NONE, "{attribute}");
+            assert_eq!(of(&format!("static A: u8 = {{ #[{attribute}] let a = std::mem::take(b); a }}")), NONE, "{attribute}");
+        }
+        assert_eq!(of("#[allow(a)] static A: [std::any::TypeId; 1] = a(); static B: std::any::TypeId = a();"), [78]);
+        assert_eq!(of("#[doc = \"a\"] static A: std::any::TypeId = a();"), [40]);
+    }
+
+    /// As the gap says: to leave such names alone would leave every file with a `use super::*;` alone.
+    #[test]
+    fn a_name_that_a_glob_may_give_is_taken_for_the_crate() {
+        assert_eq!(core("use super::ours::*; fn f() { std::mem::drop(1); }"), [30]);
     }
 
     #[test]
