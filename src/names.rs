@@ -1323,6 +1323,26 @@ impl<'c, 'a> Names<'c, 'a> {
         found.places.is_empty() && found.elsewhere.is_empty() && !found.open && !found.more && self.given_from(&[m], |_| false).is_some()
     }
 
+    /// Does a `use` in `m` whose path starts as `start` says, `name` or `::name`, lead to the crate `name` if there is one? Nothing of this crate
+    /// that it may find there is called so, but for what imports that crate. A glob that gives such a name too is an error to rustc.
+    pub(crate) fn is_a_crate(&self, m: usize, start: &[String]) -> bool {
+        let Some(name) = start.last() else { return false };
+        let imports = |&(m, i): &Place, of: &str| {
+            let Item::Use(u) = &self.krate.modules[m].items[i] else { return false };
+            matches!(u.path.as_slice(), [one] if one == of) || matches!(u.path.as_slice(), [root, one] if root.is_empty() && one == of)
+        };
+        // `extern crate self as name;` is for every module.
+        if self.index[0].get(name.as_str()).into_iter().flatten().any(|&i| imports(&(0, i), "self")) {
+            return false;
+        }
+        let from = if self.krate.edition_2015 { 0 } else { m };
+        let found = self.resolve(m, start, Space::Type, true);
+        found.places.is_empty()
+            && !found.more
+            && found.elsewhere.iter().all(|way| imports(&way.place, name))
+            && !self.may_be_written(from, std::slice::from_ref(name))
+    }
+
     /// The one type of the crate that `path` names from `m` in the build that `known` is of, through type aliases: none also when that can't
     /// be told, as for [`Names::only`].
     pub(crate) fn only_type_in(&self, m: usize, path: &[String], known: Known<'_>) -> Option<Place> {

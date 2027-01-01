@@ -10,6 +10,7 @@ use crate::item_names::{Built, built_in};
 use crate::krate::Crate;
 use crate::macros::{Dependency, dependencies_of, package_of};
 use crate::outline::{Item, may_give_a_path};
+use crate::reexports::Manifests;
 use crate::texts::Texts;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -75,6 +76,11 @@ impl<'a> Tree<'a> {
         let of_package = self.outside.lock().unwrap_or_else(PoisonError::into_inner).entry(package.to_path_buf()).or_default().clone();
         of_package.get_or_init(|| dependencies_of(package, self.files));
         of_package
+    }
+
+    /// The names that the manifest of the package of `krate` gives its dependencies, as the code has them.
+    pub(crate) fn dependency_names(&self, krate: &Crate<'_>) -> BTreeSet<String> {
+        package_of(krate, self.files).map_or_default(|package| Manifests::new(self.files).names(package))
     }
 
     pub(crate) fn beside(&self, dir: &Path) -> Arc<Beside> {
