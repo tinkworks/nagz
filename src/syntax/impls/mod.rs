@@ -234,7 +234,11 @@ pub(crate) fn is_built(node: &SyntaxNode, config: &Config) -> bool {
 
 /// Is `node` in the build here without `cfg(test)`, and in the one with it, as far as its file says? `None` where that isn't known.
 pub(super) fn built_in(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
-    let cfgs: Vec<String> = node.ancestors().flat_map(|n| own_attrs(&n)).filter(|a| may_leave_out(a)).collect();
+    kept_by(&node.ancestors().flat_map(|n| own_attrs(&n)).filter(|a| may_leave_out(a)).collect::<Vec<_>>(), config)
+}
+
+/// Do the attributes `cfgs` leave what is under all of them in the build here without `cfg(test)`, and in the one with it?
+fn kept_by(cfgs: &[String], config: &Config) -> [Option<bool>; 2] {
     [false, true].map(|test| {
         let kept: Vec<_> = cfgs.iter().map(|a| config.keeps(a, test)).collect();
         if kept.contains(&Some(false)) { Some(false) } else { kept.iter().all(|k| *k == Some(true)).then_some(true) }
@@ -243,10 +247,14 @@ pub(super) fn built_in(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] 
 
 /// Is what `other` is always there when `node` is? Its own `cfg`s, and those of what holds it and not `node`, are on.
 pub(super) fn is_there_with(other: &SyntaxNode, node: &SyntaxNode, config: &Config) -> bool {
+    there_with_in(other, node, config) == [Some(true); 2]
+}
+
+/// Has the build here without `cfg(test)` `other` where it has `node`, and has the one with it? `None` where that isn't known.
+pub(super) fn there_with_in(other: &SyntaxNode, node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
     let shared = other.ancestors().find(|a| a.text_range().contains_range(node.text_range()));
     let apart = other.ancestors().take_while(|a| Some(a) != shared.as_ref());
-    let on = |a: &String| [false, true].iter().all(|t| config.keeps(a, *t) == Some(true));
-    apart.flat_map(|n| own_attrs(&n)).filter(|a| may_leave_out(a)).all(|a| on(&a))
+    kept_by(&apart.flat_map(|n| own_attrs(&n)).filter(|a| may_leave_out(a)).collect::<Vec<_>>(), config)
 }
 
 /// Can an attribute on `node` or around it be a macro that writes other code than the file has? One of a file's own is no

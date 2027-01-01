@@ -463,8 +463,10 @@ static FAMILIES: &[Family] = {
             Lint::NewRetNoSelf,
             Lint::SelfNamedConstructors,
         ]),
-        declared("restrictions", restrictions::wants, |node, at, sink| restrictions::check(node, at.config, at.outside, sink))
-            .of(restrictions::LINTS),
+        declared("restrictions", restrictions::wants, |node, at, sink| {
+            restrictions::check(node, at.config, at.outside, &at.one_build, sink);
+        })
+        .of(restrictions::LINTS),
         declared("usages", usages::wants, |node, at, sink| usages::check(node, at.config, at.outside, &at.one_build, sink))
             .of(usages::LINTS),
         declared("constructs", constructs::wants, |node, at, sink| constructs::check(node, at.config, at.outside, sink))
