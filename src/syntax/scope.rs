@@ -8,6 +8,7 @@
 //! A scope's names are read once, and where each import and each glob leads is worked out once; the table of each scope is kept
 //! for the file that is being linted.
 
+use super::bare;
 use super::impls::Written;
 use crate::syntax::walk::nodes;
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
@@ -426,13 +427,14 @@ fn outside(name: &str, prefix: bool, shadowed: bool) -> Name {
     }
 }
 
-/// Does `scope` (an item with generics) have a generic parameter called `name`?
+/// Does `scope` (an item with generics) have a generic parameter called `name`? `r#type` is the name `type`.
 pub(crate) fn declares_parameter(scope: &SyntaxNode, name: &str) -> bool {
     let Some(item) = ast::AnyHasGenericParams::cast(scope.clone()) else { return false };
+    let name = bare(name);
     item.generic_param_list().is_some_and(|list| {
         list.generic_params().any(|p| match p {
-            ast::GenericParam::TypeParam(p) => p.name().is_some_and(|n| n.text() == name),
-            ast::GenericParam::ConstParam(p) => p.name().is_some_and(|n| n.text() == name),
+            ast::GenericParam::TypeParam(p) => p.name().is_some_and(|n| bare(n.text()) == name),
+            ast::GenericParam::ConstParam(p) => p.name().is_some_and(|n| bare(n.text()) == name),
             ast::GenericParam::LifetimeParam(_) => false,
         })
     })

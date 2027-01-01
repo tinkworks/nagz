@@ -175,6 +175,9 @@ mod tests {
         // The type is in another file.
         assert_eq!(lines("use crate::m::A;\nimpl A {\n fn bar() {}\n}\nimpl<A> T for A { fn foo() {} }"), Vec::<u32>::new());
         assert_eq!(lines("use crate::m::A;\nimpl A {\n fn bar() {}\n}\nimpl T for A { fn foo() {} }"), [3]);
+        // A raw identifier is the same name.
+        let raw = "use crate::m::r#type;\nimpl r#type {\n fn bar() {}\n}\nimpl<r#type> T for r#type { fn foo() {} }";
+        assert_eq!(lines(raw), Vec::<u32>::new());
     }
 
     #[test]
