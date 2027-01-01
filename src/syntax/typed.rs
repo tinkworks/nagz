@@ -334,11 +334,10 @@ impl<'a> At<'a> {
         let Some(list) = pattern.record_pat_field_list().filter(|l| l.rest_pat().is_some()) else { return };
         // clippy asks for the type that the path is of, and `Self` is of an `impl`.
         let path = pattern.path().filter(|p| path_names(p).is_some_and(|n| n != ["Self"]));
-        let Some(Ty::Adt(name)) = path.and_then(|p| self.cx().named(&p)) else { return };
-        let cx = self.cx();
-        let Some(item) = cx.facts.adt(&name).filter(|i| i.kind() != SyntaxKind::ENUM) else { return };
+        let item = path.and_then(|p| super::rest_patterns::definition_of(&p, self.outside));
+        let Some(item) = item.filter(|i| matches!(i.kind(), SyntaxKind::STRUCT | SyntaxKind::UNION)) else { return };
         // rustc leaves the lint out for any of the crate's own too.
-        if own_attrs(item).any(|a| a.contains("non_exhaustive")) {
+        if own_attrs(&item).any(|a| a.contains("non_exhaustive")) {
             return;
         }
         let kinds = [SyntaxKind::RECORD_FIELD, SyntaxKind::TUPLE_FIELD];

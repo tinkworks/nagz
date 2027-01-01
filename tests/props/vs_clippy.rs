@@ -200,6 +200,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::ref_patterns",
     "clippy::renamed_function_params",
     "clippy::rest_pat_in_fully_bound_structs",
+    "clippy::rest_pattern_accessible_field",
     "clippy::return_and_then",
     "clippy::same_name_method",
     "clippy::search_is_some",
@@ -230,6 +231,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::try_err",
     "clippy::tuple_array_conversions",
     "clippy::type_repetition_in_bounds",
+    "clippy::unnecessary_rest_pattern",
     "clippy::unnecessary_safety_comment",
     "clippy::unnecessary_self_imports",
     "clippy::unnecessary_struct_initialization",
@@ -240,6 +242,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::unused_rounding",
     "clippy::unwrap_in_result",
     "clippy::use_debug",
+    "clippy::use_self",
     "clippy::useless_let_if_seq",
     "clippy::verbose_file_reads",
     "clippy::while_float",
@@ -2738,8 +2741,11 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
             &[]
         };
         assert_eq!(new, silent, "{cfg} with a build script");
-        // Another tool's name takes what waits for the crate with it (`silent`).
-        assert!(of_lib(&found).len() * 3 > all.len(), "{cfg}: {} of {}", of_lib(&found).len(), all.len());
+        // Another tool's name takes what waits for the crate with it (`silent`), and what needs a build: the rest is counted, so that a new
+        // lint that needs one doesn't change the share.
+        let count = |found: &BTreeSet<Found>| found.iter().filter(|(.., lint)| !NEED_A_BUILD.contains(&lint.as_str())).count();
+        let (some, every) = (count(&of_lib(&found)), count(&all));
+        assert!(some * 2 > every, "{cfg}: {some} of {every}");
     }
     // Clippy's build may have the processor's feature or not, which nagz doesn't ask rustc.
     let lib = "#[cfg(target_feature = \"avx512f\")]\npub fn f() -> u8 {\n    return 1;\n}\n";

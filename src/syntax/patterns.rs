@@ -1,12 +1,13 @@
 //! `almost_complete_range`, `redundant_at_rest_pattern`, `redundant_pattern` and `unneeded_wildcard_pattern`.
 
-use super::{Sink, bare};
-use crate::Lint;
-use crate::source::head_start;
+use super::idioms::around;
+use super::{Place, Sink, bare};
+use crate::source::{head_start, own_attrs, predicate};
+use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasName, RangeItem, RangeOp};
 use ra_ap_syntax::{AstNode, SyntaxNode, TextSize};
 
-pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     match ast::Pat::cast(node.clone()) {
         Some(ast::Pat::IdentPat(p)) => {
             if let (Some(ast::Pat::WildcardPat(_)), Some(name)) = (p.pat(), p.name()) {
@@ -31,12 +32,21 @@ pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
             let fields: Vec<_> = fields.fields().collect();
             let wild = |f: &&ast::RecordPatField| matches!(f.pat(), Some(ast::Pat::WildcardPat(_)));
             let count = fields.iter().rev().take_while(wild).count();
-            if let Some(first) = fields.len().checked_sub(count).and_then(|at| fields.get(at)) {
+            if let Some(first) = fields.len().checked_sub(count).and_then(|at| fields.get(at))
+                && !is_rest_disallowed(node, config, outside)
+            {
                 unneeded(node, count, first.syntax().text_range().start(), sink);
             }
         }
         _ => {}
     }
+}
+
+/// Is `rest_pattern_accessible_field` on at `node`, a pattern? It asks for the `_`s that `unneeded_wildcard_pattern` would take out.
+fn is_rest_disallowed(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>) -> bool {
+    let attrs: Vec<String> = around(node, outside).iter().rev().flat_map(own_attrs).collect();
+    let cfgs: Vec<&str> = attrs.iter().filter_map(|a| predicate(a)).collect();
+    !config.allows_lint(Lint::RestPatternAccessibleField, false, &cfgs, attrs.iter().map(String::as_str))
 }
 
 /// `_`s next to a tuple's `..`.
@@ -100,6 +110,21 @@ pub(super) fn almost_complete_range(node: &SyntaxNode, sink: &mut Sink<'_>) {
 mod tests {
     use super::super::tests::found;
     use crate::Lint;
+
+    #[test]
+    fn a_struct_s_wildcard_stays_where_the_rest_is_to_name_its_fields() {
+        let of = |level: &str| {
+            found(
+                Lint::UnneededWildcardPattern,
+                &format!("#[{level}(clippy::rest_pattern_accessible_field)] fn f() {{ let S {{ a: _, .. }} = s; }}"),
+            )
+            .len()
+        };
+        assert_eq!((of("allow"), of("warn"), of("expect")), (1, 0, 0));
+        // A tuple's is another matter.
+        let tuple = "#![warn(clippy::rest_pattern_accessible_field)] fn f() { let (_, ..) = s; }";
+        assert_eq!(found(Lint::UnneededWildcardPattern, tuple).len(), 1);
+    }
 
     #[test]
     fn the_place_is_the_first_pattern_or_after_the_rest() {

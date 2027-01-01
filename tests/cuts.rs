@@ -85,7 +85,8 @@ fn pieces() -> Vec<String> {
 /// The fifth one of what macros write (#109), of 180 lines, left it 49 cuts: 1% more.
 /// The sixth one of what macros write (#109), of 200 lines, is on top: 1% more.
 /// The seventh one of what macros write (#109) and the three on the crate that a path names (#112), together, left it 49 cuts: 0.5% more.
-const BUDGET: u64 = 40_900_000;
+/// The three of `use_self` and of a struct's pattern with a `..` (#112), of 620 lines, left it 49 cuts: 1.2% more.
+const BUDGET: u64 = 41_400_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a

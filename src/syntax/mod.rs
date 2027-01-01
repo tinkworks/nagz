@@ -24,6 +24,7 @@ pub(crate) mod cases;
 pub(crate) mod cognitive;
 pub(crate) mod constructs;
 pub(crate) mod declarations;
+mod definitions;
 pub(crate) mod doc_breaks;
 pub(crate) mod doc_markdown;
 mod docs;
@@ -61,6 +62,7 @@ pub(crate) mod pointers;
 pub(crate) mod provided_methods;
 pub(crate) mod pushes;
 pub(crate) mod raw_strings;
+pub(crate) mod rest_patterns;
 pub(crate) mod restrictions;
 pub(crate) mod result_states;
 pub(crate) mod safe_comments;
@@ -69,6 +71,7 @@ pub(crate) mod scan;
 pub(crate) mod scope;
 pub(crate) use scope::{Name, resolve, segments};
 pub(crate) use std_items::{Std, which};
+pub(crate) mod self_names;
 pub(crate) mod shadowing;
 pub(crate) mod shadows;
 pub(crate) mod shortcuts;
@@ -526,6 +529,10 @@ static FAMILIES: &[Family] = {
             .of(absolute_paths::LINTS),
         declared("std_crates", std_crates::wants, |node, at, sink| std_crates::check(node, at.config, at.own, at.outside, sink))
             .of(std_crates::LINTS),
+        declared("self_names", self_names::wants, |node, at, sink| self_names::check(node, at.config, at.outside, sink))
+            .of(self_names::LINTS),
+        declared("rest_patterns", rest_patterns::wants, |node, at, sink| rest_patterns::check(node, at.config, at.outside, sink))
+            .of(rest_patterns::LINTS),
         declared("groupings", groupings::wants, |node, at, sink| groupings::check(node, at.config, at.outside, sink)).of(groupings::LINTS),
         declared("cases", cases::wants, |node, at, sink| cases::check(node, at.config, at.own, at.outside, sink)).of(cases::LINTS),
         declared("leftovers", leftovers::wants, |node, at, sink| leftovers::check(node, at.config, sink)).of(leftovers::LINTS),
@@ -617,7 +624,7 @@ static FAMILIES: &[Family] = {
         given(
             "patterns",
             |kind| matches!(kind, K::IDENT_PAT | K::RECORD_PAT | K::SLICE_PAT | K::TUPLE_PAT | K::TUPLE_STRUCT_PAT),
-            |node, _, sink| patterns::check(node, sink),
+            |node, at, sink| patterns::check(node, at.config, at.outside, sink),
         )
         .of(&[Lint::RedundantAtRestPattern, Lint::RedundantPattern, Lint::UnneededWildcardPattern]),
         given("let_with_type_underscore", |kind| kind == K::LET_STMT, |node, _, sink| items::underscore_type(node, sink))
