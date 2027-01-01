@@ -207,6 +207,8 @@ pub(crate) struct Expanded {
     pub(crate) calls: Rc<Vec<SyntaxNode>>,
     /// The attributes around this one in what other calls write, outermost first.
     pub(crate) attrs: Rc<Vec<String>>,
+    /// Whether one of those, but for what is on a call itself, makes it test code.
+    pub(crate) in_tests: bool,
     /// Whether the call is where a constant is computed.
     pub(crate) constant: bool,
     pieces: Vec<Piece>,
@@ -722,6 +724,8 @@ struct Call<'c> {
     /// The calls that it is in, outermost first.
     outside: Rc<Vec<SyntaxNode>>,
     attrs: Rc<Vec<String>>,
+    /// [`Expanded::in_tests`] of it.
+    in_tests: bool,
     constant: bool,
     depth: usize,
     /// Whether a macro that [`Asked`] is about wrote it.
@@ -909,6 +913,7 @@ impl<'a> Expander<'a> {
             of: call.node.clone(),
             calls: Rc::new(call.outside.iter().chain([call.node]).cloned().collect()),
             attrs: Rc::clone(&call.attrs),
+            in_tests: call.in_tests,
             constant: call.constant,
             pieces,
             unseen,
@@ -922,7 +927,8 @@ impl<'a> Expander<'a> {
                 if self.asked == Asked::Items && !is_among_items(&node) {
                     continue;
                 }
-                let attrs = made.attrs.iter().cloned().chain(attrs_within(&node)).collect();
+                let (within, is_in_tests) = attrs_within(&node);
+                let attrs = made.attrs.iter().cloned().chain(within).collect();
                 let is_expanded = self.expand(&Call {
                     node: &node,
                     text: &made.text,
@@ -931,6 +937,7 @@ impl<'a> Expander<'a> {
                     root: call.root,
                     outside: Rc::clone(&made.calls),
                     attrs: Rc::new(attrs),
+                    in_tests: made.in_tests || is_in_tests,
                     constant: call.constant || crate::tokens::in_const_context(&node),
                     depth: call.depth + 1,
                     of_others,
@@ -1148,6 +1155,7 @@ fn written(
                 root: &node,
                 outside: Rc::default(),
                 attrs: Rc::default(),
+                in_tests: false,
                 constant,
                 depth: 0,
                 of_others: false,

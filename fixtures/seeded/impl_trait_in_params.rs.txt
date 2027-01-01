@@ -81,3 +81,33 @@ fn in_a_macro() {
         1
     });
 }
+
+macro_rules! written {
+    ($name:ident) => {
+        pub fn $name(#[cfg(test)] a: impl Debug) {} //~ clippy::impl_trait_in_params
+        #[cfg(not(test))]
+        pub fn without_tests(a: impl Debug) {} //~ clippy::impl_trait_in_params
+        #[cfg(test)]
+        pub fn with_tests(a: impl Debug) {} //~ clippy::impl_trait_in_params
+        #[test]
+        fn a_test_of_a_macro() {
+            pub fn in_it(a: impl Debug) {}
+        }
+        #[cfg(test)]
+        mod tests_of_a_macro {
+            pub fn helper(a: impl super::Debug) {}
+        }
+    };
+}
+written!(by_a_macro);
+
+macro_rules! beside_a_test {
+    ($($t:tt)*) => {
+        #[test]
+        fn beside() {}
+        $($t)*
+    };
+}
+beside_a_test! {
+    pub fn given(a: impl Debug) {} //~ clippy::impl_trait_in_params
+}

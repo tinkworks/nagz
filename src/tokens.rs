@@ -298,6 +298,9 @@ pub(crate) struct Scope {
     pub(crate) written: bool,
     /// The finding is on an attribute that a `cfg_attr` gives: a build that its last predicate leaves out has no such attribute.
     pub(crate) given: bool,
+    /// Whether clippy takes the place for test code by what is around it in what a macro writes, where all of that is known. What the macro may
+    /// make of it isn't asked then.
+    pub(crate) in_tests: Option<bool>,
     /// The finding is only one where the build with `cfg(test)` that clippy makes here is known to have the place.
     pub(crate) sure: bool,
     /// The finding is only one where clippy has this lint, which found something at the same place, at allow.
