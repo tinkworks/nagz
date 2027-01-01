@@ -427,6 +427,8 @@ pub(crate) enum Within {
     /// As `Given`, where what is right around it is of the call too, or of the code around the call: clippy says nothing of a `print!` that is
     /// a definition's `drop($e)` or `{ $e }`.
     Kept,
+    /// All of it, where one of the two wrote both ends of the item: clippy takes any other for a proc macro's.
+    AtBothEnds,
     /// What the definition wrote, for a lint on docs, where all the docs that are around it are the definition's too: clippy reads those of a call another way.
     Defined,
     /// Not looked at.
@@ -2143,12 +2145,15 @@ impl Lint {
             | Lint::IntegerDivisionRemainderUsed
             | Lint::LittleEndianBytes
             | Lint::LossyFloatLiteral
+            | Lint::ManualNonExhaustive
             | Lint::ManualNoopWaker
             | Lint::ManualRangePatterns
             | Lint::ManualTake
             | Lint::MemForget
             | Lint::MinIdentChars
             | Lint::MisrefactoredAssignOp
+            | Lint::MissingErrorsDoc
+            | Lint::MissingSafetyDoc
             | Lint::MissingTraitMethods
             | Lint::MistypedLiteralSuffixes
             | Lint::MixedCaseHexLiterals
@@ -2328,6 +2333,7 @@ impl Lint {
             | Lint::TypeRepetitionInBounds
             | Lint::UnnecessaryLiteralBound
             | Lint::UnreadableLiteral
+            | Lint::UnusedAsync
             | Lint::UnusedBraces
             | Lint::UnusedParens
             | Lint::UnusedSelf
@@ -2373,6 +2379,7 @@ impl Lint {
             | Lint::TestAttrInDoctest => Within::Defined,
             Lint::CollectionIsNeverRead | Lint::Exit | Lint::FloatCmpConst | Lint::TupleArrayConversions => Within::OfFunction,
             Lint::ItemsAfterStatements => Within::InBlock,
+            Lint::TooLongFirstDocParagraph => Within::AtBothEnds,
             Lint::NeedlessReturn => Within::InFunction,
             Lint::AsPointerUnderscore | Lint::TooManyArguments | Lint::UnusedAsyncTraitImpl => Within::GivenWhole,
             Lint::AssertionsOnResultStates
@@ -2402,6 +2409,7 @@ impl Lint {
     /// Where this says that what a macro writes or is given is missed, and [`Lint::within`] names the lint, that is of a macro that
     /// [`crate::expansion`] doesn't expand: a proc macro, one of a library whose source isn't there, and a call where it isn't sure which
     /// `macro_rules!` of the file, of the crate's other files or of a library it is of, or that isn't matched or written out as code.
+    /// Of an item that the crate may export, and that one of [`crate::exported_items::OF_CALLS`] is about, it is of a macro of another file or a library too.
     ///
     /// For every lint: a crate of another workspace that loads a file by a `#[path]` isn't seen, and with `--base` neither is
     /// one of a package that the change doesn't reach. A file that a crate has in more than 256 ways, or below more than
@@ -2428,7 +2436,7 @@ impl Lint {
                  which are left alone (`mod a;` and `#[cfg(target_feature = \"avx\")] mod b;`); two in a module under a `cfg` that nagz can't tell to be off here, which are reported; two whose `cfg`s have more than 12 names, which aren't compared"
             }
             Lint::MissingSafetyDoc => {
-                "an item a macro writes, or an `impl` of a type a macro writes; docs under a `cfg_attr` or from another macro than \
+                "an item a macro of another file or crate writes, or one in a body that a macro writes; an `impl` of a type such a macro writes; docs under a `cfg_attr` or from another macro than \
                  `include_str!` and `concat!` count as having the section; an item under a `cfg` that nagz can't tell to be off here; an item is reported unless it is proven hidden in every build that has it, so a name that \
                  two globs of a module give, which clippy takes from the one that rustc resolves first, costs a finding too many \
                  unless the globs name modules and the first one is seen to give the name in each build that has the other; a name \

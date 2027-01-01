@@ -393,6 +393,7 @@ impl Expanded {
             }
             Within::OfFunction => node.ancestors().skip(1).find(|n| n.kind() == K::FN).is_some_and(|n| self.writes(&n)),
             Within::InBlock => self.is_of_its_block(node),
+            Within::AtBothEnds => self.ends(node).is_some(),
             Within::Kept => {
                 let is_itself = |n: &SyntaxNode| matches!(n.kind(), K::MACRO_CALL | K::MACRO_EXPR | K::PAREN_EXPR | K::EXPR_STMT);
                 let around = node.ancestors().skip(1).find(|n| !is_itself(n));

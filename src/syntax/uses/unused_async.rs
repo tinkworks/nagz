@@ -14,7 +14,7 @@ use crate::source::head_start;
 use crate::texts::{Texts, Wanted};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
-use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
+use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -161,6 +161,22 @@ fn scope(function: &ast::Fn) -> Option<(bool, String)> {
         }
         _ => None,
     }
+}
+
+/// May something beside what a macro's call writes name the free function `node`, which it has, as a value? `calls` are the one in the file and those in it,
+/// each in what the one before writes. A file's own module may, where one is in the place of the call.
+pub(crate) fn may_be_a_value_beside(node: &SyntaxNode, calls: &[SyntaxNode]) -> bool {
+    let is_free = node.parent().is_some_and(|scope| scope.kind() != SyntaxKind::ASSOC_ITEM_LIST);
+    let name = ast::Fn::cast(node.clone()).filter(|_| is_free).and_then(|f| f.name());
+    name.is_some_and(|name| {
+        let name = bare(name.text());
+        calls.iter().any(|call| {
+            let facts = super::facts::of(call);
+            let scope = call.parent().map(|scope| scope.text_range()).filter(|scope| facts.out_of_line_scopes.contains(scope));
+            let is_beside = |at: &TextRange| *at != call.text_range() && scope.is_some_and(|scope| scope.contains_range(*at));
+            facts.out_of_line.iter().any(is_beside) || facts.value_names.contains(name) || facts.indirect(call).has(name)
+        })
+    })
 }
 
 /// The finding of a free function `item` that another file may name as a value, which waits for the crate: the crate's
