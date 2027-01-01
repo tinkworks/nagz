@@ -2149,6 +2149,7 @@ impl Lint {
             | Lint::MemForget
             | Lint::MinIdentChars
             | Lint::MisrefactoredAssignOp
+            | Lint::MissingTraitMethods
             | Lint::MistypedLiteralSuffixes
             | Lint::MixedCaseHexLiterals
             | Lint::MultiAssignments
@@ -2236,6 +2237,7 @@ impl Lint {
             | Lint::DoubleParens
             | Lint::DuplicatedAttributes
             | Lint::ElidableLifetimeNames
+            | Lint::EmptyLineAfterOuterAttr
             | Lint::EmptyLoop
             | Lint::EnumGlobUse
             | Lint::EquatableIfLet
@@ -2246,6 +2248,7 @@ impl Lint {
             | Lint::FloatArithmetic
             | Lint::FnParamsExcessiveBools
             | Lint::FormatPushString
+            | Lint::FourForwardSlashes
             | Lint::GetUnwrap
             | Lint::IfNotElse
             | Lint::IfSameThenElse
@@ -2257,6 +2260,7 @@ impl Lint {
             | Lint::InitNumberedFields
             | Lint::InlineAlways
             | Lint::InvisibleCharacters
+            | Lint::ItemsAfterTestModule
             | Lint::IterOnEmptyCollections
             | Lint::IterOnSingleItems
             | Lint::IterOverHashType
@@ -2308,20 +2312,24 @@ impl Lint {
             | Lint::SemicolonOutsideBlock
             | Lint::SetContainsOrInsert
             | Lint::SimilarNames
+            | Lint::SingleComponentPathImports
             | Lint::SingleElementLoop
             | Lint::SomeFilter
             | Lint::StrToString
             | Lint::StringLitAsBytes
             | Lint::StringLitCharsAny
             | Lint::StructExcessiveBools
+            | Lint::SuspiciousElseFormatting
             | Lint::SuspiciousOpenOptions
             | Lint::SuspiciousOperationGroupings
+            | Lint::TooManyLines
             | Lint::TraitDuplicationInBounds
             | Lint::TypeComplexity
             | Lint::TypeRepetitionInBounds
             | Lint::UnnecessaryLiteralBound
             | Lint::UnreadableLiteral
             | Lint::UnusedBraces
+            | Lint::UnusedParens
             | Lint::UnusedSelf
             | Lint::UnusualByteGroupings
             | Lint::UnwrapInResult
@@ -2369,6 +2377,8 @@ impl Lint {
             Lint::AsPointerUnderscore | Lint::TooManyArguments | Lint::UnusedAsyncTraitImpl => Within::GivenWhole,
             Lint::AssertionsOnResultStates
             | Lint::InfiniteLoop
+            | Lint::LiteralStringWithFormattingArgs
+            | Lint::MissingAssertsForIndexing
             | Lint::NeedlessRangeLoop
             | Lint::NeedlessTypeCast
             | Lint::OnlyUsedInRecursion

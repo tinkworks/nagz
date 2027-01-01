@@ -87,18 +87,63 @@ fn module(node: &SyntaxNode, items: impl Iterator<Item = ast::Item>, sink: &mut 
     }
 }
 
+/// May what is around one of `calls`, each in what the one before it writes, need the import `item` of the name at `start`, or is that in a `pub` module,
+/// where clippy doesn't look?
+pub(super) fn may_be_needed(item: &SyntaxNode, start: TextSize, calls: &[SyntaxNode]) -> bool {
+    let words = |node: &SyntaxNode, at| node.token_at_offset(at).right_biased();
+    let first = item.ancestors().last().and_then(|root| words(&root, start));
+    // That of the whole item is its `use`, or its visibility.
+    let name = match first.filter(|t| t.kind() == SyntaxKind::IDENT) {
+        Some(name) => Some(bare(name.text()).to_string()),
+        None => ast::Use::cast(item.clone()).and_then(|u| single(&u.use_tree()?)),
+    };
+    let Some(name) = name else { return true };
+    let is_in_a_pub_module = |call: &SyntaxNode| call.ancestors().filter_map(ast::Module::cast).any(|m| is_pub(&m));
+    // A `macro_rules!` of the name, or a `self::name`, beside the call in its module. What the call is given is in what it writes.
+    let asks_for_it = |call: &SyntaxNode| {
+        let is_module = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE);
+        let Some(module) = call.ancestors().skip(1).find(is_module) else { return true };
+        let mut beside = crate::work::counted(module.children()).filter(|n| !n.text_range().contains_range(call.text_range()));
+        beside.any(|item| {
+            if let Some(definition) = ast::MacroRules::cast(item.clone()) {
+                return definition.name().is_some_and(|n| bare(n.text()) == name);
+            }
+            // In a macro's arguments the two colons are apart.
+            let (mut is_self, mut colons) = (false, 0);
+            super::any_token(&item, |kind, text| match SyntaxKind::from(kind) {
+                kind if kind.is_trivia() => false,
+                SyntaxKind::SELF_KW => {
+                    (is_self, colons) = (true, 0);
+                    false
+                }
+                SyntaxKind::COLON | SyntaxKind::COLON2 => {
+                    colons += text.len();
+                    false
+                }
+                _ => {
+                    let asks = is_self && colons == 2 && bare(text) == name;
+                    is_self = false;
+                    asks
+                }
+            })
+        })
+    };
+    calls.iter().any(|call| is_in_a_pub_module(call) || asks_for_it(call))
+}
+
 /// Each `a` that `self::a` names in an expression or is a whole type of, and any in a macro's tokens, which may be one.
 fn used_by_self(module: &SyntaxNode) -> HashSet<String> {
     let mut out = HashSet::new();
     let words = module.descendants_with_tokens().filter(|e| e.kind() == SyntaxKind::SELF_KW);
     for word in words.filter_map(ra_ap_syntax::NodeOrToken::into_token) {
         let solid = |t: &SyntaxToken| !t.kind().is_trivia();
-        let mut next = std::iter::successors(word.next_token(), SyntaxToken::next_token).filter(solid);
-        let Some(name) = next.find(|t| !matches!(t.kind(), SyntaxKind::COLON | SyntaxKind::COLON2)) else { continue };
-        if name.kind() != SyntaxKind::IDENT || word.next_token().is_none_or(|t| !matches!(t.kind(), SyntaxKind::COLON | SyntaxKind::COLON2))
-        {
+        // What a macro writes has spaces between its tokens.
+        let mut next = std::iter::successors(word.next_token(), SyntaxToken::next_token).filter(solid).peekable();
+        let is_colon = |t: &SyntaxToken| matches!(t.kind(), SyntaxKind::COLON | SyntaxKind::COLON2);
+        if !next.peek().is_some_and(is_colon) {
             continue;
         }
+        let Some(name) = next.find(|t| !is_colon(t)).filter(|t| t.kind() == SyntaxKind::IDENT) else { continue };
         // Up to what the path is of.
         let of = word.parent_ancestors().find(|n| !matches!(n.kind(), SyntaxKind::NAME_REF | SyntaxKind::PATH_SEGMENT | SyntaxKind::PATH));
         let counts = of.is_some_and(|n| match n.kind() {
