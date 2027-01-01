@@ -146,7 +146,25 @@ pub(super) fn renames_here(at: &SyntaxNode, name: &str, endings: &[&str]) -> boo
         let root = &memo.root;
         *memo.renames_an_ending.get_or_insert_with(|| super::scan::renames(root, |word| endings.contains(&word)))
     });
-    may && import_of(name, at).is_some_and(|(_, to)| to.last().is_some_and(|last| endings.contains(&last.as_str())))
+    may && import_of(name, at).is_some_and(|(by, to)| {
+        // One of the crate's own may have the name too: `use crate::m::exit as quit`.
+        to.last().is_some_and(|last| endings.contains(&last.as_str()))
+            && matches!(imported(to, &by), Name::Foreign(path) if path.first().is_some_and(|of| is_std(of)))
+    })
+}
+
+/// Is `name` the name of one of std's crates?
+fn is_std(name: &str) -> bool {
+    matches!(name, "alloc" | "core" | "std")
+}
+
+/// What the path `to` of an import in the scope `by` names. A macro call beside the import may have the word `std` in it, which doesn't make it
+/// another crate.
+pub(super) fn imported(to: Vec<String>, by: &SyntaxNode) -> Name {
+    match in_scope(&to, by) {
+        Name::Unknown if to.first().is_some_and(|of| is_std(of)) => Name::Foreign(to),
+        meant => meant,
+    }
 }
 
 /// What `path` names, from where it is written.

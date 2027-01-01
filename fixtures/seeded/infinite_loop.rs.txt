@@ -201,4 +201,6 @@ mod given_to_a_macro {
 mod of_std_by_another_name_in_a_body {
     fn ends() { use std::process::abort as quit; loop { quit(); } }
     fn beside_it() { { use std::process::abort as quit; } fn quit() {} loop { quit(); } } //~ clippy::infinite_loop
+    mod own { pub fn exit() {} }
+    fn of_the_crate() { use self::own::exit as stops; loop { stops(); } } //~ clippy::infinite_loop
 }

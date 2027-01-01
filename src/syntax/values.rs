@@ -15,7 +15,7 @@ use super::options::facts::facts;
 use super::options::ty::{Cx, Ty};
 use super::restrictions::{built_within, is_in_no_build, is_left_out, is_statement_left_out};
 use super::scan::{Demand, wanted};
-use super::scope::{import_of, in_scope, renames_here, renames_one_of};
+use super::scope::{import_of, imported, in_scope, renames_here, renames_one_of};
 use super::usages::late_start;
 use super::{At, Name, Place, Sink, bare, segments};
 use crate::work::counted;
@@ -587,14 +587,7 @@ pub(super) fn never_returns(name: &str, path: impl FnOnce() -> Option<Vec<String
         return false;
     }
     let meant = match import {
-        Some((by, to)) => {
-            let to: Vec<String> = to.into_iter().chain(path.iter().skip(1).cloned()).collect();
-            match in_scope(&to, &by) {
-                // A macro call beside the import has the word `std` in it, which doesn't make it another crate.
-                Name::Unknown if matches!(to.first().map(String::as_str), Some("alloc" | "core" | "std")) => Name::Foreign(to),
-                meant => meant,
-            }
-        }
+        Some((by, to)) => imported(to.into_iter().chain(path.iter().skip(1).cloned()).collect(), &by),
         None => in_scope(&path, in_file),
     };
     let path = if let Name::Foreign(meant) = meant { meant } else { path };
@@ -1079,6 +1072,30 @@ mod tests {
         ] {
             assert_eq!(count(text), 1, "{text}");
         }
+    }
+
+    #[test]
+    fn an_import_in_a_body_of_the_crate_s_own_function_with_a_name_of_std_s_is_not_std_s() {
+        let own = "pub mod m { pub fn exit(_a: i32) {} pub fn abort() -> u8 { return 1; } }\n";
+        let count = |lint: Lint, text: &str| places(lint, &format!("{own}{text}")).len();
+        for text in [
+            "pub fn a() { use crate::m::exit as quit; loop { quit(1); } }",
+            "pub fn a() { use self::m::exit as quit; loop { quit(1); } }",
+            "pub fn a() { use m::exit as quit; loop { quit(1); } }",
+            "pub fn a() { use crate::m::exit as quit; loop { println!(\"{:?}\", quit(1)); } }",
+        ] {
+            assert_eq!(count(Lint::InfiniteLoop, text), 1, "{text}");
+        }
+        assert_eq!(count(Lint::ImplicitReturn, "pub fn b() -> u8 { use crate::m::abort as quit; quit() }"), 1);
+        for text in [
+            "pub fn a() { use std::process::exit as quit; loop { quit(1); } }",
+            "pub fn a() { use ::std::process::exit as quit; loop { quit(1); } }",
+            "use std::process; pub fn a() { use process::exit as quit; loop { quit(1); } }",
+            "thread_local! { static A: u8 = { let std = 1; std }; } pub fn a() { use std::process::exit as quit; loop { quit(1); } }",
+        ] {
+            assert_eq!(count(Lint::InfiniteLoop, text), 0, "{text}");
+        }
+        assert_eq!(count(Lint::ImplicitReturn, "pub fn b() -> u8 { use std::process::abort as quit; quit() }"), 0);
     }
 
     #[test]

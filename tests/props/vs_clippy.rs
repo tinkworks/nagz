@@ -864,6 +864,9 @@ fn a_loop_that_a_call_gives_is_found_by_what_is_around_the_call() {
         ("pub fn f() { fn quit() {} tt! { { use std::process::abort as quit; loop { quit(); } } } }", 0),
         ("pub fn f() { fn quit() {} tt! { loop { quit(); } } }", 1),
         ("pub fn f() { { use std::process::abort as quit; } fn quit() {} loop { quit(); } }", 1),
+        // One of the crate's own with a name of std's.
+        ("pub mod m { pub fn exit() {} } pub fn f() { use self::m::exit as quit; loop { quit(); } }", 1),
+        ("pub mod m { pub fn exit() {} } pub fn f() { use self::m::exit as quit; id!(loop { quit(); }) }", 1),
         ("pub fn f() { let _c = || id!(loop {}); }", 1),
         ("pub fn f() { let _c = || -> ! { id!(loop {}) }; }", 0),
         ("pub fn f() -> ! { let c = || { id!(loop {}) }; c(); h() }", 1),
