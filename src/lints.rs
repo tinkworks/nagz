@@ -188,6 +188,7 @@ pub enum Lint {
     MisrefactoredAssignOp,
     MissingAssertMessage,
     MissingAssertsForIndexing,
+    MissingDocsInPrivateItems,
     MissingEnforcedImportRenames,
     MissingErrorsDoc,
     MissingInlineInPublicItems,
@@ -199,10 +200,12 @@ pub enum Lint {
     MixedReadWriteInExpression,
     ModModuleFiles,
     ModuleInception,
+    ModuleNameRepetitions,
     ModuloArithmetic,
     ModuloOne,
     MultiAssignments,
     MultipleBoundLocations,
+    MultipleInherentImpl,
     MustUseUnit,
     MutFromRef,
     MutexAtomic,
@@ -268,6 +271,7 @@ pub enum Lint {
     RedundantComparisons,
     RedundantFieldNames,
     RedundantPattern,
+    RedundantPubCrate,
     RedundantSemicolons,
     RedundantStaticLifetimes,
     RedundantTestPrefix,
@@ -612,6 +616,7 @@ impl Lint {
         Lint::MisrefactoredAssignOp,
         Lint::MissingAssertMessage,
         Lint::MissingAssertsForIndexing,
+        Lint::MissingDocsInPrivateItems,
         Lint::MissingEnforcedImportRenames,
         Lint::MissingErrorsDoc,
         Lint::MissingInlineInPublicItems,
@@ -623,10 +628,12 @@ impl Lint {
         Lint::MixedReadWriteInExpression,
         Lint::ModModuleFiles,
         Lint::ModuleInception,
+        Lint::ModuleNameRepetitions,
         Lint::ModuloArithmetic,
         Lint::ModuloOne,
         Lint::MultiAssignments,
         Lint::MultipleBoundLocations,
+        Lint::MultipleInherentImpl,
         Lint::MustUseUnit,
         Lint::MutFromRef,
         Lint::MutexAtomic,
@@ -692,6 +699,7 @@ impl Lint {
         Lint::RedundantComparisons,
         Lint::RedundantFieldNames,
         Lint::RedundantPattern,
+        Lint::RedundantPubCrate,
         Lint::RedundantSemicolons,
         Lint::RedundantStaticLifetimes,
         Lint::RedundantTestPrefix,
@@ -1003,6 +1011,7 @@ impl Lint {
             Lint::MisrefactoredAssignOp => "clippy::misrefactored_assign_op",
             Lint::MissingAssertMessage => "clippy::missing_assert_message",
             Lint::MissingAssertsForIndexing => "clippy::missing_asserts_for_indexing",
+            Lint::MissingDocsInPrivateItems => "clippy::missing_docs_in_private_items",
             Lint::MissingEnforcedImportRenames => "clippy::missing_enforced_import_renames",
             Lint::MissingErrorsDoc => "clippy::missing_errors_doc",
             Lint::MissingInlineInPublicItems => "clippy::missing_inline_in_public_items",
@@ -1014,10 +1023,12 @@ impl Lint {
             Lint::MixedReadWriteInExpression => "clippy::mixed_read_write_in_expression",
             Lint::ModModuleFiles => "clippy::mod_module_files",
             Lint::ModuleInception => "clippy::module_inception",
+            Lint::ModuleNameRepetitions => "clippy::module_name_repetitions",
             Lint::ModuloArithmetic => "clippy::modulo_arithmetic",
             Lint::ModuloOne => "clippy::modulo_one",
             Lint::MultiAssignments => "clippy::multi_assignments",
             Lint::MultipleBoundLocations => "clippy::multiple_bound_locations",
+            Lint::MultipleInherentImpl => "clippy::multiple_inherent_impl",
             Lint::MustUseUnit => "clippy::must_use_unit",
             Lint::MutFromRef => "clippy::mut_from_ref",
             Lint::MutexAtomic => "clippy::mutex_atomic",
@@ -1083,6 +1094,7 @@ impl Lint {
             Lint::RedundantComparisons => "clippy::redundant_comparisons",
             Lint::RedundantFieldNames => "clippy::redundant_field_names",
             Lint::RedundantPattern => "clippy::redundant_pattern",
+            Lint::RedundantPubCrate => "clippy::redundant_pub_crate",
             Lint::RedundantSemicolons => "redundant_semicolons",
             Lint::RedundantStaticLifetimes => "clippy::redundant_static_lifetimes",
             Lint::RedundantTestPrefix => "clippy::redundant_test_prefix",
@@ -1343,12 +1355,15 @@ impl Lint {
             | Lint::MinIdentChars
             | Lint::MissingAssertMessage
             | Lint::MissingAssertsForIndexing
+            | Lint::MissingDocsInPrivateItems
             | Lint::MissingErrorsDoc
             | Lint::MissingInlineInPublicItems
             | Lint::MissingTraitMethods
             | Lint::MixedReadWriteInExpression
             | Lint::ModModuleFiles
+            | Lint::ModuleNameRepetitions
             | Lint::ModuloArithmetic
+            | Lint::MultipleInherentImpl
             | Lint::MutexAtomic
             | Lint::MutexInteger
             | Lint::NeedlessRawStringHashes
@@ -1375,6 +1390,7 @@ impl Lint {
             | Lint::RcBuffer
             | Lint::RcMutex
             | Lint::ReadZeroByteVec
+            | Lint::RedundantPubCrate
             | Lint::RedundantTestPrefix
             | Lint::RedundantTypeAnnotations
             | Lint::RefOptionRef
@@ -1872,11 +1888,14 @@ impl Lint {
             | Lint::MinIdentChars
             | Lint::MissingAssertMessage
             | Lint::MissingAssertsForIndexing
+            | Lint::MissingDocsInPrivateItems
             | Lint::MissingInlineInPublicItems
             | Lint::MissingTraitMethods
             | Lint::MixedReadWriteInExpression
             | Lint::ModModuleFiles
+            | Lint::ModuleNameRepetitions
             | Lint::ModuloArithmetic
+            | Lint::MultipleInherentImpl
             | Lint::MutexAtomic
             | Lint::MutexInteger
             | Lint::NeedlessRawStrings
@@ -1949,6 +1968,7 @@ impl Lint {
             | Lint::NeedlessTypeCast
             | Lint::PathBufPushOverwrite
             | Lint::ReadZeroByteVec
+            | Lint::RedundantPubCrate
             | Lint::SearchIsSome
             | Lint::SetContainsOrInsert
             | Lint::SingleOptionMap
@@ -2745,6 +2765,9 @@ impl Lint {
             Lint::WildcardEnumMatchArm => crate::syntax::wild_enums::GAP,
             Lint::AssertionsOnResultStates => crate::syntax::result_states::GAP,
             Lint::FloatCmpConst => crate::syntax::float_consts::GAP,
+            Lint::MissingDocsInPrivateItems | Lint::ModuleNameRepetitions | Lint::MultipleInherentImpl | Lint::RedundantPubCrate => {
+                crate::private_items::gap(self)
+            }
             Lint::MissingAssertsForIndexing => crate::syntax::slice_asserts::GAP,
             Lint::MissingTraitMethods => crate::syntax::provided_methods::GAP,
             Lint::TupleArrayConversions => crate::syntax::tuple_arrays::GAP,

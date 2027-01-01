@@ -13,6 +13,7 @@ use crate::krate::{Crate, Module};
 use crate::macros::Macros;
 use crate::names::{Names, Reach};
 use crate::outline::{At, Attrs, Item, Use};
+use crate::private_items::{self, Placed};
 use crate::syntax::exported_docs;
 use crate::syntax::impls::{Renamed, Written, names_of};
 use crate::syntax::scan::wanted as is_wanted;
@@ -84,6 +85,8 @@ pub(crate) enum Gate {
     Jumps(Vec<Call>),
     /// A macro, by its name, and whether other crates may call it: what a call of the crate's writes decides ([`crate::metavars`]).
     Expands { name: String, public: bool },
+    /// The item that is `back` items earlier, by where it is among the crate's modules ([`crate::private_items`]).
+    Placed { back: usize, placed: Placed },
 }
 
 /// A macro that is called.
@@ -124,6 +127,8 @@ pub(crate) enum Via {
     Jumps(Vec<Call>),
     /// A macro, as in [`Gate`].
     Expands { name: String, public: bool },
+    /// As in [`Gate`].
+    Placed(Placed),
 }
 
 /// What a type, by its path from the module of the item, is to be if a finding is to be one.
@@ -148,21 +153,25 @@ impl Asks {
 /// Is `p`, the item `i` of the module `m`, about the function that the program starts at? Nothing calls it, so its docs need no `# Errors`:
 /// but in the test build, which starts at the harness's own, it is a function like any other.
 fn is_the_start(krate: &Crate<'_>, p: &Pending, (m, i): (usize, usize)) -> bool {
+    // Clippy's own lint on docs leaves out a `main` of any crate's root, in each build.
+    let of_docs = p.lint == Lint::MissingDocsInPrivateItems;
     let is_main = |back: usize| matches!(&krate.modules[m].items[i - back], Item::Fn { name, .. } if name == "main");
-    p.lint == Lint::MissingErrorsDoc && krate.entry && m == 0 && matches!(p.gate, Gate::Item { back } if is_main(back))
+    (of_docs || (p.lint == Lint::MissingErrorsDoc && krate.entry)) && m == 0 && matches!(p.gate, Gate::Item { back } if is_main(back))
 }
 
 /// May `p`, the item `i` of the module `m`, be a finding in the build with `cfg(test)`, or in the one without, as `test` says?
 ///
 /// One that no build here has (`check-cfg-off`) is under a predicate that doesn't hold, so what a `cfg_attr` gives there can't be asked of this
 /// build: it counts as given.
-fn is_for_build(krate: &Crate<'_>, p: &Pending, place: (usize, usize), config: &Config, test: bool) -> bool {
+pub(crate) fn is_for_build(krate: &Crate<'_>, p: &Pending, place: (usize, usize), config: &Config, test: bool) -> bool {
     // To clippy a proc macro exports its functions in its test build alone.
     let of_tests = krate.proc_macro && p.lint == Lint::MissingInlineInPublicItems;
     let holds = |when: &String| crate::cfg::holds_here(when, test, &config.features, config.build_target.as_deref());
     let is_here = || krate.modules[place.0].attrs.cfg.iter().chain(&p.attrs.cfg).all(|when| holds(when) != Some(false));
     (test || !of_tests)
         && ((test && krate.harness) || !is_the_start(krate, p, place))
+        // Nor does it look for docs in a build of tests. A program without cargo's harness is none.
+        && !(test && (krate.harness || !krate.entry) && p.lint == Lint::MissingDocsInPrivateItems)
         && (p.unless.is_empty() || (is_here() && p.unless.iter().all(|when| holds(when) == Some(false))))
 }
 
@@ -297,7 +306,7 @@ pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Li
         let waits = match &c.via {
             Via::Item => exportable,
             Via::Method(_) => exportable_method(&c.node),
-            Via::Unnamed(_) | Via::Lacks(_) | Via::Has(_) | Via::ByMacro(_) | Via::Jumps(_) | Via::Expands { .. } => true,
+            Via::Unnamed(_) | Via::Lacks(_) | Via::Has(_) | Via::ByMacro(_) | Via::Jumps(_) | Via::Expands { .. } | Via::Placed(_) => true,
             Via::Never | Via::Entry(_) => false,
         };
         if crate::syntax::impls::has(c.lint) && !crate::syntax::impls::is_built(&c.node, config) {
@@ -346,7 +355,7 @@ pub(crate) fn macros_of(
 
 /// Whether the exports keep something from being a finding.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Spared {
+pub(crate) enum Spared {
     No,
     Yes,
     /// It isn't one because of an item that a macro, or a name under a `cfg`, leaves open.
@@ -355,7 +364,7 @@ enum Spared {
 
 /// Whether the exports keep `p`, the item `i` of the module `m`, from being a finding: as far as every build says the same, or in the
 /// one here that `build` says, by whether it has `cfg(test)`.
-fn spared<'n, 'c: 'n, 'a: 'c>(
+pub(crate) fn spared<'n, 'c: 'n, 'a: 'c>(
     p: &Pending,
     (m, i): (usize, usize),
     names: &impl Fn() -> &'n Names<'c, 'a>,
@@ -388,7 +397,8 @@ fn spared<'n, 'c: 'n, 'a: 'c>(
         return Spared::No;
     }
     // Clippy reports exported items too with this option off, so there is nothing to know.
-    if matches!(p.gate, Gate::Entry(_)) || (p.spare && !config.items.avoid_breaking_exported_api) {
+    if matches!(p.gate, Gate::Entry(_)) || (p.spare && !config.items.avoid_breaking_exported_api && !private_items::LINTS.contains(&p.lint))
+    {
         return Spared::No;
     }
     let reach = match &p.gate {
@@ -561,7 +571,7 @@ fn taken_back<'m>(
 
 /// Whether the build here with `cfg(test)`, or without it, as `test` says, is known to have a node with the attributes `own` in a module
 /// with `module`'s.
-fn is_built_in(module: &Attrs, own: &Attrs, config: &Config, test: bool) -> bool {
+pub(crate) fn is_built_in(module: &Attrs, own: &Attrs, config: &Config, test: bool) -> bool {
     module.cfg.iter().chain(&own.cfg).all(|when| config.built_here(when, test) == Some(true))
 }
 

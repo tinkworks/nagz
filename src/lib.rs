@@ -58,6 +58,7 @@ mod outline;
 mod outside;
 mod preview;
 mod printing;
+mod private_items;
 mod proven;
 mod reexports;
 mod returns;

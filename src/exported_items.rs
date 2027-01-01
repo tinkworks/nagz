@@ -9,6 +9,7 @@ use crate::gated::{Candidate, Via, When, exportable_method, levels_of};
 use crate::krate::Crate;
 use crate::nesting;
 use crate::outline::{Attrs, Outline, demanded, type_path};
+use crate::private_items;
 use crate::source::{cfg_attr, head_start, own_attrs};
 use crate::syntax::arguments::{OwnMacros, StdNames};
 use crate::syntax::is_rewritten;
@@ -24,9 +25,14 @@ use std::path::{Path, PathBuf};
 /// The lints that such an outline is for: those of this file, and `absolute_paths`, which asks of the crate's types ([`crate::syntax::absolute_paths`]).
 pub(crate) const LINTS: &[Lint] = &[Lint::AbsolutePaths, Lint::ExhaustiveEnums, Lint::ExhaustiveStructs, Lint::MissingInlineInPublicItems];
 
+/// Those, and the ones of [`crate::private_items`].
+pub(crate) fn every() -> impl Iterator<Item = Lint> {
+    LINTS.iter().chain(private_items::LINTS).copied()
+}
+
 /// The outlines of the files of `krate` with the candidates of this file, where something may turn one of the lints on.
 pub(crate) fn outlines(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>) -> Option<HashMap<PathBuf, Outline>> {
-    let on: Vec<Lint> = LINTS.iter().copied().filter(|&lint| config.on.has(lint)).collect();
+    let on: Vec<Lint> = every().filter(|&lint| config.on.has(lint)).collect();
     if on.is_empty() {
         return None;
     }
@@ -75,8 +81,8 @@ pub(crate) fn may_name_one(text: &str) -> bool {
         let is_quoted =
             line.ends_with('`') || line.trim_start().starts_with("//") || line.replace("\\\"", "").matches('"').count() % 2 == 1;
         !is_quoted
-            && ["absolute_paths", "exhaustive_enums", "exhaustive_structs", "missing_inline_in_public_items", "restriction"]
-                .contains(&&name[..end])
+            && (["nursery", "restriction"].contains(&&name[..end])
+                || every().any(|lint| lint.name().strip_prefix("clippy::") == Some(&name[..end])))
     })
 }
 
@@ -203,12 +209,18 @@ const NON_EXHAUSTIVE: &[&str] = &["non_exhaustive"];
 /// Those of which a function needs one: what is linked by its name is never inlined.
 const INLINE: &[&str] = &["export_name", "inline", "linkage", "no_mangle"];
 
+/// What gives an item docs: `doc = ".."`, and no other `doc`.
+const DOCS: &[&str] = &["doc"];
+
 /// Has `node` an attribute named as one of `names`, in an `unsafe(..)` or not, whatever the build?
 fn says(node: &SyntaxNode, names: &[&str]) -> bool {
     own_attrs(node).any(|a| is_one(&a, names))
 }
 
 fn is_one(attr: &str, names: &[&str]) -> bool {
+    if names == DOCS {
+        return private_items::is_a_doc(attr);
+    }
     let attr = attr.strip_prefix("unsafe(").unwrap_or(attr);
     names.contains(&attr.split(['(', '=', ')']).next().unwrap_or(attr))
 }
@@ -228,6 +240,7 @@ pub(crate) fn spared_under(lint: Lint, node: &SyntaxNode) -> Vec<String> {
     let names = match lint {
         Lint::ExhaustiveEnums | Lint::ExhaustiveStructs => NON_EXHAUSTIVE,
         Lint::MissingInlineInPublicItems => INLINE,
+        Lint::MissingDocsInPrivateItems => DOCS,
         _ => return Vec::new(),
     };
     let mut out = Vec::new();

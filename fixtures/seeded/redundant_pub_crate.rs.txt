@@ -1,0 +1,153 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::redundant_pub_crate)]
+
+pub(crate) fn at_the_root() {}
+
+pub(crate) struct AtTheRoot;
+
+pub(crate) mod module_at_the_root {
+    pub(crate) fn a() {} //~ clippy::redundant_pub_crate
+}
+
+mod private {
+    pub(crate) fn a() {} //~ clippy::redundant_pub_crate
+    pub(crate) struct A; //~ clippy::redundant_pub_crate
+    pub(crate) struct B { //~ clippy::redundant_pub_crate
+        pub(crate) a: u8,
+    }
+    pub(crate) enum C { //~ clippy::redundant_pub_crate
+        A,
+    }
+    pub(crate) union D { //~ clippy::redundant_pub_crate
+        a: u8,
+    }
+    pub(crate) trait E {} //~ clippy::redundant_pub_crate
+    pub(crate) trait Auto: Sized {} //~ clippy::redundant_pub_crate
+    pub(crate) type F = u8; //~ clippy::redundant_pub_crate
+    pub(crate) const G: u8 = 0; //~ clippy::redundant_pub_crate
+    pub(crate) static H: u8 = 0; //~ clippy::redundant_pub_crate
+    pub(crate) static mut I: u8 = 0; //~ clippy::redundant_pub_crate
+    pub(crate) const fn b() {} //~ clippy::redundant_pub_crate
+    pub(crate) async fn c() { std::future::ready(()).await } //~ clippy::redundant_pub_crate
+    pub(crate) unsafe extern "C" fn d() {} //~ clippy::redundant_pub_crate
+    pub(crate) mod inner { //~ clippy::redundant_pub_crate
+        pub(crate) fn a() {} //~ clippy::redundant_pub_crate
+        pub(super) fn b() {}
+        pub(in crate) fn c() {} //~ clippy::redundant_pub_crate
+    }
+    pub fn e() {}
+    fn f() {}
+    pub(self) fn h() {}
+    pub(in crate) fn i() {} //~ clippy::redundant_pub_crate
+
+    /// Docs.
+    #[inline]
+    pub(crate) fn with_attributes() {} //~ clippy::redundant_pub_crate
+
+    #[allow(clippy::redundant_pub_crate)]
+    pub(crate) fn allowed() {}
+
+    impl A {
+        pub(crate) fn a() {}
+        pub(crate) const B: u8 = 0;
+    }
+
+    unsafe extern "C" {
+        pub(crate) fn foreign();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of_tests() {} //~ clippy::redundant_pub_crate
+
+    #[cfg(not(test))]
+    pub(crate) fn not_of_tests() {} //~ clippy::redundant_pub_crate
+
+    pub(crate) //~ clippy::redundant_pub_crate
+    fn on_two_lines() {}
+
+    pub(crate) struct Tuple(pub(crate) u8); //~ clippy::redundant_pub_crate
+
+    pub(crate) fn with_a_body() { //~ clippy::redundant_pub_crate
+        pub(crate) fn in_a_body() {}
+    }
+}
+
+pub mod open {
+    pub(crate) fn a() {}
+    pub(crate) struct A;
+    pub(crate) mod inner {
+        pub(crate) fn a() {} //~ clippy::redundant_pub_crate
+        pub fn b() {}
+    }
+    mod private {
+        pub(crate) fn a() {} //~ clippy::redundant_pub_crate
+        pub(super) fn b() {}
+    }
+    pub(super) fn b() {}
+}
+
+mod reexported {
+    pub(crate) fn a() {} //~ clippy::redundant_pub_crate
+    pub mod inner {
+        pub(crate) fn a() {}
+    }
+}
+pub use reexported::inner;
+
+mod whole {
+    pub mod inner {
+        pub(crate) fn a() {}
+    }
+}
+pub use whole::inner as renamed;
+
+mod imports {
+    pub(crate) use super::open::inner::b; //~ clippy::redundant_pub_crate
+    pub(crate) use super::open::inner::b as c; //~ clippy::redundant_pub_crate
+    pub(crate) use super::open::*; //~ clippy::redundant_pub_crate
+    pub(crate) use super::private::{e, A}; //~ clippy::redundant_pub_crate
+    pub(crate) use super::private::{B}; //~ clippy::redundant_pub_crate
+    pub(crate) use std::collections::BTreeMap; //~ clippy::redundant_pub_crate
+    pub(crate) use std::collections::hash_map as map; //~ clippy::redundant_pub_crate
+    pub(crate) use std::fmt::Debug;
+    pub(crate) use std::println as say;
+    use super::private::E;
+    pub(crate) extern crate core as other; //~ clippy::redundant_pub_crate
+
+    macro_rules! own {
+        () => {};
+    }
+    pub(crate) use own;
+    pub(crate) use own as again;
+}
+
+mod more {
+    macro_rules! writes {
+        ($name:ident) => {
+            pub(crate) fn $name() {} //~ clippy::redundant_pub_crate
+            pub(crate) struct Written; //~ clippy::redundant_pub_crate
+        };
+    }
+    writes!(a);
+
+    macro_rules! passes {
+        ($($t:tt)*) => { $($t)* };
+    }
+    passes! {
+        pub(crate) fn passed() {} //~ clippy::redundant_pub_crate
+    }
+}
+
+#[allow(clippy::redundant_pub_crate)]
+mod allowed {
+    pub(crate) fn a() {}
+    #[warn(clippy::redundant_pub_crate)]
+    pub(crate) fn b() {} //~ clippy::redundant_pub_crate
+}
+
+fn body() {
+    mod inside {
+        pub(crate) fn a() {}
+    }
+}

@@ -2209,7 +2209,8 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
     let files = [("Cargo.toml", manifest.clone()), ("clippy.toml", String::new()), ("src/lib.rs", every_snippet("\n").0)];
     let mut all = in_code(&ours(&files.map(|(path, text)| (path.to_string(), text)).into_iter().collect(), false));
     // Most snippets have a function that ends in a value, and it is one of `NEED_A_BUILD`: the shares below would be its alone.
-    all.retain(|(.., lint)| lint != "clippy::implicit_return");
+    // So it is with docs: each item in a private module lacks them, and an item that no build has is none of the crate's.
+    all.retain(|(.., lint)| !matches!(lint.as_str(), "clippy::implicit_return" | "clippy::missing_docs_in_private_items"));
     for cfg in ["any()", off, &format!("{off},"), "feature = \"extra\"", "all(test, not(test),)", "not(debug_assertions)"] {
         let (lib, _) = every_snippet(&format!("#[cfg({cfg})]\n"));
         let files = [
@@ -2249,8 +2250,12 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
                 "clippy::exhaustive_enums",
                 "clippy::exhaustive_structs",
                 "clippy::macro_metavars_in_unsafe",
+                "clippy::missing_docs_in_private_items",
                 "clippy::missing_errors_doc",
                 "clippy::missing_inline_in_public_items",
+                "clippy::module_name_repetitions",
+                "clippy::multiple_inherent_impl",
+                "clippy::redundant_pub_crate",
                 "deprecated",
                 "unused_imports",
                 "unused_macros",
