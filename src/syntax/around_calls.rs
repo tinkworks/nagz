@@ -17,7 +17,7 @@ pub(crate) fn hides(lint: Lint, node: &SyntaxNode, start: TextSize, calls: &[Syn
         Lint::BoxCollection | Lint::Exit | Lint::OnlyUsedInRecursion | Lint::RcBuffer | Lint::RcMutex | Lint::SelfOnlyUsedInRecursion => {
             calls.iter().any(is_associated)
         }
-        Lint::InfiniteLoop => calls.iter().any(|call| values::calls_what_never_returns(node, call)),
+        Lint::InfiniteLoop => values::may_end_around(node, calls) || calls.iter().any(|call| values::calls_what_never_returns(node, call)),
         Lint::ItemsAfterTestModule => test_module::depends_on_what_is_around(node, calls),
         // A pattern may be the name of a constant.
         Lint::ShadowReuse | Lint::ShadowSame | Lint::ShadowUnrelated => {

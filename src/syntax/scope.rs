@@ -72,6 +72,8 @@ struct Memo {
     macros: Option<Rc<HashMap<String, HashSet<String>>>>,
     /// What each `use .. as name` of the file renames: the last name of its path.
     renames: Option<Rc<HashMap<String, Vec<String>>>>,
+    /// Whether the file has an `as` after the name of a function of std's that returns `!`, for [`renames_here`].
+    renames_an_ending: Option<bool>,
     /// The `impl`s of a trait that a scope has, by the last names of the trait and the type; for those that were asked.
     impls: HashMap<SyntaxNode, HashMap<(String, String), Vec<ast::Impl>>>,
     /// What a body says of its `impl`s, for those that were asked.
@@ -135,6 +137,34 @@ pub(super) fn renames_one_of(at: &SyntaxNode, name: &str, originals: &[&str]) ->
         });
         renames.get(name).is_some_and(|o| o.iter().any(|o| originals.contains(&o.as_str())))
     })
+}
+
+/// Does the nearest `use` that gives the name `name` at `at`, in a body too, give it to one of `endings`, the functions of std's that return `!`?
+pub(super) fn renames_here(at: &SyntaxNode, name: &str, endings: &[&str]) -> bool {
+    // Nearly no file does, and each call in a loop asks.
+    let may = with_memo(at, |memo| {
+        let root = &memo.root;
+        *memo.renames_an_ending.get_or_insert_with(|| super::scan::renames(root, |word| endings.contains(&word)))
+    });
+    may && import_of(name, at).is_some_and(|(by, to)| {
+        // One of the crate's own may have the name too: `use crate::m::exit as quit`.
+        to.last().is_some_and(|last| endings.contains(&last.as_str()))
+            && matches!(imported(to, &by), Name::Foreign(path) if path.first().is_some_and(|of| is_std(of)))
+    })
+}
+
+/// Is `name` the name of one of std's crates?
+fn is_std(name: &str) -> bool {
+    matches!(name, "alloc" | "core" | "std")
+}
+
+/// What the path `to` of an import in the scope `by` names. A macro call beside the import may have the word `std` in it, which doesn't make it
+/// another crate.
+pub(super) fn imported(to: Vec<String>, by: &SyntaxNode) -> Name {
+    match in_scope(&to, by) {
+        Name::Unknown if to.first().is_some_and(|of| is_std(of)) => Name::Foreign(to),
+        meant => meant,
+    }
 }
 
 /// What `path` names, from where it is written.
@@ -305,6 +335,7 @@ fn with_memo<R>(at: &SyntaxNode, f: impl FnOnce(&mut Memo) -> R) -> R {
                 meanings: HashMap::new(),
                 macros: None,
                 renames: None,
+                renames_an_ending: None,
                 impls: HashMap::new(),
                 written: HashMap::new(),
                 displays_in_bodies: None,
