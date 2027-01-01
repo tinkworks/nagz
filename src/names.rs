@@ -91,7 +91,7 @@ fn macro_words<'a>(krate: &Crate<'a>) -> HashSet<&'a str> {
 }
 
 /// An item, by its module and its place in it.
-type Place = (usize, usize);
+pub(crate) type Place = (usize, usize);
 
 /// The modules that a name is found through, each with the `cfg`s there of the import or the glob that goes on. Some may
 /// be left out, and those without a `cfg` are.
@@ -1257,6 +1257,16 @@ impl<'c, 'a> Names<'c, 'a> {
             }
         }
         true
+    }
+
+    /// Is the type `name` from `m` surely what the prelude has by it, in every build: gives no item, import, glob or macro there another? A glob
+    /// of std's gives what the prelude has, if it gives one.
+    pub(crate) fn leave_to_the_prelude(&self, m: usize, name: &str) -> bool {
+        let found = self.resolve(m, &[name.to_string()], Space::Type, false);
+        found.places.is_empty()
+            && found.elsewhere.is_empty()
+            && !found.more
+            && self.given_from(&[m], crate::unused_imports::is_std).is_some()
     }
 
     /// Is `path` from `m` one to types and traits of the crate, none of which has a lifetime among its parameters?

@@ -74,7 +74,6 @@ const KNOWN: &[Known] = &[
             "clippy::empty_drop",
             "clippy::extra_unused_lifetimes",
             "clippy::from_over_into",
-            "clippy::inherent_to_string",
             "clippy::init_numbered_fields",
             "clippy::legacy_numeric_constants",
             "clippy::linkedlist",
@@ -2072,6 +2071,97 @@ fn an_impl_under_a_cfg_takes_a_finding_away_in_the_builds_that_have_it() {
         assert_eq!(missed, gap, "{lint}: the shapes that clippy only finds");
         for file in ["src/lib.rs", "src/by_tests.rs", "src/by_others.rs", "src/main.rs", "tests/it.rs", "examples/ex.rs"] {
             assert!(ours.iter().any(|f| f.0 == file), "{lint} in {file}");
+        }
+    }
+}
+
+/// #42: an `impl` for a type of another module, by each way to name it, in each build: whether the type has a `Display` decides which of the two
+/// lints it is.
+#[test]
+fn a_to_string_on_a_type_of_another_module_is_found_in_the_builds_that_clippy_finds_it_in() {
+    let lints = ["inherent_to_string", "inherent_to_string_shadow_display"];
+    let method = "pub fn to_string(&self) -> String { String::new() }";
+    let display = |ty: &str| {
+        format!("impl std::fmt::Display for {ty} {{ fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{ Ok(()) }} }}\n")
+    };
+    let of_type = "pub mod b { pub struct ZZ; }\n";
+    // What is beside the `impl`, and how it names the type.
+    let heads = [
+        ("", "b::ZZ"),
+        ("", "(self::b::ZZ)"),
+        ("use b::ZZ;\n", "ZZ"),
+        ("use b::ZZ as QZZ;\n", "QZZ"),
+        ("use b::*;\n", "ZZ"),
+        ("type QZZ = b::ZZ;\n", "QZZ"),
+        ("type RZZ = b::ZZ;\ntype QZZ = RZZ;\n", "QZZ"),
+        ("pub mod c { pub type QZZ = super::b::ZZ; }\nuse c::QZZ;\n", "QZZ"),
+        ("pub mod c { pub use super::b::ZZ; }\n", "c::ZZ"),
+    ];
+    let cfgs = ["all()", "test", "not(test)", "windows", "unix", "feature = \"off\""];
+    let mut shapes = Vec::new();
+    for (head, ty) in heads {
+        let imp = format!("{head}impl {ty} {{\n{method}\n}}\n");
+        shapes.push(format!("{of_type}{imp}"));
+        shapes.push(format!("{of_type}{imp}pub mod d {{ {} }}\n", display("super::b::ZZ")));
+        for cfg in cfgs {
+            shapes.push(format!("{of_type}{imp}#[cfg({cfg})]\n{}", display(ty)));
+            shapes.push(format!("{of_type}{head}#[cfg({cfg})]\nimpl {ty} {{\n{method}\n}}\n"));
+            shapes.push(format!("pub mod b {{ pub struct ZZ;\n#[cfg({cfg})]\n{}}}\n{imp}", display("ZZ")));
+        }
+    }
+    for cfg in &cfgs[1..] {
+        let imp = |ty: &str| format!("impl {ty} {{\n{method}\n}}\n");
+        let pick = |a: &str, b: &str| format!("#[cfg({cfg})]\n{a}#[cfg(not({cfg}))]\n{b}");
+        let beside = format!("pub mod b {{ pub struct ZZ; {} }}\n", display("ZZ"));
+        shapes.push(format!("{of_type}{}{}", pick("use b::ZZ;\n", "pub struct ZZ;\n"), imp("ZZ")));
+        shapes.push(pick(of_type, &beside) + &imp("b::ZZ"));
+        let two = format!("pub struct ZZ;\npub struct YZZ;\n{}", pick("type QZZ = ZZ;\n", "type QZZ = YZZ;\n"));
+        shapes.push(format!("{two}{}", imp("QZZ")));
+        shapes.push(format!("{two}{}{}", imp("QZZ"), display("ZZ")));
+    }
+    // What a glob gives by the name `String`, if it gives one.
+    for (given, is_found) in [
+        ("", true),
+        ("struct String;", true),
+        ("pub use std::fmt::*;", true),
+        ("pub struct String;", false),
+        ("pub type String = u8;", false),
+    ] {
+        let text = format!(
+            "pub mod g {{ {given} }}\nuse g::*;\npub struct ZZ;\nimpl ZZ {{\npub fn to_string(&self) -> String {{ todo!() }}\n}}\n"
+        );
+        shapes.push(text.clone());
+        if is_found {
+            shapes.push(text + &display("ZZ"));
+        }
+    }
+    let code_of = |file: &str| {
+        let modules =
+            shapes.iter().enumerate().map(|(n, shape)| format!("pub mod m{n} {{\n{}}}\n", shape.replace("ZZ", &format!("S{n}{file}"))));
+        modules.collect::<String>()
+    };
+    let apart = shapes.iter().enumerate().filter(|(_, shape)| shape.starts_with(of_type));
+    let (mut types, mut impls) = (String::new(), String::new());
+    for (n, shape) in apart {
+        types += &format!("pub struct S{n}X;\n");
+        let shape = shape.replace(of_type, "pub mod b { pub use crate::types::ZZ; }\n");
+        impls += &format!("pub mod m{n} {{\n{}}}\n", shape.replace("ZZ", &format!("S{n}X")));
+    }
+    let levels = format!("#![allow(clippy::all)]\n#![warn({})]\n", lints.map(|l| format!("clippy::{l}")).join(", "));
+    let files = [
+        ("Cargo.toml", format!("{MANIFEST_2021}[features]\noff = []\n[workspace]\n")),
+        ("src/lib.rs", format!("{levels}pub mod types;\npub mod impls;\n{}", code_of("A"))),
+        ("src/types.rs", types),
+        ("src/impls.rs", impls),
+        ("examples/ex.rs", format!("{levels}{}fn main() {{}}\n", code_of("B"))),
+    ];
+    let files: std::collections::BTreeMap<String, String> = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    for lint in lints {
+        let of = |all: &BTreeSet<Found>| all.iter().filter(|f| f.2 == format!("clippy::{lint}")).cloned().collect::<BTreeSet<_>>();
+        assert_eq!(of(&ours), of(&theirs), "{lint}");
+        for file in ["src/lib.rs", "src/impls.rs", "examples/ex.rs"] {
+            assert!(of(&theirs).iter().any(|f| f.0 == file), "{lint} in {file}");
         }
     }
 }

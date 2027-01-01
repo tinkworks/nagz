@@ -228,7 +228,7 @@ fn is_capital(name: &str) -> bool {
     name.starts_with(char::is_uppercase)
 }
 
-fn is_std(path: &[String]) -> bool {
+pub(crate) fn is_std(path: &[String]) -> bool {
     path.iter().find(|name| !name.is_empty()).is_some_and(|first| std_crate(first) != 0)
 }
 
