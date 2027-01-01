@@ -17,7 +17,7 @@ use super::scope::{renames_one_of, resolve};
 use super::std_items::{Std, which};
 use super::usages::late_start;
 use super::{Place, Sink, bare};
-use crate::source::{cfg_attr, head_start, is_test, own_attrs, predicate};
+use crate::source::{cfg_attr, head_start, is_test, own_attrs};
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasGenericArgs, HasGenericParams, HasName, HasVisibility};
@@ -80,10 +80,9 @@ pub(super) fn is_checked(node: &SyntaxNode, config: &Config, outside: Option<&Pl
     }
     let around = std::iter::once(node).chain(std::iter::successors(outside, |p| p.outside).map(|p| p.call));
     let attributes: Vec<String> = around.flat_map(SyntaxNode::ancestors).flat_map(|a| own_attrs(&a)).collect();
-    [false, true].iter().all(|&test| {
-        let is_off = |p: &str| crate::cfg::surely_here(p, test, &config.features, config.build_target.as_deref()) == Some(false);
-        attributes.iter().filter_map(|a| predicate(a)).any(is_off)
-    })
+    [false, true]
+        .iter()
+        .all(|&test| attributes.iter().any(|a| crate::source::keeps(a, &|when| config.surely_here(when, test)) == Some(false)))
 }
 
 /// Can the token have one of these lints find something in the arguments of a macro of std's? `solid` is the kind of the token
@@ -454,40 +453,39 @@ fn variable(e: ast::Expr) -> Option<String> {
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::EmptyDrop => {
-            "an `impl Drop` under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, one whose `drop` has a \
+            "an `impl Drop` under a `cfg` in its file that isn't known to be on here, one whose `drop` has a \
              statement that a `cfg` takes away, and one whose `Drop` comes by a glob of the crate's own, which are left alone; one that a macro writes or \
              that is in the arguments of a macro that isn't std's"
         }
         Lint::EmptyEnumVariantsWithBrackets => {
             "a variant with `()` of an enum that another file can name, or whose name the file has for something else too, which is left alone; an enum under a `cfg` in its \
-             file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; one that a macro writes or that is in the \
+             file that isn't known to be on here, which is left alone; one that a macro writes or that is in the \
              arguments of a macro that isn't std's"
         }
         Lint::EmptyStructsWithBrackets => {
-            "a struct under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, and one whose every field a \
+            "a struct under a `cfg` in its file that isn't known to be on here, and one whose every field a \
              `cfg_attr` takes away, which are left alone; one that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         Lint::MapErrIgnore => {
             "a `map_err` of a type that isn't `Result`, such as `Poll` or a stream of the crate `futures`, which is reported where nothing in the file \
-             shows the type; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; \
+             shows the type; code under a `cfg` in its file that isn't known to be on here, which is left alone; \
              code that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         Lint::MissingAssertMessage => {
             "an assertion that a macro that nagz can't expand writes or gets; a macro of another crate that takes std's name by \
-             a `#[macro_use]` or a glob, which is reported; std's under another name; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone"
+             a `#[macro_use]` or a glob, which is reported; std's under another name; code under a `cfg` in its file that isn't known to be on here, which is left alone"
         }
         Lint::RedundantTestPrefix | Lint::TestsOutsideTestModule => {
             "a test that a macro writes, or an attribute that isn't named `test` (`#[rstest]`); a `#[test]` in a target that has `harness = false`, \
-             which is reported; a function that isn't a test and has the name of one in its module; one under a `cfg` in its file that isn't known to be on here, \
-             or that a `cfg_attr` gives, which is left alone"
+             which is reported; a function that isn't a test and has the name of one in its module; one under a `cfg` in its file that isn't known to be on here, which is left alone"
         }
         Lint::StringLitCharsAny => {
             "a comparison with a constant that is imported and has a name in small letters, which is reported, and with a variable that has one in \
-             capitals, which isn't; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left \
+             capitals, which isn't; code under a `cfg` in its file that isn't known to be on here, which is left \
              alone; code that a macro that nagz can't expand writes or gets"
         }
         _ => {
-            "code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code that a macro \
+            "code under a `cfg` in its file that isn't known to be on here, which is left alone; code that a macro \
              writes, which clippy reports where it is written when the macro is the crate's own, and that in the arguments of a macro that isn't std's"
         }
     }

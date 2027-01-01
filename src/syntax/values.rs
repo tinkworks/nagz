@@ -761,7 +761,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::IfThenSomeElseNone => {
             "a block that calls a macro that is neither std's nor one that logs, which is left alone, as the macro may return; whether the message says `then` or `then_some`, \
-             where only a type or what a function does decides that; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which \
+             where only a type or what a function does decides that; code under a `cfg` in its file that isn't known to be on here, which \
              is left alone; code that a macro that nagz can't expand writes or gets"
         }
         Lint::InfiniteLoop => {
@@ -769,15 +769,15 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              a body gives another name, or that has one by a glob of the module with that `use` where the file has a function of the name; one that calls \
              a function that has its name from a `use` of one of std's too, each under a `cfg`, which is left alone; one that calls a function with \
              such a name of another module of the file, by the name alone, which is left alone; a loop that calls a macro \
-             that is neither std's nor one that logs, which is left alone, as the macro may end the loop; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; a loop that a definition writes, and one that a call gives without the function around it"
+             that is neither std's nor one that logs, which is left alone, as the macro may end the loop; code under a `cfg` in its file that isn't known to be on here, which is left alone; a loop that a definition writes, and one that a call gives without the function around it"
         }
         Lint::UnusedResultOk => {
             "an `ok()` of a type that isn't `Result`, which is reported where nothing in the file shows the type; a `Result`'s where the file has a function of this name and \
-             doesn't show the type, which isn't; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left \
+             doesn't show the type, which isn't; code under a `cfg` in its file that isn't known to be on here, which is left \
              alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         _ => {
-            "a method that takes the iterator and says of its type what a closure returns, but for `fold` and its kin; code under a `cfg` in its file that isn't known to be on here, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
+            "a method that takes the iterator and says of its type what a closure returns, but for `fold` and its kin; code under a `cfg` in its file that isn't known to be on here, which is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
         }
     }
 }

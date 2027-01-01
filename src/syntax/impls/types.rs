@@ -75,8 +75,33 @@ pub(super) fn own_adt(ty: &ast::Type) -> Option<SyntaxNode> {
 
 /// The types of the file that `ty`, the one that `imp` is for, may name by itself: more than one where `cfg`s pick one of them.
 pub(super) fn own_adts(imp: &ast::Impl, ty: &ast::Type) -> Vec<SyntaxNode> {
+    let all = named(imp, ty);
+    if all.iter().all(is_adt) { all } else { Vec::new() }
+}
+
+/// As [`own_adts`], where `ty` may also be an alias with no parameters, with the type that the last alias is of. An alias that a `cfg` picks isn't
+/// followed.
+pub(super) fn aliased_adts(imp: &ast::Impl, ty: ast::Type) -> (Vec<SyntaxNode>, ast::Type) {
+    let mut ty = ty;
+    for _ in 0..MOST_ALIASES {
+        let all = named(imp, &ty);
+        let [one] = all.as_slice() else { break };
+        let Some(of) = aliased(one) else { break };
+        ty = of;
+    }
+    (own_adts(imp, &ty), ty)
+}
+
+/// What `item` is an alias of, if it is one with no parameters.
+fn aliased(item: &SyntaxNode) -> Option<ast::Type> {
+    let alias = ast::TypeAlias::cast(item.clone())?;
+    alias.ty().filter(|_| parameters(item).is_empty()).map(unparen)
+}
+
+/// The items of the file that `ty`, the type that `imp` is for, may name by itself.
+fn named(imp: &ast::Impl, ty: &ast::Type) -> Vec<SyntaxNode> {
     let Some((name, path)) = path_of(ty).and_then(|p| Some((single(&p)?, p))) else { return Vec::new() };
-    let all = match scope::own(&name, path.syntax()) {
+    match scope::own(&name, path.syntax()) {
         Own::Item(item) => vec![item],
         Own::Unclear => {
             // One that is there whenever the `impl` is leaves none for an import or an alias of another build.
@@ -86,31 +111,29 @@ pub(super) fn own_adts(imp: &ast::Impl, ty: &ast::Type) -> Vec<SyntaxNode> {
             sure.map_or_else(|| scope::picked_by_cfg(&name, path.syntax()), |item| vec![item])
         }
         _ => Vec::new(),
-    };
-    if all.iter().all(is_adt) { all } else { Vec::new() }
+    }
 }
 
 /// As [`own_adt`], for each build here: the one without `cfg(test)` and the one with it. A `cfg` may pick one of several with the name.
 /// `None` for a build that isn't known to have the one that is meant. An import with the name isn't asked about: rustc takes no two types with one
-/// name in one build, so where the item is there the import is not, or is of something else.
-pub(super) fn own_adt_in(ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>; 2] {
-    let items = own_items_in(ty, config);
-    items.map(|item| item.filter(is_adt))
+/// name in one build, so where the item is there the import is not, or is of something else. `ty` may also be an alias of the type, with no parameters.
+pub(super) fn aliased_adt_in(ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>; 2] {
+    aliased_in(ty, config).map(|found| found.map(|(adt, _)| adt))
 }
 
-/// As [`own_adt_in`], where `ty` may also be an alias of the type: one with no parameters, of the type with none.
-pub(super) fn aliased_adt_in(ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>; 2] {
-    let mut found = own_items_in(ty, config);
-    for (build, item) in found.iter_mut().enumerate() {
+/// [`aliased_adt_in`], with the type that the last alias is of.
+pub(super) fn aliased_in(ty: &ast::Type, config: &Config) -> [Option<(SyntaxNode, ast::Type)>; 2] {
+    let items = own_items_in(ty, config);
+    [0, 1].map(|build| {
+        let (mut item, mut ty) = (items[build].clone()?, ty.clone());
         // An alias of itself is an error to rustc, and longer chains are rare.
         for _ in 0..MOST_ALIASES {
-            let Some(alias) = item.clone().and_then(ast::TypeAlias::cast) else { break };
-            let of = alias.ty().filter(|_| parameters(alias.syntax()).is_empty());
-            *item = of.and_then(|of| own_items_in(&of, config)[build].take());
+            let Some(of) = aliased(&item) else { break };
+            item = own_items_in(&of, config)[build].take()?;
+            ty = of;
         }
-        *item = item.take().filter(is_adt);
-    }
-    found
+        is_adt(&item).then_some((item, ty))
+    })
 }
 
 /// How many aliases a type is followed through.

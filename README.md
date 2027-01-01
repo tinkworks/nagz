@@ -906,6 +906,8 @@ And what to know of nagz itself before it gates anything:
   is an `allow` to them on Linux and on a Mac, and one that nagz can't tell of is left alone. So do six of the lints on docs: `doc_link_code`,
   `doc_paragraphs_missing_punctuation`, `doc_suspicious_footnotes`, `needless_doctest_main`, `suspicious_doc_comments` and `test_attr_in_doctest`. The
   others still leave alone all docs that such a `cfg_attr` may add to.
+- A `cfg` that a `cfg_attr` gives (`cfg_attr(unix, cfg(not(test)))`) counts for the lints that look only at code which is known to be on, those of
+  clippy's `restriction` group mostly, in each build by itself (`Config::keeps`). They left all code under one alone (#42).
 - `duplicate_mod` leaves two loads of a file alone when a `cfg` that nagz can't tell of here may leave out one and keep the other
   (`mod a;` and `#[cfg(target_feature = "avx")] mod b;`). Where it can tell, as for `cfg(unix)`, it goes by that.
 - `missing_safety_doc` reports an item unless nagz proves that it is hidden in every build that has it (the rule is at the
@@ -2024,7 +2026,7 @@ The 11 lints of the third batch of #43 (`derive_ord_xor_partial_ord`, `derived_h
 `manual_async_fn`, `must_use_unit`, `new_ret_no_self`, `self_named_constructors`) are in `src/syntax/impls/`.
 `scoreboard/census.json` has them in tier `types`, since clippy asks the compiler for a type in each; what they ask is mostly
 written in the head of an `impl` or in a signature, so they are ported as far as the file's own items and `use`s say what the
-names there mean. An alias, but of the type that an `impl` of a trait is for, an import that isn't std's, `impl Trait` in a result or an attribute that may be a macro is no
+names there mean. An alias, but of the type that an `impl` is for, an import that isn't std's, `impl Trait` in a result or an attribute that may be a macro is no
 finding. `from_over_into` and `inherent_to_string` ask that the crate has no `impl<T> From<T>` or `Display` for the type: each
 file's outline has those, and the crate's pass gives the finding if no file has one for a type of that name, no macro called
 in the place of an item names it, and every file of the crate was found (`src/gated.rs`, `Gate::Lacks`). The outlines leave out what is
@@ -2662,7 +2664,7 @@ What is missed is in the fixtures without a mark: a cast to `_`, the `as_ptr` of
 They are in `src/syntax/ordering.rs`, `locals.rs` and `placeholders.rs`, ported from clippy's source at 1.100.1. They are off, as clippy's are, until something turns one on, and in preview.
 
 - `arbitrary_source_item_ordering` compares each item with the one before it alone, as clippy does, in the build without `cfg(test)` and in the one with it. Where a `cfg` that nagz can't tell of decides what that is, there is a finding
-  only where there is one with it and without it. What the crate's own macros write counts as the item before the next one, and has no finding itself. Its five options in `clippy.toml` are read (`src/order_options.rs`); each was compared with clippy on a crate of 17 lines, with the same findings but for an `impl` of a trait where
+  only where there is one with it and without it. What the crate's own macros write counts as the item before the next one, and has no finding itself; a call that writes nothing is passed over. Its five options in `clippy.toml` are read (`src/order_options.rs`); each was compared with clippy on a crate of 17 lines, with the same findings but for an `impl` of a trait where
   `trait-impl-item-order` asks for the order of the trait, which is left alone.
 - `literal_string_with_formatting_args` does what clippy does by accident too: before a `:` it counts the end of a name from another place than its start, so that `"{name:?}"` at the start of a string has no
   finding and `"{z:?}"` has one, whether there is a `z` or not.
