@@ -1042,6 +1042,7 @@ impl Reader<'_> {
                 Via::Unnamed(name) => Gate::Unnamed(name.clone()),
                 Via::Lacks(what) => Gate::Lacks(what.clone()),
                 Via::Has(what) => Gate::Has(what.clone()),
+                Via::Elsewhere(of) => Gate::Elsewhere(of.clone()),
                 Via::ByMacro(name) => Gate::ByMacro(name.clone()),
                 Via::Jumps(calls) => Gate::Jumps(calls.clone()),
                 Via::Expands { name, public } => Gate::Expands { name: name.clone(), public: *public },

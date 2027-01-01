@@ -489,7 +489,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::infallible_destructuring_match` | preview | gap |
 | `clippy::infallible_try_from` | preview | gap |
 | `clippy::infinite_loop` | preview | a corpus compared without it; gap |
-| `clippy::inherent_to_string` | preview | gap; known: glob-in-module |
+| `clippy::inherent_to_string` | preview | gap |
 | `clippy::inherent_to_string_shadow_display` | preview | gap; nothing generated |
 | `clippy::init_numbered_fields` | preview | gap; known: glob-in-module |
 | `clippy::inline_always` | preview | gap |
@@ -2034,7 +2034,9 @@ in bodies, where rustc takes an `impl` for a type outside too (`const _: () = { 
 names the type is parsed for them, and for the macros called there with the type's name, but std's (`src/syntax/impls/written.rs`). An `impl`
 under a `cfg` takes the finding away in the builds that may have it: the one with `cfg(test)` and the one without it are asked apart, and so does a macro's call.
 `inherent_to_string_shadow_display` is the other way round (`Gate::Has`): it needs a `Display` that is sure to be the type's, beside it, in a body of the
-file, or in another module, whose path to the type the crate's pass follows, through aliases too, in each build by itself. Code under a `cfg` that
+file, or in another module, whose path to the type the crate's pass follows, through aliases too, in each build by itself. An `impl` for a type of another module, named by a path, an import, a glob or an
+alias, waits for the crate too (`Gate::Elsewhere`): its pass finds the type in each build and reads the type's file for the `Display` beside it and for the derives
+that may give one. So does one where a glob may give another `String`. Code under a `cfg` that
 isn't known to be on here has no finding of theirs. Of the 115 lints that the census has on by default in the tiers `items` and
 `syntax`, two aren't ported there: `manual_map` and `unneeded_struct_pattern`, which need `--types` (#55, "Types").
 
