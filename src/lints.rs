@@ -2279,6 +2279,7 @@ impl Lint {
             | Lint::InconsistentDigitGrouping
             | Lint::IneffectiveOpenOptions
             | Lint::InfallibleDestructuringMatch
+            | Lint::InfiniteLoop
             | Lint::InherentToStringShadowDisplay
             | Lint::InitNumberedFields
             | Lint::InlineAlways
@@ -2401,7 +2402,6 @@ impl Lint {
             Lint::NeedlessReturn => Within::InFunction,
             Lint::AsPointerUnderscore | Lint::TooManyArguments | Lint::UnusedAsyncTraitImpl => Within::GivenWhole,
             Lint::AssertionsOnResultStates
-            | Lint::InfiniteLoop
             | Lint::LiteralStringWithFormattingArgs
             | Lint::MissingAssertsForIndexing
             | Lint::NeedlessRangeLoop

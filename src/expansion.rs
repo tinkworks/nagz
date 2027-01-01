@@ -303,6 +303,12 @@ impl Expanded {
         self.piece(node.text_range().start().into()).is_some() && self.is_given(node)
     }
 
+    /// Whether `node` ends in a `$b:block` that it has more before: rustc has such a node in the definition, whoever wrote what is before.
+    pub(crate) fn ends_in_a_block_put_there(&self, node: &SyntaxNode) -> bool {
+        let last = usize::from(node.text_range().end()).checked_sub(1).and_then(|at| self.piece(at));
+        last.is_some_and(|p| p.is_block && p.at.start > node.text_range().start().into())
+    }
+
     /// `node` without the parentheses around it that the call didn't give, when it gave what is in them: rustc has the `$e` of a
     /// `($e)` where that is written.
     fn peeled(&self, node: &SyntaxNode) -> SyntaxNode {

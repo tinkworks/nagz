@@ -1052,6 +1052,7 @@ fn is_beside_a_definition_s(
         Lint::ItemsAfterTestModule => {
             !after(node).all(is_given) || modules_around(node).next().is_none() && a_definition_has(made, written, after)
         }
+        Lint::InfiniteLoop => made.ends_in_a_block_put_there(node),
         _ => false,
     }
 }
