@@ -10,7 +10,7 @@ use crate::krate::Crate;
 use crate::nesting;
 use crate::outline::{Outline, demanded, type_path};
 use crate::private_items;
-use crate::source::{cfg_attr, head_start, own_attrs};
+use crate::source::{cfg_attr, head_start, inner_attrs, own_attrs};
 use crate::syntax::arguments::{OwnMacros, StdNames};
 use crate::syntax::is_rewritten;
 use crate::syntax::walk::nodes;
@@ -243,6 +243,10 @@ pub(crate) fn spared_under(lint: Lint, node: &SyntaxNode) -> Vec<String> {
     };
     let mut out = Vec::new();
     own_attrs(node).for_each(|a| add(&a, names, None, &mut out));
+    // Docs may be inside the braces of a module or a function too.
+    if names == DOCS {
+        inner_attrs(node).for_each(|a| add(&a, names, None, &mut out));
+    }
     out
 }
 

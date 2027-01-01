@@ -1688,7 +1688,7 @@ impl AttrsAbove {
 }
 
 /// The `#![..]` in the body of the item `node`, which are the item's as much as those before it.
-fn inner_attrs(node: &SyntaxNode) -> impl Iterator<Item = String> + use<> {
+pub(crate) fn inner_attrs(node: &SyntaxNode) -> impl Iterator<Item = String> + use<> {
     let body = match node.kind() {
         SyntaxKind::FN => node.last_child().and_then(|b| b.first_child()).filter(|b| b.kind() == SyntaxKind::STMT_LIST),
         SyntaxKind::EXTERN_BLOCK | SyntaxKind::IMPL | SyntaxKind::MODULE | SyntaxKind::TRAIT => node.last_child(),

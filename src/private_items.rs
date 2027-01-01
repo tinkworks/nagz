@@ -4,6 +4,7 @@
 //!
 //! Nearly every item is a candidate, so they are in the outlines that [`crate::exported_items`] has made where something turns one of them on.
 
+use crate::exported_items::spared_under;
 use crate::gated::{self, Candidate, Gate, Pending, Spared, Via, When, builds_of, exportable_method, in_modules, may_export_member};
 use crate::item_names::is_public;
 use crate::krate::{Crate, Module};
@@ -18,6 +19,7 @@ use crate::{Config, Finding, Level, Lint};
 use ra_ap_syntax::ast::{self, HasGenericArgs, HasGenericParams, HasName, HasTypeBounds, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -39,7 +41,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::MultipleInherentImpl => {
             "an `impl` in a body, and one that a macro writes, which may be the first of its type; one under a `cfg` that isn't known here and that the first isn't under; \
-             two in different modules that name another crate's type or trait in their arguments or bounds; two that say one thing in other words (an alias in an \
+             two in different modules that name another crate's type or trait in their arguments or bounds, but for those of std's prelude where no glob \
+             of another crate may give another; two that say one thing in other words (an alias in an \
              argument, a default, a lifetime that is left out)"
         }
         Lint::RedundantPubCrate => {
@@ -348,6 +351,10 @@ const MACROS: &[&str] = &[
     "include",
     "include_bytes",
     "include_str",
+    "is_aarch64_feature_detected",
+    "is_loongarch_feature_detected",
+    "is_riscv_feature_detected",
+    "is_s390x_feature_detected",
     "is_x86_feature_detected",
     "join",
     "line",
@@ -463,7 +470,7 @@ fn repeated(name: &str, module: &str, config: &Config) -> Option<&'static str> {
 
 // --- multiple_inherent_impl ---
 
-/// The types that mean the same in every module that doesn't say otherwise.
+/// The types and traits that mean the same in every module that has nothing else by the name ([`Names::has_nothing_called`]).
 const KNOWN: &[&str] = &[
     "Box", "Clone", "Copy", "Option", "Result", "Send", "Sized", "String", "Sync", "Vec", "bool", "char", "f32", "f64", "i128", "i16",
     "i32", "i64", "i8", "isize", "str", "u128", "u16", "u32", "u64", "u8", "usize",
@@ -499,7 +506,7 @@ fn inherent(imp: &ast::Impl) -> Option<Inherent> {
             out.push(' ');
             match params.get(token.text()) {
                 Some(i) => out.push_str(&format!("#{i} ")),
-                None if token.kind() == SyntaxKind::IDENT && !KNOWN.contains(&token.text()) => {
+                None if token.kind() == SyntaxKind::IDENT => {
                     names.insert(token.text().to_string());
                 }
                 None => {}
@@ -541,6 +548,8 @@ fn inherent(imp: &ast::Impl) -> Option<Inherent> {
     if bounds.iter().chain([&args]).any(binds) {
         return None;
     }
+    // What is left out above has a name too.
+    names.retain(|name| bounds.iter().chain([&args]).any(|text| text.split(' ').any(|token| token == name)));
     bounds.sort();
     Some(Inherent { of, args, bounds, names })
 }
@@ -642,8 +651,11 @@ fn several_impls<'n, 'c: 'n, 'a: 'c>(
                 ImplScope::Crate => (None, None),
             };
             let is_test = module.attrs.test || p.attrs.test;
-            // A name that isn't of one item of the crate is taken for one of its module's.
-            let means = |name: &String| names().only(m, std::slice::from_ref(name), false, false).ok_or(m);
+            // A name that isn't of one item of the crate is taken for one of its module's, but for what each module has without an import.
+            let is_known_name = |name: &String| KNOWN.contains(&name.as_str()) && names().has_nothing_called(m, name);
+            let means = |name: &String| {
+                names().only(m, std::slice::from_ref(name), false, false).ok_or_else(|| (!is_known_name(name)).then_some(m))
+            };
             let named: Vec<_> = of.names.iter().map(means).collect();
             if !seen.insert((ty, through(m, &of.of), &of.args, &of.bounds, named, scope, is_test, under)) {
                 found.entry((m, i)).or_insert((p, [false; 2])).1[usize::from(test)] = true;
@@ -701,7 +713,6 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, out: 
                 Gate::Item { back } | Gate::Placed { back, .. } => Some(i - back),
                 _ => None,
             };
-            let counts = |test: bool| gated::is_for_build(krate, p, (m, i), config, test);
             // A module in a file has the attributes and the docs of that too.
             let in_files = of.filter(|&of| matches!(&module.items[of], Item::Mod(Mod { items: None, .. })));
             let in_files: Vec<&Module<'_>> =
@@ -713,15 +724,21 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, out: 
             let none = Attrs::default();
             let places = if in_files.is_empty() { vec![(module, &p.attrs)] } else { in_files.iter().map(|&file| (file, &none)).collect() };
             for (around, own) in places {
-                let mut levels = gated::levels_in(krate, config, p.lint, around, own, &counts);
-                if levels.is_empty() {
-                    continue;
-                }
+                let levels_of = |p: &Pending| {
+                    gated::levels_in(krate, config, p.lint, around, own, &|test| gated::is_for_build(krate, p, (m, i), config, test))
+                };
+                let mut levels = levels_of(p);
                 let of_docs = p.lint == Lint::MissingDocsInPrivateItems;
-                let needs_none = || !in_files.is_empty() && texts.read(around.file).is_some_and(|text| needs_none(&text, of_docs, config));
-                if (of_docs && (around.attrs.hidden || own.hidden)) || needs_none() {
+                if levels.is_empty() || (of_docs && (around.attrs.hidden || own.hidden)) {
                     continue;
                 }
+                let in_its_file = if in_files.is_empty() { Some(Cow::Borrowed(p)) } else { with_docs_of_file(p, around, texts, config) };
+                let Some(in_its_file) = in_its_file else { continue };
+                let p = &*in_its_file;
+                if matches!(in_its_file, Cow::Owned(_)) {
+                    levels = levels_of(p);
+                }
+                let counts = |test: bool| gated::is_for_build(krate, p, (m, i), config, test);
                 let message = match &p.gate {
                     Gate::Placed { placed: Placed::Named(name), .. } => {
                         if m == 0 || module.block || !is_public(krate, m) {
@@ -768,18 +785,24 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, out: 
     }
 }
 
-/// Whether the file of a module, `text`, has a `cfg` that is off in every build, or, where a finding is `of_docs`, docs of its own.
-fn needs_none(text: &str, of_docs: bool, config: &Config) -> bool {
-    let has_any = |words: &[&str]| words.iter().any(|word| text.contains(word));
-    let may_be = has_any(&["cfg"]) || (of_docs && has_any(&["//!", "/*!", "doc"]));
-    if !may_be {
-        return false;
+/// The finding `p` of a module in a file, `around`, with the predicates under which that file gives the module docs. `None` where the module
+/// needs no finding: the file has a `cfg` that is off in every build, or, for a finding of docs, has some in each.
+fn with_docs_of_file<'p>(p: &'p Pending, around: &Module<'_>, texts: &Texts<'_>, config: &Config) -> Option<Cow<'p, Pending>> {
+    let of_docs = p.lint == Lint::MissingDocsInPrivateItems;
+    let may_say = |text: &str| ["cfg"].iter().chain(["//!", "/*!", "doc"].iter().filter(|_| of_docs)).any(|word| text.contains(word));
+    let text = texts.read(around.file).filter(|text| may_say(text));
+    let Some(file) = text.and_then(|text| nesting::tree_in(&text, config.edition)) else { return Some(Cow::Borrowed(p)) };
+    let metas = metas(file.syntax());
+    if of_docs && metas.iter().any(is_docs) {
+        return None;
     }
-    let is_so = |file: ra_ap_syntax::SourceFile| {
-        let metas = metas(file.syntax());
-        (of_docs && metas.iter().any(is_docs)) || attrs_of(metas).is_none()
-    };
-    nesting::tree_in(text, config.edition).is_some_and(is_so)
+    attrs_of(metas)?;
+    let given = spared_under(p.lint, file.syntax());
+    if given.is_empty() {
+        return Some(Cow::Borrowed(p));
+    }
+    let unless = p.unless.iter().cloned().chain(given).collect();
+    Some(Cow::Owned(Pending { attrs: around.attrs.clone(), unless, ..p.clone() }))
 }
 
 #[cfg(test)]
@@ -857,6 +880,30 @@ mod tests {
     }
 
     #[test]
+    fn docs_that_a_cfg_attr_gives_inside_a_module_count_where_it_holds() {
+        let of = |lib: &str, file: &str, default: &str| {
+            let manifest = format!(
+                "[package]\nname = \"a\"\nedition = \"2024\"\n[features]\ndefault = [{default}]\non = []\n[lints.clippy]\nmissing_docs_in_private_items = \"warn\"\n"
+            );
+            let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", lib), ("src/a.rs", file)];
+            found_here(&files, Lint::MissingDocsInPrivateItems)
+        };
+        let docs = "#![cfg_attr(feature = \"on\", doc = \"Docs.\")]\n";
+        let nested = "#![cfg_attr(all(), cfg_attr(feature = \"on\", allow(unused), doc = \"Docs.\"))]\n";
+        for docs in [docs, nested] {
+            assert_eq!(of("mod a;\n", docs, "\"on\""), [""; 0], "{docs}");
+            assert_eq!(of("mod a;\n", docs, ""), ["src/lib.rs:1"], "{docs}");
+            assert_eq!(of(&format!("mod a {{\n{docs}}}\n"), "", "\"on\""), [""; 0], "{docs}");
+            assert_eq!(of(&format!("mod a {{\n{docs}}}\n"), "", ""), ["src/lib.rs:1"], "{docs}");
+            assert_eq!(of(&format!("fn a() {{\n{docs}}}\n"), "", "\"on\""), [""; 0], "{docs}");
+        }
+        // Clippy doesn't look for docs in a build of tests.
+        assert_eq!(of("mod a;\n", "#![cfg_attr(test, doc = \"Docs.\")]\n", ""), ["src/lib.rs:1"]);
+        // What isn't docs gives none.
+        assert_eq!(of("mod a;\n", "#![cfg_attr(feature = \"on\", doc(alias = \"b\"))]\n", "\"on\""), ["src/lib.rs:1"]);
+    }
+
+    #[test]
     fn the_options_on_docs_are_read() {
         let text = [("src/lib.rs", "/// Docs.\nstruct A {\n _a: u8,\n b: u8,\n}\n")];
         let of = |options: &str| with(&text, options, Lint::MissingDocsInPrivateItems);
@@ -893,6 +940,7 @@ mod tests {
             // A derive has the name of its trait, and a macro that of a module.
             ("pub(crate) use std::fmt::Debug;", 0),
             ("pub(crate) use std::{env, io};", 0),
+            ("pub(crate) use std::arch::is_aarch64_feature_detected;", 0),
             ("macro_rules! x { () => {}; } pub(crate) use x;", 0),
             // `Lint::gap`: what another crate's is can't be told.
             ("pub(crate) use other::Thing;", 0),
@@ -948,6 +996,12 @@ mod tests {
             ("struct D; type B = D; impl B {} impl D {}", 1),
             ("mod m { use super::{A, E}; impl A<E> {} } struct E; impl A<E> {}", 1),
             ("mod m { use super::A; struct E; impl A<E> {} } struct E; impl A<E> {}", 0),
+            // A name of the prelude's is that in each module that has none of its own.
+            ("mod m { impl super::A<String> {} } mod n { impl super::A<String> {} }", 1),
+            ("mod m { pub struct String; impl super::A<String> {} } mod n { impl super::A<String> {} }", 0),
+            ("mod m { use std::fmt::Result; impl super::A<Result> {} } mod n { type Result = u8; impl super::A<Result> {} }", 0),
+            ("mod m { use super::o::*; impl super::A<String> {} } mod n { impl super::A<String> {} } mod o { pub struct String; }", 0),
+            ("mod m { trait Copy {} impl<T: Copy> super::A<T> {} } mod n { impl<T: Copy> super::A<T> {} }", 0),
             ("impl<T> Clone for A<T> { fn clone(&self) -> A<T> { loop {} } } impl<T> A<T> {}", 0),
         ] {
             assert_eq!(of(impls), count, "{impls}");
