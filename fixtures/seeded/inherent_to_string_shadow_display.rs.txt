@@ -120,3 +120,41 @@ impl Display for IsdH {
         Ok(())
     }
 }
+
+pub mod elsewhere {
+    pub struct IsdI;
+    pub struct IsdJ;
+    pub struct IsdK;
+
+    impl std::fmt::Display for IsdI {
+        fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            Ok(())
+        }
+    }
+}
+
+impl elsewhere::IsdI {
+    fn to_string(&self) -> String { //~ clippy::inherent_to_string_shadow_display
+        String::new()
+    }
+}
+
+type IsdJAlias = elsewhere::IsdJ;
+
+impl IsdJAlias {
+    fn to_string(&self) -> String { //~ clippy::inherent_to_string_shadow_display
+        String::new()
+    }
+}
+
+impl Display for elsewhere::IsdJ {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}
+
+impl elsewhere::IsdK {
+    fn to_string(&self) -> String {
+        String::new()
+    }
+}

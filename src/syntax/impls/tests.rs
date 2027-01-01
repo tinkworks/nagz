@@ -329,15 +329,16 @@ fn a_to_string_in_an_impl_for_an_alias_is_the_type_s() {
     }
     // The crate has the alias wherever it has the `impl`, or rustc refuses it.
     assert_eq!(of("#[cfg(target_feature = \"avx\")] type B = S;", "B", ""), [1, 0]);
-    // An alias with parameters, one in a circle, one of another module's type, and one whose name is something else in the other build.
+    assert_eq!(of("type B = m::T;", "B", "pub struct T;"), [1, 0]);
+    // An alias with parameters, one in a circle, and one whose name is something else in the other build.
     for aliases in [
-        "type B<T> = S;",
+        "type B<T = u8> = m::T<T>;",
         "type B = B;",
-        "type B = m::T;",
         "#[cfg(target_feature = \"avx\")] type B = S;\n#[cfg(not(target_feature = \"avx\"))] use m::T as B;",
         "#[cfg(target_feature = \"avx\")] type B = S;\n#[cfg(not(target_feature = \"avx\"))] type B = m::T;",
     ] {
-        assert_eq!(of(aliases, "B", "pub struct T;"), [0, 0], "{aliases}");
+        let other = if aliases.contains("T<T>") { "pub struct T<U>(pub U);" } else { "pub struct T;" };
+        assert_eq!(of(aliases, "B", other), [0, 0], "{aliases}");
     }
     let body = format!("fn f() {{\ntype B = S;\n{}}}\n", TO_STRING.replace("impl S", "impl B"));
     let said = |lint, text: &str| found(lint, text).into_iter().map(|(.., message)| message).collect::<Vec<_>>();
@@ -552,4 +553,61 @@ fn an_include_in_a_body_may_write_the_impl() {
         assert_eq!(of("pub fn g() { include!(\"S.in\"); }\n"), 0, "{lint:?}: in a body");
         assert_eq!(of("pub fn g() {}\n"), 1, "{lint:?}: no include");
     }
+}
+
+/// #42: a type of another module, by each way to name it. What clippy gives for more of these is asked in `tests/props/vs_clippy.rs`.
+#[test]
+fn a_to_string_on_a_type_of_another_module_waits_for_the_crate() {
+    let method = "    pub fn to_string(&self) -> String { String::new() }\n";
+    let display =
+        "impl std::fmt::Display for crate::b::S { fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) } }\n";
+    let of = |b: &str, head: &str, ty: &str| {
+        let lib = format!("pub mod b;\n{head}impl {ty} {{\n{method}}}\n");
+        let files = [("src/lib.rs", lib.as_str()), ("src/b.rs", b)];
+        [Lint::InherentToString, Lint::InherentToStringShadowDisplay].map(|lint| in_crate(&files, lint).len())
+    };
+    let plain = "pub struct S;\n";
+    for (head, ty) in
+        [("", "b::S"), ("use b::S;\n", "S"), ("use b::*;\n", "S"), ("type A = b::S;\n", "A"), ("use crate::b as c;\n", "c::S")]
+    {
+        assert_eq!(of(plain, head, ty), [1, 0], "{head}{ty}");
+        assert_eq!(of(&format!("{plain}{display}"), head, ty), [0, 1], "{head}{ty}: beside the type");
+        assert_eq!(of(plain, &format!("{head}{display}"), ty), [0, 1], "{head}{ty}: beside the impl");
+    }
+    // A derive or another attribute may give it a `Display`, and its parameters aren't compared.
+    assert_eq!(of("#[derive(Debug, Clone)]\npub struct S;\n", "", "b::S"), [1, 0]);
+    assert_eq!(of("#[derive(thiserror::Error)]\npub struct S;\n", "", "b::S"), [0, 0]);
+    assert_eq!(of("#[derive(thiserror::Error)]\npub struct S;\n", display, "b::S"), [0, 1]);
+    assert_eq!(of("pub struct S<T>(pub T);\n", "", "b::S<u8>"), [0, 0]);
+    // Two with the name in one file, of which one may be given a `Display`.
+    assert_eq!(of("pub struct S;\npub mod c { #[derive(Show)] pub struct S; }\n", "", "b::S"), [0, 0]);
+    // What isn't a type of the crate, or is one that a macro writes.
+    assert_eq!(of("pub trait S {}\n", "", "dyn b::S"), [0, 0]);
+    assert_eq!(of("macro_rules! t { () => { pub struct S; } }\nt!();\n", "", "b::S"), [0, 0]);
+}
+
+/// A glob may give another `String` than the prelude's.
+#[test]
+fn a_glob_that_may_give_a_string_keeps_a_to_string_from_being_a_finding() {
+    let of = |g: &str, glob: &str| {
+        let lib = format!("mod g;\nuse {glob};\n{TO_STRING}");
+        in_crate(&[("src/lib.rs", &lib), ("src/g.rs", g)], Lint::InherentToString).len()
+    };
+    assert_eq!([of("", "g::*"), of("struct String;\n", "g::*"), of("pub use std::fmt::*;\n", "g::*"), of("", "std::fmt::*")], [1; 4]);
+    assert_eq!([of("pub struct String;\n", "g::*"), of("pub use self::h::*;\nmod h { pub struct String; }\n", "g::*")], [0; 2]);
+    // What a macro writes, or another crate has, isn't known.
+    assert_eq!([of("macro_rules! t { () => { pub struct String; } }\nt!();\n", "g::*"), of("", "other::*")], [0; 2]);
+    assert_eq!(of("pub use other::*;\n", "g::*"), 0);
+}
+
+#[test]
+fn a_type_of_another_module_goes_by_its_path_in_the_crate() {
+    let to_string = "pub fn to_string(&self) -> String { String::new() }";
+    let root = format!("pub mod r#type {{ pub struct S; }}\ntype A = r#type::S;\nimpl A {{ {to_string} }}\n");
+    let want = "implementation of inherent method `to_string(&self) -> String` for type `r#type::S`";
+    let files = [("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n"), ("src/lib.rs", root.as_str())];
+    let files = crate::files::Memory::new(files.map(|(path, text)| (path.into(), text.as_bytes().to_vec())));
+    let found = crate::lint_files(&files, &Config::with_every_preview(), &mut crate::Cache::default(), 1).findings;
+    let said = found.into_iter().filter(|(_, f)| f.lint == Lint::InherentToString).map(|(_, f)| f.message);
+    assert_eq!(said.collect::<Vec<_>>(), [want]);
 }

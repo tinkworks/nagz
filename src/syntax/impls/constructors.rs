@@ -5,15 +5,16 @@ use super::super::std_items::Std;
 use super::super::{OneBuild, Sink};
 use super::conversions::candidate;
 use super::types::{
-    Holds, aliased_adt_in, aliased_adts, aliased_in, holds_self, may_be_given_impls, own_adt, parameters, std_type, unparen,
+    Holds, aliased_adt_in, aliased_adts, aliased_in, holds_self, is_adt, may_be_given_impls, own_adt, parameters, std_type, unparen,
 };
 use super::{bare, built_in, implements, may_be_rewritten, scope};
-use crate::gated::{Candidate, Implemented, Via, When, in_modules};
+use crate::gated::{Asks, Candidate, Elsewhere, Implemented, TYPE, Via, When, in_modules};
 use crate::modtree::squeeze;
 use crate::source::{cfg_attr, head_start, is_test, own_attrs};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
+use std::collections::HashMap;
 
 /// Run `self_named_constructors` and `new_ret_no_self` on a function.
 pub(super) fn check(function: &ast::Fn, sink: &mut Sink<'_>) {
@@ -60,11 +61,12 @@ fn has_implicit_self(function: &ast::Fn) -> bool {
     function.param_list().and_then(|l| l.self_param()).is_some_and(|p| p.ty().is_none())
 }
 
-/// The methods of `imp`, an inherent `impl`, that are a `to_string` as `Display` gives one.
-fn methods(imp: &ast::Impl) -> impl Iterator<Item = ast::Fn> {
+/// The methods of `imp`, an inherent `impl`, that are a `to_string` as `Display` gives one, each with what its `String` is.
+fn methods(imp: &ast::Impl) -> impl Iterator<Item = (ast::Fn, Gives)> {
     imp.assoc_item_list().into_iter().flat_map(|l| l.assoc_items()).filter_map(|item| match item {
         ast::AssocItem::Fn(f) if f.name().is_some_and(|n| n.text() == "to_string") => {
-            (gives_a_string_of_self(&f) && !may_be_rewritten(f.syntax())).then_some(f)
+            let gives = gives_a_string_of_self(&f)?;
+            (!may_be_rewritten(f.syntax())).then_some((f, gives))
         }
         _ => None,
     })
@@ -76,12 +78,80 @@ fn written(self_ty: &ast::Type) -> String {
 }
 
 fn shadows_a_display(self_ty: &ast::Type) -> String {
-    let ty = written(self_ty);
+    shadows_one(&written(self_ty))
+}
+
+fn shadows_one(ty: &str) -> String {
     format!("type `{ty}` implements inherent method `to_string(&self) -> String` which shadows the implementation of `Display`")
 }
 
 fn lacks_a_display(self_ty: &ast::Type) -> String {
-    format!("implementation of inherent method `to_string(&self) -> String` for type `{}`", written(self_ty))
+    lacks_one(&written(self_ty))
+}
+
+fn lacks_one(ty: &str) -> String {
+    format!("implementation of inherent method `to_string(&self) -> String` for type `{ty}`")
+}
+
+/// What a file says of the types in its modules by one name, all of them, for an `impl` that is in another module.
+pub(crate) struct Told {
+    /// Whether a derive or another attribute may write an `impl` for one.
+    pub(crate) may_be_given_impls: bool,
+    /// Whether each is known to have a `Display` beside it in the build, as far as the file says.
+    pub(crate) has_a_display: bool,
+}
+
+/// The types and the aliases in the modules of a file, read once for all that is asked of them.
+#[derive(Default)]
+pub(crate) struct Types {
+    /// By name.
+    all: HashMap<String, Vec<SyntaxNode>>,
+    /// The `impl`s of a trait, by the scope that they are in and the name that they are for.
+    impls: HashMap<(SyntaxNode, String), Vec<ast::Impl>>,
+}
+
+impl Types {
+    pub(crate) fn of(file: &SyntaxNode) -> Types {
+        let mut out = Types::default();
+        let mut todo = vec![file.clone()];
+        while let Some(scope) = todo.pop() {
+            for item in scope.children() {
+                if let Some(imp) = ast::Impl::cast(item.clone()).filter(|imp| imp.trait_().is_some()) {
+                    let path = imp.self_ty().and_then(|ty| super::types::path_of(&ty));
+                    if let Some(name) = path.and_then(|path| super::types::single(&path)) {
+                        out.impls.entry((scope.clone(), name)).or_default().push(imp);
+                    }
+                } else if let Some(module) = ast::Module::cast(item.clone()) {
+                    todo.extend(module.item_list().map(|list| list.syntax().clone()));
+                } else if (is_adt(&item) || item.kind() == SyntaxKind::TYPE_ALIAS)
+                    && let Some(name) = ast::AnyHasName::cast(item.clone()).and_then(|n| n.name())
+                {
+                    out.all.entry(bare(name.text()).to_string()).or_default().push(item);
+                }
+            }
+        }
+        out
+    }
+
+    /// What is said of those by the name `name` that the build with `cfg(test)`, or without it, as `test` says, may have. `None` where there is
+    /// none, an alias by the name, or one with parameters: whether the `Display` of that is for what the `impl` is for isn't known, and nor is how
+    /// rustc writes it.
+    pub(crate) fn told(&self, name: &str, config: &Config, test: bool) -> Option<Told> {
+        let build = usize::from(test);
+        let may_be_there = |node: &&SyntaxNode| built_in(node, config)[build] != Some(false);
+        let all: Vec<&SyntaxNode> = self.all.get(name)?.iter().filter(may_be_there).collect();
+        if all.is_empty() || !all.iter().all(|node| is_adt(node) && parameters(node).is_empty()) {
+            return None;
+        }
+        let is_a_display = |imp: &ast::Impl| {
+            implements(imp, Std::Display) && !may_be_rewritten(imp.syntax()) && built_with_tests(imp.syntax(), config)[build] == Some(true)
+        };
+        let has = |adt: &SyntaxNode| {
+            let beside = adt.parent().and_then(|scope| self.impls.get(&(scope, name.to_string())));
+            beside.is_some_and(|impls| impls.iter().any(is_a_display))
+        };
+        Some(Told { may_be_given_impls: all.iter().any(|adt| may_be_given_impls(adt)), has_a_display: all.iter().all(|adt| has(adt)) })
+    }
 }
 
 /// The `impl`s of std's `Display` for `adt` beside `imp`.
@@ -104,10 +174,22 @@ pub(super) fn to_string(imp: &ast::Impl, out: &mut Vec<Candidate>) {
     if !in_modules(imp.syntax()) {
         return;
     }
-    for function in methods(imp) {
+    for (function, gives) in methods(imp) {
         let Some(self_ty) = imp.self_ty().map(unparen) else { continue };
+        let path = crate::outline::type_path(Some(self_ty.clone()).filter(|ty| matches!(ty, ast::Type::PathType(_))));
         let (adts, self_ty) = aliased_adts(imp, self_ty);
-        let Some(adt) = adts.first() else { continue };
+        let Some(adt) = adts.first().filter(|_| gives == Gives::String) else {
+            if !path.is_empty() {
+                let of = |has| Via::Elsewhere(Elsewhere { path: path.clone(), has });
+                let (lacks, shadows) = (lacks_one(TYPE), shadows_one(TYPE));
+                let asks = || (gives == Gives::Unsettled).then(|| Box::new(Asks::Prelude("String".to_string())));
+                let of =
+                    |lint, message, has| Candidate { asks: asks(), ..candidate(lint, function.syntax(), message, When::Always, of(has)) };
+                out.push(of(Lint::InherentToString, lacks, false));
+                out.push(of(Lint::InherentToStringShadowDisplay, shadows, true));
+            }
+            continue;
+        };
         // One that is there whenever the method is settles it.
         if displays(imp, adt).iter().any(|d| super::cfgs(d.syntax()).is_empty()) {
             continue;
@@ -138,7 +220,7 @@ fn built_with_tests(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
 /// What the file says by itself of the methods of `imp`, in each build: that a `Display` beside it, or in a body, is shadowed, and in a body, where nothing
 /// else sees the type, that there is none too.
 pub(super) fn to_string_here(imp: &ast::Impl, config: &Config, one_build: &OneBuild, sink: &mut Sink<'_>) {
-    for function in methods(imp) {
+    for (function, _) in methods(imp).filter(|(_, gives)| *gives == Gives::String) {
         let Some(self_ty) = imp.self_ty().map(unparen) else { continue };
         let (adts, has) = (aliased_in(&self_ty, config), built_with_tests(function.syntax(), config));
         let in_build = |build: usize| {
@@ -165,13 +247,28 @@ pub(super) fn to_string_here(imp: &ast::Impl, config: &Config, one_build: &OneBu
     }
 }
 
-/// Is `function` safe, of Rust's ABI, with a `self` and no other parameter but lifetimes, and does it give a `String`?
-fn gives_a_string_of_self(function: &ast::Fn) -> bool {
+/// What the `String` is that a method gives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gives {
+    /// Std's.
+    String,
+    /// The prelude's, or what a glob gives by the name: the crate says.
+    Unsettled,
+}
+
+/// What `function` gives if it is safe, of Rust's ABI, with a `self` and no other parameter but lifetimes, and that may be a `String`.
+fn gives_a_string_of_self(function: &ast::Fn) -> Option<Gives> {
     let is_plain = function.unsafe_token().is_none() && function.async_token().is_none() && function.abi().is_none();
     let mut generics = function.generic_param_list().into_iter().flat_map(|l| l.generic_params());
-    is_plain
+    let is_one = is_plain
         && has_implicit_self(function)
         && function.param_list().is_some_and(|l| l.params().next().is_none())
-        && generics.all(|p| matches!(p, ast::GenericParam::LifetimeParam(_)))
-        && function.ret_type().and_then(|r| r.ty()).is_some_and(|t| std_type(&t) == Some(Std::String))
+        && generics.all(|p| matches!(p, ast::GenericParam::LifetimeParam(_)));
+    let ty = function.ret_type().filter(|_| is_one)?.ty()?;
+    if std_type(&ty) == Some(Std::String) {
+        return Some(Gives::String);
+    }
+    let path = super::types::path_of(&ty)?;
+    let is_bare = super::types::single(&path).is_some_and(|name| name == "String");
+    (is_bare && matches!(scope::own("String", path.syntax()), scope::Own::Nothing { globs: true })).then_some(Gives::Unsettled)
 }
