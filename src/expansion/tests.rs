@@ -994,3 +994,24 @@ fn the_layout_of_what_a_call_gives_is_the_file_s() {
     assert_eq!(beside(Lint::SuspiciousElseFormatting, "all! { fn f(a: bool) { if a {} else\n\nif a {} } }"), 1);
     assert_eq!(beside(Lint::SuspiciousElseFormatting, "all! { fn f(a: bool) { if a {} else if a {} } }"), 0);
 }
+
+/// A lint that is off by default is looked for in what a macro writes where an attribute turns it on: on the file, around the call, on what the
+/// definition writes, or on the call of another macro in that.
+#[test]
+fn a_lint_that_only_an_attribute_turns_on_is_found_in_what_a_macro_writes() {
+    let lint = Lint::MinIdentChars;
+    let on = "#[warn(clippy::min_ident_chars)]";
+    let item = "pub fn aa(q: u8) -> u8 { q }";
+    for (text, count) in [
+        (format!("macro_rules! mm {{ () => {{ {item} }}; }}\nmm!();\n"), 0),
+        (format!("#![warn(clippy::min_ident_chars)]\nmacro_rules! mm {{ () => {{ {item} }}; }}\nmm!();\n"), 1),
+        (format!("macro_rules! mm {{ () => {{ {item} }}; }}\n{on}\nmod bb {{ mm!(); }}\n"), 1),
+        (format!("macro_rules! mm {{ () => {{ {on} {item} }}; }}\nmm!();\n"), 1),
+        (format!("macro_rules! ii {{ () => {{ {item} }}; }}\nmacro_rules! oo {{ () => {{ {on} mod cc {{ ii!(); }} }}; }}\noo!();\n"), 1),
+    ] {
+        let found = lint_source(&text, &Config::default());
+        let of_the_macro =
+            found.iter().filter(|f| f.lint == lint && text.lines().nth(f.line as usize - 1).is_some_and(|l| l.contains(item)));
+        assert_eq!(of_the_macro.count(), count, "{text}");
+    }
+}

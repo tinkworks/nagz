@@ -241,6 +241,16 @@ impl Demand {
     pub(crate) fn is_there(self) -> bool {
         names().on_demand.meets(self.0)
     }
+
+    /// Those that the file `root` names, and those that something outside of it may report in it, which `on` says.
+    pub(crate) fn in_file(root: &SyntaxNode, on: impl Fn(Lint) -> bool) -> Demand {
+        Demand(read(root).on_demand).and(on)
+    }
+
+    /// These, and those that `on` is true of.
+    pub(crate) fn and(self, on: impl Fn(Lint) -> bool) -> Demand {
+        Demand(ON_DEMAND.iter().enumerate().filter(|(_, l)| on(**l)).fold(self.0, |bits, (i, _)| bits.with(Bits::one(i))))
+    }
 }
 
 thread_local! {
@@ -259,9 +269,14 @@ pub(crate) fn file_number() -> u64 {
 /// Read the names of the file `root` once, for the nodes in it that ask [`names`]: a lint that needs them looks at many nodes,
 /// and walking up the tree to the file for each would cost more than the lint does.
 /// `is_module` is [`Names::is_module`], `has_a_mod` is [`Names::has_a_mod`], and `on` says whether something outside the file may report one of [`ON_DEMAND`] in it.
-pub(crate) fn enter(root: &SyntaxNode, (is_module, has_a_mod): (bool, bool), on: impl Fn(Lint) -> bool) {
+pub(crate) fn enter(root: &SyntaxNode, of: (bool, bool), on: impl Fn(Lint) -> bool) {
+    enter_with(root, of, Demand(Bits::NONE).and(on));
+}
+
+/// As [`enter`], with the lints that something outside of `root` may report in it as `on`.
+pub(crate) fn enter_with(root: &SyntaxNode, (is_module, has_a_mod): (bool, bool), on: Demand) {
     let mut names = Names { is_module, has_a_mod, ..read(root) };
-    names.on_demand = ON_DEMAND.iter().enumerate().filter(|(_, l)| on(**l)).fold(names.on_demand, |bits, (i, _)| bits.with(Bits::one(i)));
+    names.on_demand = names.on_demand.with(on.0);
     CURRENT.with(|c| c.set(names));
     ENTERED.with(|n| n.set(n.get() + 1));
 }
