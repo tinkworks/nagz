@@ -416,6 +416,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::deprecated_semver` | preview | gap; nothing generated |
 | `clippy::deref_by_slicing` | preview | a corpus compared without it; gap |
 | `clippy::derive_ord_xor_partial_ord` | preview | gap |
+| `clippy::derive_partial_eq_without_eq` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::derived_hash_with_manual_eq` | preview | gap |
 | `clippy::disallowed_fields` | preview | gap; nothing generated |
 | `clippy::disallowed_macros` | preview | gap; nothing generated |
@@ -551,6 +552,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::missing_enforced_import_renames` | preview | gap; nothing generated |
 | `clippy::missing_errors_doc` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::missing_inline_in_public_items` | preview | a corpus compared without it; a difference in the fixtures; gap |
+| `clippy::missing_panics_doc` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::missing_safety_doc` | preview | gap |
 | `clippy::missing_trait_methods` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::mistyped_literal_suffixes` | preview | gap |
@@ -707,6 +709,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::undocumented_unsafe_blocks` | preview | a difference in the fixtures; a difference on a corpus; gap |
 | `unexpected_cfgs` | preview | a corpus compared without it; gap |
 | `clippy::unicode_not_nfc` | preview | gap; nothing generated |
+| `clippy::uninhabited_references` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::unimplemented` | preview | gap |
 | `clippy::unnecessary_literal_bound` | preview | gap; nothing generated |
 | `clippy::unnecessary_rest_pattern` | preview | a corpus compared without it; a difference in the fixtures; gap |
@@ -3080,6 +3083,48 @@ Both give 143 `cargo_common_metadata`, 10 `redundant_feature_names` and 3 `negat
 
 **Time**, against main at 9a1ec96 with the lints off (2027-01-01, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 8368ee1 takes 4,538.1 M instructions before and 4,538.8 M after (+0.01%), and 4,550.7 M with the four
 on (`valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`, and `-W clippy::cargo`). The findings are the same with them off.
+
+### Twenty-second batch of #112: 3 lints on panics that the docs leave out, on `Eq` and on types without values
+
+`missing_panics_doc` of clippy's `pedantic` group, in `src/syntax/docs/may_panic.rs`, and `derive_partial_eq_without_eq` and `uninhabited_references` of its `nursery` group, in `src/syntax/eq_derives.rs` and
+`src/syntax/uninhabited.rs`, ported from clippy's source at 1.100.0. They are off, as clippy's are, until something turns one on, and in preview. They have no suggestion yet, though clippy gives one for `derive_partial_eq_without_eq`.
+
+- `missing_panics_doc` waits for what the crate exports, as `missing_errors_doc` does, but it reads bodies. So its candidates are in the outline that is made only where something turns such a lint on. Like clippy, it counts an `#[allow]` or an
+  `#[expect]` of the lint on a statement inside the function, and leaves `debug_assert!`, `todo!` and `unreachable!` alone.
+- An `unwrap` of something whose type isn't written is taken for an `Option`'s or a `Result`'s, unless the file has a function of that name. What is in a `cfg_select!` or a `cfg_if!` is left alone.
+- `derive_partial_eq_without_eq` has a list of the types of std's that are an `Eq`, and follows a name to a type or an alias of the same file. Where it can't tell of a field, it says nothing.
+- `uninhabited_references` knows `!`, `Infallible`, and the enums and structs of the file that can have no value.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2027-01-01, Linux, 4 vCPU, toolchain 1.100.1; with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::derive_partial_eq_without_eq` | 25 | 0 | 1 |
+| `clippy::missing_panics_doc` | 108 | 0 | 2 |
+| `clippy::uninhabited_references` | 22 | 0 | 0 |
+
+**On this repository and on waaagh** at 8368ee1 (`cargo clippy --workspace --all-targets` with the three on, 2027-01-01), by line and column. This repository has no finding of the three, from nagz or from clippy.
+
+| lint, waaagh | both | nagz only | clippy only |
+|---|--:|--:|--:|
+| `derive_partial_eq_without_eq` | 0 | 0 | 3 |
+| `missing_panics_doc` | 10 | 0 | 0 |
+| `uninhabited_references` | 0 | 0 | 1 |
+
+The three types that are missed have a field of another crate's type, and the `*` reads a type that another file defines.
+
+**crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/ci/nagz --lints <the 3> --work DIR --target DIR --out result.json`, then `table`, on the 443 crates of a local cargo registry
+(2027-01-01, Linux, 4 vCPU, clippy 1.100.1); 223 of them build offline. nagz ran again on them, with clippy's findings kept, after the two changes below.
+
+| lint | both | nagz only: `cfg` off | nagz only: test code | nagz only: file not read | nagz only: unexplained | clippy only |
+|---|--:|--:|--:|--:|--:|--:|
+| `derive_partial_eq_without_eq` | 40 | 0 | 0 | 3 | 0 | 17 |
+| `missing_panics_doc` | 223 | 53 | 0 | 19 | 1 | 7 |
+| `uninhabited_references` | 2 | 0 | 0 | 0 | 0 | 0 |
+
+- **The one that the script can't explain** is in rustix, in a module that is `pub` or `pub(crate)` by a feature.
+- Most types that `derive_partial_eq_without_eq` misses have a field of a type of another file, and three are in the arguments of a macro.
+- This showed a false positive, an `assert!` in an arm of a `cfg_select!` for another platform, and types that were missed since a glob (`pub use Direction::*`) might have given another `PartialEq`. Both are fixed and in the tests.
 
 ### First batch of #113: 8 of rustc's own lints
 

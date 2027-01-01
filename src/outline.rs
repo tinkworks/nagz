@@ -12,10 +12,11 @@ use crate::nesting;
 use crate::private_items;
 use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start, own_attrs};
+use crate::syntax::arguments::{OwnMacros, StdNames};
 use crate::syntax::exported_docs;
 use crate::syntax::flow::loops::{self, over_one};
 use crate::syntax::walk::nodes;
-use crate::syntax::{is_rewritten, leaves_the_code};
+use crate::syntax::{is_rewritten, leaves_the_code, may_panic};
 use crate::unused_imports::{self, Unused};
 use crate::work::counted;
 use ra_ap_syntax::ast::{self, HasAttrs, HasGenericParams, HasModuleItem, HasName, HasVisibility, VisibilityKind};
@@ -506,6 +507,8 @@ fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<De
             (unused_imports::unused(text, file.syntax(), &lines), unused_imports::writes_a_glob(text, file.syntax()))
         })
     };
+    let names = StdNames::default();
+    let macros = demanded.map(|demand| OwnMacros::new(text, file.syntax(), &names, demand.config.edition));
     let reader = Reader {
         text,
         lines,
@@ -519,6 +522,7 @@ fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<De
         has_unsafe: text.contains("unsafe"),
         may_have_sections: safety_doc::names_safety(text),
         demanded,
+        macros: macros.as_ref(),
         paths: given_paths(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
         keys: given_keys(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
         loops: over_one(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
@@ -810,6 +814,8 @@ struct Reader<'a> {
     may_have_sections: bool,
     /// The options of the lints whose candidates [`demanded`] has, where they are looked for.
     demanded: Option<Demand<'a>>,
+    /// The macros of the file, for those of them that ask which of its calls are std's.
+    macros: Option<&'a OwnMacros<'a>>,
     /// Where the file may give a module's file by its path.
     paths: Vec<TextSize>,
     /// Where it has an attribute whose key a macro's call gives.
@@ -1097,6 +1103,7 @@ impl Reader<'_> {
             has_unsafe: false,
             may_have_sections: false,
             demanded: self.demanded,
+            macros: None,
             paths: Vec::new(),
             keys: Vec::new(),
             loops: Vec::new(),
@@ -1150,6 +1157,9 @@ impl Reader<'_> {
             }
             if exported {
                 exported_items::candidates(node, &mut out);
+                if let Some(own) = self.macros.filter(|_| config.on.has(crate::Lint::MissingPanicsDoc)) {
+                    may_panic::candidates(node, false, config, own, &mut out);
+                }
                 crate::work::metered("private_items", || private_items::candidates(node, config, &mut out));
                 if self.made.is_none() {
                     crate::work::metered("absolute_paths", || crate::syntax::absolute_paths::candidates(node, config, &mut out));

@@ -23,7 +23,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// The lints that such an outline is for: those of this file, and `absolute_paths`, which asks of the crate's types ([`crate::syntax::absolute_paths`]).
-pub(crate) const LINTS: &[Lint] = &[Lint::AbsolutePaths, Lint::ExhaustiveEnums, Lint::ExhaustiveStructs, Lint::MissingInlineInPublicItems];
+/// `missing_panics_doc` is among them as it reads the bodies of what the crate exports ([`crate::syntax::may_panic`]).
+pub(crate) const LINTS: &[Lint] =
+    &[Lint::AbsolutePaths, Lint::ExhaustiveEnums, Lint::ExhaustiveStructs, Lint::MissingInlineInPublicItems, Lint::MissingPanicsDoc];
 
 /// Those, and the ones of [`crate::private_items`].
 pub(crate) fn every() -> impl Iterator<Item = Lint> {
@@ -144,7 +146,7 @@ pub(crate) fn may_name_one(text: &str) -> bool {
         let is_quoted =
             line.ends_with('`') || line.trim_start().starts_with("//") || line.replace("\\\"", "").matches('"').count() % 2 == 1;
         !is_quoted
-            && (["nursery", "restriction"].contains(&&name[..end])
+            && (["nursery", "pedantic", "restriction"].contains(&&name[..end])
                 || every().any(|lint| lint.name().strip_prefix("clippy::") == Some(&name[..end])))
     })
 }

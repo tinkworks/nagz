@@ -35,7 +35,7 @@ pub(super) fn has_adt_beside(node: &SyntaxNode, name: &str) -> bool {
 }
 
 /// `ty` without the parentheses around it.
-pub(super) fn unparen(mut ty: ast::Type) -> ast::Type {
+pub(in crate::syntax) fn unparen(mut ty: ast::Type) -> ast::Type {
     while let ast::Type::ParenType(p) = &ty {
         match p.ty() {
             Some(inner) => ty = inner,
@@ -60,7 +60,7 @@ pub(super) fn single(path: &ast::Path) -> Option<String> {
 }
 
 /// The item of std that `ty` is, when it is a path to one that is asked about.
-pub(super) fn std_type(ty: &ast::Type) -> Option<Std> {
+pub(in crate::syntax) fn std_type(ty: &ast::Type) -> Option<Std> {
     which(&scope::resolve(&path_of(ty)?))
 }
 
@@ -159,14 +159,14 @@ fn own_items_in(ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>; 2] {
 }
 
 /// Is `ty` one of the primitive types?
-pub(super) fn is_primitive(ty: &ast::Type) -> bool {
+pub(in crate::syntax) fn is_primitive(ty: &ast::Type) -> bool {
     path_of(ty).is_some_and(|p| {
         single(&p).is_some_and(|n| PRIMITIVES.contains(&n.as_str()) && matches!(scope::own(&n, p.syntax()), Own::Nothing { .. }))
     })
 }
 
 /// The last segment's arguments in `<..>`.
-pub(super) fn args_of(path: &ast::Path) -> Vec<ast::GenericArg> {
+pub(in crate::syntax) fn args_of(path: &ast::Path) -> Vec<ast::GenericArg> {
     path.segment().and_then(|s| s.generic_arg_list()).into_iter().flat_map(|l| l.generic_args()).collect()
 }
 
@@ -244,7 +244,7 @@ fn path_holds_self(path: &ast::Path, adt: Option<&SyntaxNode>) -> Holds {
 }
 
 /// The names of an item's generic parameters, lifetimes too.
-pub(super) fn parameters(item: &SyntaxNode) -> Vec<String> {
+pub(in crate::syntax) fn parameters(item: &SyntaxNode) -> Vec<String> {
     let list = ast::AnyHasGenericParams::cast(item.clone()).and_then(|i| i.generic_param_list());
     let name = |p: ast::GenericParam| match p {
         ast::GenericParam::TypeParam(p) => ast::HasName::name(&p).map(|n| n.text().to_string()),
@@ -255,13 +255,22 @@ pub(super) fn parameters(item: &SyntaxNode) -> Vec<String> {
 }
 
 /// Where the derive `of`, of std's, is on `adt`.
-pub(super) fn derives(adt: &SyntaxNode, of: Std) -> Option<TextSize> {
+pub(in crate::syntax) fn derives(adt: &SyntaxNode, of: Std) -> Option<TextSize> {
+    derives_where(adt, of, false)
+}
+
+/// [`derives`], where a glob that may give another derive of the name, as `use super::*` may, is taken not to.
+pub(in crate::syntax) fn derives_by_its_name(adt: &SyntaxNode, of: Std) -> Option<TextSize> {
+    derives_where(adt, of, true)
+}
+
+fn derives_where(adt: &SyntaxNode, of: Std, whatever_globs: bool) -> Option<TextSize> {
     let wanted = format!("{of:?}");
     derived(adt).into_iter().find_map(|(names, start)| {
         let last = names.last()?;
         let std = match names.as_slice() {
             [name] if *name == wanted => match scope::own(name, adt) {
-                Own::Nothing { globs } => !globs,
+                Own::Nothing { globs } => whatever_globs || !globs,
                 _ => which(&scope::in_scope(&names, adt)) == Some(of),
             },
             _ => *last == wanted && which(&scope::in_scope(&names, adt)) == Some(of),

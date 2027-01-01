@@ -8,7 +8,7 @@
 //! says nothing where it isn't.
 
 pub(in crate::syntax) mod result_fn;
-mod unwraps;
+pub(in crate::syntax) mod unwraps;
 
 use super::arguments::OwnMacros;
 use super::idioms::resolve::{Ns, std_path};

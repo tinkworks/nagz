@@ -29,6 +29,7 @@ pub(crate) mod doc_breaks;
 pub(crate) mod doc_markdown;
 mod docs;
 mod empty_lines;
+pub(crate) mod eq_derives;
 mod expressions;
 pub(crate) mod float_consts;
 pub(crate) mod flops;
@@ -89,6 +90,7 @@ pub(crate) mod typed;
 mod underscores;
 pub(crate) mod unexpected_cfgs;
 mod unicode;
+pub(crate) mod uninhabited;
 pub(crate) mod unused;
 pub(crate) mod unused_attributes;
 pub(crate) mod usages;
@@ -113,7 +115,7 @@ pub(crate) use arguments::printed;
 /// What the lints of [`idioms`] get wrong, which [`Lint::gap`] says.
 pub(crate) use attributes::levels_of_file;
 pub(crate) use doc_markdown::is_rewritten;
-pub(crate) use docs::{Footnote, Footnotes, exported as exported_docs, footnotes, gap as docs_gap};
+pub(crate) use docs::{Footnote, Footnotes, exported as exported_docs, footnotes, gap as docs_gap, may_panic};
 pub(crate) use empty_lines::{Gap, gaps, leaves_the_code, stays};
 pub(crate) use flow::{last_reserve, peel_blocks, peel_blocks_with_stmt, repeated_operand};
 #[cfg(feature = "types")]
@@ -533,13 +535,21 @@ static FAMILIES: &[Family] = {
             .of(self_names::LINTS),
         declared("rest_patterns", rest_patterns::wants, |node, at, sink| rest_patterns::check(node, at.config, at.outside, sink))
             .of(rest_patterns::LINTS),
+        declared("eq_derives", eq_derives::wants, |node, at, sink| {
+            if at.outside.is_none() {
+                eq_derives::check(node, at.config, sink);
+            }
+        })
+        .of(eq_derives::LINTS),
+        declared("uninhabited", uninhabited::wants, |node, at, sink| uninhabited::check(node, at.config, at.outside, sink))
+            .of(uninhabited::LINTS),
         declared("groupings", groupings::wants, |node, at, sink| groupings::check(node, at.config, at.outside, sink)).of(groupings::LINTS),
         declared("cases", cases::wants, |node, at, sink| cases::check(node, at.config, at.own, at.outside, sink)).of(cases::LINTS),
         declared("leftovers", leftovers::wants, |node, at, sink| leftovers::check(node, at.config, sink)).of(leftovers::LINTS),
         declared("unused", unused::wants, |node, at, sink| unused::check(node, at.config, at.own, at.outside, sink)).of(unused::LINTS),
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
-                crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));
+                crate::gated::direct(node, at.config, at.own, &mut |lint, at, start, message| sink(lint, at, start, message.into()));
                 impls::to_string(node, at.config, &at.one_build, sink);
             }
         })

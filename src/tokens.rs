@@ -432,6 +432,32 @@ fn failure(node: &SyntaxNode, _: &SyntaxNode, _: &Names) -> Option<(Lint, TextSi
     own.then(|| (Lint::FallibleImplFrom, head_start(node), name))
 }
 
+/// Has the macro call `call` in its arguments what the docs of the function around it have to say something of: a `panic!` or an assertion of std's, or an
+/// `unwrap()` or `expect("..")`, a closure's and an `async` block's too? `own` is as in [`failures_in_arguments`].
+pub(crate) fn documented_panics(call: &ast::MacroCall, names: &Names, own: impl Fn(&str, TextSize) -> bool) -> bool {
+    let is_one = |name: &str| matches!(name, "expect" | "unwrap") || panics(name).is_some();
+    let may_be = |t: &SyntaxToken| t.kind() == SyntaxKind::IDENT && is_one(t.text());
+    findings_in(call, names, may_be, Finder { of: documented, returns: false })
+        .iter()
+        .any(|f| !f.scope.constant && !own(f.message, f.start))
+}
+
+/// [`finding`] for [`documented_panics`], with the name as the message.
+fn documented(node: &SyntaxNode, outer: &SyntaxNode, names: &Names) -> Option<(Lint, TextSize, &'static str)> {
+    let Some(call) = ast::MethodCallExpr::cast(node.clone()) else { return panic_or_assertion(node, outer, names) };
+    // Clippy leaves alone what a macro gives.
+    let is_made = |e: ast::Expr| matches!(inside_parens(e), Some(ast::Expr::MacroExpr(_)) | None);
+    let argument = call.arg_list()?.args().next();
+    let name = match call.name_ref()?.text() {
+        "unwrap" if argument.is_none() => "unwrap",
+        "expect" if !argument.is_none_or(is_made) && crate::syntax::panics::expects(&call, Some(outer)) => "expect",
+        _ => return None,
+    };
+    // The first function is the one around the arguments.
+    let own = node.ancestors().filter(|n| n.kind() == SyntaxKind::FN).count() < 2;
+    (own && !is_made(call.receiver()?)).then(|| (Lint::MissingPanicsDoc, head_start(node), name))
+}
+
 /// Can `token` be part of a finding?
 fn is_candidate(token: &SyntaxToken) -> bool {
     match token.kind() {
