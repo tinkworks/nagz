@@ -1,7 +1,7 @@
 //! What is around a macro's call, which the code that the macro writes doesn't show and that a lint goes by there.
 
 use super::bindings::names_a_constant;
-use super::{absolute_paths, any_token, bare, calls, flow, options, provided_methods, single_imports, test_module, values};
+use super::{absolute_paths, any_token, bare, calls, flow, options, single_imports, test_module, values};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextSize};
@@ -17,7 +17,6 @@ pub(crate) fn hides(lint: Lint, node: &SyntaxNode, start: TextSize, calls: &[Syn
         }
         Lint::InfiniteLoop => calls.iter().any(|call| values::calls_what_never_returns(node, call)),
         Lint::ItemsAfterTestModule => test_module::depends_on_what_is_around(node, calls),
-        Lint::MissingTraitMethods => provided_methods::may_be_of_another_trait(node, calls),
         // A pattern may be the name of a constant.
         Lint::ShadowReuse | Lint::ShadowSame | Lint::ShadowUnrelated => {
             let root = node.ancestors().last();

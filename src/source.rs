@@ -1033,6 +1033,7 @@ fn lint_expansions(
     });
     // Kept here, as `single_option_map` asks for the names of the expansion each time.
     let declares = LazyCell::new(|| crate::syntax::declared_in(file.syntax()));
+    let has_a_glob = LazyCell::new(|| crate::syntax::provided_methods::has_a_glob_import(file.syntax()));
     // The definitions of other files that have an `unsafe`, as trees. What a macro writes doesn't have the comments of its text.
     let definitions: RefCell<BTreeMap<usize, Option<SyntaxNode>>> = RefCell::default();
     let is_explained = |(of, at): (crate::expansion::Source, TextSize)| {
@@ -1078,6 +1079,8 @@ fn lint_expansions(
                     || lint == Lint::NeedlessElse && has_comment_before_else(file, made, node)
                     // All of it is of one of them: clippy has nothing for a definition's `a + $b == ONE` and `(a[0], a[$b])`.
                     || matches!(lint, Lint::FloatCmpConst | Lint::TupleArrayConversions) && !made.has(node, Within::OneOf)
+                    || lint == Lint::MissingTraitMethods
+                        && crate::syntax::provided_methods::may_be_of_another_trait(node, &made.calls, &|name| declares(name), &|| *has_a_glob)
                     // Clippy doesn't look in a module of the definition's for it.
                     || lint == Lint::SingleComponentPathImports
                         && node.ancestors().any(|n| n.kind() == SyntaxKind::MODULE && !given(&n))

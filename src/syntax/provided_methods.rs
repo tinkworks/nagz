@@ -68,8 +68,14 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
 }
 
 /// May the trait of the `impl` `node` be another one than what it is taken for, by what is around one of `calls`, each in what the one before it writes: does
-/// the file give its name to something, or may a glob there bring it in, where no function of the `impl` tells?
-pub(super) fn may_be_of_another_trait(node: &SyntaxNode, calls: &[SyntaxNode]) -> bool {
+/// the file give its name to something, as `declares` says, or may a glob there bring it in, where no function of the `impl` tells? `has_a_glob` says whether
+/// the file has one.
+pub(crate) fn may_be_of_another_trait(
+    node: &SyntaxNode,
+    calls: &[SyntaxNode],
+    declares: &dyn Fn(&str) -> bool,
+    has_a_glob: &dyn Fn() -> bool,
+) -> bool {
     let Some(this) = ast::Impl::cast(node.clone()) else { return true };
     // One that the call writes beside it.
     if matches!(provider_of(&this), Some(Provider::OfTheFile(_))) {
@@ -79,15 +85,22 @@ pub(super) fn may_be_of_another_trait(node: &SyntaxNode, calls: &[SyntaxNode]) -
     let Some(path) = of.path().and_then(|path| crate::outline::segments(&path)) else { return true };
     let (Some(first), Some(last)) = (path.first(), path.last()) else { return true };
     let has_functions = this.assoc_item_list().is_some_and(|l| counted(l.syntax().children()).any(|n| n.kind() == SyntaxKind::FN));
-    calls.iter().any(|call| {
-        let Some(root) = call.ancestors().last() else { return true };
-        let facts = super::options::facts::facts(&root, None);
-        let has_a_glob = || {
-            crate::syntax::walk::nodes(&root, |kind| kind == SyntaxKind::USE_TREE)
-                .any(|n| ast::UseTree::cast(n).is_some_and(|t| t.star_token().is_some()))
-        };
-        facts.declares(first) || facts.declares(last) || !has_functions && path.len() == 1 && has_a_glob()
-    })
+    let may_come_by_a_glob = !has_functions && path.len() == 1;
+    // The first call is the file's, and what the others are in is written by a macro too.
+    let written = calls.iter().skip(1).filter_map(|call| call.ancestors().last());
+    declares(first)
+        || declares(last)
+        || may_come_by_a_glob && has_a_glob()
+        || written.into_iter().any(|root| {
+            let facts = super::options::facts::facts(&root, None);
+            facts.declares(first) || facts.declares(last) || may_come_by_a_glob && has_a_glob_import(&root)
+        })
+}
+
+/// Does a `use` in `root` end in a `*`?
+pub(crate) fn has_a_glob_import(root: &SyntaxNode) -> bool {
+    crate::syntax::walk::nodes(root, |kind| kind == SyntaxKind::USE_TREE)
+        .any(|n| ast::UseTree::cast(n).is_some_and(|t| t.star_token().is_some()))
 }
 
 /// The methods that the trait of std's `path`, which is as `cmp::Ord`, has a body for, and the minor version of the Rust that made each stable.
