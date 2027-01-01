@@ -120,6 +120,16 @@ mod given_a_cfg {
     fn inner() {}
 }
 
+mod derived {
+    #[cfg(not(test))] //~ clippy::cfg_not_test
+    #[cfg_attr(feature = "off", derive(Clone))]
+    struct DerivedByAFeature;
+
+    #[cfg_attr(unix, derive(Clone), must_use)]
+    #[cfg(not(test))] //~ clippy::cfg_not_test
+    struct DerivedHere;
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(not(test))]

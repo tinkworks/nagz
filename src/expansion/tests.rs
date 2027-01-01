@@ -627,6 +627,61 @@ fn a_test_may_print_for_debug_by_the_macro_that_prints() {
     }
 }
 
+/// #42: what a macro writes is test code by the attributes that are there, and not as the definition has the word `test` in one. Clippy 1.100.1 says
+/// the same of each (2027-01-01); `tests/props/vs_clippy.rs` asks it of more lints.
+#[test]
+fn what_a_macro_writes_is_test_code_by_what_is_around_it_there() {
+    let count = |text: &str| {
+        let mut config = Config::default();
+        for &lint in Lint::ALL {
+            config.set(lint, if matches!(lint, Lint::DbgMacro | Lint::ImplTraitInParams) { Level::Warn } else { Level::Allow });
+        }
+        config.allow_dbg_in_tests = true;
+        let found = lint_source(text, &config);
+        [Lint::DbgMacro, Lint::ImplTraitInParams].map(|lint| found.iter().filter(|f| f.lint == lint).count())
+    };
+    let item = "pub fn f(a: impl T) { dbg!(1); }";
+    for (around, want) in [
+        (["", ""], [1, 1]),
+        (["#[cfg(not(test))] ", ""], [1, 1]),
+        (["#[test] fn t() {} ", ""], [1, 1]),
+        // The attribute of the function itself is none that clippy asks of its parameters.
+        (["#[cfg(test)] ", ""], [0, 1]),
+        (["#[cfg(test)] mod m { ", " }"], [0, 0]),
+        (["#[test] fn t() { ", " }"], [0, 0]),
+    ] {
+        let written = format!("{}{item}{}", around[0], around[1]);
+        assert_eq!(count(&format!("macro_rules! m {{ () => {{ {written} }} }}\nm!();\n")), want, "{written}");
+        assert_eq!(count(&format!("macro_rules! m {{ ($($t:tt)*) => {{ $($t)* }} }}\nm! {{ {written} }}\n")), want, "{written}");
+        // By a call in what another one writes.
+        let inner = format!("macro_rules! n {{ () => {{ {item} }} }}\n");
+        let nested = format!("{inner}macro_rules! m {{ () => {{ {}n!();{} }} }}\nm!();\n", around[0], around[1]);
+        // One on a call is gone with it.
+        let want = if around[0] == "#[cfg(test)] " { [1, 1] } else { want };
+        assert_eq!(count(&nested), want, "{nested}");
+    }
+    assert_eq!(count(&format!("macro_rules! m {{ () => {{ {item} }} }}\n#[cfg(test)]\nm!();\n")), [1, 1]);
+    assert_eq!(count(&format!("macro_rules! m {{ () => {{ {item} }} }}\n#[cfg(test)]\nmod a {{ m!(); }}\n")), [0, 0]);
+    // What a call that isn't expanded makes of its arguments isn't known: only code for tests may have a macro that makes a test.
+    for (around, want) in [("all(test, unix)", 0), ("unix", 1)] {
+        for call in ["quickcheck! { fn p(a: $t) -> bool { dbg!(a); true } }", "n! { quickcheck! { fn p(a: $t) { dbg!(a); } } }"] {
+            let rules = "macro_rules! n { ($($t:tt)*) => { $($t)* } }\n";
+            let text = format!("{rules}#[cfg({around})]\nmod a {{\nmacro_rules! m {{ ($t:ty) => {{ {call} }} }}\nm!(u8);\n}}\n");
+            assert_eq!(count(&text), [want, 0], "{text}");
+        }
+    }
+    // One that is expanded shows it.
+    let plain = "macro_rules! n { ($($t:tt)*) => { $($t)* } }\nmacro_rules! m { () => { n! { fn p() { dbg!(1); } } } }\n";
+    assert_eq!(count(&format!("{plain}#[cfg(all(test, unix))]\nmod a {{ m!(); }}\n")), [1, 0]);
+    // Of two calls that differ in the type of an integer alone, one may be test code and the other not.
+    let typed = "macro_rules! n { ($t:ty) => { { let a: $t = 1; dbg!(1); } } }\n";
+    let both = ["#[cfg(test)] { n!(u8); }", "#[cfg(test)] n!(u16);"];
+    for (first, second) in [(both[0], both[1]), (both[1], both[0])] {
+        assert_eq!(count(&format!("{typed}macro_rules! m {{ () => {{ fn f() {{ {first} {second} }} }} }}\nm!();\n")), [1, 0], "{first}");
+    }
+    assert_eq!(count("fn f() {\n#[cfg(test)]\ndbg!(1);\n#[cfg(test)]\n{ dbg!(1); }\n}"), [1, 0]);
+}
+
 /// Clippy reads the docs of a definition where they are written. Those that a call has a part in it reads another way, and nothing is said of them.
 #[test]
 fn docs_are_looked_at_where_the_definition_alone_has_them() {

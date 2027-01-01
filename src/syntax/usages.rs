@@ -103,14 +103,26 @@ fn cfg_not_test(node: &SyntaxNode, config: &Config, one_build: &OneBuild, sink: 
     if matches!(item.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR) {
         return;
     }
-    // Nor has an item them that such a macro wrote anew. One on a field is a derive's.
-    let is_rewritten = || ast::Item::can_cast(item.kind()) && has_a_macro(&item) && !has_only_helpers(&item);
+    // Nor has an item them that such a macro wrote anew, in the builds that have the macro. One on a field is a derive's.
+    let is_kept = || {
+        let is_item = ast::Item::can_cast(item.kind()) && has_a_macro(&item);
+        [false, true].map(|test| !is_item || has_only_helpers(&item, config, test))
+    };
     let Some(attr) = ast::Attr::cast(node.clone()) else { return };
     let text = crate::modtree::attr_text(&attr);
-    if predicate(&text).is_some_and(crate::cfg::excludes_tests) && !is_rewritten() {
-        sink(Lint::CfgNotTest, node, node.text_range().start(), MESSAGE.into());
+    if predicate(&text).is_some_and(crate::cfg::excludes_tests) {
+        let (is_kept, start) = (is_kept(), node.text_range().start());
+        if is_kept == [true; 2] {
+            sink(Lint::CfgNotTest, node, start, MESSAGE.into());
+        } else if is_kept != [false; 2] {
+            let has = built_in(&item, config);
+            let said =
+                |test: usize| (is_kept[test] && has[test] == Some(true)).then(|| (Lint::CfgNotTest, node.clone(), start, MESSAGE.into()));
+            one_build.report([0, 1].map(said), sink);
+        }
+        return;
     }
-    if !gives_a_cfg(&text) || is_rewritten() {
+    if !gives_a_cfg(&text) {
         return;
     }
     let mut given = Vec::new();
@@ -120,26 +132,44 @@ fn cfg_not_test(node: &SyntaxNode, config: &Config, one_build: &OneBuild, sink: 
     if given.is_empty() {
         return;
     }
-    let has = built_in(&item, config);
+    let (has, is_kept) = (built_in(&item, config), is_kept());
     for (conditions, start) in given {
-        let is_there =
-            |test: bool| has[usize::from(test)] == Some(true) && conditions.iter().all(|c| config.built_here(c, test) == Some(true));
+        let is_there = |test: bool| {
+            is_kept[usize::from(test)]
+                && has[usize::from(test)] == Some(true)
+                && conditions.iter().all(|c| config.built_here(c, test) == Some(true))
+        };
         let said = || (Lint::CfgNotTest, node.clone(), start, MESSAGE.into());
         one_build.report([false, true].map(|test| is_there(test).then(said)), sink);
     }
 }
 
-/// Is each attribute on `item` that may be a macro a derive's helper instead? That is a bare name after a `derive` which no `use` around
-/// the item may bring in, as one of a macro would.
-fn has_only_helpers(item: &SyntaxNode) -> bool {
+/// Is each attribute that may be a macro on `item`, in the build here with `cfg(test)` or without it, as `test` says, a derive's helper instead?
+/// That is a bare name after a `derive` which no `use` around the item may bring in, as one of a macro would. What a `cfg_attr` may give there
+/// is asked as if it did.
+fn has_only_helpers(item: &SyntaxNode, config: &Config, test: bool) -> bool {
     let imports = || counted(item.ancestors()).flat_map(|n| counted(n.children())).filter(|n| n.kind() == SyntaxKind::USE);
     let is_imported = |name: &str| imports().any(|u| has_ident(&u, name) || u.text().contains_char('*'));
     let mut is_derived = false;
-    own_attrs(item).all(|attribute| {
+    let attributes: Vec<String> = own_attrs(item).collect();
+    let mut there = Vec::new();
+    for attribute in &attributes {
+        may_be_given(attribute, &|when| config.built_here(when, test) == Some(false), &mut there);
+    }
+    there.into_iter().all(|attribute| {
         is_derived |= attribute.starts_with("derive(");
         let name = attribute.split(['(', '=']).next().unwrap_or_default();
-        is_no_macro(&attribute) || (is_derived && !name.contains("::") && !is_imported(name))
+        is_no_macro(attribute) || (is_derived && !name.contains("::") && !is_imported(name))
     })
+}
+
+/// What `attribute` gives: itself, or what a `cfg_attr` has whose predicate isn't one that `is_off` knows.
+fn may_be_given<'t>(attribute: &'t str, is_off: &dyn Fn(&str) -> bool, out: &mut Vec<&'t str>) {
+    match cfg_attr(attribute) {
+        Some((when, _)) if is_off(when) => {}
+        Some((_, given)) => given.into_iter().for_each(|a| may_be_given(a, is_off, out)),
+        None => out.push(attribute),
+    }
 }
 
 /// The `cfg`s without the tests that the `cfg_attr` `text`, which `meta` is too, gives: the conditions that each is under, and where it is.
@@ -420,7 +450,7 @@ fn ends_with(list: &ast::StmtList, config: &Config, is_wanted: &dyn Fn(&SyntaxNo
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::CfgNotTest => {
-            "one with another predicate, or that a `cfg_attr` gives under one, that isn't known to be on here, or on an item with an attribute that may be a macro (after a `derive`, one with a name that a `use` may bring in), which are left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; \
+            "one with another predicate, or that a `cfg_attr` gives under one, that isn't known to be on here, or on an item with an attribute that may be a macro (after a `derive`, one with a name that a `use` may bring in) in a build that isn't known to lack it, which are left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; \
              one that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         Lint::ImplTraitInParams | Lint::InlineTraitBounds => {
@@ -499,6 +529,41 @@ mod tests {
         assert_eq!(places(Lint::CfgNotTest, "//! Docs.\n #![cfg(not(test))]\nfn f() {}\n"), [(2, 2)]);
         assert_eq!(places(Lint::CfgNotTest, "#![cfg(all(not(test), any()))]\nfn f() {}\n"), []);
         assert_eq!(places(Lint::CfgNotTest, "#[cfg(test)]\nmod m { #[cfg(not(test))] fn f() {} }"), []);
+    }
+
+    /// clippy 1.100.1 reports the first ones, and a macro that is there may write the item anew (`cargo clippy --all-targets`, 2027-01-01).
+    #[test]
+    fn a_not_around_test_is_found_beside_a_cfg_attr_that_gives_no_macro() {
+        let count = |attribute: &str| {
+            let counts = ["#[cfg(not(test))]", "#[cfg_attr(unix, cfg(not(test)))]"].map(|cfg| {
+                let before = places(Lint::CfgNotTest, &format!("{attribute} {cfg} struct S;")).len();
+                assert_eq!(places(Lint::CfgNotTest, &format!("{cfg} {attribute} struct S;")).len(), before, "{attribute}");
+                before
+            });
+            assert_eq!(counts[0], counts[1], "{attribute}");
+            counts[0]
+        };
+        for attribute in [
+            "#[cfg_attr(feature = \"a\", derive(Clone))]",
+            "#[cfg_attr(unix, derive(Clone), repr(C))]",
+            "#[cfg_attr(unix, cfg_attr(not(test), derive(Clone)))]",
+            "#[cfg_attr(windows, a::b)]",
+            "#[cfg_attr(test, a::b)]",
+            "#[cfg_attr(unix, cfg_attr(any(), a::b))]",
+        ] {
+            assert_eq!(count(attribute), 1, "{attribute}");
+        }
+        for attribute in
+            ["#[a::b]", "#[cfg_attr(unix, a::b)]", "#[cfg_attr(not(test), a::b)]", "#[cfg_attr(target_feature = \"avx\", a::b)]"]
+        {
+            assert_eq!(count(attribute), 0, "{attribute}");
+        }
+        // A derive's helper comes after it, in the builds that have the derive.
+        assert_eq!(places(Lint::CfgNotTest, "#[cfg_attr(unix, derive(D), help)] #[cfg(not(test))] struct S;").len(), 1);
+        assert_eq!(places(Lint::CfgNotTest, "#[cfg_attr(windows, derive(D))] #[help] #[cfg(not(test))] struct S;").len(), 0);
+        // Both builds have the item, and one of them the macro.
+        assert_eq!(places(Lint::CfgNotTest, "#[cfg(any(not(test), unix))] #[cfg_attr(test, a::b)] struct S;").len(), 1);
+        assert_eq!(places(Lint::CfgNotTest, "#[cfg(any(not(test), unix))] #[cfg_attr(unix, a::b)] struct S;").len(), 0);
     }
 
     #[test]

@@ -1009,31 +1009,76 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
   clippy::map_unwrap_or`), it finds the line in all five, and the version before found it in none. In ci-setup the receiver is a local
   that a `match` gave its value, with an `Err(..)` in one arm: a fixture has that shape, as the commit that failed isn't on its
   main. The failed runs themselves weren't read again, so the table above still has what 43eecec found.
-- That nagz checked every lint by default. Now a repository that switches needs `preview` in its `Cargo.toml`, with `["all"]` or the
-  lints it wants ("Proven and preview").
+- That nagz checked every lint by default. Since 0.2.0 a repository needs `preview` in its `Cargo.toml`, with `["all"]` or the
+  lints it wants ("Proven and preview"). Without it three lints are checked, and a repository that denies others by name gets exit 4 (seen on tot).
 - "Nothing found" is only as good as the logs: a lint that a hook caught before the push, or a run that passed when tried again,
-  isn't in them.
-- **On today's mains nothing is in the way in nagz.** On 2026-12-25 (UTC), on a Linux x86_64 VM with 4 cores, nagz at 0bd198e with `skip` in its table ran with `nagz . -D warnings` on
-  the main of each repository in the table above but nagz, with the table that the repository would need added to its root's `Cargo.toml`. All 26 listed here exit 0 with
-  no finding. So do nagz itself and the nested workspaces `desktop/` of spectra and rust-build, with `--preview all` and no table.
-  Beside `preview = ["all"]` the table needs:
+  isn't in them. The logs after 2026-12-23 haven't been read.
+
+**Where nagz runs today.** Read on 2027-01-01 (UTC) from the files and the history of each repository's main. A finding fails nagz's own build and mek's
+`nagz()` job; the calls of nagz and spectra are `advisory`, and elsewhere clippy still decides. Each `ci.yml` below has an advisory step for pull requests, `nagz . -D warnings --base HEAD^1` with a pinned release, which warns and never fails the job:
+
+| repository | the pull request that added it | release | table in `Cargo.toml` |
+|---|---|---|---|
+| brrrlift | #89 | 0.1.0 | none |
+| ci-setup | #131 | 0.1.0 | none |
+| ci-verdict | #153 | 0.1.0 | none |
+| erk | #200 | 0.1.0 | none |
+| kae-spectra-host | #32 | 0.1.0 | none |
+| kae-spectra-proc | #31 | 0.1.0 | none |
+| kae-spectra-sys | #18 | 0.1.0 | none |
+| lock-rules | #102 | 0.1.0 | none |
+| mek | #513, `nagz()` in its `mek/pull-request.js`; #595, its pre-push hook; no step in `ci.yml` | 06c7d635; 0.1.0 | none |
+| nagz | #127, its own build, and a finding fails the job; #217, `nagz()`, advisory | its own; mek's | yes |
+| one-unit | #137 | 0.1.0 | none |
+| perf-report | #33 | 0.1.0 | none |
+| pgmem | #668 | 0.1.0 | none |
+| pgmig | #317 | 0.1.0 | none |
+| release-plan | #159 | 0.1.0 | none |
+| repo-rules | #120 | 0.1.0 | none |
+| repo-upkeep | #52 | 0.1.0 | none |
+| reseetz | #169 | 0.1.0 | none |
+| rok | **runs no nagz** | | none |
+| rune-a11y-lint | #45 | 0.1.0 | none |
+| rune-goldens | #36 | 0.1.0 | none |
+| rune-i18n-lint | #49 | 0.1.0 | none |
+| rune-render-lint | #44 | 0.1.0 | none |
+| rune-web-build | #37 | 0.1.0 | none |
+| rust-build | #401 | 0.2.0 | yes |
+| spectra | #1457; #1458, `nagz()`, advisory | 0.1.0; mek's | none |
+| tlala | #138 | 0.2.0 | yes |
+| tot | #236 | 0.1.0 | none |
+
+- 0.1.0 has no preview and doesn't read the table; 0.2.0 does both. So the pull request that moves a repository to 0.2.0 or later has to add its table.
+- **What the table needs.** On 2027-01-01 (UTC), on a Linux x86_64 VM with 4 cores, nagz at 20496bf ran as `nagz . -D warnings` on the main of each
+  repository above, with the table below added to its root's `Cargo.toml` (rust-build, tlala and nagz have theirs). All exit 0 with no finding, mek and
+  spectra after `cargo fetch --locked`. So do the nested workspaces `desktop/` of spectra and rust-build and
+  `fuzz/` of tot and reseetz, with `--preview all`. A nested workspace needs a table of its own: the steps of spectra (`desktop/`), tot and reseetz (`fuzz/`) run nagz
+  there too, and none of the three has one. Beside `preview = ["all"]`:
 
   | repositories | in the table |
   |---|---|
   | mek, pgmem, pgmig, spectra, erk, tot, reseetz | `off = ["clippy::await_holding_lock"]`, which they deny and only `--types` checks |
   | rust-build | the same and `clippy::multiple_unsafe_ops_per_block` |
   | rok | `skip = ["bench"]` |
-  | rune-a11y-lint | `skip = ["tests/fixtures"]` |
-  | the other 16 | nothing |
+  | brrrlift | `skip = ["patches/checks"]` |
+  | rune-a11y-lint | `skip = ["tests/fixtures", "scripts/scoreboard"]` |
+  | rune-i18n-lint, rune-render-lint | `skip = ["tests/fixtures"]` |
+  | the others | nothing |
 
+  Since the same run on 2026-12-25, three needed more in `skip`: nagz has more lints, and they have files that no crate loads, such as fixtures that are wrong on purpose.
   That is one run on a clean main: it shows no false finding there, not that a failure would be found. pgmem and pgmig pass
   `cognitive_complexity` as a flag, which a run without options doesn't have (#105). What `off` names stays with the clippy step.
-- Only mek and nagz call `nagz()` in their `mek/pull-request.js`. nagz's call (#81) is `advisory`, so
-  it fails nothing: the nagz that mek pins (06c7d635, next point) gives `needless_range_loop` once on nagz's main at ad1f85a, in
+- **mek and spectra exit 4 where cargo's sources aren't there**, as in mek's `nagz()`, which gives nagz the files in memory and no cargo directory. Both
+  disallow methods of std's, and nagz can't tell whether `tokio::time::sleep` is `std::thread::sleep` handed on (the last but one of what exits 4, in "Use"): 16 files in mek and
+  2 in spectra, in the same runs with an empty `CARGO_HOME`. The other repositories exit 0 there too. With `clippy::disallowed_methods` in `off` both exit 0,
+  and the lint stays with clippy. Until then the exit 4 would fail mek's own `nagz()` job once its pin moves; spectra's is advisory.
+- **mek's `nagz()` is still 06c7d635** (its main at a131eec), which has none of the above. At 20496bf, in a copy of mek, `cargo check -p mek-github` passes with no
+  change to its source. Of the 36 tests that `cargo test -p mek-github --lib nagz` runs, 14 fail, 13 of them because they expect lints that are in preview now: with
+  `nagz::Config::with_every_preview()` for `Config::default()` in `crates/mek-github/src/nagz.rs` they pass. The last one compares the commit in `Cargo.lock`, which a copy
+  with a path has not. So mek has to choose: turn every lint on for all, or leave it to each repository's table.
+- nagz's own `nagz()` stays `advisory` until mek's pin moves: 06c7d635 gives `needless_range_loop` once on nagz's main at ad1f85a, in
   `spike/hir/patched/`, and nagz at ad1f85a gives nothing there (`nagz . -D warnings` with each, 2026-12-25, on a Linux x86_64 VM with 4 cores).
   mek also counts one file as not checked, for an `include!` of a computed path: `tests/doc-links-workspace/links/src/lib.rs` (its check on #217).
-- mek runs the nagz that its `Cargo.toml` names. On 2026-12-23 and on its main at 80cf35d (read 2026-12-25) that was 06c7d635, which has 85 of the 276 lints, and of the 8 above only
-  `type_complexity` and `useless_concat`. So mek has to move to a newer one before any repository switches.
 
 ### A change against its base
 
@@ -1415,7 +1460,7 @@ of the fixtures, as nagz expands nothing in a file that has one.
 `fixtures/seeded/expansions.rs.txt`, `expansions_of_functions.rs.txt`, `expansions_of_values.rs.txt`, `expansions_of_docs.rs.txt`, `expansions_by_place.rs.txt` and `more_expansions.rs.txt` have the cases where a definition and a call write something together, `shared_macros.rs.txt` those of several files, `macros_by_path.rs.txt` those by a path.
 
 A call is expanded when it is by the macro's name alone, after the definition and in its scope, and nothing else in the file has the name, or when a path names the macro (below).
-The levels are those at the call and in what the macro writes. What nagz isn't sure of it leaves alone, without a word: a rule with
+The levels are those at the call and in what the macro writes, and it is test code (`allow-unwrap-in-tests` and its kin) by what is around it in both: a `#[cfg(test)]` on the call itself is gone with the call, as clippy has it (#42). What a call in there that isn't expanded makes of its arguments isn't known, so those may be a test where only a test build has the call. What nagz isn't sure of it leaves alone, without a word: a rule with
 `${..}`, a definition under a `cfg`, a call in the place of a type or a pattern, a fragment that it can't tell the end of. A file's calls may write four times
 its length and 16 KiB, at most 256 KiB, and what comes after that isn't looked at. Of calls that differ only in the types of integers (`imp!(u8); imp!(u16);`), one is, unless a rule in the file asks for such a type by its name.
 
