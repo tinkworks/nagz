@@ -18,6 +18,7 @@ use crate::Config;
 use crate::builds::Features;
 use crate::conf::{self, Outside, Place};
 use crate::files::{Files, Listing, SKIPPED, named, named_in, skipped};
+use crate::krate::Cut;
 use crate::manifest::{self, path_dependencies};
 use crate::modtree::inside;
 use crate::units::Units;
@@ -237,6 +238,8 @@ pub(crate) struct Whole<'f> {
     pub(crate) units: Option<Units>,
     /// The clippy configuration outside of the tree, once a package asked for it.
     conf_outside: OnceLock<Option<Outside>>,
+    /// What the run leaves out of its crates.
+    pub(crate) cut: Cut,
 }
 
 /// The packages of `source` that `cargo vendor` wrote and that aren't members.
@@ -271,6 +274,7 @@ impl<'f> Whole<'f> {
             environment: Features::new(),
             units: None,
             conf_outside: OnceLock::new(),
+            cut: Cut::default(),
         };
         let mut links: HashSet<PathBuf> = HashSet::new();
         whole.link(&own_links, &mut links);

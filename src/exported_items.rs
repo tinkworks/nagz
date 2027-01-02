@@ -5,8 +5,8 @@
 //! turns one of the lints on has its files outlined again, with them ([`crate::outline::demanded`]).
 
 use crate::expansion::{self, Expanded, HandedOn, defined};
-use crate::gated::{Candidate, Via, When, exportable_method, reports_one};
-use crate::krate::Crate;
+use crate::gated::{Candidate, Via, When, above, exportable_method, reports_one};
+use crate::krate::{Crate, Module};
 use crate::nesting;
 use crate::outline::{Demand, Outline, demanded, may_need_safety_docs, type_path};
 use crate::private_items;
@@ -19,7 +19,7 @@ use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// The lints that such an outline is for: those of this file, and `absolute_paths`, which asks of the crate's types ([`crate::syntax::absolute_paths`]).
@@ -71,7 +71,10 @@ pub(crate) fn outlines(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, pl
     let is_on = |lint: &Lint| config.on.has(*lint);
     let on: Vec<Lint> = every().filter(is_on).collect();
     let files: BTreeSet<&Path> = krate.modules.iter().map(|m| m.file).collect();
-    let is_reported = |on: &[Lint]| !on.is_empty() && krate.modules.iter().any(|m| reports_one(krate, config, on, m));
+    // Modules with the same above them have one answer.
+    let mut asked = HashSet::new();
+    let mut is_new = |m: &Module<'_>| asked.insert(above(krate, m));
+    let mut is_reported = |on: &[Lint]| !on.is_empty() && krate.modules.iter().any(|m| is_new(m) && reports_one(krate, config, on, m));
     let is_named = || files.iter().any(|file| texts.read(file).is_some_and(|text| names_one(&text, config)));
     let exported = !on.is_empty() && (is_reported(&on) || is_named());
     let on: Vec<Lint> = OF_CALLS.iter().copied().filter(is_on).collect();
@@ -137,16 +140,18 @@ fn handed_on<'a>(files: &BTreeSet<&'a Path>, texts: &Texts<'_>) -> HashMap<&'a P
 
 /// Whether an attribute of `text` may set the level of one of the lints: it names one, or their group, and not in a string or a comment of that line.
 pub(crate) fn may_name_one(text: &str) -> bool {
-    text.match_indices("clippy::").any(|(at, tool)| {
-        let name = &text[at + tool.len()..];
-        let end = name.find(|c: char| c != '_' && !c.is_ascii_alphanumeric()).unwrap_or(name.len());
-        let line = text[..at].rsplit('\n').next().unwrap_or("");
-        let is_quoted =
-            line.ends_with('`') || line.trim_start().starts_with("//") || line.replace("\\\"", "").matches('"').count() % 2 == 1;
-        !is_quoted
-            && (["nursery", "restriction"].contains(&&name[..end])
-                || every().any(|lint| lint.name().strip_prefix("clippy::") == Some(&name[..end])))
-    })
+    // Most files have none, and that is quicker to ask than where one is.
+    text.contains("clippy::")
+        && text.match_indices("clippy::").any(|(at, tool)| {
+            let name = &text[at + tool.len()..];
+            let end = name.find(|c: char| c != '_' && !c.is_ascii_alphanumeric()).unwrap_or(name.len());
+            let line = text[..at].rsplit('\n').next().unwrap_or("");
+            let is_quoted =
+                line.ends_with('`') || line.trim_start().starts_with("//") || line.replace("\\\"", "").matches('"').count() % 2 == 1;
+            !is_quoted
+                && (["nursery", "restriction"].contains(&&name[..end])
+                    || every().any(|lint| lint.name().strip_prefix("clippy::") == Some(&name[..end])))
+        })
 }
 
 /// [`may_name_one`], for sure: a string or a comment may have what looks like one, and the file is parsed only then.

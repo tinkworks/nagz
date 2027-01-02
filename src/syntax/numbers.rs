@@ -434,7 +434,10 @@ struct Import {
     at: TextSize,
 }
 
-/// The leaves of `tree` below `prefix`.
+/// How many names the longest path that [`std_of`] is asked for has, and one more for its `self`.
+const LONGEST: usize = 4;
+
+/// The leaves of `tree` below `prefix`. A path with more than [`LONGEST`] names before a `{` has only the first and the last of them.
 fn imports(tree: &ast::UseTree, prefix: &[String], out: &mut Vec<Import>) {
     let mut path = prefix.to_vec();
     if let Some(own) = tree.path() {
@@ -447,6 +450,10 @@ fn imports(tree: &ast::UseTree, prefix: &[String], out: &mut Vec<Import>) {
         path.extend(segments.into_iter().rev());
     }
     if let Some(list) = tree.use_tree_list() {
+        // A path with more names than this is none of std's, and only its last may matter: each leaf doesn't get all of a long one.
+        if path.len() > LONGEST {
+            path.drain(LONGEST..path.len() - 1);
+        }
         for inner in list.use_trees() {
             imports(&inner, &path, out);
         }

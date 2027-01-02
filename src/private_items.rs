@@ -389,7 +389,7 @@ fn gives_no_macro(krate: &Crate<'_>, names: &Names<'_, '_>, m: usize, u: &Use, o
         return false;
     }
     let is_the_crate_s =
-        |value| names.only(m, &u.path, value, true).is_some_and(|(m, i)| !matches!(krate.modules[m].items[i], Item::Use(_)));
+        |value| names.only(m, &u.path.names(), value, true).is_some_and(|(m, i)| !matches!(krate.modules[m].items[i], Item::Use(_)));
     let first = u.path.iter().find(|name| !name.is_empty()).map_or("", String::as_str);
     let is_std = || matches!(first, "std" | "core" | "alloc") && names.types(m, &[first.to_string()]).is_empty();
     // Another crate's may be a macro, or a derive of a trait's name.

@@ -33,6 +33,8 @@ mod gaps;
 mod gated;
 mod generated;
 pub mod git;
+#[cfg(test)]
+mod growth;
 mod hidden;
 mod idle;
 mod item_names;
@@ -78,6 +80,7 @@ mod targets;
 mod texts;
 mod tokens;
 pub mod toolchain;
+mod trail;
 mod tree;
 #[cfg(feature = "types")]
 pub mod types;
@@ -93,7 +96,7 @@ pub use config::{Config, Level};
 pub use files::{Dir, Files, Listing, Memory};
 pub use fix::{Fixes, Found, fix, fix_tree};
 pub use lints::Lint;
-pub use modtree::{Inherited, ModDecl, Scoped, Scopes, Summary, summarize};
+pub use modtree::plain::{Inherited, ModDecl, Scoped, Scopes, Summary, summarize};
 pub use preview::{Checked, NotChecked, State};
 pub use rustflags::{Rustflags, from_env as rustflags_from_env, read as read_rustflags};
 pub use source::{Finding, lint_source, lint_source_in, lint_source_with};

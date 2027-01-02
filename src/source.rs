@@ -5,11 +5,13 @@ use crate::builds::{Having, surely_has};
 use crate::config::DisallowedPath;
 use crate::config::{Aside, Set, sets_a_level};
 use crate::lints::Within;
-use crate::modtree::{Inherited, View, attr_text};
+use crate::modtree::plain::Inherited;
+use crate::modtree::{View, attr_text};
 use crate::preview::LintSet;
 use crate::syntax::arguments::{OwnMacros, StdNames};
 use crate::syntax::walk;
 use crate::targets::Builds;
+use crate::trail::{NOTHING, Trail};
 #[cfg(feature = "types")]
 use crate::types::bodies::{Site, Verdict, named};
 #[cfg(feature = "types")]
@@ -22,7 +24,7 @@ use crate::work::metered;
 use crate::{Config, Level, Lint, Suggestion, cfg, nesting, tokens, work};
 #[cfg(feature = "types")]
 use ra_ap_syntax::SyntaxElement;
-use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasName};
+use ra_ap_syntax::ast::{self, HasArgList, HasGenericArgs, HasName};
 use ra_ap_syntax::{AstNode, Direction, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -71,10 +73,11 @@ pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Fi
 /// crate see a crate with this one file.
 ///
 /// # Panics
-/// When the code nests too deep to be checked ([`Report::too_deep`](crate::Report::too_deep)): no findings would look like
-/// a clean file.
+/// When the code nests too deep to be checked ([`Report::too_deep`](crate::Report::too_deep)), or has modules in more ways than are followed
+/// ([`Report::cut`](crate::Report::cut)): no findings would look like a clean file.
 #[must_use]
 pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<Finding> {
+    let above = &crate::modtree::Inherited::from(above);
     // A library's file, as far as anything says.
     let view = View {
         above: above.clone(),
@@ -93,9 +96,11 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
     let crates = [Crates::new(config, vec![view], true)];
     let (found, too_deep) = nesting::watch(|| {
         let file = nesting::tree_in(text, config.edition)?;
-        Some((lint_syntax(text, &file, &crates, &StdNames::default(), &[]), crate::crate_lints::lint_alone(text, &file, config, above)))
+        Some((lint_syntax(text, &file, &crates, &StdNames::default(), &[]), crate::crate_lints::lint_alone(text, &file, config, above)?))
     });
-    let Some((mut out, crate_wide)) = found.filter(|_| !too_deep) else { panic!("the code nests too deep to be checked") };
+    let Some((mut out, crate_wide)) = found.filter(|_| !too_deep) else {
+        panic!("the code nests too deep, or has its modules in too many ways, to be checked")
+    };
     if !crate_wide.is_empty() {
         out.extend(crate_wide);
         out.sort_by_key(|f| (f.line, f.column));
@@ -1731,7 +1736,7 @@ fn levels(
         let of_mod = view.of_mod.unwrap_or(0);
         let expanded = above.len() + if view.of_mod.is_none() { *of_file } else { 0 };
         // Clippy hasn't read the module's file when it looks at its `mod` as that is written.
-        let below = if early { &[] } else { view.levels_below(node) };
+        let below = if early { &NOTHING } else { view.levels_below(node) };
         let of_crate = view.of_mod.map_or(above.len() + *of_file, |_| view.of_crate);
         let own_levels = if inner.of_what_loads && view.of_mod.is_some() { &[] } else { own.as_slice() };
         let attrs = above.iter().chain(own_levels).chain(below).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();
@@ -1760,7 +1765,7 @@ fn levels(
 /// The levels of a `lint` in the head of a crate's root, with `head` of its attributes `own` above it, in a build that one of those further down
 /// leaves the crate out of. rustc takes the items away then, and the attributes from that `cfg` on: clippy still has those above it
 /// (`expand_cfg_false` in rustc's `rustc_expand/src/expand.rs`), and no level that a later one sets.
-fn levels_in_a_head(lint: Lint, config: &Config, test: bool, (above, own): (&[String], &[String]), head: usize) -> BTreeSet<Level> {
+fn levels_in_a_head(lint: Lint, config: &Config, test: bool, (above, own): (&Trail, &[String]), head: usize) -> BTreeSet<Level> {
     let cut = own.iter().position(|a| config.leaves_out(test, std::iter::once(a.as_str())));
     let Some(kept) = cut.filter(|&cut| cut >= head).map(|cut| &own[..cut]) else { return BTreeSet::new() };
     let attrs: Vec<&str> = above.iter().chain(kept).map(String::as_str).collect();
@@ -2102,7 +2107,36 @@ impl LineIndex {
 
 /// The attributes of the file `text` itself, as [`attr_text`] gives them.
 pub(crate) fn file_attrs(text: &str) -> Vec<String> {
-    nesting::tree(text).iter().flat_map(ast::HasAttrs::attrs).map(|a| attr_text(&a)).collect()
+    nesting::tree(top(text)).iter().flat_map(ast::HasAttrs::attrs).map(|a| attr_text(&a)).collect()
+}
+
+/// The part of a file's `text` that has its inner attributes: rustc refuses one after the first item or what is on that, and a crate's
+/// root is read for them in every run. All of `text` where what is there isn't plainly attributes, comments and then an item.
+fn top(text: &str) -> &str {
+    use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind as T, tokenize};
+    let (mut open, mut before, mut last, mut at) = (Vec::new(), [T::Semi; 2], 0, 0);
+    for token in tokenize(text, FrontmatterAllowed::No) {
+        let kind = token.kind;
+        let from = at;
+        at += token.len as usize;
+        match (kind, open.last(), before) {
+            (T::Whitespace | T::LineComment { .. } | T::BlockComment { .. }, ..) => continue,
+            (T::OpenParen, Some(_), _) => open.push(T::CloseParen),
+            (T::OpenBrace, Some(_), _) => open.push(T::CloseBrace),
+            (T::OpenBracket, Some(_), _) | (T::OpenBracket, None, [T::Pound, T::Bang]) => open.push(T::CloseBracket),
+            (T::CloseParen | T::CloseBrace | T::CloseBracket, Some(&closes), _) if kind == closes => {
+                open.pop();
+            }
+            (T::CloseParen | T::CloseBrace | T::CloseBracket, ..) => return text,
+            (_, Some(_), _) | (T::Pound, None, [_, T::Semi | T::CloseBracket]) | (T::Bang, None, [_, T::Pound]) => {}
+            (T::Ident, None, [_, T::Semi | T::CloseBracket]) => return &text[..from],
+            // An attribute of an item, from its `#` on.
+            (T::OpenBracket, None, [_, T::Pound]) => return &text[..last],
+            _ => return text,
+        }
+        (before, last) = ([before[1], kind], from);
+    }
+    text
 }
 
 /// Whether the attribute `text` leaves what it is on in the build, when `known` says which predicates hold: `None` when that isn't
@@ -2122,11 +2156,42 @@ pub(crate) fn keeps(text: &str, known: &dyn Fn(&str) -> Option<bool>) -> Option<
 /// A crate root's inner attributes that set a level for its whole crate, in order, as [`attr_text`] gives them, and whether
 /// it has `#![no_std]`.
 pub(crate) fn crate_attrs(text: &str) -> (Vec<String>, bool) {
-    // One that nests too deep is refused where it is linted.
-    let Some(file) = nesting::tree(text) else { return (Vec::new(), false) };
-    let attrs: Vec<String> = file.attrs().map(|a| attr_text(&a)).collect();
+    let attrs = file_attrs(text);
     let no_std = attrs.iter().any(|a| a == "no_std");
     (attrs.into_iter().filter(|a| sets_a_level(a)).collect(), no_std)
+}
+
+#[cfg(test)]
+mod top_tests {
+    use super::*;
+
+    /// What is read of a file's top has the attributes that a parse of all of it has.
+    #[test]
+    fn the_top_of_a_file_has_all_of_its_attributes() {
+        let item = "fn f() { let a = [1]; }\n";
+        for (attrs, is_cut) in [
+            ("", true),
+            ("// a\n/* b */ //! c\n", true),
+            ("#![allow(a)]\n#![no_std]\n", true),
+            ("//! c\n#![doc = \"]\"]\n/// d\n", true),
+            ("# /* ] */ ! [cfg_attr(a, allow(b, c = r#\"[\"#))]\n", true),
+            ("#![a { b [c] }]\n#[allow(d)]\n", true),
+            ("#![a b]\n#![c]\n", true),
+            ("#![a(]\n#![c]\n", false),
+            ("#![a\n", false),
+            ("#! a\n#![c]\n", false),
+            ("#!/bin/a\n#![c]\n", false),
+            ("---\na = 1\n---\n#![c]\n", false),
+            ("\u{feff}#![c]\n", false),
+            (";\n#![c]\n", false),
+            ("::a!();\n#![c]\n", false),
+        ] {
+            let text = format!("{attrs}{item}");
+            let whole: Vec<String> = nesting::tree(&text).iter().flat_map(ast::HasAttrs::attrs).map(|a| attr_text(&a)).collect();
+            assert_eq!(file_attrs(&text), whole, "{text}");
+            assert_eq!(top(&text).len() < text.len(), is_cut, "{text}");
+        }
+    }
 }
 
 #[cfg(test)]
