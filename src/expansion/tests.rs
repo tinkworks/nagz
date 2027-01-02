@@ -1111,6 +1111,23 @@ fn the_layout_of_what_a_call_gives_is_the_file_s() {
     assert_eq!(beside(Lint::SuspiciousElseFormatting, "all! { fn f(a: bool) { if a {} else if a {} } }"), 0);
 }
 
+#[test]
+fn an_attribute_that_does_nothing_on_a_use_is_found_where_clippy_has_it() {
+    let lint = Lint::UselessAttribute;
+    let given = "macro_rules! m { ($($t:tt)*) => { $($t)* } }\n";
+    assert_eq!(found(&[lint], &format!("{given}m! {{\n    #[allow(foo)]\n    use std::io;\n}}\n")), [(lint, 3, 5)]);
+    // The line that has the attribute starts with the call.
+    assert_eq!(found(&[lint], &format!("{given}mod a {{ m! {{ #[allow(foo)] use std::io; }} }}\n")), [(lint, 2, 1)]);
+    assert_eq!(found(&[lint], &format!("{given}m! {{ #[allow(unused)] use std::io; }}\n")), []);
+    // Of the definition's it is the end of the attribute, where another is between that and the call.
+    let alone = "macro_rules! m { () => {\n    #[allow(foo)]\n    use std::io;\n} }\n";
+    assert_eq!(found(&[lint], &format!("{alone}m!();\n")), []);
+    assert_eq!(found(&[lint], &format!("{alone}#[derive(Debug)]\nstruct A;\nm!();\n")), [(lint, 2, 18)]);
+    // `#` and the brackets are the definition's, whatever is in them.
+    let in_brackets = "macro_rules! m { ($m:meta) => { #[$m] use std::io; } }\n";
+    assert_eq!(found(&[lint], &format!("{in_brackets}m!(allow(foo));\n")), []);
+}
+
 /// A lint that is off by default is looked for in what a macro writes where an attribute turns it on: on the file, around the call, on what the
 /// definition writes, or on the call of another macro in that.
 #[test]

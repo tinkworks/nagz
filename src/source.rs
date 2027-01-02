@@ -1270,7 +1270,8 @@ fn has_comment_before_else(file: &SourceFile, made: &crate::expansion::Expanded,
 }
 
 /// [`Expanded::place`](crate::expansion::Expanded::place) in `file`, for `unused_unit` too: that starts with the space before the arrow, which an
-/// expansion has in its own way. For `items_after_test_module` it is that of [`first_of_its_items`], which `written`, what the file's calls write, has.
+/// expansion has in its own way, and for `useless_attribute`, which clippy has at the attribute's line. For `items_after_test_module` it is that of
+/// [`first_of_its_items`], which `written`, what the file's calls write, has.
 fn place_in(
     file: &SourceFile,
     (made, written): (&crate::expansion::Expanded, &[crate::expansion::Expanded]),
@@ -1279,6 +1280,11 @@ fn place_in(
     lint: Lint,
     config: &Config,
 ) -> Option<(crate::expansion::Source, TextSize)> {
+    if lint == Lint::UselessAttribute {
+        // Clippy stops at the first attribute that is another crate's.
+        let is_known = !made.has_a_library_s() || made.has(node, Within::Given);
+        return Some((0, crate::syntax::attributes::place_of_a_useless_one(file.syntax(), made, start).filter(|_| is_known)?));
+    }
     let text = &made.text[usize::from(start)..];
     let space = if lint == Lint::UnusedUnit { text.len() - text.trim_start().len() } else { 0 };
     let (of, at) = made.place(node, start + TextSize::try_from(space).ok()?, end, lint)?;

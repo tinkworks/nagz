@@ -625,12 +625,12 @@
     "clippy_only": 0
   },
   "clippy::inherent_to_string": {
-    "both": 13,
+    "both": 16,
     "nagz_only": 0,
     "clippy_only": 0
   },
   "clippy::inherent_to_string_shadow_display": {
-    "both": 8,
+    "both": 9,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -965,7 +965,7 @@
     "clippy_only": 0
   },
   "clippy::module_inception": {
-    "both": 14,
+    "both": 20,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1830,7 +1830,7 @@
     "clippy_only": 9
   },
   "clippy::useless_attribute": {
-    "both": 20,
+    "both": 26,
     "nagz_only": 0,
     "clippy_only": 0
   },

@@ -1,0 +1,217 @@
+// What the macros of this file write, for `inherent_to_string`, its sibling, `module_inception` and `useless_attribute` (#109). Checked against clippy 1.100.1.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::restriction)]
+#![warn(clippy::inherent_to_string, clippy::inherent_to_string_shadow_display, clippy::module_inception, clippy::useless_attribute)]
+
+macro_rules! given {
+    ($($t:tt)*) => { $($t)* };
+}
+macro_rules! given_twice {
+    ($($t:tt)*) => { given! { $($t)* } };
+}
+
+// A method that gives a `String`: only one that a call gives.
+pub struct Method;
+impl Method {
+    given! {
+        pub fn to_string(&self) -> String { //~ clippy::inherent_to_string
+            String::new()
+        }
+    }
+}
+
+pub struct Whole;
+given! {
+    impl Whole {
+        pub fn to_string(&self) -> String { //~ clippy::inherent_to_string
+            String::new()
+        }
+    }
+}
+
+macro_rules! in_an_impl {
+    ($of:ident $($t:tt)*) => { impl $of { $($t)* } };
+}
+pub struct InAnImpl;
+in_an_impl! { InAnImpl
+    pub fn to_string(&self) -> String { //~ clippy::inherent_to_string
+        String::new()
+    }
+}
+
+macro_rules! written_method {
+    ($of:ident) => {
+        impl $of {
+            pub fn to_string(&self) -> String {
+                String::new()
+            }
+        }
+    };
+}
+pub struct Written;
+written_method!(Written);
+
+macro_rules! named_method {
+    ($name:ident) => {
+        pub fn $name(&self) -> String {
+            String::new()
+        }
+    };
+}
+pub struct Named;
+impl Named {
+    named_method!(to_string);
+}
+
+// By itself: where a macro's call may write a `mod std`, nagz doesn't know whose `std::fmt::Display` is.
+mod shown_beside {
+    pub struct Shown;
+    given! {
+        impl Shown {
+            pub fn to_string(&self) -> String { //~ clippy::inherent_to_string_shadow_display
+                String::new()
+            }
+        }
+    }
+    impl std::fmt::Display for Shown {
+        fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            Ok(())
+        }
+    }
+}
+
+// A macro that gives its type a `Display` is asked too.
+macro_rules! shown {
+    ($of:ident) => {
+        impl std::fmt::Display for $of {
+            fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                Ok(())
+            }
+        }
+    };
+}
+pub struct ShownByAMacro;
+shown!(ShownByAMacro);
+
+mod another_string {
+    pub struct String;
+    pub struct Other;
+    given! {
+        impl Other {
+            pub fn to_string(&self) -> String {
+                String
+            }
+        }
+    }
+}
+
+// A module in one of its name: only where the call gives all of it.
+mod in_its_own_name {
+    given! {
+        mod in_its_own_name {} //~ clippy::module_inception
+    }
+}
+mod twice {
+    given_twice! {
+        mod twice {} //~ clippy::module_inception
+    }
+}
+given! {
+    mod both {
+        mod both { //~ clippy::module_inception
+            mod both {} //~ clippy::module_inception
+        }
+        mod another {
+            mod both {}
+        }
+    }
+}
+macro_rules! around {
+    ($($t:tt)*) => { mod around { $($t)* } };
+}
+around! {
+    mod around {} //~ clippy::module_inception
+}
+macro_rules! written_module {
+    () => { mod written {} };
+}
+mod written {
+    written_module!();
+}
+macro_rules! named_module {
+    ($name:ident) => { mod $name {} };
+}
+mod named {
+    named_module!(named);
+}
+macro_rules! visible_module {
+    ($v:vis $name:ident $body:tt) => { $v mod $name $body };
+}
+mod visible {
+    visible_module! { pub visible {} }
+}
+fn in_a_body() {
+    given! {
+        mod body {
+            mod body {} //~ clippy::module_inception
+        }
+    }
+}
+
+// An attribute on a `use`. Of one that the definition has clippy's place is where it ends, if another attribute is between that and the call.
+mod uses {
+    given! {
+        #[allow(clippy::eq_op)] //~ clippy::useless_attribute
+        use std::io;
+    }
+    given_twice! {
+        #[allow(clippy::eq_op)] //~ clippy::useless_attribute
+        use std::fs;
+    }
+    given! { #[allow(clippy::eq_op)] use std::env; } //~ clippy::useless_attribute
+    given! {
+        #[allow(unused_imports)]
+        use std::fmt;
+    }
+    given! {
+        #[cfg_attr(all(), allow(clippy::eq_op))] //~ clippy::useless_attribute
+        use std::path;
+    }
+}
+macro_rules! alone {
+    () => {
+        #[allow(clippy::eq_op)]
+        use std::io;
+    };
+}
+mod alone_is_silent {
+    alone!();
+}
+macro_rules! with_another_after_it {
+    () => {
+        #[allow(clippy::eq_op)] //~ clippy::useless_attribute
+        use std::io;
+        #[allow(unused_imports)]
+        use std::fs;
+    };
+}
+mod is_found {
+    with_another_after_it!();
+}
+macro_rules! passed_on {
+    ($(#[$m:meta])* $name:ident) => {
+        $(#[$m])*
+        use std::$name;
+    };
+}
+mod is_written {
+    passed_on! { #[allow(clippy::eq_op)] io }
+}
+macro_rules! in_two {
+    ($hash:tt $list:tt) => {
+        $hash $list
+        use std::io;
+    };
+}
+mod is_given {
+    in_two! { #[allow(clippy::eq_op)] } //~ clippy::useless_attribute
+}

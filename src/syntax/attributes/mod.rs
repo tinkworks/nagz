@@ -12,6 +12,7 @@ pub(super) mod list;
 mod lists;
 pub(super) mod meta;
 
+pub(crate) use lint_attrs::place_of_a_useless_one;
 pub(crate) use lists::levels_of_file;
 
 use super::docs;
@@ -32,8 +33,9 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
 }
 
 /// Run the lints on attributes on `node`: on it, if it is an attribute, and on the list of those that it has. `report` gets the
-/// item with the attributes, and last the `cfg` that the finding is under, when it is in only one of the two builds.
-pub(super) fn check(node: &SyntaxNode, config: &Config, report: &mut dyn FnMut(&SyntaxNode, Found, Option<&'static str>)) {
+/// item with the attributes, and last the `cfg` that the finding is under, when it is in only one of the two builds. `within` says that `node` is of what a
+/// macro writes.
+pub(super) fn check(node: &SyntaxNode, config: &Config, within: bool, report: &mut dyn FnMut(&SyntaxNode, Found, Option<&'static str>)) {
     use SyntaxKind as K;
     match node.kind() {
         K::ATTR => {
@@ -53,18 +55,18 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, report: &mut dyn FnMut(&
             }
             // What a `cfg_attr` for a feature or a target gives counts where the run here has it.
             if !list.by_build && list.undecided.is_empty() {
-                for found in of_list(&list, node, config) {
+                for found in of_list(&list, node, config, within) {
                     report(node, found, None);
                 }
                 return;
             }
             let [plain, test] = [false, true].map(|test| {
-                let found = of_list(&list::here(node, test, config), node, config);
+                let found = of_list(&list::here(node, test, config), node, config, within);
                 // Of code that no build here has, which a run may ask for, what such a `cfg_attr` gives can't be told.
                 if found.is_empty() || !crate::source::is_off(node, test, config) {
                     return found;
                 }
-                of_list(&list::in_build(node, test, &config.features), node, config)
+                of_list(&list::in_build(node, test, &config.features), node, config, within)
             });
             for found in &plain {
                 report(node, found.clone(), (!test.contains(found)).then_some("cfg(not(test))"));
@@ -77,7 +79,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, report: &mut dyn FnMut(&
 }
 
 /// What the lints find on the attributes of `node`, which are in `list`.
-fn of_list(list: &list::List, node: &SyntaxNode, config: &Config) -> Vec<Found> {
+fn of_list(list: &list::List, node: &SyntaxNode, config: &Config, within: bool) -> Vec<Found> {
     use SyntaxKind as K;
     let mut found: Vec<Found> = Vec::new();
     let mut collect = |lint: Lint, _: &SyntaxNode, at: TextSize, message: Cow<'static, str>| {
@@ -97,8 +99,8 @@ fn of_list(list: &list::List, node: &SyntaxNode, config: &Config) -> Vec<Found> 
         }
     }
     match node.kind() {
-        K::USE => lint_attrs::useless(list, node, true, &mut collect),
-        K::EXTERN_CRATE => lint_attrs::useless(list, node, false, &mut collect),
+        K::USE => lint_attrs::useless(list, node, (true, within), &mut collect),
+        K::EXTERN_CRATE => lint_attrs::useless(list, node, (false, within), &mut collect),
         K::STRUCT | K::ENUM | K::UNION => item_attrs::repr_packed(list, node, config, &mut collect),
         K::FN => item_attrs::inline_without_body(list, node, &mut collect),
         _ => {}

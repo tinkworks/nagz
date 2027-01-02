@@ -2108,7 +2108,7 @@ impl Lint {
             Lint::EquatableIfLet | Lint::OptionOption | Lint::RefOptionRef | Lint::ReturnAndThen | Lint::SingleOptionMap => &["Option"],
             Lint::Exit => &["std"],
             Lint::FromOverInto => &["Into"],
-            Lint::InherentToStringShadowDisplay => &["Display", "String"],
+            Lint::InherentToString | Lint::InherentToStringShadowDisplay => &["Display", "String"],
             Lint::ErrorImplError | Lint::FloatCmpConst | Lint::LegacyNumericConstants => &["core", "std"],
             Lint::RcBuffer | Lint::RcMutex => &["String", "Vec", "alloc", "std"],
             Lint::ManualCStrLiterals => &["CStr"],
@@ -2269,6 +2269,7 @@ impl Lint {
             | Lint::UnusedLabels
             | Lint::UnusedResultOk
             | Lint::UnusedRounding
+            | Lint::UselessAttribute
             | Lint::UselessLetIfSeq
             | Lint::VerboseBitMask
             | Lint::ZeroPrefixedLiteral
@@ -2315,6 +2316,7 @@ impl Lint {
             | Lint::IneffectiveOpenOptions
             | Lint::InfallibleDestructuringMatch
             | Lint::InfiniteLoop
+            | Lint::InherentToString
             | Lint::InherentToStringShadowDisplay
             | Lint::InitNumberedFields
             | Lint::InlineAlways
@@ -2335,6 +2337,7 @@ impl Lint {
             | Lint::MapWithUnusedArgumentOverRanges
             | Lint::MatchSingleBinding
             | Lint::MixedAttributesStyle
+            | Lint::ModuleInception
             | Lint::ModuloArithmetic
             | Lint::MustUseUnit
             | Lint::MutexAtomic
@@ -2658,9 +2661,13 @@ impl Lint {
                 "an attribute in a file that rustc doesn't read as a module here, which is reported: its `mod` is under a `cfg` that nagz can't \
                  tell to be off here, only an `include!` loads it, or nothing is seen to load it"
             }
-            Lint::DeprecatedSemver | Lint::UselessAttribute => {
+            Lint::DeprecatedSemver => {
                 "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a \
                  `cfg_attr` of which nagz can't tell whether the run here has it"
+            }
+            Lint::UselessAttribute => {
+                "an attribute that a `cfg_attr` in a `macro_rules!` body gives, and any beside what a library's macro writes; a `cfg_attr` of which nagz can't tell whether the run here \
+                 has it"
             }
             Lint::DocSuspiciousFootnotes | Lint::NeedlessDoctestMain | Lint::TestAttrInDoctest => {
                 "docs that a `macro_rules!` body writes, and docs from `include_str!` or from a `cfg_attr` of which nagz can't tell whether the run here has it, \
