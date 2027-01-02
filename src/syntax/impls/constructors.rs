@@ -178,18 +178,20 @@ pub(super) fn to_string(imp: &ast::Impl, out: &mut Vec<Candidate>) {
         let Some(self_ty) = imp.self_ty().map(unparen) else { continue };
         let path = crate::outline::type_path(Some(self_ty.clone()).filter(|ty| matches!(ty, ast::Type::PathType(_))));
         let (adts, self_ty) = aliased_adts(imp, self_ty);
-        let Some(adt) = adts.first().filter(|_| gives == Gives::String) else {
-            if !path.is_empty() {
-                let of = |has| Via::Elsewhere(Elsewhere { path: path.clone(), has });
-                let (lacks, shadows) = (lacks_one(TYPE), shadows_one(TYPE));
-                let asks = || (gives == Gives::Unsettled).then(|| Box::new(Asks::Prelude("String".to_string())));
-                let of =
-                    |lint, message, has| Candidate { asks: asks(), ..candidate(lint, function.syntax(), message, When::Always, of(has)) };
-                out.push(of(Lint::InherentToString, lacks, false));
-                out.push(of(Lint::InherentToStringShadowDisplay, shadows, true));
+        let asks = || (gives == Gives::Unsettled).then(|| Box::new(Asks::Prelude("String".to_string())));
+        // A type of the module itself lacks one as it does with std's `String`, its parameters or not.
+        let adt = adts.first();
+        if !path.is_empty() && (adt.is_none() || gives == Gives::Unsettled) {
+            let of = |lint, message, has| {
+                let via = Via::Elsewhere(Elsewhere { path: path.clone(), has });
+                Candidate { asks: asks(), ..candidate(lint, function.syntax(), message, When::Always, via) }
+            };
+            if adt.is_none() {
+                out.push(of(Lint::InherentToString, lacks_one(TYPE), false));
             }
-            continue;
-        };
+            out.push(of(Lint::InherentToStringShadowDisplay, shadows_one(TYPE), true));
+        }
+        let Some(adt) = adt else { continue };
         // One that is there whenever the method is settles it.
         if displays(imp, adt).iter().any(|d| super::cfgs(d.syntax()).is_empty()) {
             continue;
@@ -198,10 +200,11 @@ pub(super) fn to_string(imp: &ast::Impl, out: &mut Vec<Candidate>) {
         let what = || Implemented { of: "Display".to_string(), ty: bare(name.text()).to_string() };
         if !adts.iter().any(may_be_given_impls) {
             let message = lacks_a_display(&self_ty);
-            out.push(candidate(Lint::InherentToString, function.syntax(), message, When::Always, Via::Lacks(what())));
+            let lacks = candidate(Lint::InherentToString, function.syntax(), message, When::Always, Via::Lacks(what()));
+            out.push(Candidate { asks: asks(), ..lacks });
         }
         // With parameters, whether these are such as `Display` is for isn't known.
-        if adts.len() == 1 && parameters(adt).is_empty() {
+        if gives == Gives::String && adts.len() == 1 && parameters(adt).is_empty() {
             let message = shadows_a_display(&self_ty);
             out.push(candidate(Lint::InherentToStringShadowDisplay, function.syntax(), message, When::Always, Via::Has(what())));
         }
