@@ -32,6 +32,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// What besides the exports decides whether a finding is there: an option of `clippy.toml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +208,9 @@ pub(crate) fn is_for_build(krate: &Crate<'_>, p: &Pending, place: (usize, usize)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Pending {
     pub lint: Lint,
+    /// The file that `at` is in, where that isn't the module's: the definition of a macro that wrote it is there. The cache keeps none.
+    #[serde(skip)]
+    pub file: Option<Arc<Path>>,
     pub at: At,
     pub message: String,
     /// What clippy would write instead, which the text says that is gone when the exports are asked.
@@ -510,7 +514,7 @@ pub(crate) fn check<'w>(
                 continue;
             }
             if let Some(taken) = taken_back(p, module.file, texts, &macros, &more_values) {
-                let place = (module.file.to_path_buf(), p.at.line, p.at.column);
+                let place = (p.file.as_deref().unwrap_or(module.file).to_path_buf(), p.at.line, p.at.column);
                 *by_macro.entry(place).or_insert(true) &= taken;
                 continue;
             }
@@ -625,7 +629,7 @@ fn report(p: &Pending, module: &Module<'_>, levels: BTreeSet<crate::Level>, mess
     crate::work::found(p.lint);
     out.extend(levels.into_iter().map(|level| {
         let finding = Finding { lint: p.lint, level, line, column, message: message.to_string(), suggestion: p.suggestion.clone() };
-        (module.file.to_path_buf(), finding)
+        (p.file.as_deref().unwrap_or(module.file).to_path_buf(), finding)
     }));
 }
 

@@ -1,0 +1,5 @@
+// A module that nothing exports.
+eoe_given! {
+    pub struct EoeInPrivate;
+    pub unsafe fn eoe_in_private() {}
+}

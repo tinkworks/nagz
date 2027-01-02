@@ -21,7 +21,7 @@ use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
 pub(crate) const LINTS: &[Lint] = &[Lint::MissingErrorsDoc, Lint::TooLongFirstDocParagraph, Lint::UnnecessarySafetyDoc];
 
 /// The most characters that the first paragraph may have.
-const LONGEST: usize = 200;
+pub(crate) const LONGEST: usize = 200;
 
 /// What the docs of `item` may have, and those of the functions in it. `may_have_sections` says whether some text of its file is a safety
 /// section's: in most none is, and nothing is looked at for it. With `private`, what nothing can export has them too.

@@ -1,0 +1,57 @@
+// What the macros of the crate's other files write, for the lints that ask what the crate exports (#109). A definition has its findings in its own file.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::restriction)]
+#![warn(clippy::exhaustive_enums, clippy::exhaustive_structs, clippy::manual_non_exhaustive, clippy::missing_errors_doc, clippy::missing_inline_in_public_items, clippy::missing_safety_doc, clippy::module_inception)]
+
+#[macro_use]
+mod eoe_defs;
+mod eoe_private;
+pub mod eoe_public;
+
+eoe_written!(eoe_first);
+// The same definition again, which has its findings once.
+eoe_written!(eoe_second);
+
+eoe_given! {
+    pub unsafe fn eoe_without_a_section() {} //~ clippy::missing_safety_doc
+    //~^ clippy::missing_inline_in_public_items
+
+    #[inline]
+    pub fn eoe_result() -> Result<u8, u8> { //~ clippy::missing_errors_doc
+        Ok(1)
+    }
+
+    pub struct EoeOpen { //~ clippy::exhaustive_structs
+        pub a: u8,
+    }
+
+    pub struct EoeByHand { //~ clippy::manual_non_exhaustive
+        pub a: u8,
+        _b: (),
+    }
+
+    pub enum EoeOpenEnum { //~ clippy::exhaustive_enums
+        A,
+    }
+
+    mod eoe_within {
+        pub struct EoeNotExported;
+        mod eoe_within { //~ clippy::module_inception
+        }
+    }
+}
+
+// What a macro of this file writes, which calls one of the other's.
+macro_rules! eoe_own {
+    ($($t:tt)*) => { eoe_given! { $($t)* } };
+}
+eoe_own! {
+    pub struct EoeThroughTwo; //~ clippy::exhaustive_structs
+}
+
+pub struct EoeMethods(u8);
+impl EoeMethods {
+    eoe_method!();
+    eoe_given! {
+        pub fn eoe_given_method(&self) {} //~ clippy::missing_inline_in_public_items
+    }
+}

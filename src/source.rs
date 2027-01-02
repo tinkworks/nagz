@@ -216,6 +216,16 @@ pub(crate) struct ByShared {
     pub(crate) finding: Finding,
 }
 
+/// What a file has by the macros of others.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AllByShared {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) found: Vec<ByShared>,
+    /// [`crate::outline::writes_findings_by`]: whether the lints that ask the crate may have more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) writes: bool,
+}
+
 /// What [`lint_syntax`] finds for a file, beside `found`, in what the macros `given` write: those that other files define and that it calls. And in
 /// what those of `libraries` write, by itself or in what the file's own and the `given` ones write.
 pub(crate) fn lint_shared(
@@ -243,7 +253,7 @@ pub(crate) fn lint_shared(
         };
         let wants_values = text.contains("restriction") || names_any(text, OF_ANY_CALL) || crates.iter().any(may);
         let names: Vec<&str> = crates.iter().flat_map(|c| &c.config.items.disallowed_names).map(String::as_str).collect();
-        let wanted = crate::expansion::Wanted { values: wants_values, names: &names };
+        let wanted = crate::expansion::Wanted { values: wants_values, names: &names, only: None };
         let of_libraries = || crate::expansion::of_libraries(text, file.syntax(), &own, (&all, handed), wanted);
         written.extend(metered("expansions", of_libraries));
     }

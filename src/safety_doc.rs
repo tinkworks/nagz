@@ -326,11 +326,12 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> 
                 &levels,
             );
             crate::work::found(Lint::MissingSafetyDoc);
-            let found = !levels.is_empty() && looked_at() && u.docs.missing(module.file, read);
+            let file = u.file.as_deref().unwrap_or(module.file);
+            let found = !levels.is_empty() && looked_at() && u.docs.missing(file, read);
             let At { line, column } = u.at;
             let finding = |level| Finding { lint: Lint::MissingSafetyDoc, level, line, column, message: message.into(), suggestion: None };
             let findings = levels.into_iter().filter(|_| found).map(finding).collect();
-            out.push(Site { file: module.file.to_path_buf(), at: u.at, has: having.any(), findings });
+            out.push(Site { file: file.to_path_buf(), at: u.at, has: having.any(), findings });
         };
         let private = config.check_private_items;
         for (i, item) in module.items.iter().enumerate() {

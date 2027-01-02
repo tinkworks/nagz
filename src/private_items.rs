@@ -4,6 +4,7 @@
 //!
 //! Nearly every item is a candidate, so they are in the outlines that [`crate::exported_items`] has made where something turns one of them on.
 
+use crate::expansion::Expanded;
 use crate::exported_items::spared_under;
 use crate::gated::{self, Candidate, Gate, Pending, Spared, Via, When, builds_of, exportable_method, in_modules, may_export_member};
 use crate::item_names::is_public;
@@ -32,11 +33,11 @@ pub(crate) const LINTS: &[Lint] =
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::MissingDocsInPrivateItems => {
-            "everything with `missing-docs-in-crate-items`; an item in a macro's call, but for one of a `macro_rules!` of the same file that is given it \
+            "everything with `missing-docs-in-crate-items`; an item in a macro's call, but for one of a `macro_rules!` whose call is expanded and that is given it \
              whole; one under an attribute that may be a macro; one that a macro may export has none, and one in a file that no `mod` reaches"
         }
         Lint::ModuleNameRepetitions => {
-            "an item of a module in a body; one in a macro's call, but for one of a `macro_rules!` of the same file that is given it whole; one under an \
+            "an item of a module in a body; one in a macro's call, but for one of a `macro_rules!` whose call is expanded and that is given it whole; one under an \
              attribute that may be a macro; one in a file that no `mod` reaches"
         }
         Lint::MultipleInherentImpl => {
@@ -680,7 +681,51 @@ fn several_impls<'n, 'c: 'n, 'a: 'c>(
     }
 }
 
+/// Of `node`, which `made` has: in a module that the definition of a macro names clippy asks for docs only on what is seen in the module around that
+/// one. `None` outside of such a module; `above` is the answer for the call that wrote `made`, where another call did. What can't be told isn't seen.
+pub(crate) fn seen_above(made: &Expanded, node: &SyntaxNode, above: Option<bool>) -> Option<bool> {
+    let mut seen = true;
+    for around in node.ancestors() {
+        if around != *node && made.names_the_module(&around) {
+            return Some(seen);
+        }
+        seen = seen && is_seen_around(made, &around);
+    }
+    above.map(|above| above && seen)
+}
+
+/// Whether what has `node` is seen outside of the module that it is in, as far as that is.
+fn is_seen_around(made: &Expanded, node: &SyntaxNode) -> bool {
+    use SyntaxKind as K;
+    let is_in = |kind| {
+        node.ancestors().skip(1).find(|n| !matches!(n.kind(), K::ASSOC_ITEM_LIST | K::RECORD_FIELD_LIST)).is_some_and(|n| n.kind() == kind)
+    };
+    match node.kind() {
+        K::CONST | K::FN | K::TYPE_ALIAS if is_in(K::TRAIT) => true,
+        K::RECORD_FIELD if is_in(K::VARIANT) => true,
+        K::CONST | K::ENUM | K::FN | K::MODULE | K::RECORD_FIELD | K::STATIC | K::STRUCT | K::TRAIT | K::TYPE_ALIAS | K::UNION => {
+            let Some(vis) = node.children().find_map(ast::Visibility::cast) else { return false };
+            match vis.syntax().text().to_string().replace(char::is_whitespace, "").as_str() {
+                "pub" | "pub(crate)" => true,
+                "pub(super)" => node.ancestors().skip(1).find(|n| n.kind() == K::MODULE).is_some_and(|n| made.names_the_module(&n)),
+                _ => false,
+            }
+        }
+        K::IMPL => {
+            let of = type_path(ast::Impl::cast(node.clone()).and_then(|of| of.self_ty()));
+            let beside = node.parent().into_iter().flat_map(|list| list.children().collect::<Vec<_>>());
+            let mut types = beside.filter(|n| matches!(n.kind(), K::ENUM | K::STRUCT | K::UNION));
+            let is_it =
+                |n: &SyntaxNode| n.children().find_map(ast::Name::cast).is_some_and(|name| [name.text().to_string()] == of.as_slice());
+            types.find(is_it).is_some_and(|n| is_seen_around(made, &n))
+        }
+        K::MACRO_RULES => false,
+        _ => true,
+    }
+}
+
 fn report(p: &Pending, file: &Path, message: &str, levels: BTreeSet<Level>, out: &mut Vec<(PathBuf, Finding)>) {
+    let file = p.file.as_deref().unwrap_or(file);
     crate::work::found(p.lint);
     let one = |level| Finding { lint: p.lint, level, line: p.at.line, column: p.at.column, message: message.to_string(), suggestion: None };
     out.extend(levels.into_iter().map(|level| (file.to_path_buf(), one(level))));

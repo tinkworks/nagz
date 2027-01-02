@@ -6,6 +6,7 @@ use crate::conf::Place;
 use crate::config::Loaded;
 use crate::expansion::paths::ByPath;
 use crate::expansion::{Given, HandedOn};
+use crate::exported_items::{Lending, LentTo};
 use crate::files::{Dir, Files};
 use crate::generated::{Guessed, guess};
 use crate::idle::{Text, idle};
@@ -15,11 +16,11 @@ use crate::manifest::{self, Lints};
 use crate::maybe_std::{self, Calls, Dependencies, Library, Maybe, Named};
 use crate::modtree::{Inherited, Loaders, ModTree, Scoped, Summary, View, inside, leveled, may_say_of_its_mod, summarize, with_written};
 use crate::needed::{Whole, any_in};
-use crate::outline::{Outline, outline, outline_of};
+use crate::outline::{Outline, outline, outline_of, writes_findings_by};
 use crate::preview::{Asked, Checked, LintSet, Switches};
 use crate::reexports::{Exports, MayHandOn, Suspects, Unsure};
 use crate::shared_macros::Defined;
-use crate::source::{ByShared, Crates, LineIndex, is_on_in, lint_shared, lint_syntax};
+use crate::source::{AllByShared, Crates, LineIndex, is_on_in, lint_shared, lint_syntax};
 use crate::std_names::std_names;
 use crate::syntax::arguments::{OwnMacros, StdNames, may_rename_a_lint_s_macro};
 use crate::targets::{Builds, Found, built, look, places};
@@ -484,7 +485,7 @@ struct Answer {
 #[derive(Default)]
 struct BySharedAnswer {
     key: String,
-    found: Vec<ByShared>,
+    found: AllByShared,
     hit: bool,
 }
 
@@ -1527,10 +1528,14 @@ pub(crate) fn lint_scoped(
     // Those of the first pass, of a file that isn't linted, and of one that is only read for the lints of its crate.
     let mut too_deep: BTreeSet<PathBuf> = deep.into_iter().collect();
     too_deep.extend(files.iter().zip(&read).filter(|(_, r)| r.as_ref().is_some_and(|r| r.too_deep)).map(|((path, _), _)| path.clone()));
-    let (found, by_macro) =
-        metered("crate_lints", || crate_lints::lint_packages(&package_levels, &sources, outlines, source, cache, threads, &mut too_deep));
+    let (found, by_macro) = {
+        let lending = Lending { files: lent_to(&files, &work, &done, &shared), libraries: &libraries };
+        let lint = || crate_lints::lint_packages(&package_levels, &sources, outlines, source, cache, threads, &mut too_deep, &lending);
+        metered("crate_lints", lint)
+    };
     let by_shared = shared.found(&files, &read, (&mut done, &is_linted), cache);
     // Every one in the packages read, not only in the files linted: a change to one file can be a finding in another.
+    let by_shared = by_shared.into_iter().filter(|(path, f)| is_kept(f, path, true, &by_macro));
     let crate_wide = by_file(found.into_iter().chain(by_shared).filter(|(path, _)| !set_aside.contains(path)), &shown);
     let mut report = without_findings(source, &packages, &tree, &set_aside);
     keep_summaries(&read, written, cache);
@@ -2322,7 +2327,7 @@ impl<'a> Shared<'a> {
         for ((path, _), answer) in files.iter().zip(&mut *done) {
             let Some(Ok(Answer { shared: Some(shared), .. })) = answer else { continue };
             let BySharedAnswer { key, found, hit } = std::mem::take(shared);
-            for one in &found {
+            for one in &found.found {
                 match one.of.checked_sub(1).map(|at| self.places[path.as_path()][at]) {
                     None => out.push((path.clone(), one.finding.clone())),
                     Some(Some(of)) => in_macros.entry(of.file).or_default().push((of.from + one.at, one.finding.clone())),
@@ -2353,6 +2358,25 @@ impl<'a> Shared<'a> {
         }
         out
     }
+}
+
+/// For each of `files` that calls macros of others, those and what the answers `done` say of them.
+fn lent_to<'a>(
+    files: &'a [(PathBuf, usize)],
+    work: &'a [Work<'a>],
+    done: &[Linted],
+    shared: &'a Shared<'a>,
+) -> HashMap<&'a Path, LentTo<'a>> {
+    let one = |(((path, _), work), answer): ((&'a (PathBuf, usize), &'a Work<'a>), &Linted)| {
+        if work.given.is_empty() && work.library.is_none() {
+            return None;
+        }
+        let Some(Ok(Answer { shared: by_shared, .. })) = answer else { return None };
+        let places = shared.places.get(path.as_path()).filter(|_| !work.given.is_empty()).map_or(&[][..], Vec::as_slice);
+        let writes = by_shared.as_ref().is_some_and(|by| by.found.writes);
+        Some((path.as_path(), LentTo { given: &work.given, places, handed: &work.handed, library: work.library.as_ref(), writes }))
+    };
+    files.iter().zip(work).zip(done).filter_map(one).collect()
 }
 
 /// Why a file has no answer.
@@ -2399,7 +2423,7 @@ fn lint_one(work: &Work<'_>, keys: &HashMap<usize, String>, libraries: &LibraryM
     if let Some(found) = had
         && had_shared != Some(None)
     {
-        let shared = by_shared.zip(had_shared.flatten()).map(|(key, found)| BySharedAnswer { key, found: found.to_vec(), hit: true });
+        let shared = by_shared.zip(had_shared.flatten()).map(|(key, found)| BySharedAnswer { key, found: found.clone(), hit: true });
         return Ok(Answer { key, found: found.to_vec(), hit: true, outline: None, shared });
     }
     // Also one that no `mod` nagz sees reaches: an `include!`, a macro's `mod` or a build script may, and a run that stays
@@ -2421,6 +2445,15 @@ fn lint_one(work: &Work<'_>, keys: &HashMap<usize, String>, libraries: &LibraryM
             let calls_one = !work.given.is_empty() || !of_libraries.is_empty();
             let given = (work.given.as_slice(), work.handed.as_slice(), of_libraries.as_slice());
             let found = if calls_one { lint_shared(text, &file, &work.crates, &work.macros, given, &found) } else { Vec::new() };
+            let writes = || {
+                let lent = [given.0, given.2].concat();
+                let mut config = Config::default();
+                config.edition = year;
+                let is_on = |lint: &Lint| work.crates.iter().any(|c| c.config.on.has(*lint));
+                let on: Vec<Lint> = crate::exported_items::OF_CALLS.iter().copied().filter(is_on).collect();
+                !on.is_empty() && metered("crate_lints", || writes_findings_by(text, &file, &config, (&lent, given.1), &on))
+            };
+            let found = AllByShared { found, writes: calls_one && writes() };
             BySharedAnswer { key, found, hit: false }
         });
         Some((found, outline, shared))
