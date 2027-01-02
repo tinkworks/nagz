@@ -320,6 +320,15 @@ mod tests {
         assert_eq!(there(&format!("{m} #[cfg(b)] mod m {{ pub(super) struct Q; }}"), "use super::m::Q;"), 1);
         assert_eq!(there(&format!("{m} pub use b::n; mod o {{ pub use b::*; }}"), "use super::m::Q;"), 1);
         assert_eq!(there("mod m { pub(super) struct Q; } pub use b::*;", "use super::m::Q;"), 1);
+        // A module has its `cfg` inside its braces too (#359).
+        let m = "mod m { #![cfg(a)] pub(super) struct Q; }";
+        assert_eq!(there(&format!("{m} #[cfg(not(a))] pub use b::*;"), "use super::m::Q;"), 0);
+        assert_eq!(there(&format!("{m} #[cfg(not(a))] pub use b::m;"), "use super::m::Q;"), 0);
+        assert_eq!(there(&format!("{m} #[cfg(not(a))] mod m {{ pub use b::Q; }}"), "use super::m::Q;"), 0);
+        assert_eq!(there("mod m { #![cfg_attr(b, cfg(a))] pub(super) struct Q; } pub use b::*;", "use super::m::Q;"), 0);
+        assert_eq!(there(m, "use super::m::Q;"), 1);
+        assert_eq!(there("mod m { #![allow(unused)] pub(super) struct Q; } pub use b::*;", "use super::m::Q;"), 1);
+        assert_eq!(there("mod m { #[cfg(a)] struct P; pub(super) struct Q; } pub use b::*;", "use super::m::Q;"), 1);
         // An alias is another type.
         assert_eq!(there("pub struct T; type Q = T;", "use super::Q;"), 0);
     }

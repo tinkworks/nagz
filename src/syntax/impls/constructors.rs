@@ -216,7 +216,7 @@ pub(super) fn to_string(imp: &ast::Impl, out: &mut Vec<Candidate>) {
 }
 
 /// [`built_in`], where a `#[test]` on `node` or around it counts as a `cfg(test)`: rustc leaves such a function out of any other build.
-fn built_with_tests(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
+pub(super) fn built_with_tests(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
     let [without, with] = built_in(node, config);
     // Whether a `cfg_attr` gives it isn't asked: then the build without tests isn't known to have it.
     let in_a_test = without == Some(true) && node.ancestors().any(|n| own_attrs(&n).any(|a| super::test_when(&a).is_some()));

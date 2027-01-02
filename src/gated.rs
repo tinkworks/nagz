@@ -281,7 +281,7 @@ pub(crate) fn in_modules(node: &SyntaxNode) -> bool {
     node.ancestors().skip(1).all(|a| matches!(a.kind(), SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST | SyntaxKind::MODULE))
 }
 
-/// The lints that [`direct`] may find, and `impls::to_string` beside it.
+/// The lints that [`direct`] may find, and `impls::here` beside it.
 pub(crate) const OF_ONE_FILE: &[Lint] = &[
     Lint::BoxCollection,
     Lint::EnumVariantNames,

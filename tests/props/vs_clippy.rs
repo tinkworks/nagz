@@ -2236,6 +2236,26 @@ fn unused_self_is_silent_where_another_build_has_another_type_by_the_path_of_a_u
     }
 }
 
+/// #359: the module of the path has its `cfg` inside its braces.
+#[test]
+fn unused_self_is_silent_where_a_cfg_in_the_braces_of_a_module_leaves_it_out() {
+    for other in ["pub use b::*;", "pub use b::m;", "mod m {\n    pub use super::b::m::Q;\n}"] {
+        for (here, there, is_here) in [("windows", "not(windows)", cfg!(windows)), ("not(windows)", "windows", !cfg!(windows))] {
+            let m = format!("mod m {{\n    #![cfg({here})]\n    pub(super) struct Q;\n}}\n");
+            let b = "pub mod b {\n    pub mod m {\n        pub struct Q;\n    }\n}\n";
+            let z = "mod z {\n    use super::m::Q;\n    impl Q {\n        pub fn f(&self) {}\n    }\n}\n";
+            let lib = format!("{m}#[cfg({there})]\n{other}\n{b}{z}");
+            let files = [
+                ("Cargo.toml".to_string(), format!("{MANIFEST_2021}[lints.clippy]\nunused_self = \"warn\"\n[workspace]\n")),
+                ("src/lib.rs".to_string(), lib.clone()),
+            ];
+            let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+            assert_eq!(ours, theirs, "{lib}");
+            assert_eq!(theirs.iter().any(|f| f.2 == "clippy::unused_self"), is_here, "{lib}{theirs:?}");
+        }
+    }
+}
+
 /// #42: seed 3 at 300 cases. No build of an example has `cfg(test)`, so rustc never loads the file; a library's has.
 #[test]
 fn a_file_that_only_a_test_build_would_load_is_left_alone_in_a_target_that_has_none() {
@@ -2474,6 +2494,10 @@ fn an_impl_under_a_cfg_takes_a_finding_away_in_the_builds_that_have_it() {
                 format!("pub fn f() {{\npub struct ZZ;\n{to_string}#[cfg({cfg})]\nconst _: () = {{\n{display}}};\nZZ.to_string();\n}}\n"),
                 format!("pub struct P;\npub struct ZZ<T>(pub T);\n{into}#[cfg({cfg})]\n{from}"),
                 format!("pub struct P;\npub struct ZZ<T>(pub T);\n{into}pub fn f() {{\n#[cfg({cfg})]\n{from}}}\n"),
+                format!(
+                    "pub fn f() {{\npub struct P;\npub struct ZZ<T>(pub T);\n{into}#[cfg({cfg})]\n{from}let _: P = ZZ(1u8).into();\n}}\n"
+                ),
+                format!("pub fn f() {{\npub struct P;\npub struct ZZ<T>(pub T);\n#[cfg({cfg})]\n{into}#[cfg(test)]\n{from}}}\n"),
                 format!("pub struct ZZ;\n{to_string}#[cfg({cfg})]\n{by_macro}!(ZZ);\n"),
                 format!("pub struct ZZ;\n{to_string}pub fn f() {{\n#[cfg({cfg})]\n{by_macro}!(ZZ);\n}}\n"),
                 format!(
@@ -2523,7 +2547,7 @@ fn an_impl_under_a_cfg_takes_a_finding_away_in_the_builds_that_have_it() {
         let (theirs, ours) = (of(&theirs), of(&ours));
         assert_eq!(ours.difference(&theirs).collect::<Vec<_>>(), Vec::<&Found>::new(), "{lint}: nagz only");
         let missed: BTreeSet<usize> = theirs.difference(&ours).map(shape_of).collect();
-        let gap = if lint == "inherent_to_string_shadow_display" { BTreeSet::from([11, 12, 14]) } else { BTreeSet::new() };
+        let gap = if lint == "inherent_to_string_shadow_display" { BTreeSet::from([13, 14, 16]) } else { BTreeSet::new() };
         assert_eq!(missed, gap, "{lint}: the shapes that clippy only finds");
         for file in ["src/lib.rs", "src/by_tests.rs", "src/by_others.rs", "src/main.rs", "tests/it.rs", "examples/ex.rs"] {
             assert!(ours.iter().any(|f| f.0 == file), "{lint} in {file}");
