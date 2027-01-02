@@ -7,7 +7,7 @@
 
 use super::{Place, bare};
 use crate::nesting;
-use crate::source::{head_start, own_attrs};
+use crate::source::{head_start, in_tests_within, own_attrs};
 use crate::work::{counted, metered, step};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, AstToken, HasArgList, HasName};
@@ -28,11 +28,13 @@ pub(super) struct Above {
     pub(super) attrs: Vec<String>,
     /// The one build that has the finding, as a [`super::BuildSink`] is told.
     pub(super) build: Option<bool>,
+    /// As [`crate::tokens::Scope::in_tests`].
+    pub(super) in_tests: Option<bool>,
 }
 
 impl From<Vec<String>> for Above {
     fn from(attrs: Vec<String>) -> Above {
-        Above { attrs, build: None }
+        Above { attrs, ..Above::default() }
     }
 }
 
@@ -725,7 +727,9 @@ pub(super) fn check(
     for node in super::walk::nodes(&root, super::wants_in_arguments) {
         super::check(&node, config, own, Some(&place), &mut |lint, at, start, message, build| {
             if let Some(start) = in_file(start) {
-                sink(lint, start, message, Above { attrs: attrs(at), build });
+                let attrs = attrs(at);
+                let in_tests = in_tests_within(lint, at, &attrs);
+                sink(lint, start, message, Above { attrs, build, in_tests });
             }
         });
         if unexpected && matches!(node.kind(), SyntaxKind::ATTR | SyntaxKind::MACRO_CALL) {
@@ -749,9 +753,10 @@ pub(super) fn check(
             }
             check(&node, &name, &tree, config, own, Some(&place), &mut |lint, start, message, inner| {
                 if let Some(start) = in_file(start) {
-                    let mut above = attrs(&node);
-                    above.extend(inner.attrs);
-                    sink(lint, start, message, Above { attrs: above, build: inner.build });
+                    let mut attrs = attrs(&node);
+                    let in_tests = inner.in_tests.map(|is| is || in_tests_within(lint, &node, &attrs) == Some(true));
+                    attrs.extend(inner.attrs);
+                    sink(lint, start, message, Above { attrs, build: inner.build, in_tests });
                 }
             });
         }
