@@ -14,8 +14,10 @@ use crate::macros::Macros;
 use crate::names::{Names, Place, Reach};
 use crate::outline::{At, Attrs, Item, Use};
 use crate::private_items::{self, Placed};
+use crate::syntax::arguments::OwnMacros;
 use crate::syntax::exported_docs;
 use crate::syntax::impls::{Renamed, Told, Types, Written, names_of, raw};
+use crate::syntax::may_panic;
 use crate::syntax::scan::wanted as is_wanted;
 use crate::syntax::uses::mentions::Scan;
 use crate::syntax::uses::unused_async::Values;
@@ -180,7 +182,9 @@ fn is_the_start(krate: &Crate<'_>, p: &Pending, (m, i): (usize, usize)) -> bool 
     // Clippy's own lint on docs leaves out a `main` of any crate's root, in each build.
     let of_docs = p.lint == Lint::MissingDocsInPrivateItems;
     let is_main = |back: usize| matches!(&krate.modules[m].items[i - back], Item::Fn { name, .. } if name == "main");
-    (of_docs || (p.lint == Lint::MissingErrorsDoc && krate.entry)) && m == 0 && matches!(p.gate, Gate::Item { back } if is_main(back))
+    (of_docs || (matches!(p.lint, Lint::MissingErrorsDoc | Lint::MissingPanicsDoc) && krate.entry))
+        && m == 0
+        && matches!(p.gate, Gate::Item { back } if is_main(back))
 }
 
 /// May `p`, the item `i` of the module `m`, be a finding in the build with `cfg(test)`, or in the one without, as `test` says?
@@ -231,7 +235,7 @@ pub(crate) struct Pending {
 
 /// Is `lint` for what a crate exports, and for the rest too with `check-private-items`?
 fn is_for_all(lint: Lint, config: &Config) -> bool {
-    config.check_private_items && exported_docs::LINTS.contains(&lint)
+    config.check_private_items && (lint == Lint::MissingPanicsDoc || exported_docs::LINTS.contains(&lint))
 }
 
 /// A finding that an item may have, before the exports are asked.
@@ -287,6 +291,7 @@ pub(crate) const OF_ONE_FILE: &[Lint] = &[
     Lint::InherentToStringShadowDisplay,
     Lint::ManualNonExhaustive,
     Lint::MissingErrorsDoc,
+    Lint::MissingPanicsDoc,
     Lint::ModuleInception,
     Lint::RcBuffer,
     Lint::RcMutex,
@@ -318,12 +323,16 @@ fn is_exported_kind(kind: SyntaxKind) -> bool {
 }
 
 /// Report what `item`, which is read by itself, has already, when it can't be exported: the lint of one file.
-pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Lint, &SyntaxNode, TextSize, String)) {
+pub(crate) fn direct(item: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, sink: &mut dyn FnMut(Lint, &SyntaxNode, TextSize, String)) {
     crate::item_names::inception_in_a_body(item, config, sink);
     let exportable = may_export(item);
     let mut found = if is_exported_kind(item.kind()) { candidates(item) } else { Vec::new() };
     if exported_docs::LINTS.iter().any(|&lint| is_wanted(lint)) {
         exported_docs::candidates(item, true, true, &mut found);
+    }
+    // What the crate exports is for its own pass, which reads the bodies again only where the lint is on.
+    if config.check_private_items && is_wanted(Lint::MissingPanicsDoc) {
+        may_panic::candidates(item, true, config, own, &mut found);
     }
     for c in found {
         // A method is exported through its `impl`'s type, which only the crate knows, when it is `pub`.
@@ -585,7 +594,7 @@ fn is_by_another_name(krate: &Crate<'_>, config: &Config, (p, m): (&Pending, usi
 
 /// Is `p` about a section of docs that aren't shown? Those need none, and none is one too many.
 fn is_on_docs_not_shown(p: &Pending, module: &Module<'_>, config: &Config) -> bool {
-    matches!(p.lint, Lint::MissingErrorsDoc | Lint::UnnecessarySafetyDoc)
+    matches!(p.lint, Lint::MissingErrorsDoc | Lint::MissingPanicsDoc | Lint::UnnecessarySafetyDoc)
         && !config.check_private_items
         && (module.attrs.hidden || p.attrs.hidden)
 }
