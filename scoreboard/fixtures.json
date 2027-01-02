@@ -315,9 +315,9 @@
     "clippy_only": 0
   },
   "clippy::doc_markdown": {
-    "both": 27,
+    "both": 36,
     "nagz_only": 0,
-    "clippy_only": 3
+    "clippy_only": 0
   },
   "clippy::doc_nested_refdefs": {
     "both": 10,
@@ -925,7 +925,7 @@
     "clippy_only": 2
   },
   "clippy::missing_inline_in_public_items": {
-    "both": 1440,
+    "both": 1445,
     "nagz_only": 0,
     "clippy_only": 7
   },
@@ -1080,7 +1080,7 @@
     "clippy_only": 0
   },
   "clippy::needless_raw_strings": {
-    "both": 96,
+    "both": 97,
     "nagz_only": 0,
     "clippy_only": 0
   },
