@@ -39,6 +39,7 @@ pub(crate) const OF_CALLS: &[Lint] = &[
     Lint::MissingSafetyDoc,
     Lint::TooLongFirstDocParagraph,
     Lint::UnnecessarySafetyDoc,
+    Lint::UnusedAsync,
     Lint::UpperCaseAcronyms,
 ];
 
@@ -52,6 +53,7 @@ pub(crate) fn may_write_one(text: &str, on: &[Lint]) -> bool {
             Lint::MissingSafetyDoc => may_need_safety_docs(text),
             Lint::TooLongFirstDocParagraph => text.contains("//") || text.contains("doc"),
             Lint::UnnecessarySafetyDoc => crate::safety_doc::names_safety(text),
+            Lint::UnusedAsync => text.contains("async"),
             _ => true,
         })
 }
@@ -457,6 +459,40 @@ mod tests {
         let method =
             "macro_rules! m { ($($t:tt)*) => { $($t)* } }\nstruct A;\nimpl A { m! {\n async fn a() {}\n} }\nfn b() { let _ = A::a; }\n";
         assert_eq!(lines(method, Lint::UnusedAsync), at(&[4]));
+    }
+
+    #[test]
+    fn a_macro_of_another_file_may_name_an_async_function_that_a_call_gives() {
+        // As real clippy 1.100.1 has it (2027-01-02).
+        let wraps = "macro_rules! w { ($($t:tt)*) => { $($t)* } }\n";
+        let of = |b: &str, a: &str| {
+            let lib = "#![warn(clippy::unused_async)]\n#[macro_use]\nmod b;\nmod a;\n";
+            found(&[("src/lib.rs", lib), ("src/b.rs", b), ("src/a.rs", &format!("{wraps}{a}"))], Lint::UnusedAsync)
+        };
+        let macros = "macro_rules! names { () => { let _ = f; } }\nmacro_rules! calls { () => { let _ = f(); } }\n";
+        let with = |call: &str| of(macros, &format!("w! {{\n async fn f() {{}}\n}}\nfn g() {{ {call} }}\n"));
+        assert_eq!(with("names!();"), [""; 0]);
+        assert_eq!(with("calls!();"), ["src/a.rs:3"]);
+        assert_eq!(with("f();"), ["src/a.rs:3"]);
+        // One that the file writes itself and one that a call gives are asked for together.
+        let both = of(macros, "w! {\n async fn f() {}\n}\nasync fn h() {}\nfn g() { names!(); }\n");
+        assert_eq!(both, ["src/a.rs:5"]);
+    }
+
+    #[test]
+    fn a_result_of_the_file_s_own_is_no_std_s_in_what_a_macro_writes() {
+        let mut config = crate::Config::default();
+        config.check_private_items = true;
+        let of = |own: &str| {
+            let rule = "macro_rules! m { () => {\n fn a() -> Result<u8, u8> { b() }\n} }\nm!();\n";
+            let all = crate::lint_source(&format!("#![warn(clippy::missing_errors_doc)] {rule}{own}"), &config);
+            all.iter().filter(|f| f.lint == Lint::MissingErrorsDoc).map(|f| f.line).collect::<Vec<_>>()
+        };
+        assert_eq!(of(""), [2]);
+        // As real clippy 1.100.1 has it (2027-01-02).
+        assert_eq!(of("enum Result<T, E> { A(T), B(E) }\n"), [0; 0]);
+        assert_eq!(of("use other::Result;\n"), [0; 0]);
+        assert_eq!(of("mod c { type Result<T> = std::result::Result<T, u8>; }\n"), [2]);
     }
 
     #[test]

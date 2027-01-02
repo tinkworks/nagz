@@ -1068,6 +1068,12 @@ fn demand_of(file: &SourceFile, here: &Crates<'_>, config: &Config) -> crate::sy
     crate::syntax::scan::Demand::in_file(file.syntax(), |lint| config.may_report(lint, above()))
 }
 
+/// Has the file `root` a function of this name?
+fn has_a_function(root: &SyntaxNode, name: &str) -> bool {
+    let mut functions = walk::nodes(root, |kind| kind == SyntaxKind::FN).filter_map(ast::Fn::cast);
+    functions.any(|f| f.name().is_some_and(|n| n.text() == name))
+}
+
 /// Give `found` what the lints find in `written`, the code that macros write in `file`, for the crates at `at` in `crates`: each with its
 /// place in the text that has it. One that two calls give is there twice.
 fn lint_expansions(
@@ -1085,12 +1091,10 @@ fn lint_expansions(
     let config = &crates[at].config_here().only(&IN_EXPANSIONS);
     let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
     // What a macro writes doesn't show that a type of the file has a method of this name.
-    let has_expect = LazyCell::new(|| {
-        let mut functions = walk::nodes(file.syntax(), |kind| kind == SyntaxKind::FN).filter_map(ast::Fn::cast);
-        functions.any(|f| f.name().is_some_and(|n| n.text() == "expect"))
-    });
+    let has_expect = LazyCell::new(|| has_a_function(file.syntax(), "expect"));
     // Kept here, as `single_option_map` asks for the names of the expansion each time.
     let declares = LazyCell::new(|| crate::syntax::declared_in(file.syntax()));
+    let has_another_result = LazyCell::new(|| crate::syntax::has_another_result(file.syntax()));
     let has_a_glob = LazyCell::new(|| crate::syntax::provided_methods::has_a_glob_import(file.syntax()));
     // The definitions of other files that have an `unsafe`, as trees. What a macro writes doesn't have the comments of its text.
     let definitions: RefCell<BTreeMap<usize, Option<SyntaxNode>>> = RefCell::default();
@@ -1131,6 +1135,7 @@ fn lint_expansions(
                 constant && is_allowed_in_consts(lint, config)
                     || is_not_for_consts && made.calls.iter().any(crate::syntax::is_in_const)
                     || lint == Lint::ExpectUsed && *has_expect
+                    || lint == Lint::MissingErrorsDoc && *has_another_result
                     || lint == Lint::ManualCStrLiterals && made.calls.iter().any(is_for_from_ptr)
                     || is_the_file_s()
                     // Of `f(($e))` the parentheses around what the call gives are nobody's in the expansion.
