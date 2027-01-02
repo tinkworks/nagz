@@ -742,6 +742,11 @@ pub(crate) fn declared_in(root: &SyntaxNode) -> impl Fn(&str) -> bool + use<> {
     move |name| facts.declares(name)
 }
 
+/// Does the file `root` give the name `Result` to something else than std's, or an alias of it? An expansion doesn't show that.
+pub(crate) fn has_another_result(root: &SyntaxNode) -> bool {
+    panics::result_fn::is_another_s("Result", &options::facts::facts(root, None))
+}
+
 /// Is `node` where a constant is computed, a `const fn` too?
 pub(crate) fn is_in_const(node: &SyntaxNode) -> bool {
     idioms::in_const(node, None)
