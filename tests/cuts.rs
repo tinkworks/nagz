@@ -87,6 +87,7 @@ fn pieces() -> Vec<String> {
 /// The seventh one of what macros write (#109) and the three on the crate that a path names (#112), together, left it 49 cuts: 0.5% more.
 /// The three of `use_self` and of a struct's pattern with a `..` (#112), of 620 lines, left it 49 cuts: 1.2% more.
 /// The cases of a body's import through the file's modules (#423), beside those of `unused_imports` (#421), left it 49 cuts: 0.5% more.
+/// The three on panics in docs, on `Eq` and on types without values (#112), of 790 lines, took no more: the longest pieces of seven fixtures were made shorter.
 const BUDGET: u64 = 41_600_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the

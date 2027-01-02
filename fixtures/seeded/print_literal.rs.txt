@@ -10,6 +10,7 @@ pub fn literals(x: i32, y: &str) {
     println!("{}", 'c'); //~ clippy::print_literal
     println!("{}", true); //~ clippy::print_literal
     println!("{}", false); //~ clippy::print_literal
+
     println!("{}", 1);
     println!("{}", 1.5);
     println!("{}", -1);
@@ -18,6 +19,7 @@ pub fn literals(x: i32, y: &str) {
     println!("{:5}", "a");
     println!("{:<}", "a");
     println!("{:.1}", "a");
+
     println!("{:#}", "a");
     println!("{:x}", 255);
     println!("{:}", "a"); //~ clippy::print_literal
@@ -26,6 +28,7 @@ pub fn literals(x: i32, y: &str) {
     println!("{0} {0}", "a");
     println!("{0} {1}", "a", y); //~ clippy::print_literal
     println!("{} {}", y, "a"); //~ clippy::print_literal
+
     println!("{} {}", "a", "b"); //~ clippy::print_literal
     println!("{} {} {}", "a", y, "b"); //~ clippy::print_literal
     println!("{y} {}", "a"); //~ clippy::print_literal
@@ -34,6 +37,7 @@ pub fn literals(x: i32, y: &str) {
     println!("{a} {b}", a = "x", b = y); //~ clippy::print_literal
     println!("{a} {}", "z", a = "x"); //~ clippy::print_literal
     println!("{}{}", "a", "b"); //~ clippy::print_literal
+
     println!("{1} {0}", y, "a"); //~ clippy::print_literal
     println!("{:1$}", y, 3);
     println!("{:.*}", 3, 1.5);
@@ -41,6 +45,7 @@ pub fn literals(x: i32, y: &str) {
     println!("{:.*} {}", 3, 1.5, "a"); //~ clippy::print_literal
     println!("{} {:1$}", "a", 4); //~ clippy::print_literal
     println!("{}", ("a"));
+
     println!("{}", { "a" });
     println!("{}", concat!("a", "b"));
     println!("{}", stringify!(a));

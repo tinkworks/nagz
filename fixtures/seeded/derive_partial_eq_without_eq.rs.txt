@@ -1,0 +1,188 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, private_interfaces, clippy::all)]
+#![warn(clippy::derive_partial_eq_without_eq)]
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::marker::PhantomData;
+use std::rc::Rc;
+use std::time::{self, Duration};
+use std::{fmt, io};
+
+#[derive(Debug, PartialEq)] //~ clippy::derive_partial_eq_without_eq
+pub struct Unit;
+
+#[derive(PartialEq)] //~ clippy::derive_partial_eq_without_eq
+pub struct Named {
+    a: u8,
+    b: String,
+}
+
+#[derive(
+    Debug,
+    PartialEq, //~ clippy::derive_partial_eq_without_eq
+    Clone,
+)]
+pub struct Tuple(u8, bool, char);
+
+#[derive(std::cmp::PartialEq)] //~ clippy::derive_partial_eq_without_eq
+pub struct ByAPath(());
+
+#[derive(PartialEq)] //~ clippy::derive_partial_eq_without_eq
+pub enum Enum {
+    A,
+    B(u8),
+    C { a: Option<String> },
+}
+
+#[derive(PartialEq)]
+pub enum OfAFloat {
+    A,
+    B(u8),
+    C { a: Option<f32> },
+}
+
+#[derive(PartialEq)] //~ clippy::derive_partial_eq_without_eq
+pub enum NoVariants {}
+
+#[derive(PartialEq)] //~ clippy::derive_partial_eq_without_eq
+pub struct OfStd {
+    a: Cow<'static, str>,
+    b: HashMap<String, Vec<u8>>,
+    c: HashSet<(u8, char)>,
+    d: BTreeMap<u8, [u8; 4]>,
+    e: Rc<[u8]>,
+    f: Duration,
+    g: time::Instant,
+    h: std::net::IpAddr,
+    i: io::ErrorKind,
+    j: Result<u8, std::num::ParseIntError>,
+    k: std::ops::Range<u8>,
+    l: std::cmp::Reverse<u8>,
+    m: std::num::NonZero<u8>,
+    n: std::cell::RefCell<u8>,
+    o: std::path::PathBuf,
+    p: Box<str>,
+}
+
+#[derive(PartialEq)] //~ clippy::derive_partial_eq_without_eq
+pub struct Pointers<'a> {
+    a: &'a u8,
+    b: &'a mut [String],
+    c: *const f32,
+    d: PhantomData<f32>,
+    e: std::ptr::NonNull<f32>,
+}
+
+#[derive(PartialEq)] //~ clippy::derive_partial_eq_without_eq
+pub struct Function(fn(f32) -> f32);
+
+#[derive(PartialEq)]
+pub struct AFloat(f64);
+
+#[derive(PartialEq)]
+pub struct AFloatInside(Vec<(u8, [f32; 2])>);
+
+#[derive(PartialEq)]
+pub struct AFloatAsAValue(HashMap<u8, f32>);
+
+#[derive(PartialEq)] //~ clippy::derive_partial_eq_without_eq
+pub struct OfAParameter<T>(T, Vec<T>);
+
+#[derive(PartialEq)] //~ clippy::derive_partial_eq_without_eq
+pub struct Bounded<T: PartialEq, U: Eq>(T, U);
+
+#[derive(PartialEq)] //~ clippy::derive_partial_eq_without_eq
+pub struct Sized<const N: usize>([u8; N]);
+
+#[derive(PartialEq, Eq)]
+pub struct Whole(u8);
+
+#[derive(PartialEq)]
+#[derive(Eq)]
+pub struct InTwo(u8);
+
+#[derive(PartialEq, Eq)]
+pub struct Wrapper<T>(T);
+
+#[derive(PartialEq)] //~ clippy::derive_partial_eq_without_eq
+pub struct OfTheFile(Whole, InTwo, Wrapper<u8>);
+
+#[derive(PartialEq)]
+pub struct OfAWrappedFloat(Wrapper<f32>);
+
+#[derive(PartialEq)]
+pub struct OfOneThatIsNone(Box<Named>);
+
+#[derive(PartialEq)]
+pub struct OfItself(Option<Box<OfItself>>);
+
+#[derive(PartialEq)]
+pub struct ByHand(u8);
+
+impl Eq for ByHand {}
+
+#[derive(PartialEq)]
+pub struct ByHandElsewhere<T>(T);
+
+mod elsewhere {
+    impl<T: Eq> Eq for super::ByHandElsewhere<T> {}
+
+    #[derive(PartialEq)] //~ clippy::derive_partial_eq_without_eq
+    pub struct InAPrivateModule;
+
+    #[derive(PartialEq)] //~ clippy::derive_partial_eq_without_eq
+    pub struct OfTheParent(super::Whole);
+
+    #[derive(PartialEq)]
+    pub(super) struct OfAModule;
+}
+
+type Name = String;
+type Number = f32;
+
+#[derive(PartialEq)] //~ clippy::derive_partial_eq_without_eq
+pub struct OfAnAlias(Name);
+
+#[derive(PartialEq)]
+pub struct OfAnAliasOfAFloat(Number);
+
+#[derive(PartialEq)]
+struct Private;
+
+#[derive(PartialEq)]
+pub(crate) struct OfTheCrate;
+
+#[derive(PartialEq)]
+#[non_exhaustive]
+pub struct NonExhaustive;
+
+#[derive(PartialEq)]
+pub enum OfANonExhaustive {
+    A,
+    #[non_exhaustive]
+    B,
+}
+
+pub struct Written;
+
+impl PartialEq for Written {
+    fn eq(&self, _: &Written) -> bool {
+        true
+    }
+}
+
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(PartialEq)]
+pub struct Allowed;
+
+fn a_body() {
+    #[derive(PartialEq)] //~ clippy::derive_partial_eq_without_eq
+    pub struct InABody;
+}
+
+#[cfg(test)]
+mod tests {
+    #[derive(PartialEq)] //~ clippy::derive_partial_eq_without_eq
+    pub struct OfTests;
+}
