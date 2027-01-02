@@ -471,7 +471,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
             "a value whose type only its function's file shows: one of an `async fn` or with an `impl Trait` in what it returns is reported unless the file has the \
              function; a macro's value, which is left alone (clippy looks at that of a macro of the crate's own); a value that starts with a call of a macro that isn't std's, which clippy leaves alone when the macro gives its argument back, is left alone; a method such as `map` on a value that isn't \
              seen to be an `Option` or a `Result`, which is left alone, as it may be an iterator's; a local that a pattern or a macro binds, whose type may be a \
-             closure's; a statement that a macro that nagz can't expand writes or gets"
+             closure's; a statement that a macro that nagz can't expand writes or gets, one that a `macro_rules!` and its call write together (`let _ = $e;`), and one that any macro \
+             writes or gets and that has a name that the file declares or imports from another crate than std (`let _ = g();`)"
         }
     }
 }
