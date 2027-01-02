@@ -86,6 +86,61 @@ mod given_after_a_call {
         fn more() {}
     }
 }
+// In a module that a definition writes around the call there is nothing of what is after that module.
+macro_rules! in_a_module_of_its_own {
+    ($($i:item)*) => { mod its_own { items! { $($i)* } } };
+}
+macro_rules! in_a_module_and_more {
+    ($($i:item)*) => { in_a_module_of_its_own! { $($i)* } fn more() {} };
+}
+macro_rules! in_a_module_with_more {
+    ($($i:item)*) => { mod with_more { items! { $($i)* } fn more() {} } };
+}
+mod written_after_a_module {
+    in_a_module_and_more! {
+        #[cfg(test)]
+        mod tests {} //~ clippy::items_after_test_module
+        fn after() {}
+    }
+}
+mod written_in_a_module {
+    in_a_module_with_more! {
+        #[cfg(test)]
+        mod tests {}
+        fn after() {}
+    }
+}
+// The finding is at the first in the file of the module and the items that come after it in the end.
+macro_rules! first_last {
+    ($first:item $($i:item)*) => { $($i)* $first };
+}
+mod moved_after {
+    first_last! {
+        pub fn moved() {} //~ clippy::items_after_test_module
+        #[cfg(test)]
+        mod tests {}
+        fn after() {}
+    }
+}
+mod moved_after_a_call {
+    first_last! {
+        fn moved() {} //~ clippy::items_after_test_module
+        items! {
+            #[cfg(test)]
+            mod tests {}
+            fn after() {}
+        }
+    }
+}
+mod moved_out_of_the_build {
+    first_last! {
+        #[cfg(not(test))]
+        fn moved() {}
+        #[cfg(test)]
+        mod tests {} //~ clippy::items_after_test_module
+        fn after() {}
+    }
+}
 items! {
     mod whole {
         #[cfg(test)]

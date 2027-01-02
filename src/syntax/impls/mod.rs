@@ -304,7 +304,7 @@ pub(crate) fn is_no_macro(attribute: &str) -> bool {
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::DerivedHashWithManualEq | Lint::DeriveOrdXorPartialOrd => {
-            "a type that another file has, or an alias of one, or one with parameters by an alias; a derive in a `cfg_attr`; a type or an `impl` under a `cfg` \
+            "a type that another file has, or an alias of one, or one with parameters by an alias; a type or the trait's argument by a path (`self::A`), or by an import that leads through a module (`use m::A as B`), has no `self`, `super` or `crate` in front, or shares its name with another item under a `cfg`; a derive in a `cfg_attr`; a type or an `impl` under a `cfg` \
              that isn't known to be on or off here; a type with the name of the derive (`struct Hash`); an \
              `impl` whose generic parameters aren't named as the type's are; an `impl` that a macro writes; either under an attribute that may be a macro"
         }
@@ -324,7 +324,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::InherentToString | Lint::InherentToStringShadowDisplay => {
             "a type of another module that has parameters, that a macro writes, or of whose name its file has an alias too; an alias of `String`; a \
              `String` where a glob may give the name: one of another crate, or of a module that has one or calls a macro in the place of an item, but for a `macro_rules!` of its file that is seen to write no type and no `use`; a type with a derive that isn't std's or serde's, or an attribute that may \
-             be a macro, which may give it a `Display`; a type whose `Display` is in a body of another module, or is written by a macro; a method in an `impl` for an alias that has parameters; an `impl` in a body for a type outside of it; a type under a `cfg` whose name an import has too, with the `Display` beside it; one that has generic \
+             be a macro, which may give it a `Display`; a type whose `Display` is in a body of another module, or is written by a macro; a method in an `impl` for an alias that has parameters; an `impl` in a body for a type outside of it; one in a body where a glob may give the name `String`, whatever it gives; a type with parameters beside such a glob, where it or an alias that leads to it is under a `cfg` that the `impl` isn't under; a type under a `cfg` whose name an import has too, with the `Display` beside it; one that has generic \
              parameters and a `Display`; a type or a `Display` under a `cfg` that isn't known to be on or off here; a type with the last name of one that has a `Display` elsewhere in the crate, or that a call of a macro names, but for a `macro_rules!` of its file where neither that nor the call names the trait or calls another macro; a method that a call gives a macro of another file or crate; a crate with a \
              file that isn't found, or whose macros may load one from anywhere"
         }

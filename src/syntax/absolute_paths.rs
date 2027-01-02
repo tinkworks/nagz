@@ -6,7 +6,7 @@
 
 use super::restrictions::is_built;
 use super::scan::wanted;
-use super::scope::{Own, in_scope, own};
+use super::scope::{Own, import_of, in_scope, own};
 use super::walk::nodes;
 use super::{Name, Place, Sink, any_token, segments};
 use crate::gated::{Asks, Candidate, Via, When, in_modules};
@@ -268,7 +268,7 @@ pub(super) fn starts_at_a_crate(node: &SyntaxNode, call: &SyntaxNode, config: &C
 
 /// The name of the crate that `names`, as [`segments`] has them, starts at: `None` for a path that starts at something else, or where
 /// the file doesn't say. `super` and `self` may be the crate's root, which it doesn't.
-fn starts_at<'n>(names: &'n [String], at: &SyntaxNode, config: &Config) -> Option<&'n str> {
+pub(super) fn starts_at<'n>(names: &'n [String], at: &SyntaxNode, config: &Config) -> Option<&'n str> {
     let first = names.first()?.as_str();
     if first.is_empty() {
         // Before edition 2018 it is the crate's own root, which has the crates too.
@@ -288,7 +288,11 @@ fn starts_at<'n>(names: &'n [String], at: &SyntaxNode, config: &Config) -> Optio
         // No macro is taken to write a module that is named as one of std's crates.
         Own::InAMacro => STD.contains(&first),
         // `use a::b;` leads to a longer path than its name, and `extern crate a as b;` to one as long.
-        Own::Unclear => matches!(in_scope(names, at), Name::Foreign(path) if path.len() == names.len()),
+        // `use a::{self, b};` gives `a` the name that it has.
+        Own::Unclear => {
+            matches!(in_scope(names, at), Name::Foreign(path) if path.len() == names.len())
+                || import_of(first, at).is_some_and(|(_, path)| path == [first])
+        }
     };
     is_a_crate.then_some(first)
 }

@@ -20,6 +20,7 @@ use crate::syntax::scan::wanted as is_wanted;
 use crate::syntax::uses::mentions::Scan;
 use crate::syntax::uses::unused_async::Values;
 use crate::texts::{Texts, Wanted};
+use crate::trail::Trail;
 use crate::{Config, Finding, Lint, Suggestion};
 use ra_ap_syntax::ast::{self, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
@@ -777,8 +778,13 @@ impl<'k, 't, 'a> Implementations<'k, 't, 'a> {
                 Item::Implements { what, cfg, .. } => {
                     written.insert((what, texts_of(&module.attrs.cfg).chain(texts_of(cfg)).collect()));
                 }
-                Item::Type { name, alias: path, .. } | Item::Use(Use { path, name: Some(name), .. }) => {
-                    if let Some(of) = path.last().filter(|of| *of != name) {
+                Item::Type { name, .. } | Item::Use(Use { name: Some(name), .. }) => {
+                    let last = match item {
+                        Item::Type { alias, .. } => alias.last(),
+                        Item::Use(u) => u.path.last(),
+                        _ => None,
+                    };
+                    if let Some(of) = last.filter(|of| *of != name) {
                         renamed.entry(of.clone()).or_default().push(name.clone());
                     }
                 }
@@ -836,7 +842,7 @@ impl<'k, 't, 'a> Implementations<'k, 't, 'a> {
     }
 }
 
-fn texts_of(cfgs: &[String]) -> impl Iterator<Item = &str> {
+fn texts_of(cfgs: &Trail) -> impl Iterator<Item = &str> {
     cfgs.iter().map(String::as_str)
 }
 
@@ -893,6 +899,14 @@ pub(crate) fn reports_one(krate: &Crate<'_>, config: &Config, lints: &[Lint], mo
     let cfgs: Vec<&str> = module.attrs.cfg.iter().map(String::as_str).collect();
     let levels: Vec<&str> = module.attrs.levels.iter().map(String::as_str).collect();
     lints.iter().any(|&lint| !config.levels_at(lint, &builds, &cfgs, &levels).is_empty())
+}
+
+/// What the answers of [`builds_of`] and [`levels_of`] for a module go by, where nothing is added to what is above it: the same for all the
+/// modules with the same lists above them, and for no other ones of this crate.
+pub(crate) fn above(krate: &Crate<'_>, module: &Module<'_>) -> (usize, usize, bool, Option<usize>) {
+    let is_elsewhere = krate.elsewhere.contains(module.file);
+    let attrs = &module.attrs;
+    (attrs.cfg.address(), attrs.levels.address(), attrs.test, is_elsewhere.then_some(module.above))
 }
 
 /// The builds of the crate that have a node with the attributes `own` in `module`, each by whether it has `cfg(test)`.

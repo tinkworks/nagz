@@ -49,6 +49,9 @@ const FOR_A_FILE_OF_LIBRARIES: usize = 1 << 16;
 /// The most calls that are expanded for one file, those in what others write among them.
 const MOST_CALLS: usize = 1 << 12;
 
+/// The lints on an expression or a pattern of two sides that is the node of their finding: where that ends says whether a definition has a part in it.
+const ON_TWO_SIDES: [Lint; 4] = [Lint::AlmostCompleteRange, Lint::DoubleComparisons, Lint::IntPlusOne, Lint::VerboseBitMask];
+
 /// The lints of [`Within::Written`] on a literal, and on a call of `option_env!`: a definition that goes on after one changes nothing for them.
 const ON_ONE_VALUE: [Lint; 13] = [
     Lint::ApproxConstant,
@@ -303,6 +306,12 @@ impl Expanded {
         self.piece(node.text_range().start().into()).is_some() && self.is_given(node)
     }
 
+    /// Whether `node` ends in a `$b:block` that it has more before: rustc has such a node in the definition, whoever wrote what is before.
+    pub(crate) fn ends_in_a_block_put_there(&self, node: &SyntaxNode) -> bool {
+        let last = usize::from(node.text_range().end()).checked_sub(1).and_then(|at| self.piece(at));
+        last.is_some_and(|p| p.is_block && p.at.start > node.text_range().start().into())
+    }
+
     /// `node` without the parentheses around it that the call didn't give, when it gave what is in them: rustc has the `$e` of a
     /// `($e)` where that is written.
     fn peeled(&self, node: &SyntaxNode) -> SyntaxNode {
@@ -433,24 +442,10 @@ impl Expanded {
         any && all
     }
 
-    /// Whether the definition goes on with the value that `first`, a token of what `given` puts there, begins, as in `$a / 8`, so that a finding of
-    /// `lint` there may be about both. It isn't when that ends in a bracket before the argument does, or has the operator that `lint` is about.
-    fn goes_on_after(&self, first: &SyntaxToken, given: &Piece, lint: Lint) -> bool {
+    /// Whether the definition goes on with the value that `first`, a token of what `given` puts there, begins, as in `$a / 8`, so that a finding
+    /// there may be about both. It isn't when that ends in a bracket before the argument does.
+    fn goes_on_after(&self, first: &SyntaxToken, given: &Piece) -> bool {
         use SyntaxKind as K;
-        let own: &[&str] = match lint {
-            Lint::AlmostCompleteRange => &[".."],
-            Lint::DoubleComparisons => &["&&", "||"],
-            Lint::IntPlusOne => &["<=", ">="],
-            // Not the `&`: `$e == 0` is about both when the call gives `a & 15`.
-            Lint::VerboseBitMask => &["=="],
-            _ => &[],
-        };
-        // The parentheses that the call gives around all of the value: what is in them is the value's own too.
-        let is_around = |t: &SyntaxToken| {
-            t.kind() == K::L_PAREN && t.parent().is_some_and(|group| usize::from(group.text_range().end()) == given.at.end)
-        };
-        let next = |t: &SyntaxToken| std::iter::successors(t.next_token(), SyntaxToken::next_token).find(|t| !t.kind().is_trivia());
-        let around = std::iter::successors(Some(first.clone()), next).take_while(is_around).count();
         let mut depth = 0_usize;
         for token in std::iter::successors(Some(first.clone()), SyntaxToken::next_token).filter(|t| !t.kind().is_trivia()) {
             let at = usize::from(token.text_range().start());
@@ -459,7 +454,6 @@ impl Expanded {
                     K::L_PAREN | K::L_BRACK | K::L_CURLY => depth += 1,
                     K::R_PAREN | K::R_BRACK | K::R_CURLY if depth == 0 => return false,
                     K::R_PAREN | K::R_BRACK | K::R_CURLY => depth -= 1,
-                    _ if depth == around && own.iter().any(|operator| self.text[at..].starts_with(operator)) => return false,
                     _ => {}
                 }
             } else if let Some(piece) = self.piece(at) {
@@ -485,8 +479,8 @@ impl Expanded {
 
     /// Where the file, or the definition of another one, has a finding on `node` that starts at `start`. What a definition begins is there, whatever `$name` it has in
     /// it. `None` for what an argument begins and the definition goes on with, as in `$a == $b`: clippy says nothing of some of it,
-    /// and rustc has the rest at the `$a` or after it.
-    pub(crate) fn place(&self, node: &SyntaxNode, start: TextSize, lint: Lint) -> Option<(Source, TextSize)> {
+    /// and rustc has the rest at the `$a` or after it. `end` is where the node of a finding in the arguments of a macro of std's ends, of which `node` is the call.
+    pub(crate) fn place(&self, node: &SyntaxNode, start: TextSize, end: Option<TextSize>, lint: Lint) -> Option<(Source, TextSize)> {
         let node = &self.peeled(node);
         let own = node.text_range().start();
         // What the call didn't give before what it gave is the parentheses around it. Those that it gave are a part of it to rustc.
@@ -519,11 +513,14 @@ impl Expanded {
         if self.unseen.contains(&at) || first.is_name && whole.as_ref().is_some_and(is_field) {
             return None;
         }
+        // Such as the `a == b || a < b` of `$e && x`, but not the `$e == x || $e < x` that starts with a `p || q`.
+        let is_in_the_value = || ON_TWO_SIDES.contains(&lint) && end.is_some_and(|end| usize::from(end) <= first.at.end);
         // In the arguments of a macro of std's there are only tokens: what a definition's operator follows may be one side of a value.
         if whole.as_ref().is_none_or(|n| n.kind() == SyntaxKind::TOKEN_TREE)
             && first.by == 0
             && !ON_ONE_VALUE.contains(&lint)
-            && token.as_ref().is_some_and(|token| self.goes_on_after(token, first, lint))
+            && !is_in_the_value()
+            && token.as_ref().is_some_and(|token| self.goes_on_after(token, first))
         {
             return None;
         }
@@ -617,10 +614,7 @@ impl Open {
         if !is_macro_use(&module) {
             return None;
         }
-        // To the end of the `mod` around it, or further when that has the attribute too.
-        let out = |m: &SyntaxNode| m.ancestors().skip(1).find(|n| n.kind() == SyntaxKind::MODULE).filter(is_macro_use);
-        let last = std::iter::successors(Some(module.clone()), out).last()?;
-        Some(Open { scope: module.text_range().end()..last.parent()?.text_range().end(), module, names: OnceCell::new() })
+        Some(Open { scope: scope_after(&module)?, module, names: OnceCell::new() })
     }
 
     /// May this give the macro `name` another definition?
@@ -646,6 +640,14 @@ impl Open {
         }
         Some(names)
     }
+}
+
+/// Where `module` gives its macros to what is after it, if it hands them on: to the end of the `mod` around it, or further when that has the
+/// attribute too.
+pub(crate) fn scope_after(module: &SyntaxNode) -> Option<Range<TextSize>> {
+    let out = |m: &SyntaxNode| m.ancestors().skip(1).find(|n| n.kind() == SyntaxKind::MODULE).filter(is_macro_use);
+    let last = std::iter::successors(Some(module.clone()), out).last()?;
+    Some(module.text_range().end()..last.parent()?.text_range().end())
 }
 
 /// `mod name;`: what that hands on is in the [`Given`]s of a file that has any.

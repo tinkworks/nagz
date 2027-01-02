@@ -88,6 +88,7 @@ pub(crate) const LINTS: &[&str] = &[
 /// `no_clippy` holds that nagz finds each.
 pub(crate) const GENERATED: &[&str] = &[
     "clippy::absolute_paths",
+    "clippy::alloc_instead_of_core",
     "clippy::allow_attributes",
     "clippy::allow_attributes_without_reason",
     "clippy::almost_complete_range",
@@ -306,6 +307,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::repr_packed_without_abi",
     "clippy::reserve_after_initialization",
     "clippy::rest_pat_in_fully_bound_structs",
+    "clippy::rest_pattern_accessible_field",
     "clippy::return_and_then",
     "clippy::same_functions_in_if_condition",
     "clippy::same_name_method",
@@ -325,6 +327,8 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::single_char_lifetime_names",
     "clippy::single_element_loop",
     "clippy::single_option_map",
+    "clippy::std_instead_of_alloc",
+    "clippy::std_instead_of_core",
     "clippy::str_to_string",
     "clippy::string_add",
     "clippy::string_add_assign",
@@ -358,6 +362,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::undocumented_unsafe_blocks",
     "clippy::unimplemented",
     "clippy::unnecessary_clippy_cfg",
+    "clippy::unnecessary_rest_pattern",
     "clippy::unnecessary_safety_comment",
     "clippy::unnecessary_safety_doc",
     "clippy::unnecessary_struct_initialization",
@@ -375,6 +380,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::unwrap_used",
     "clippy::upper_case_acronyms",
     "clippy::use_debug",
+    "clippy::use_self",
     "clippy::useless_attribute",
     "clippy::useless_concat",
     "clippy::useless_let_if_seq",
@@ -1302,7 +1308,23 @@ impl Tree {
             return firsts.flat_map(|l| l.tags.clone()).collect();
         }
         let at = usize::try_from(line).unwrap_or(0).wrapping_sub(1);
-        self.files.get(file).and_then(|lines| lines.get(at)).map_or_else(Vec::new, |l| l.tags.clone())
+        let Some(line) = self.files.get(file).and_then(|lines| lines.get(at)) else { return Vec::new() };
+        let mut tags = line.tags.clone();
+        // Any path into std may be the one before the code that has the level, in another file too.
+        if line.text.contains("std::") && self.sets_a_level_of_std_paths() {
+            tags.push("std-path:level");
+        }
+        tags
+    }
+
+    /// Whether an attribute sets a level for the lints on paths into std, by their names or their group's.
+    fn sets_a_level_of_std_paths(&self) -> bool {
+        let is_one = |line: &Line| {
+            let text = line.text.trim_start();
+            text.starts_with('#')
+                && ["clippy::restriction)", "_instead_of_alloc)", "_instead_of_core)"].iter().any(|name| text.contains(name))
+        };
+        self.files.values().flatten().any(is_one)
     }
 }
 

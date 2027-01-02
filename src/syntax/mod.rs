@@ -24,6 +24,7 @@ pub(crate) mod cases;
 pub(crate) mod cognitive;
 pub(crate) mod constructs;
 pub(crate) mod declarations;
+mod definitions;
 pub(crate) mod doc_breaks;
 pub(crate) mod doc_markdown;
 mod docs;
@@ -61,6 +62,7 @@ pub(crate) mod pointers;
 pub(crate) mod provided_methods;
 pub(crate) mod pushes;
 pub(crate) mod raw_strings;
+pub(crate) mod rest_patterns;
 pub(crate) mod restrictions;
 pub(crate) mod result_states;
 pub(crate) mod safe_comments;
@@ -69,15 +71,17 @@ pub(crate) mod scan;
 pub(crate) mod scope;
 pub(crate) use scope::{Name, resolve, segments};
 pub(crate) use std_items::{Std, which};
+pub(crate) mod self_names;
 pub(crate) mod shadowing;
 pub(crate) mod shadows;
 pub(crate) mod shortcuts;
 pub(crate) mod single_imports;
 pub(crate) mod slice_asserts;
+pub(crate) mod std_crates;
 mod std_items;
 pub(crate) mod std_values;
 pub(crate) mod tails;
-mod test_module;
+pub(crate) mod test_module;
 mod trait_impls;
 pub(crate) mod trait_names;
 pub(crate) mod tuple_arrays;
@@ -251,7 +255,7 @@ pub(crate) fn lint(
             let Scope { attrs: of_build, given, .. } = in_build(above.build);
             let mut attrs = above.attrs;
             attrs.extend(of_build.iter().cloned());
-            let scope = Scope { attrs: Rc::new(attrs), given, ..Scope::default() };
+            let scope = Scope { attrs: Rc::new(attrs), given, end: above.end, in_tests: above.in_tests, ..Scope::default() };
             report(lint, node, start, message.into_owned(), &scope);
         });
     }
@@ -523,6 +527,12 @@ static FAMILIES: &[Family] = {
         declared("naming", naming::wants, |node, at, sink| naming::check(node, at.config, at.outside, sink)).of(naming::LINTS),
         declared("absolute_paths", absolute_paths::wants, |node, at, sink| absolute_paths::check(node, at.config, at.outside, sink))
             .of(absolute_paths::LINTS),
+        declared("std_crates", std_crates::wants, |node, at, sink| std_crates::check(node, at.config, at.own, at.outside, sink))
+            .of(std_crates::LINTS),
+        declared("self_names", self_names::wants, |node, at, sink| self_names::check(node, at.config, at.outside, sink))
+            .of(self_names::LINTS),
+        declared("rest_patterns", rest_patterns::wants, |node, at, sink| rest_patterns::check(node, at.config, at.outside, sink))
+            .of(rest_patterns::LINTS),
         declared("groupings", groupings::wants, |node, at, sink| groupings::check(node, at.config, at.outside, sink)).of(groupings::LINTS),
         declared("cases", cases::wants, |node, at, sink| cases::check(node, at.config, at.own, at.outside, sink)).of(cases::LINTS),
         declared("leftovers", leftovers::wants, |node, at, sink| leftovers::check(node, at.config, sink)).of(leftovers::LINTS),
@@ -614,7 +624,7 @@ static FAMILIES: &[Family] = {
         given(
             "patterns",
             |kind| matches!(kind, K::IDENT_PAT | K::RECORD_PAT | K::SLICE_PAT | K::TUPLE_PAT | K::TUPLE_STRUCT_PAT),
-            |node, _, sink| patterns::check(node, sink),
+            |node, at, sink| patterns::check(node, at.config, at.outside, sink),
         )
         .of(&[Lint::RedundantAtRestPattern, Lint::RedundantPattern, Lint::UnneededWildcardPattern]),
         given("let_with_type_underscore", |kind| kind == K::LET_STMT, |node, _, sink| items::underscore_type(node, sink))
@@ -730,6 +740,11 @@ fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, out
 pub(crate) fn declared_in(root: &SyntaxNode) -> impl Fn(&str) -> bool + use<> {
     let facts = options::facts::facts(root, None);
     move |name| facts.declares(name)
+}
+
+/// Does the file `root` give the name `Result` to something else than std's, or an alias of it? An expansion doesn't show that.
+pub(crate) fn has_another_result(root: &SyntaxNode) -> bool {
+    panics::result_fn::is_another_s("Result", &options::facts::facts(root, None))
 }
 
 /// Is `node` where a constant is computed, a `const fn` too?

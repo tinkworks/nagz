@@ -34,6 +34,9 @@
 //! A library may hand on a function of std's that `disallowed-methods` names. When what it hands on is another, the packages that
 //! depend on it by a path are linted too, and so is a package whose own module of the library's name comes or goes.
 //!
+//! What [`crate::cargo_metadata`] says is of all members of the workspace, when any package turns it on. So when a manifest, a `clippy.toml`, a build
+//! script or the attributes of a file change, or a Rust file comes or goes, both sides ask the levels of every package for it, and else neither asks.
+//!
 //! The module tree of each side is walked over the packages of the reached files only, so the work grows
 //! with the change and the packages it touches, not with the repository. So a crate of a package that has no reached file
 //! isn't seen, though it may load one by a `#[path]` or an `include!`. All packages are read only when one of them may decide what the
@@ -299,6 +302,34 @@ fn loading<'a>(sides: [&Whole<'_>; 2], seen: [&mut Summaries; 2], changed: impl 
     all
 }
 
+/// Whether one of the files `changed` may alter the levels of a crate beside what a manifest says: by its attributes, or as a crate's root, or
+/// a package's only file, that comes or goes. `seen` has what is known of each side.
+fn sets_other_levels<'a>(sides: [&Whole<'_>; 2], seen: [&mut Summaries; 2], mut changed: impl Iterator<Item = &'a PathBuf>) -> bool {
+    let [before, after] = seen;
+    changed.any(|path| {
+        let (was, now) = (before.of(sides[0], path), after.of(sides[1], path));
+        (&was.inner, &was.cfgs) != (&now.inner, &now.cfgs) || sides[0].lists(path) != sides[1].lists(path)
+    })
+}
+
+/// Add to `lint` the files that those of `from` load on either side, by any number of `mod`s.
+fn add_loaded_below(sides: [&Whole<'_>; 2], from: &BTreeSet<PathBuf>, lint: &mut HashSet<PathBuf>) {
+    for side in sides {
+        let mut todo: Vec<PathBuf> = from.iter().cloned().collect();
+        let mut seen: HashSet<PathBuf> = from.iter().cloned().collect();
+        while let Some(path) = todo.pop() {
+            let Some(text) = side.text(&path) else { continue };
+            // Whether a file's modules live beside it isn't known here, so both places count.
+            let Summary { mods, in_macros, .. } = summarize(&text);
+            let decls = mods.iter().chain(&in_macros);
+            let below = decls.flat_map(|m| [true, false].into_iter().flat_map(|beside| may_load(&path, beside, m, side)));
+            let new: Vec<PathBuf> = below.map(|(child, _)| child).filter(|p| seen.insert(p.clone())).collect();
+            lint.extend(new.iter().cloned());
+            todo.extend(new);
+        }
+    }
+}
+
 /// What `changed` (paths as both sides name them) reaches: the files to lint on both sides and the
 /// packages to read for their module trees.
 pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf], threads: usize) -> Scope {
@@ -352,7 +383,8 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf], thr
         under.push(head.root().to_path_buf());
         all_from.push(head.root().to_path_buf());
     }
-    if changed.iter().any(|p| is_config(p)) || sets_names(sides, changed) {
+    let by_config = changed.iter().any(|p| is_config(p)) || sets_names(sides, changed);
+    if by_config {
         // A manifest may turn on a feature of another package, and a new build script or cargo's configuration names in a `cfg`.
         let [was, now] = sides.map(|side| enabled(side));
         for dir in was.keys().chain(now.keys()).filter(|dir| was.get(*dir) != now.get(*dir) || declares_another(sides, dir, changed)) {
@@ -391,26 +423,13 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf], thr
             }
         }
     }
-    for side in sides {
-        let mut todo: Vec<PathBuf> = from.iter().cloned().collect();
-        let mut seen: HashSet<PathBuf> = from.iter().cloned().collect();
-        while let Some(path) = todo.pop() {
-            let Some(text) = side.text(&path) else { continue };
-            // Whether a file's modules live beside it isn't known here, so both places count.
-            let Summary { mods, in_macros, .. } = summarize(&text);
-            let decls = mods.iter().chain(&in_macros);
-            let below = decls.flat_map(|m| [true, false].into_iter().flat_map(|beside| may_load(&path, beside, m, side)));
-            let new: Vec<PathBuf> = below.map(|(child, _)| child).filter(|p| seen.insert(p.clone())).collect();
-            lint.extend(new.iter().cloned());
-            todo.extend(new);
-        }
-    }
+    add_loaded_below(sides, &from, &mut lint);
     let dirs: HashSet<&Path> = lint.iter().filter_map(|p| p.parent()).collect();
     let mut read: BTreeSet<PathBuf> = dirs.into_iter().map(|dir| package_of(&dir.join("a"), &sides)).collect();
-    let of_package = |path: &Path| package_of(path, &sides);
-    let (packages, by_library) = if all { Default::default() } else { dependents([base, head], changed, &of_package) };
+    let (packages, by_library) = if all { Default::default() } else { dependents([base, head], changed, &|path| package_of(path, &sides)) };
     read.extend(packages);
-    Scope { read: read.into_iter().collect(), all, by_library, lint }
+    let members = by_config || sets_other_levels(sides, [&mut before, &mut after], changed.iter().filter(|p| lint.contains(*p)));
+    Scope { read: read.into_iter().collect(), all, by_library, lint, members }
 }
 
 /// The item path of each `(line, column)` in `text` (1-based, column in characters): empty for a place in no item, and for

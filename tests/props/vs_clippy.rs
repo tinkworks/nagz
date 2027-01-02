@@ -94,11 +94,24 @@ const KNOWN: &[Known] = &[
         way: Way::NagzSilent,
         note: "Lint::gap: a glob that nothing uses, as what it gives isn't looked at, wherever its module is",
     },
+    Known {
+        tag: "std-path:level",
+        lints: &["clippy::alloc_instead_of_core", "clippy::std_instead_of_alloc", "clippy::std_instead_of_core"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: clippy gives a path into std the level of the code that has the next one",
+    },
+    Known {
+        tag: "std-path:level",
+        lints: &["clippy::alloc_instead_of_core", "clippy::std_instead_of_alloc", "clippy::std_instead_of_core"],
+        way: Way::NagzExtra,
+        note: "Lint::gap: clippy gives a path into std the level of the code that has the next one",
+    },
 ];
 
 /// The lints that say nothing of code under a `cfg` that nagz can't tell to be on, such as one that a build script may set.
 const NEED_A_BUILD: &[&str] = &[
     "clippy::absolute_paths",
+    "clippy::alloc_instead_of_core",
     "clippy::arbitrary_source_item_ordering",
     "clippy::as_conversions",
     "clippy::as_pointer_underscore",
@@ -187,6 +200,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::ref_patterns",
     "clippy::renamed_function_params",
     "clippy::rest_pat_in_fully_bound_structs",
+    "clippy::rest_pattern_accessible_field",
     "clippy::return_and_then",
     "clippy::same_name_method",
     "clippy::search_is_some",
@@ -201,6 +215,8 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::similar_names",
     "clippy::single_char_lifetime_names",
     "clippy::single_option_map",
+    "clippy::std_instead_of_alloc",
+    "clippy::std_instead_of_core",
     "clippy::str_to_string",
     "clippy::string_add",
     "clippy::string_add_assign",
@@ -215,6 +231,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::try_err",
     "clippy::tuple_array_conversions",
     "clippy::type_repetition_in_bounds",
+    "clippy::unnecessary_rest_pattern",
     "clippy::unnecessary_safety_comment",
     "clippy::unnecessary_self_imports",
     "clippy::unnecessary_struct_initialization",
@@ -225,6 +242,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::unused_rounding",
     "clippy::unwrap_in_result",
     "clippy::use_debug",
+    "clippy::use_self",
     "clippy::useless_let_if_seq",
     "clippy::verbose_file_reads",
     "clippy::while_float",
@@ -232,7 +250,13 @@ const NEED_A_BUILD: &[&str] = &[
 ];
 
 /// The lints whose findings are in `Cargo.toml`, where no code is: an entry for any lint is about code, and excuses none of these.
-const OF_THE_MANIFEST: &[&str] = &["clippy::lint_groups_priority"];
+const OF_THE_MANIFEST: &[&str] = &[
+    "clippy::cargo_common_metadata",
+    "clippy::lint_groups_priority",
+    "clippy::negative_feature_names",
+    "clippy::redundant_feature_names",
+    "clippy::wildcard_dependencies",
+];
 
 /// Writes `files` as a crate, and what clippy and nagz report for it.
 pub(crate) fn compare(files: &std::collections::BTreeMap<String, String>) -> Result<(BTreeSet<Found>, BTreeSet<Found>), String> {
@@ -395,6 +419,11 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
                 ("src/lib.rs", "mod a;\nuse self::a::*;\n".into()),
                 ("src/a.rs", "pub fn g() -> u8 {\n    1\n}\n".into()),
             ],
+        ),
+        // Both ways: the `warn` holds for the path before its item, and not for the one in it.
+        (
+            "std-path:level",
+            lib("#![allow(clippy::useless_attribute)]\npub use std::rc::Rc as A;\n#[warn(clippy::std_instead_of_alloc)]\npub use std::rc::Rc as B;\npub fn f<T: Clone>(_: T) {}\n"),
         ),
     ]
 }
@@ -822,7 +851,11 @@ fn what_a_body_has_is_no_use_of_an_import_called_so() {
         ("self::x::stat", "pub fn g(stat: u8) { println!(\"{:?}\", std::ptr::null::<u8>() as *const (u8, stat)); }", false),
         ("self::x::stat", "pub fn g(stat: u8) { println!(\"{:?}\", std::ptr::null_mut::<u8>() as *mut stat); }", false),
         ("self::x::stat", "pub fn g(stat: u8) { println!(\"{}\", std::mem::size_of::<&stat>()); }", false),
+        ("self::x::stat", "pub fn g(stat: u8) { println!(\"{}\", std::mem::size_of::<&dyn Fn(u8) -> stat>()); }", false),
+        ("self::x::stat", "pub fn g(stat: u8) { println!(\"{}\", std::mem::size_of::<&dyn Fn() -> (u8, stat)>()); }", false),
+        ("self::x::stat", "pub fn g(stat: u8) { println!(\"{}\", Ok::<&dyn Fn() -> u8, stat>(&|| 1).is_ok()); }", false),
         ("self::x::stat", "pub fn g(stat: u8) { println!(\"{} {}\", stat, stat { a: 1 }.a); }", false),
+        ("self::x::stat", "pub fn g(stat: u8) { println!(\"{} {}\", std::mem::size_of::<&dyn Fn() -> u8>(), stat); }", true),
         ("self::x::stat", "pub fn g(stat: u8) { println!(\"{} {}\", std::mem::size_of::<(u8, u8)>(), (stat, 1).0); }", true),
         ("self::x::cap", "pub fn g(a: u8) -> u8 { match a { cap => 1, _ => 0 } }", false),
         ("self::x::cap", "pub fn g(r: u8) -> u8 { const K: u8 = cap; K + r }", false),
@@ -842,6 +875,106 @@ fn what_a_body_has_is_no_use_of_an_import_called_so() {
         for file in [format!("examples/e{n}.rs"), format!("examples/d{n}/main.rs")] {
             let is_found = |all: &BTreeSet<Found>| all.iter().any(|f| f.0 == file && f.1 == 4 && f.2 == "unused_imports");
             assert_eq!((is_found(&theirs), is_found(&ours)), (*is_unused, *is_unused), "{file}: use {import}; {code}");
+        }
+    }
+}
+
+/// #42: clippy has a loop that a macro's call gives whole by the function or the closure around it, which may be around the call, or written by the
+/// definition. The macros are the file's own, and those of another file.
+#[test]
+fn a_loop_that_a_call_gives_is_found_by_what_is_around_the_call() {
+    // The code, and how many of its loops are found.
+    let cases = [
+        ("pub fn f() { id!(loop {}) }", 1),
+        ("pub fn f() -> ! { id!(loop {}) }", 0),
+        ("pub fn f() { tt! { let _a = 1; loop { g(); } } }", 1),
+        ("pub fn f() { id!(loop { return; }) }", 0),
+        ("pub fn f() { id!(loop { break; }) }", 0),
+        ("pub fn f() { id!(loop { h(); }) }", 0),
+        // A function of std's that returns `!`, by an import in the body.
+        ("pub fn f() { use std::process::abort as quit; loop { quit(); } }", 0),
+        ("pub fn f() { use std::process::abort as quit; id!(loop { quit(); }) }", 0),
+        ("pub fn f() { fn quit() {} tt! { { use std::process::abort as quit; loop { quit(); } } } }", 0),
+        ("pub fn f() { fn quit() {} tt! { loop { quit(); } } }", 1),
+        ("pub fn f() { { use std::process::abort as quit; } fn quit() {} loop { quit(); } }", 1),
+        // One of the crate's own with a name of std's.
+        ("pub mod m { pub fn exit() {} } pub fn f() { use self::m::exit as quit; loop { quit(); } }", 1),
+        ("pub mod m { pub fn exit() {} } pub fn f() { use self::m::exit as quit; id!(loop { quit(); }) }", 1),
+        ("pub fn f() { let _c = || id!(loop {}); }", 1),
+        ("pub fn f() { let _c = || -> ! { id!(loop {}) }; }", 0),
+        ("pub fn f() -> ! { let c = || { id!(loop {}) }; c(); h() }", 1),
+        ("pub fn f() { let _c = async { id!(loop {}) }; }", 0),
+        ("pub async fn f() { async { id!(loop {}) }.await; }", 1),
+        ("pub async fn f() { id!(loop {}) }", 1),
+        ("pub fn f() { let _c = async || { id!(loop {}) }; }", 0),
+        ("pub fn f() { let _c = id!(async { loop {} }); }", 0),
+        ("pub fn f() { let _ = closes!(loop {}); }", 1),
+        ("pub fn f() -> ! { let _ = closes!(loop {}); h() }", 1),
+        ("pub fn f() { let _ = never_closes!(loop {}); }", 0),
+        ("pub fn f() { let _ = asy!(loop {}); }", 0),
+        ("func!(loop {});", 1),
+        ("funcn!(loop {});", 0),
+        ("pub fn f() { id!(id!(loop {})) }", 1),
+        ("pub fn f() -> ! { id!(id!(loop {})) }", 0),
+        ("pub fn f() -> ! { let _ = id!(|| id!(loop {})); h() }", 1),
+        ("pub fn f() { letv!(loop { g(); }); }", 1),
+        ("pub fn f() { twice!(loop { g(); }) }", 1),
+        ("pub fn f() { outer!(loop { g(); }) }", 1),
+        ("pub struct S; impl S { pub fn f(&self) { id!(loop {}) } pub fn i(&self) -> ! { id!(loop {}) } }", 1),
+        ("pub trait T { fn f() { tt!(loop {}) } }", 1),
+        ("pub const C: fn() = { fn q() { id!(loop {}) } q };", 1),
+        ("pub fn f() { tt! { 'a: loop { 'b: loop { continue 'a; } } } }", 1),
+        ("pub fn f() { 'a: loop { id!(loop { break 'a; }) } }", 0),
+        ("pub fn f() { tt! { println!(\"{:?}\", loop { g(); }) } }", 1),
+        ("pub fn f() -> ! { tt! { println!(\"{:?}\", loop { g(); }); } h() }", 0),
+        ("pub fn f() { tt!(loop { #[cfg(test)] return; }) }", 1),
+        ("pub fn f() { tt!(loop { #[cfg(unix)] return; }) }", 0),
+        ("#[cfg(any())] pub fn f() { id!(loop {}) }", 0),
+        ("pub fn f() { #[allow(clippy::infinite_loop)] { id!(loop {}) } }", 0),
+        // A loop that the definition has a part in.
+        ("pub fn f() { own!(g()) }", 0),
+        ("pub fn f() { body!({ g(); }) }", 0),
+        ("pub fn f() { kw!(loop { g(); }) }", 0),
+        ("pub fn f() { two!(loop { g(); }) }", 1),
+        ("pub fn f() { blk!({ loop { g(); } }) }", 1),
+    ];
+    let allowed = "#![allow(unused, clippy::all)]\n#![warn(clippy::infinite_loop)]\n";
+    let macros = [
+        "id { ($e:expr) => { $e }; }",
+        "tt { ($($t:tt)*) => { $($t)* }; }",
+        "two { ($l:tt $b:tt) => { $l $b }; }",
+        "kw { ($l:tt $b:block) => { $l $b }; }",
+        "blk { ($b:block) => { $b }; }",
+        "own { ($e:expr) => { loop { $e; } }; }",
+        "body { ($b:block) => { loop $b }; }",
+        "closes { ($e:expr) => { || $e }; }",
+        "never_closes { ($e:expr) => { || -> ! { $e } }; }",
+        "asy { ($e:expr) => { async { $e } }; }",
+        "func { ($e:expr) => { pub fn f() { $e } }; }",
+        "funcn { ($e:expr) => { pub fn f() -> ! { $e } }; }",
+        "letv { ($e:expr) => { let _v = $e; }; }",
+        "twice { ($e:expr) => { if g() { $e } else { $e } }; }",
+        "outer { ($e:expr) => { id!($e) }; }",
+    ];
+    let macros: String = macros.iter().map(|m| format!("macro_rules! {m}\n")).collect();
+    let functions = "fn g() -> bool { true }\nfn h() -> ! { panic!() }";
+    let mut files = vec![
+        ("Cargo.toml".to_string(), format!("{MANIFEST_2021}[workspace]\n")),
+        (
+            "src/lib.rs".to_string(),
+            format!("{allowed}#[macro_use]\nmod macros;\n{}", (0..cases.len()).map(|n| format!("mod m{n};\n")).collect::<String>()),
+        ),
+        ("src/macros.rs".to_string(), macros.clone()),
+    ];
+    for (n, (code, _)) in cases.iter().enumerate() {
+        files.push((format!("src/m{n}.rs"), format!("{code}\n{functions}\n")));
+        files.push((format!("examples/e{n}.rs"), format!("{allowed}{macros}{code}\n{functions}\nfn main() {{}}\n")));
+    }
+    let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    for (n, (code, want)) in cases.iter().enumerate() {
+        for file in [format!("src/m{n}.rs"), format!("examples/e{n}.rs")] {
+            let count = |all: &BTreeSet<Found>| all.iter().filter(|f| f.0 == file && f.2 == "clippy::infinite_loop").count();
+            assert_eq!((count(&theirs), count(&ours)), (*want, *want), "{file}: {code}");
         }
     }
 }
@@ -1671,6 +1804,104 @@ fn what_only_a_build_that_a_target_lacks_names_is_unused() {
     assert_eq!(of("examples/ex.rs"), [vec![3, 6], vec![9], vec![12]]);
 }
 
+/// Each line has what only tests name, under another `cfg` too.
+const NAMED_BY_TESTS_UNDER_A_CFG: &str = "#![allow(clippy::all)]
+pub mod a1 { macro_rules! m1 { () => {}; } #[cfg(feature = \"off\")] #[cfg(test)] pub fn g() { m1!(); } }
+pub mod a2 { macro_rules! m2 { () => {}; } #[cfg(feature = \"on\")] #[cfg(test)] pub fn g() { m2!(); } }
+pub mod a3 { macro_rules! m3 { () => {}; } #[cfg(feature = \"off\")] #[test] fn g() { m3!(); } }
+pub mod a4 { macro_rules! m4 { () => {}; } #[cfg(feature = \"on\")] #[test] fn g() { m4!(); } }
+pub mod a5 { macro_rules! m5 { () => {}; } #[cfg(all(test, feature = \"off\"))] pub fn g() { m5!(); } }
+pub mod a6 { macro_rules! m6 { () => {}; } #[cfg(all(test, feature = \"on\"))] pub fn g() { m6!(); } }
+pub mod a7 { macro_rules! m7 { () => {}; } #[cfg(feature = \"off\")] mod n { #[test] fn g() { m7!(); } } }
+pub mod a8 { macro_rules! m8 { () => {}; } #[cfg(feature = \"off\")] #[cfg(test)] pub fn g() { m8!(); } #[cfg(test)] pub fn h() { m8!(); } }
+#[cfg(test)] pub mod a9 { macro_rules! m9 { () => {}; } #[cfg(feature = \"off\")] pub fn g() { m9!(); } }
+#[cfg(test)] pub mod a10 { macro_rules! m10 { () => {}; } #[test] fn g() { m10!(); } }
+#[cfg(test)] pub mod a11 { #[cfg(feature = \"on\")] macro_rules! m11 { () => {}; } #[cfg(feature = \"on\")] #[test] fn g() { m11!(); } }
+pub mod b1 { use std::fmt; #[cfg(feature = \"off\")] #[cfg(test)] pub fn g(_: fmt::Error) {} }
+pub mod b2 { use std::fmt; #[cfg(feature = \"on\")] #[cfg(test)] pub fn g(_: fmt::Error) {} }
+pub mod b3 { use crate::c1::f as u8; #[cfg(feature = \"off\")] #[cfg(test)] pub fn g(_: u8) {} }
+pub mod c1 { pub fn f() {} }
+pub mod c2 { fn f() {} #[cfg(feature = \"off\")] #[test] fn g() { f() } }
+pub mod c3 { fn f() {} #[cfg(feature = \"on\")] #[test] fn g() { f() } }
+";
+
+/// #42: seed 990101. A name that only tests have is none either where another `cfg` around it is off, which shows in a target that has no
+/// build without `cfg(test)`.
+#[test]
+fn what_only_tests_under_a_cfg_that_is_off_name_is_unused() {
+    let files = [
+        ("Cargo.toml", format!("{MANIFEST_2021}[features]\ndefault = [\"on\"]\non = []\noff = []\n[workspace]\n")),
+        ("src/lib.rs", NAMED_BY_TESTS_UNDER_A_CFG.to_string()),
+        ("tests/it.rs", NAMED_BY_TESTS_UNDER_A_CFG.to_string()),
+    ];
+    let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let lines = |file: &str, lint: &str| -> Vec<u32> { theirs.iter().filter(|f| f.0 == file && f.2 == lint).map(|f| f.1).collect() };
+    let of = |file: &str| ["unused_macros", "unused_imports", "dead_code"].map(|lint| lines(file, lint));
+    assert_eq!(of("src/lib.rs"), [vec![2, 3, 4, 5, 6, 7, 8, 9, 10], vec![13, 14, 15], vec![17, 18]]);
+    assert_eq!(of("tests/it.rs"), [vec![2, 4, 6, 8, 10], vec![13, 15], vec![17]]);
+}
+
+/// What is around a use in another file than what it uses: on the `mod` of that file, in the file, and whether the library and an
+/// integration test have the finding then.
+const USED_IN_ANOTHER_FILE: &[(&str, &str, bool, bool)] = &[
+    ("", "", false, false),
+    ("", "#[cfg(feature = \"off\")]", true, true),
+    ("", "#![cfg(feature = \"off\")]", true, true),
+    ("#[cfg(feature = \"off\")]", "", true, true),
+    ("", "#[cfg_attr(all(), cfg(feature = \"off\"))]", true, true),
+    ("", "#[cfg(windows)]", true, true),
+    ("", "#[cfg(not(debug_assertions))]", true, true),
+    ("", "#[cfg(feature = \"on\")]", false, false),
+    ("#[cfg(feature = \"on\")]", "", false, false),
+    ("", "#[cfg(unix)]", false, false),
+    // The one before the use is about something else.
+    ("", "#[cfg(feature = \"off\")] pub fn z() {}", false, false),
+    // What one of the two builds has.
+    ("", "#[cfg(test)]", true, false),
+    ("", "#[cfg(not(test))]", true, true),
+    ("#[cfg(not(test))]", "", true, true),
+    ("#[cfg(not(test))]", "#[cfg(test)]", true, true),
+    ("", "#[cfg(all(test, feature = \"on\"))]", true, false),
+    ("", "#[cfg(all(test, feature = \"off\"))]", true, true),
+    ("", "#[cfg(any(test, feature = \"off\"))]", true, false),
+    ("#[cfg(test)]", "#[cfg(feature = \"off\")]", true, true),
+    // A file that two `mod`s load, one of which is off.
+    ("#[cfg(feature = \"off\")] #[path = \"b.rs\"] pub mod c; #[path = \"b.rs\"]", "", false, false),
+];
+
+/// #42: what only code of another file names is unused where no build here has that code.
+#[test]
+fn what_only_code_of_another_file_under_a_cfg_that_is_off_names_is_unused() {
+    let mut files =
+        vec![("Cargo.toml".to_string(), format!("{MANIFEST_2021}[features]\ndefault = [\"on\"]\non = []\noff = []\n[workspace]\n"))];
+    let (mut root, mut expected) = ("#![allow(clippy::all)]\n".to_string(), BTreeSet::new());
+    for (i, (on_mod, in_file, in_lib, in_test)) in USED_IN_ANOTHER_FILE.iter().enumerate() {
+        for (lint, of, by) in [
+            ("unused_imports", "use std::fmt;".to_string(), "pub fn g(_: super::fmt::Error) {}".to_string()),
+            ("unused_macros", format!("macro_rules! m{i} {{ () => {{}}; }}"), format!("pub fn g() {{ m{i}!(); }}")),
+            ("dead_code", "fn f() {}".to_string(), "pub fn g() { super::f() }".to_string()),
+        ] {
+            let name = format!("{lint}_{i}");
+            root += &format!("pub mod {name};\n");
+            for (dir, is_found) in [("src", in_lib), ("tests/it", in_test)] {
+                files.push((format!("{dir}/{name}/mod.rs"), format!("{of}\n{on_mod} pub mod b;\n")));
+                files.push((format!("{dir}/{name}/b.rs"), format!("{in_file}\n{by}\n")));
+                if *is_found {
+                    expected.insert((format!("{dir}/{name}/mod.rs"), 1, lint.to_string()));
+                }
+            }
+        }
+    }
+    files.extend(["src/lib.rs", "tests/it/main.rs"].map(|path| (path.to_string(), root.clone())));
+    let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let of = |found: BTreeSet<Found>| -> BTreeSet<Found> { found.into_iter().filter(|f| f.0.ends_with("/mod.rs")).collect() };
+    // In an integration test all that only `g` names is dead, as nothing calls that: `compare` leaves out what nagz doesn't say of it.
+    assert_eq!(of(theirs), expected);
+}
+
 /// #42: seed 9105. A macro's call that no build here has loads no file, so one beside the crate with a `#[path]` leaves nothing open.
 #[test]
 fn a_call_under_a_cfg_that_is_off_may_load_no_file() {
@@ -2352,6 +2583,8 @@ fn a_to_string_on_a_type_of_another_module_is_found_in_the_builds_that_clippy_fi
             "pub mod g {{ {given} }}\nuse g::*;\npub struct ZZ;\nimpl ZZ {{\npub fn to_string(&self) -> String {{ todo!() }}\n}}\n"
         );
         shapes.push(text.clone());
+        // #394: whether it has parameters says nothing of the name.
+        shapes.push(text.replace("struct ZZ;", "struct ZZ<T>(T);").replace("impl ZZ {", "impl<T> ZZ<T> {"));
         if is_found {
             shapes.push(text + &display("ZZ"));
         }
@@ -2451,6 +2684,7 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
     ("import", &[("src/lib.rs", 2, "clippy::wildcard_imports")], &[]),
     ("import:glob", &[("src/lib.rs", 2, "unused_imports")], &[]),
+    ("std-path:level", &[("src/lib.rs", 2, "clippy::std_instead_of_alloc")], &[("src/lib.rs", 4, "clippy::std_instead_of_alloc")]),
 ];
 
 fn found(of: Expected) -> BTreeSet<Found> {
@@ -2574,8 +2808,11 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
             &[]
         };
         assert_eq!(new, silent, "{cfg} with a build script");
-        // Another tool's name takes what waits for the crate with it (`silent`).
-        assert!(of_lib(&found).len() * 3 > all.len(), "{cfg}: {} of {}", of_lib(&found).len(), all.len());
+        // Another tool's name takes what waits for the crate with it (`silent`), and what needs a build: the rest is counted, so that a new
+        // lint that needs one doesn't change the share.
+        let count = |found: &BTreeSet<Found>| found.iter().filter(|(.., lint)| !NEED_A_BUILD.contains(&lint.as_str())).count();
+        let (some, every) = (count(&of_lib(&found)), count(&all));
+        assert!(some * 2 > every, "{cfg}: {some} of {every}");
     }
     // Clippy's build may have the processor's feature or not, which nagz doesn't ask rustc.
     let lib = "#[cfg(target_feature = \"avx512f\")]\npub fn f() -> u8 {\n    return 1;\n}\n";
@@ -2882,6 +3119,94 @@ fn each_snippet_breaks_its_lint_for_both() {
         assert!(more.is_empty() && less.is_empty(), "edition {edition}: nagz only:\n{more}clippy only:\n{less}");
     }
     assert!(missing.is_empty(), "snippets without a finding of their lint: {missing:?}");
+}
+
+/// The lints on what `cargo metadata` says.
+const OF_THE_PACKAGES: [&str; 4] =
+    ["clippy::cargo_common_metadata", "clippy::negative_feature_names", "clippy::redundant_feature_names", "clippy::wildcard_dependencies"];
+
+/// What clippy says of packages in the workspace at `root`, by its message: it gives no place.
+fn said_of_packages(root: &Path) -> BTreeSet<(String, String)> {
+    let out = std::process::Command::new("cargo")
+        .args(["clippy", "--message-format=json", "--quiet", "--offline", "--workspace", "--all-targets"])
+        .current_dir(root)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env_remove("CLIPPY_CONF_DIR")
+        .env("CARGO_INCREMENTAL", "0")
+        .output()
+        .expect("cargo clippy");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let messages = String::from_utf8_lossy(&out.stdout).into_owned();
+    let messages = messages.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok());
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    let found = messages.map(|m| (text(&m["message"]["code"]["code"]), text(&m["message"]["message"])));
+    found.filter(|(lint, _)| OF_THE_PACKAGES.contains(&lint.as_str())).collect()
+}
+
+/// The lints on what `cargo metadata` says are about every member, whichever crate clippy compiles; `wildcard_dependencies` is about the
+/// first alone, and a test that cargo resolves offline has none of a registry's: the fixture `cargo_metadata.toml.txt` has those.
+#[test]
+fn what_clippy_says_of_packages_is_about_all_members() {
+    let package = |name: &str, more: &str| format!("[package]\nname = \"{name}\"\nedition = \"2021\"\n{more}");
+    let whole =
+        "version = \"0.1.0\"\ndescription = \"d\"\nlicense = \"MIT\"\nrepository = \"r\"\nkeywords = [\"k\"]\ncategories = [\"c\"]\n";
+    let on = "#![warn(clippy::cargo)]\n";
+    let workspace = "[workspace]\nmembers = [\"m*\", \"z\"]\nexclude = [\"out\"]\n[workspace.package]\nversion = \"0.1.0\"\npublish = false\nkeywords = [\"\"]\ncategories = [\"c\"]\n";
+    // `out` is no member, `by-path` is one by the dependency on it.
+    let members = || {
+        vec![
+            ("m1/Cargo.toml", package("m1", "version.workspace = true\nkeywords.workspace = true\n[features]\nno-std = []\n")),
+            (
+                "m2/Cargo.toml",
+                package("m2", "version = \"0.1.0\"\npublish.workspace = true\ncategories.workspace = true\n[features]\nno-std = []\n"),
+            ),
+            (
+                "z/Cargo.toml",
+                package(
+                    "z",
+                    "[features]\nuse-z-support = []\n[dependencies]\nwith-path = { path = \"../by-path\", package = \"by-path\", version = \"*\", optional = true }\n",
+                ),
+            ),
+            ("by-path/Cargo.toml", package("by-path", whole).replace("\"MIT\"", "\"\"")),
+            ("out/Cargo.toml", package("out", "version = \"0.1.0\"\n[features]\nno-out = []\n")),
+        ]
+    };
+    for (name, root, lib, options, found) in [
+        ("virtual", String::new(), on, "", 10),
+        ("unpublished too", String::new(), on, "cargo-ignore-publish = true\n", 19),
+        ("a root with a package", package("root", "version = \"0.1.0\"\n"), on, "", 15),
+        ("off", String::new(), "", "", 0),
+        ("one on", String::new(), "#![warn(clippy::negative_feature_names)]\n", "", 1),
+        ("one off", String::new(), "#![warn(clippy::cargo)]\n#![allow(clippy::cargo_common_metadata)]\n", "", 4),
+    ] {
+        let mut files: std::collections::BTreeMap<String, String> =
+            members().into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+        for dir in ["m2", "z", "by-path", "out"] {
+            files.insert(format!("{dir}/src/lib.rs"), String::new());
+        }
+        // One crate alone turns them on.
+        files.insert("m1/src/lib.rs".into(), lib.into());
+        if !root.is_empty() {
+            files.insert("src/lib.rs".into(), String::new());
+        }
+        files.insert("Cargo.toml".into(), root + workspace);
+        files.insert("clippy.toml".into(), options.into());
+        let toolchain = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("rust-toolchain.toml")).expect("a file");
+        files.insert("rust-toolchain.toml".into(), toolchain);
+        let dir = Scratch::new("packages");
+        dir.write(&files);
+        let ours: BTreeSet<(String, String)> = lint_tree(&dir.0, &Config::with_every_preview(), &mut Cache::default(), 2)
+            .findings
+            .into_iter()
+            .map(|(_, f)| (f.lint.name().to_string(), f.message))
+            .filter(|(lint, _)| OF_THE_PACKAGES.contains(&lint.as_str()))
+            .collect();
+        let theirs = said_of_packages(&dir.0);
+        assert_eq!(ours, theirs, "{name}");
+        assert_eq!(theirs.len(), found, "{name}: {theirs:#?}");
+    }
 }
 
 /// `lint_groups_priority` has the level that the attributes of each crate's root give it, or the command line.

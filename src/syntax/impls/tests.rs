@@ -194,6 +194,91 @@ fn an_impl_for_an_alias_is_one_for_the_type() {
 }
 
 #[test]
+fn the_argument_of_the_trait_may_be_another_name_of_the_type() {
+    let of = |aliases: &str, head: &str| {
+        let hash = format!("#[derive(Hash)]\npub struct A;\n{aliases}\nimpl PartialEq<{head} {{}}\n");
+        let ord = hash.replace("Hash", "Ord").replace("PartialEq", "PartialOrd");
+        let found = places(Lint::DerivedHashWithManualEq, &hash).len();
+        assert_eq!(places(Lint::DeriveOrdXorPartialOrd, &ord).len(), found, "{aliases} {head}");
+        found
+    };
+    for head in ["A> for B", "B> for A", "(B)> for A", "C> for B", "C> for A"] {
+        assert_eq!(of("type B = A;\ntype C = B;", head), 1, "{head}");
+    }
+    // Another type: one of the file, a primitive one, and what has the type in it.
+    for alias in ["pub struct D;\ntype B = D;", "type B = u8;", "type B = Vec<A>;", "type B = &'static A;"] {
+        assert_eq!(of(alias, "B> for A"), 0, "{alias}");
+    }
+    assert_eq!(of("pub struct D;", "D> for A"), 0);
+    // The type is one in both builds, and the alias is of it in one of them: the one that has the `impl`, or not.
+    let two = |on: &str, off: &str, imp: &str| format!("#[cfg({on})]\ntype B = A;\n#[cfg({off})]\ntype B = u8;\n#[cfg({imp})]");
+    assert_eq!(of(&two("test", "not(test)", "all()"), "B> for A"), 1);
+    assert_eq!(of(&two("not(test)", "test", "all()"), "B> for A"), 1);
+    assert_eq!(of(&two("test", "not(test)", "test"), "B> for A"), 1);
+    assert_eq!(of(&two("not(test)", "test", "test"), "B> for A"), 0);
+    assert_eq!(of(&two("target_feature = \"avx\"", "not(target_feature = \"avx\")", "all()"), "B> for A"), 0);
+    // The alias is of the type for one argument only.
+    let generic = "#[derive(Hash)]\npub struct G<T>(T);\ntype B = G<u8>;\nimpl<T> PartialEq<B> for G<T> {}\n";
+    assert_eq!(places(Lint::DerivedHashWithManualEq, generic), []);
+}
+
+#[test]
+fn an_import_that_renames_the_type_is_another_name_of_it() {
+    let of = |imports: &str, head: &str| {
+        let hash = format!("#[derive(Hash)]\npub struct A;\n{imports}\nimpl PartialEq{head} {{}}\n");
+        let ord = hash.replace("Hash", "Ord").replace("PartialEq", "PartialOrd");
+        let found = places(Lint::DerivedHashWithManualEq, &hash).len();
+        assert_eq!(places(Lint::DeriveOrdXorPartialOrd, &ord).len(), found, "{imports} {head}");
+        found
+    };
+    for imports in [
+        "use self::A as B;",
+        "use self::{A as B};",
+        "use self::A as C;\nuse self::C as B;",
+        "type C = A;\nuse self::C as B;",
+        "use self::A as C;\ntype B = C;",
+    ] {
+        for head in ["<B> for A", "<A> for B", "<B> for B", " for B", "<(B)> for A"] {
+            assert_eq!(of(imports, head), 1, "{imports} {head}");
+        }
+    }
+    // Another type, what the file doesn't have, a parameter with the name, and a circle.
+    for imports in ["pub struct D;\nuse self::D as B;", "use a::A as B;", "use self::m::A as B;", "use self::B as C;\nuse self::C as B;"] {
+        assert_eq!(of(imports, "<B> for A"), 0, "{imports}");
+    }
+    assert_eq!(of("use self::A as B;", "<B> for A where A: Sized"), 1);
+    assert_eq!(
+        places(Lint::DerivedHashWithManualEq, "#[derive(Hash)]\npub struct A;\nuse self::A as B;\nimpl<B> PartialEq<B> for A {}\n"),
+        []
+    );
+    // A build without the import may have another type by the name.
+    for (cfg, want) in [("test", 1), ("not(test)", 1), ("target_os = \"none\"", 0), ("target_feature = \"avx\"", 0)] {
+        assert_eq!(of(&format!("#[cfg({cfg})]\nuse self::A as B;"), "<B> for A"), want, "{cfg}");
+    }
+    assert_eq!(of("#[cfg(not(test))]\nuse self::A as B;\n#[cfg(test)]", "<B> for A"), 0);
+    // From a module inside, and from a body.
+    let inside = |within: &str| places(Lint::DerivedHashWithManualEq, &format!("#[derive(Hash)]\npub struct A;\n{within}\n"));
+    assert_eq!(inside("mod i { use super::A as B; impl PartialEq<B> for B {} }"), [(1, 10)]);
+    assert_eq!(inside("mod i { use super::A; impl PartialEq for A {} }"), [(1, 10)]);
+    assert_eq!(inside("fn f() { use self::A as B; impl PartialEq<B> for A {} }"), [(1, 10)]);
+    assert_eq!(inside("mod i { pub struct A; use self::A as B; impl PartialEq<B> for A {} }"), []);
+}
+
+#[test]
+fn the_borrows_of_an_imported_type_are_not_those_of_another_with_its_name() {
+    let of = |import: &str, slice: &str| {
+        let text = format!(
+            "use std::borrow::Borrow;\n#[derive(Hash)]\npub struct A;\nmod i {{\n    use std::borrow::Borrow;\n    {import}\n    \
+             impl Borrow<str> for A {{}}\n    impl Borrow<[u8]> for {slice} {{}}\n}}\n"
+        );
+        places(Lint::ImplHashBorrowWithStrAndBytes, &text).len()
+    };
+    assert_eq!(of("use super::A;", "A"), 1);
+    assert_eq!(of("use super::A; use super::A as B;", "B"), 1);
+    assert_eq!(of("pub struct A; use super::A as B;", "B"), 0);
+}
+
+#[test]
 fn a_to_string_is_compared_with_the_display_that_each_build_has() {
     let with = |cfg: &str| DISPLAY.replace("impl", &format!("#[cfg({cfg})]\nimpl")).replace("crate::S", "S");
     // The `cfg` of the `Display`, and whether each lint has a finding.
@@ -598,6 +683,72 @@ fn a_glob_that_may_give_a_string_keeps_a_to_string_from_being_a_finding() {
     // What a macro writes, or another crate has, isn't known.
     assert_eq!([of("macro_rules! t { () => { pub struct String; } }\nt!();\n", "g::*"), of("", "other::*")], [0; 2]);
     assert_eq!(of("pub use other::*;\n", "g::*"), 0);
+}
+
+/// #394: a type of the module itself with parameters, beside such a glob.
+#[test]
+fn a_to_string_on_a_type_with_parameters_beside_a_glob_waits_for_the_crate() {
+    let display = "impl<T> std::fmt::Display for W<T> { fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) } }\n";
+    let of = |root: &str, head: &str, more: &str| {
+        let m = format!(
+            "use super::*;\n{head}pub struct W<T>(T);\nimpl<T> W<T> {{\n    pub fn to_string(&self) -> String {{ String::new() }}\n}}\n{more}"
+        );
+        let files = [("src/lib.rs", format!("mod m;\n{root}")), ("src/m.rs", m)];
+        let files = files.each_ref().map(|(path, text)| (*path, text.as_str()));
+        [Lint::InherentToString, Lint::InherentToStringShadowDisplay].map(|lint| in_crate(&files, lint).len())
+    };
+    assert_eq!(of("", "", ""), [1, 0]);
+    // The root gives another `String`, or the type may have a `Display`: beside it, in another module, by a derive.
+    assert_eq!(of("pub struct String;\n", "", ""), [0, 0]);
+    assert_eq!(of("", "", display), [0, 0]);
+    assert_eq!(of(&display.replace("for W", "for m::W"), "", ""), [0, 0]);
+    assert_eq!(of("", "#[derive(Show)]\n", ""), [0, 0]);
+    // It is as without the glob in a build that lacks the `Display`.
+    assert_eq!(of("", "", &format!("#[cfg(test)]\n{display}")), [1, 0]);
+}
+
+/// #460: clippy has a finding on each of these methods (2027-01-02), and nagz on none where only the alias or the type is under the `cfg`.
+#[test]
+fn a_to_string_beside_a_glob_on_what_only_some_builds_have_is_a_gap() {
+    let of = |types: &str, on_impl: &str| {
+        let m = format!("use super::*;\n{types}{on_impl}impl S {{\n    pub fn to_string(&self) -> String {{ String::new() }}\n}}\n");
+        in_crate(&[("src/lib.rs", "mod m;\n"), ("src/m.rs", &m)], Lint::InherentToString).len()
+    };
+    let unix = "#[cfg(unix)]\n";
+    for types in [
+        "pub struct V<T>(T);\n#[cfg(unix)]\ntype S = V<u8>;\n",
+        "pub struct V<T>(T);\n#[cfg(unix)]\ntype R = V<u8>;\ntype S = R;\n",
+        "#[cfg(unix)]\npub struct V<T>(T);\ntype S = V<u8>;\n",
+    ] {
+        assert_eq!(of(types, ""), 0, "{types}");
+        assert_eq!(of(types, unix), 1, "{types}");
+        assert_eq!(of(&types.replace(unix, ""), ""), 1, "{types}");
+    }
+    let gap =
+        "a type with parameters beside such a glob, where it or an alias that leads to it is under a `cfg` that the `impl` isn't under";
+    assert!(Lint::InherentToString.gap().contains(gap), "{}", Lint::InherentToString.gap());
+}
+
+/// #394: each build is asked which type it has, beside a glob that may give the name `String` and the type's too.
+#[test]
+fn a_to_string_beside_a_glob_is_on_the_type_that_each_build_has() {
+    let of = |root: &str, types: &str, params: &str| {
+        let m = format!("use super::*;\n{types}impl{params} S{params} {{\n    pub fn to_string(&self) -> String {{ String::new() }}\n}}\n");
+        let files = [("src/lib.rs", format!("mod m;\n{root}")), ("src/m.rs", m)];
+        let files = files.each_ref().map(|(path, text)| (*path, text.as_str()));
+        in_crate(&files, Lint::InherentToString).len()
+    };
+    // On Linux it is the root's, whose derive gives a `Display`.
+    let root = "#[cfg(not(windows))]\n#[derive(Debug, thiserror::Error)]\n#[error(\"s\")]\n";
+    assert_eq!(of(&format!("{root}pub struct S;\n"), "#[cfg(windows)]\npub struct S;\n", ""), 0);
+    assert_eq!(of(&format!("{root}pub struct S<T>(T);\n"), "#[cfg(windows)]\npub struct S<T>(T);\n", "<T>"), 0);
+    // By an alias that only another build has.
+    let alias = "pub struct V<T>(T);\n#[cfg(windows)]\ntype S = V<u8>;\n";
+    assert_eq!(of(&format!("{root}pub struct S;\n"), alias, ""), 0);
+    assert_eq!(of("", &alias.replace("#[cfg(windows)]\n", ""), ""), 1);
+    // The build with tests has one that no derive is on.
+    let two = "#[cfg(test)]\npub struct S;\n#[cfg(not(test))]\n#[derive(Debug, thiserror::Error)]\n#[error(\"s\")]\npub struct S;\n";
+    assert_eq!(of("", two, ""), 1);
 }
 
 #[test]

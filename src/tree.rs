@@ -19,10 +19,11 @@ use crate::outline::{Outline, outline, outline_of};
 use crate::preview::{Asked, Checked, LintSet, Switches};
 use crate::reexports::{Exports, MayHandOn, Suspects, Unsure};
 use crate::shared_macros::Defined;
-use crate::source::{ByShared, Crates, LineIndex, lint_shared, lint_syntax};
+use crate::source::{ByShared, Crates, LineIndex, is_on_in, lint_shared, lint_syntax};
 use crate::std_names::std_names;
 use crate::syntax::arguments::{OwnMacros, StdNames, may_rename_a_lint_s_macro};
 use crate::targets::{Builds, Found, built, look, places};
+use crate::trail::Trail;
 use crate::units::{Build, Units};
 use crate::work::metered;
 use crate::{Cache, Config, Finding, Lint, crate_lints, nesting, reexports, shared_macros};
@@ -131,7 +132,7 @@ const UNREADABLE: &str = "it can't be read as UTF-8 text, or is a link that lead
 const UNLISTED: &str = "the directory can't be listed, and may hold a crate's files";
 const TOO_DEEP: &str = "its code nests too deep";
 const OUTSIDE: &str = "a crate loads it, and it is outside of the tree";
-const CUT: &str = "not in every way that its crates have it: more than 256 differ, or it is below more than 64 files or 128 modules";
+const CUT: &str = "not in every way that its crates have it: too many differ, or it is below more than 64 files or 128 modules";
 
 impl Report {
     /// Each path that wasn't checked, or not as clippy would have, and why. While there is one, no finding is not a clean
@@ -361,20 +362,6 @@ impl<'f> Packages<'f> {
         config.take_clippy_toml(doc, *loaded);
     }
 
-    /// Refuse the `clippy.toml` of the package in `dir` when it sorts a group of items that there isn't: clippy takes that where the lint
-    /// is off. An attribute on an item alone, which turns the lint on for clippy too, isn't seen here.
-    fn refuse_unknown_group(&mut self, dir: &Path, config: &Config) {
-        let Some(why) = config.items.order.unknown_group() else { return };
-        let lint = Lint::ArbitrarySourceItemOrdering;
-        let is_on = [false, true].iter().any(|&test| !config.allows_lint(lint, test, &[], std::iter::empty()));
-        if config.on.has(lint)
-            && is_on
-            && let Some(Place { path, .. }) = self.files.clippy_toml(dir)
-        {
-            self.refuse(&path, why, true);
-        }
-    }
-
     fn resolve(&mut self, dir: &Path) -> Option<usize> {
         if self.files.members.excludes(dir) {
             return None;
@@ -467,7 +454,6 @@ impl<'f> Packages<'f> {
             if dir != self.root && doc.get("package").and_then(|p| p.get("metadata")).is_some_and(|m| m.get("nagz").is_some()) {
                 self.warnings.insert((manifest.clone(), "nagz reads `metadata.nagz` in the root's `Cargo.toml` alone, not here".into()));
             }
-            self.refuse_unknown_group(dir, &config);
             let (from, taken) =
                 if lints.inherits { (self.root.join("Cargo.toml"), self.shared.as_ref()) } else { (manifest, Some(&lints)) };
             for config in [Some(&config), config.host.as_deref()].into_iter().flatten() {
@@ -511,7 +497,7 @@ fn test_file(path: &Path) -> bool {
 /// What a file inherits that no `mod` that nagz sees reaches: where it is says what it is for. It is test code to clippy
 /// only in the workspace's own `tests` directory, as a crate's root is ([`crate::modtree`]).
 fn unreached(path: &Path) -> Inherited {
-    Inherited { attrs: Vec::new(), test: test_file(path), test_code: path.starts_with("tests"), cfg_test: false }
+    Inherited { attrs: Trail::new(), test: test_file(path), test_code: path.starts_with("tests"), cfg_test: false }
 }
 
 /// What the files read say of others: a change may alter it where the file it is said of stays the same.
@@ -646,7 +632,7 @@ fn alone_as<'a>(path: &Path, root: &Path, (tree, guessed): (&ModTree, &Guessed),
     let above = unreached(path.strip_prefix(root).unwrap_or(path));
     let views = guessed.views(path);
     let by_itself = (views.is_empty() || guessed.is_open(path)).then(|| {
-        let view = |attrs: Vec<String>, of_mod: Option<usize>| View {
+        let view = |attrs: Trail, of_mod: Option<usize>| View {
             above: Inherited { attrs, ..above.clone() },
             builds: Builds::Plain,
             of_mod,
@@ -661,8 +647,8 @@ fn alone_as<'a>(path: &Path, root: &Path, (tree, guessed): (&ModTree, &Guessed),
             below: BTreeMap::new(),
         };
         let by_macro = tree.by_macros().get(path);
-        let views = by_macro.map(|mods| mods.iter().map(|levels| view(levels.clone(), Some(0))).collect());
-        Crates::new(package.0, views.unwrap_or_else(|| vec![view(Vec::new(), None)]), false)
+        let views = by_macro.map(|mods| mods.iter().map(|levels| view(levels.clone().into(), Some(0))).collect());
+        Crates::new(package.0, views.unwrap_or_else(|| vec![view(Trail::new(), None)]), false)
     });
     let mut out: Vec<View> = Vec::new();
     for (_, view) in views {
@@ -727,7 +713,7 @@ fn read_files(files: &[(PathBuf, usize)], source: &dyn Files, known: &Cache, thr
     on_threads(files, threads, |(path, _)| {
         let bytes = source.read(path)?;
         let key = Cache::bytes_key(&bytes);
-        if let Some(summary) = known.summary(&key) {
+        if let Some(summary) = known.kept_summary(&key) {
             return Some(Read { bytes, key, summary: summary.clone(), new: false, too_deep: false });
         }
         let (summary, too_deep) = nesting::watch(|| summarize(std::str::from_utf8(&bytes).unwrap_or("")));
@@ -794,6 +780,9 @@ pub(crate) struct Scope {
     pub(crate) by_library: bool,
     /// The files linted; the others read only give the module tree its summaries.
     pub(crate) lint: HashSet<PathBuf>,
+    /// What [`crate::cargo_metadata`] or [`crate::cargo_lints`] says may be another: it is by the levels of all packages. When not, it is
+    /// asked on neither side.
+    pub(crate) members: bool,
 }
 
 /// The packages of `source`, with the workspace's configuration last, and the Rust files that `in_scope` names with their
@@ -918,7 +907,7 @@ fn write_modules(
         let others = (all.as_slice(), shared.handed.get(path.as_path()).map_or(&[][..], Vec::as_slice));
         let key = Cache::written_key(&r.key, year, others);
         let is_new = |summary: &Summary| summaries.get(path).unwrap_or(&none) != summary;
-        if let Some(had) = made.get(&key).or_else(|| cache.summary(&key)) {
+        if let Some(had) = made.get(&key).or_else(|| cache.kept_summary(&key)) {
             return is_new(had).then(|| (path.clone(), had.clone(), None));
         }
         let source = nesting::watch(|| nesting::tree_in(text, year)).0?;
@@ -1131,7 +1120,7 @@ impl<'a> Libraries<'a> {
                         Some((found.under(&name, items.iter()), found.own.clone()))
                     }
                     Library::Outside(package) => {
-                        let found = self.dependencies.exports(*package, &may.suspects());
+                        let found = self.dependencies.exports(*package, &may.suspects(), &self.files.cut);
                         found.map(|found| (found.under(&name, items.iter()), found.own.clone()))
                     }
                 });
@@ -1223,8 +1212,9 @@ impl<'a> Libraries<'a> {
         let none = Features::new();
         let (files, on) = (self.files, self.features.get(dir).unwrap_or(&none));
         // On a worker, whose stack is deep enough for a parse.
-        let read =
-            |dir: &&Path| reexports::exports(dir, files, on, &|path| self.text(path), &|path, text| self.outline(path, text), suspects);
+        let read = |dir: &&Path| {
+            reexports::exports(dir, (files, &files.cut), on, &|path| self.text(path), &|path, text| self.outline(path, text), suspects)
+        };
         on_threads(&[dir], 1, read).pop().unwrap_or_default()
     }
 }
@@ -1373,7 +1363,7 @@ fn by_the_lock(sides: [&Whole<'_>; 2], modules: &BTreeSet<String>, items: &BTree
 /// Put the summaries that are new in `cache`, those with what macros write among them.
 fn keep_summaries(read: &[Option<Read>], written: HashMap<String, Summary>, cache: &mut Cache) {
     for (key, summary) in written {
-        cache.insert_summary(key, summary);
+        cache.keep_summary(key, summary);
     }
     for r in read.iter().flatten() {
         // A file that the scan answers without a parse keeps no summary. One with the word `macro_rules` is parsed, whatever that finds. One that
@@ -1387,7 +1377,7 @@ fn keep_summaries(read: &[Option<Read>], written: HashMap<String, Summary>, cach
             && loaders.is_empty()
             && !r.summary.has_rules);
         if r.new && !r.too_deep && (says || std::str::from_utf8(&r.bytes).is_ok_and(may_say_of_its_mod)) {
-            cache.insert_summary(r.key.clone(), r.summary.clone());
+            cache.keep_summary(r.key.clone(), r.summary.clone());
         }
     }
 }
@@ -1428,22 +1418,15 @@ fn skips(skip: &[PathBuf], by_caller: usize, source: &Whole<'_>, files: &[&PathB
     skip.iter().enumerate().map(one).collect()
 }
 
-/// A report of what isn't in a file's own answer: what of a crate is cut, outside, refused or warned about, and the directories
+/// A report of what isn't in a file's own answer: what of a crate is outside, refused or warned about, and the directories
 /// that couldn't be listed. What is said of a file of `set_aside` isn't in it, nor is what only such files load, or a link in a
 /// `skip` that is a place for the targets of no member.
-fn without_findings(
-    source: &Whole<'_>,
-    packages: &Packages<'_>,
-    tree: &ModTree,
-    cut: &BTreeSet<PathBuf>,
-    set_aside: &HashSet<PathBuf>,
-) -> Report {
+fn without_findings(source: &Whole<'_>, packages: &Packages<'_>, tree: &ModTree, set_aside: &HashSet<PathBuf>) -> Report {
     let shown = |path: &Path| path.strip_prefix(source.root()).unwrap_or(path).to_string_lossy().into_owned();
     let said = |of_packages: &BTreeSet<(PathBuf, String)>, of_files: &BTreeSet<(PathBuf, String)>| {
         let all = of_packages.iter().chain(of_files).filter(|(p, _)| !set_aside.contains(p));
         all.map(|(p, why)| (shown(p), why.clone())).collect::<Vec<_>>()
     };
-    let cut: BTreeSet<String> = cut.iter().chain(tree.cut()).filter(|p| !set_aside.contains(*p)).map(|p| shown(p)).collect();
     let (unlisted, skipped): (Vec<_>, Vec<_>) = source.unlisted().iter().partition(|dir| may_hold_a_crate_s(dir, packages, tree));
     let [unlisted, skipped] = [unlisted, skipped].map(|dirs| dirs.into_iter().map(|p| shown(p)).collect());
     let a_member_s = |path: &Path| {
@@ -1454,7 +1437,6 @@ fn without_findings(
     let loaded = tree.outside().iter().filter(|(_, by)| !set_aside.contains(by)).map(|(path, _)| path);
     let outside = loaded.chain(&packages.outside).chain(links).collect::<BTreeSet<_>>();
     Report {
-        cut: cut.into_iter().collect(),
         unlisted,
         skipped,
         outside: outside.into_iter().map(|p| shown(p)).collect(),
@@ -1492,7 +1474,8 @@ pub(crate) fn lint_scoped(
     let root = source.root();
     let in_scope = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p) || s.read.iter().any(|d| p.starts_with(d)));
     let asked = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p));
-    let Walked { packages, files, read, mut summaries, tree, by_macros, written } = walk_crates(source, base, cache, threads, &in_scope);
+    let Walked { mut packages, files, read, mut summaries, tree, by_macros, written } =
+        walk_crates(source, base, cache, threads, &in_scope);
     let forgotten = |path: &Path| source.is_optional(path) && tree.views(path).is_empty() && !tree.by_macros().contains_key(path);
     let (idle, guessed) = unseen_in(&packages, (&tree, &summaries), &texts(&files, &read), threads);
     summaries.retain(|path, _| !forgotten(path) && !idle.contains(path));
@@ -1501,14 +1484,14 @@ pub(crate) fn lint_scoped(
     let NotBuilt { left: not_built, unloaded } = not_built(&packages, &files, (&tree, &summaries), &guessed);
     let counts_anywhere = |p: &PathBuf| !forgotten(p) && !idle.contains(p) && !set_aside.contains(p) && !not_built.contains(p);
     let linted = |p: &PathBuf| counts(p) && !set_aside.contains(p) && !not_built.contains(p);
-    let configs = &packages.configs;
     // A file that the module tree knows has its own root's attributes, and not those of the package's other crates.
-    let in_tree: Vec<Config> = configs.iter().map(Config::without_crate_root).collect();
+    let in_tree: Vec<Config> = packages.configs.iter().map(Config::without_crate_root).collect();
+    refuse_unknown_groups(&mut packages, &in_tree, (&files, &read), (&tree, &summaries), &counts_anywhere, threads);
     let names = std_names(&files, &summaries, (&packages.dirs, source), &tree);
     let mut shared = metered("expansions", || Shared::of(&files, &read, &tree.roots, &summaries, source, None));
     let mut elsewhere = Elsewhere::default();
     if scope.is_some_and(|s| !s.all) {
-        elsewhere = Elsewhere::new(&files, &read, (&names, &shared.handed), configs, &guessed, (&idle, &set_aside));
+        elsewhere = Elsewhere::new(&files, &read, (&names, &shared.handed), &packages.configs, &guessed, (&idle, &set_aside));
         elsewhere.off = files.iter().filter(|(p, _)| linted(p)).any(|(p, _)| is_off_above(&crates_of(tree.views(p), &packages, &in_tree)));
         elsewhere.views = by_macros.then(|| views_of(&files, &tree));
     }
@@ -1532,16 +1515,8 @@ pub(crate) fn lint_scoped(
     let (in_crates, is_linted): (Vec<bool>, Vec<bool>) = work.iter().map(|w| (w.in_crates, w.lint)).unzip();
     let mut done = lint_all(&work, &libraries, cache, threads);
     let outlines = take_outlines(&mut done, &read);
-    let package_levels: Vec<crate_lints::Package<'_>> =
-        packages.dirs.iter().filter_map(|d| Some((d.as_path(), &configs[packages.by_dir.get(d).copied()??]))).collect();
-    let sources: Vec<crate_lints::Source<'_>> = files
-        .iter()
-        .zip(&read)
-        .filter_map(|((path, _), r)| {
-            let Read { bytes, key, summary, .. } = r.as_ref()?;
-            Some(crate_lints::Source { path, bytes, key, mods: &summary.mods, elsewhere: tree.elsewhere.contains(path) })
-        })
-        .collect();
+    let package_levels = levels_of(&packages);
+    let sources = sources_of(&files, &read, &tree);
     // The module tree says which of its files are in a `pub` module; one it doesn't have may still be loaded, such as by a
     // `#[path]` in a `cfg_attr`.
     let alone = files.iter().zip(&done).zip(&in_crates).filter(|(_, known)| !**known);
@@ -1552,12 +1527,12 @@ pub(crate) fn lint_scoped(
     // Those of the first pass, of a file that isn't linted, and of one that is only read for the lints of its crate.
     let mut too_deep: BTreeSet<PathBuf> = deep.into_iter().collect();
     too_deep.extend(files.iter().zip(&read).filter(|(_, r)| r.as_ref().is_some_and(|r| r.too_deep)).map(|((path, _), _)| path.clone()));
-    let (found, cut, by_macro) =
+    let (found, by_macro) =
         metered("crate_lints", || crate_lints::lint_packages(&package_levels, &sources, outlines, source, cache, threads, &mut too_deep));
     let by_shared = shared.found(&files, &read, (&mut done, &is_linted), cache);
     // Every one in the packages read, not only in the files linted: a change to one file can be a finding in another.
     let crate_wide = by_file(found.into_iter().chain(by_shared).filter(|(path, _)| !set_aside.contains(path)), &shown);
-    let mut report = without_findings(source, &packages, &tree, &cut, &set_aside);
+    let mut report = without_findings(source, &packages, &tree, &set_aside);
     keep_summaries(&read, written, cache);
     // Without any crate, every file is linted by itself.
     let used = |i: usize| in_crates[i] || tree.is_empty() || tree.by_macros().contains_key(&files[i].0);
@@ -1589,13 +1564,21 @@ pub(crate) fn lint_scoped(
         let used = places.get(path.as_path()).is_none_or(|&i| used(i));
         if used { &mut report.too_deep } else { &mut report.skipped }.push(shown(path));
     }
-    add_crate_wide(source, &mut report.findings, crate_wide, &package_levels, (&tree, &summaries));
+    add_crate_wide(source, &mut report.findings, crate_wide, (&tree, &summaries));
+    add_of_manifests(source, base, &mut report.findings, scope, (&packages, &package_levels), &summaries);
     let unseen = files.iter().zip(&in_crates).filter(|((path, _), known)| !**known && !tree.is_empty() && linted(path));
     note_unseen(&mut report, &guessed, unseen.map(|((path, _), _)| path).collect(), root);
     let counted: Vec<&PathBuf> = files.iter().map(|(path, _)| path).filter(|p| !packages.skip.is_empty() && counts(p)).collect();
     report.unloaded = unloaded.iter().filter(|p| counts(p) && !set_aside.contains(*p)).map(|p| shown(p)).collect();
     report.skips = skips(&packages.skip, base.skip.len(), source, &counted, &set_aside);
-    (report, Elsewhere { guessed, by_macro, ..elsewhere })
+    (Report { cut: left_out(source, &tree, &set_aside), ..report }, Elsewhere { guessed, by_macro, ..elsewhere })
+}
+
+/// What of a crate the run has left out, once all of its walks are done: what the module tree lacks, and what the collector of the run has.
+fn left_out(source: &Whole<'_>, tree: &ModTree, set_aside: &HashSet<PathBuf>) -> Vec<String> {
+    let all: BTreeSet<PathBuf> = source.cut.files().into_iter().chain(tree.cut().iter().cloned()).collect();
+    let said = all.iter().filter(|p| !set_aside.contains(*p));
+    said.map(|p| p.strip_prefix(source.root()).unwrap_or(p).to_string_lossy().into_owned()).collect()
 }
 
 /// The crates that have the file `path`, whose package's configuration is at `at`, and whether any is seen to: when not, it is had as
@@ -1949,13 +1932,11 @@ fn unread<'a>(files: &'a [(PathBuf, usize)], read: &'a [Option<Read>], idle: &'a
     files.iter().zip(read).filter(move |((path, _), r)| idle.contains(path) && !is_text(r)).map(|((path, _), _)| path)
 }
 
-/// The findings of whole crates, in the order of the files', then those of the root manifest. One that a file has by itself too, in another
-/// build perhaps, is there once.
+/// The findings of whole crates, in the order of the files'. One that a file has by itself too, in another build perhaps, is there once.
 fn add_crate_wide(
     source: &Whole<'_>,
     findings: &mut Vec<(String, Finding)>,
     crate_wide: BTreeMap<String, Vec<Finding>>,
-    packages: &[crate_lints::Package<'_>],
     (tree, summaries): (&ModTree, &HashMap<PathBuf, Summary>),
 ) {
     if !crate_wide.is_empty() {
@@ -1967,13 +1948,53 @@ fn add_crate_wide(
         findings.sort_by(|(a, f), (b, g)| (Path::new(a), f.line, f.column).cmp(&(Path::new(b), g.line, g.column)));
     }
     crate::module_paths::settle(findings, tree, summaries, source);
-    crate::cargo_lints::add(source, findings, || crate_levels(source, packages));
 }
 
-/// The levels of each crate that clippy compiles, for what is a finding of each: with the attributes of that crate's own
+/// The findings of [`crate::cargo_lints`] and [`crate::cargo_metadata`]. One package that turns a lint on has those of the root's manifest or
+/// of all members, so a run on a part of the tree asks the levels of every package, and not of the ones in `packages` alone.
+fn add_of_manifests(
+    source: &Whole<'_>,
+    base: &Config,
+    findings: &mut Vec<(String, Finding)>,
+    scope: Option<&Scope>,
+    (packages, levels): (&Packages<'_>, &[crate_lints::Package<'_>]),
+    summaries: &HashMap<PathBuf, Summary>,
+) {
+    let part = scope.filter(|s| !s.all);
+    // Made only where something is found, or a lint is on.
+    let every = std::cell::OnceCell::new();
+    let every = || every.get_or_init(|| files_of(source, base, &|_| true).0);
+    if part.is_none_or(|s| s.members) {
+        crate::cargo_lints::add(source, findings, || {
+            let lint = Lint::LintGroupsPriority;
+            if part.is_some() { crate_levels(lint, source, &levels_of(every())) } else { crate_levels(lint, source, levels) }
+        });
+    }
+    let mut add = |packages: &[crate_lints::Package<'_>], attrs: &[&String]| {
+        crate::cargo_metadata::add(source, findings, packages, attrs, |lint| crate_levels(lint, source, packages));
+    };
+    let Some(scope) = part else {
+        let attrs: Vec<&String> = summaries.values().flat_map(|summary| &summary.inner.attrs).collect();
+        return add(levels, &attrs);
+    };
+    if !scope.members || !crate::cargo_metadata::LINTS.iter().any(|&lint| packages.workspace.on.has(lint)) {
+        return;
+    }
+    let levels = levels_of(every());
+    let roots = levels.iter().flat_map(|(dir, _)| built(dir, source)).filter_map(|target| source.text(&target.root));
+    let attrs: Vec<String> = roots.flat_map(|text| crate::source::crate_attrs(&text).0).collect();
+    add(&levels, &attrs.iter().collect::<Vec<_>>());
+}
+
+/// The packages found, each with its configuration.
+fn levels_of<'a>(packages: &'a Packages<'_>) -> Vec<crate_lints::Package<'a>> {
+    packages.dirs.iter().filter_map(|d| Some((d.as_path(), &packages.configs[packages.by_dir.get(d).copied()??]))).collect()
+}
+
+/// The levels of `lint` in each crate that clippy compiles, for what is a finding of each: with the attributes of that crate's own
 /// root, which are those of an example's or a test's too. A target that needs a feature that is off isn't built, and clippy
 /// reads nothing of it. Each once for each build that clippy makes of it, with whether that has `cfg(test)`.
-fn crate_levels(source: &dyn Files, packages: &[crate_lints::Package<'_>]) -> Vec<(Config, bool)> {
+fn crate_levels(lint: Lint, source: &dyn Files, packages: &[crate_lints::Package<'_>]) -> Vec<(Config, bool)> {
     packages
         .iter()
         .flat_map(|(dir, config)| {
@@ -1986,12 +2007,64 @@ fn crate_levels(source: &dyn Files, packages: &[crate_lints::Package<'_>]) -> Ve
             if roots.is_empty() {
                 return vec![((*config).clone(), false), ((*config).clone(), true)];
             }
-            roots
-                .iter()
-                .flat_map(|(text, builds, host)| config.for_crate(*host).of_crate(Lint::LintGroupsPriority, text, builds.all()))
-                .collect()
+            roots.iter().flat_map(|(text, builds, host)| config.for_crate(*host).of_crate(lint, text, builds.all())).collect()
         })
         .collect()
+}
+
+/// Refuse the `clippy.toml` of each package that sorts a group of items that there isn't: clippy takes that only where the lint is off in all of a
+/// crate, and an attribute on one item turns it on ([`is_on_in`]). Nothing is asked of a file while no `clippy.toml` has such a group.
+fn refuse_unknown_groups(
+    packages: &mut Packages<'_>,
+    configs: &[Config],
+    (files, read): (&[(PathBuf, usize)], &[Option<Read>]),
+    (tree, summaries): (&ModTree, &HashMap<PathBuf, Summary>),
+    counts: &dyn Fn(&PathBuf) -> bool,
+    threads: usize,
+) {
+    let lint = Lint::ArbitrarySourceItemOrdering;
+    let unknown = |dir: &PathBuf| {
+        let at = packages.by_dir.get(dir).copied().flatten()?;
+        let why = configs[at].items.order.unknown_group().filter(|_| configs[at].on.has(lint) && packages.files.members.has(dir))?;
+        Some((packages.files.clippy_toml(dir)?.path, why))
+    };
+    let unknown: Vec<Option<(PathBuf, String)>> = packages.dirs.iter().map(unknown).collect();
+    if unknown.iter().all(Option::is_none) {
+        return;
+    }
+    let leveled = leveled(summaries);
+    let those: Vec<(&PathBuf, &Read)> =
+        files.iter().zip(read).filter_map(|((path, _), r)| Some((path, r.as_ref()?))).filter(|(path, _)| counts(path)).collect();
+    let refused = on_threads(&those, threads, |&(path, r)| {
+        let views = tree.views(path).iter().filter(|(package, _)| unknown[*package].is_some());
+        let of_package = views.clone().map(|(package, _)| *package).collect::<BTreeSet<_>>();
+        let asked = |package: &usize| {
+            let text = std::str::from_utf8(&r.bytes).ok()?;
+            let views: Vec<(usize, View)> = views.clone().filter(|(of, _)| of == package).cloned().collect();
+            // Most files are no crate's root and don't name the lint.
+            if views.iter().all(|(_, view)| view.of_mod.is_some()) && !crate::config::may_name(lint, text) {
+                return None;
+            }
+            let mut crates = crates_of(&views, packages, configs);
+            look_below(&mut crates, path, (summaries, &leveled), packages.files);
+            let year = crates.first()?.config.edition;
+            let file = nesting::watch(|| nesting::tree_in(text, year)).0?;
+            is_on_in(lint, text, &file, &crates).then(|| unknown[*package].clone()).flatten()
+        };
+        of_package.iter().filter_map(asked).collect::<Vec<_>>()
+    });
+    for (path, why) in refused.into_iter().flatten() {
+        packages.refuse(&path, why, true);
+    }
+}
+
+/// The files that could be read, as the lints that need a whole crate take them.
+fn sources_of<'a>(files: &'a [(PathBuf, usize)], read: &'a [Option<Read>], tree: &ModTree) -> Vec<crate_lints::Source<'a>> {
+    let known = files.iter().zip(read).filter_map(|((path, _), r)| {
+        let Read { bytes, key, summary, .. } = r.as_ref()?;
+        Some(crate_lints::Source { path, bytes, key, mods: &summary.mods, elsewhere: tree.elsewhere.contains(path) })
+    });
+    known.collect()
 }
 
 /// The crates that have a file in one of `views`, by their package's configuration among `configs`.
@@ -2149,11 +2222,11 @@ impl<'a> Shared<'a> {
         read: &'a [Option<Read>],
         roots: &[PathBuf],
         summaries: &'a HashMap<PathBuf, Summary>,
-        source: &dyn Files,
+        source: &Whole<'_>,
         only: Option<&HashSet<&Path>>,
     ) -> Shared<'a> {
         let mut out = Shared { given: HashMap::new(), places: HashMap::new(), called: HashSet::new(), handed: HashMap::new() };
-        let (mut all, paths) = shared_macros::shared(files, roots, summaries, source);
+        let (mut all, paths) = shared_macros::shared(files, roots, summaries, source, &source.cut);
         if all.is_empty() && paths.is_empty() {
             return out;
         }

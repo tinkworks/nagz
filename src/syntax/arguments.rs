@@ -7,7 +7,7 @@
 
 use super::{Place, bare};
 use crate::nesting;
-use crate::source::{head_start, own_attrs};
+use crate::source::{head_start, in_tests_within, own_attrs};
 use crate::work::{counted, metered, step};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, AstToken, HasArgList, HasName};
@@ -28,11 +28,15 @@ pub(super) struct Above {
     pub(super) attrs: Vec<String>,
     /// The one build that has the finding, as a [`super::BuildSink`] is told.
     pub(super) build: Option<bool>,
+    /// Where the node that the finding is on ends, when a lint gave one.
+    pub(super) end: Option<TextSize>,
+    /// As [`crate::tokens::Scope::in_tests`].
+    pub(super) in_tests: Option<bool>,
 }
 
 impl From<Vec<String>> for Above {
     fn from(attrs: Vec<String>) -> Above {
-        Above { attrs, build: None }
+        Above { attrs, ..Above::default() }
     }
 }
 
@@ -687,6 +691,8 @@ pub(super) fn check(
     let walk = points_within
         || may_find(tree, takes, config)
         || has_a_placeholder(tree, takes)
+        || super::self_names::may_find(tree, outside)
+        || super::rest_patterns::may_find(tree)
         || super::flow::may_find(name.text(), tree, config)
         || super::uses::may_find(tree, config, own, outside.is_none());
     if depth >= DEEPEST || !(walk || printing || points) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
@@ -723,7 +729,9 @@ pub(super) fn check(
     for node in super::walk::nodes(&root, super::wants_in_arguments) {
         super::check(&node, config, own, Some(&place), &mut |lint, at, start, message, build| {
             if let Some(start) = in_file(start) {
-                sink(lint, start, message, Above { attrs: attrs(at), build });
+                let attrs = attrs(at);
+                let in_tests = in_tests_within(lint, at);
+                sink(lint, start, message, Above { attrs, build, end: in_file(at.text_range().end()), in_tests });
             }
         });
         if unexpected && matches!(node.kind(), SyntaxKind::ATTR | SyntaxKind::MACRO_CALL) {
@@ -747,9 +755,10 @@ pub(super) fn check(
             }
             check(&node, &name, &tree, config, own, Some(&place), &mut |lint, start, message, inner| {
                 if let Some(start) = in_file(start) {
-                    let mut above = attrs(&node);
-                    above.extend(inner.attrs);
-                    sink(lint, start, message, Above { attrs: above, build: inner.build });
+                    let mut attrs = attrs(&node);
+                    let in_tests = inner.in_tests.map(|is| is || in_tests_within(lint, &node) == Some(true));
+                    attrs.extend(inner.attrs);
+                    sink(lint, start, message, Above { attrs, build: inner.build, end: inner.end.and_then(in_file), in_tests });
                 }
             });
         }
@@ -979,6 +988,7 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
     let names = super::naming::is_on();
     let sequences = super::groupings::is_on();
     let paths = super::absolute_paths::is_on();
+    let crates = super::std_crates::is_on();
     let (mut operations, mut colons) = (0, 0);
     // A name that is too short, and what may bind it.
     let (mut short, mut pattern) = (false, matches!(takes, Takes::Pattern));
@@ -1050,7 +1060,8 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
             || of_a_family(families, &token, last, solid, config)
             || (names && super::naming::may_matter(kind, solid))
             || (sequences && operations >= super::groupings::FEWEST)
-            || (paths && super::absolute_paths::may_matter(colons, config));
+            || (paths && super::absolute_paths::may_matter(colons, config))
+            || (crates && kind == K::IDENT && super::std_crates::may_matter(text));
         if found
             || (short && pattern)
             || ((shift || bits > 0) && arithmetic)

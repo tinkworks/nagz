@@ -10,12 +10,14 @@ use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextSize};
 pub(crate) fn hides(lint: Lint, node: &SyntaxNode, start: TextSize, calls: &[SyntaxNode], config: &Config) -> bool {
     match lint {
         // `a::b::c` where the file has a module `a`.
-        Lint::AbsolutePaths => calls.iter().any(|call| !absolute_paths::starts_at_a_crate(node, call, config)),
+        Lint::AbsolutePaths | Lint::AllocInsteadOfCore | Lint::StdInsteadOfAlloc | Lint::StdInsteadOfCore => {
+            calls.iter().any(|call| !absolute_paths::starts_at_a_crate(node, call, config))
+        }
         // By itself a method looks like a function of a module.
         Lint::BoxCollection | Lint::Exit | Lint::OnlyUsedInRecursion | Lint::RcBuffer | Lint::RcMutex | Lint::SelfOnlyUsedInRecursion => {
             calls.iter().any(is_associated)
         }
-        Lint::InfiniteLoop => calls.iter().any(|call| values::calls_what_never_returns(node, call)),
+        Lint::InfiniteLoop => values::may_end_around(node, calls) || calls.iter().any(|call| values::calls_what_never_returns(node, call)),
         Lint::ItemsAfterTestModule => test_module::depends_on_what_is_around(node, calls),
         // A pattern may be the name of a constant.
         Lint::ShadowReuse | Lint::ShadowSame | Lint::ShadowUnrelated => {

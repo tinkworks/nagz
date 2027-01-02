@@ -389,7 +389,7 @@ fn gives_no_macro(krate: &Crate<'_>, names: &Names<'_, '_>, m: usize, u: &Use, o
         return false;
     }
     let is_the_crate_s =
-        |value| names.only(m, &u.path, value, true).is_some_and(|(m, i)| !matches!(krate.modules[m].items[i], Item::Use(_)));
+        |value| names.only(m, &u.path.names(), value, true).is_some_and(|(m, i)| !matches!(krate.modules[m].items[i], Item::Use(_)));
     let first = u.path.iter().find(|name| !name.is_empty()).map_or("", String::as_str);
     let is_std = || matches!(first, "std" | "core" | "alloc") && names.types(m, &[first.to_string()]).is_empty();
     // Another crate's may be a macro, or a derive of a trait's name.
@@ -470,11 +470,12 @@ fn repeated(name: &str, module: &str, config: &Config) -> Option<&'static str> {
 
 // --- multiple_inherent_impl ---
 
-/// The types and traits that mean the same in every module that has nothing else by the name ([`Names::has_nothing_called`]).
-const KNOWN: &[&str] = &[
-    "Box", "Clone", "Copy", "Option", "Result", "Send", "Sized", "String", "Sync", "Vec", "bool", "char", "f32", "f64", "i128", "i16",
-    "i32", "i64", "i8", "isize", "str", "u128", "u16", "u32", "u64", "u8", "usize",
-];
+/// The types and traits of the prelude's that mean the same in every module that has nothing else by the name ([`Names::has_nothing_called`]).
+const KNOWN: &[&str] = &["Box", "Clone", "Copy", "Option", "Result", "Send", "Sized", "String", "Sync", "Vec"];
+
+/// The types that do so beside a glob of std's too, which gives no other type by the name ([`Names::leave_to_the_prelude`]).
+const PRIMITIVES: &[&str] =
+    &["bool", "char", "f32", "f64", "i128", "i16", "i32", "i64", "i8", "isize", "str", "u128", "u16", "u32", "u64", "u8", "usize"];
 
 /// What tells `imp` from another `impl` of its type; `None` for one of a trait, or of a type whose path this can't read.
 fn inherent(imp: &ast::Impl) -> Option<Inherent> {
@@ -652,7 +653,10 @@ fn several_impls<'n, 'c: 'n, 'a: 'c>(
             };
             let is_test = module.attrs.test || p.attrs.test;
             // A name that isn't of one item of the crate is taken for one of its module's, but for what each module has without an import.
-            let is_known_name = |name: &String| KNOWN.contains(&name.as_str()) && names().has_nothing_called(m, name);
+            let is_known_name = |name: &String| {
+                (PRIMITIVES.contains(&name.as_str()) && names().leave_to_the_prelude(m, name))
+                    || (KNOWN.contains(&name.as_str()) && names().has_nothing_called(m, name))
+            };
             let means = |name: &String| {
                 names().only(m, std::slice::from_ref(name), false, false).ok_or_else(|| (!is_known_name(name)).then_some(m))
             };
@@ -1006,6 +1010,14 @@ mod tests {
             ("mod m { use std::io::*; impl super::A<Result<u8>> {} impl super::A<Result<u8>> {} }", 1),
             ("mod m { use super::o::*; impl super::A<String> {} } mod n { impl super::A<String> {} } mod o { pub use std::io::*; }", 0),
             ("mod m { use super::o::*; impl super::A<String> {} } mod n { impl super::A<String> {} } mod o { pub struct B; }", 1),
+            // One of std's gives no other type by a primitive one's name, also where the crate has one elsewhere.
+            ("mod m { use std::collections::*; impl super::A<u8> {} } mod n { impl super::A<u8> {} }", 1),
+            ("mod m { use std::*; impl super::A<char> {} } mod n { impl super::A<char> {} }", 1),
+            ("mod m { use super::o::*; impl super::A<u8> {} } mod n { impl super::A<u8> {} } mod o { pub use std::io::*; }", 1),
+            ("mod m { use std::io::*; impl super::A<u8> {} } mod n { impl super::A<u8> {} } mod o { pub struct u8; }", 1),
+            ("mod m { use std::io::*; pub struct u8; impl super::A<u8> {} } mod n { impl super::A<u8> {} }", 0),
+            ("mod m { use std::io::*; use super::o::*; impl super::A<u8> {} } mod n { impl super::A<u8> {} } mod o { pub struct u8; }", 0),
+            ("mod m { use other::*; impl super::A<u8> {} } mod n { impl super::A<u8> {} }", 0),
             ("mod m { other::types!(); impl super::A<String> {} } mod n { impl super::A<String> {} }", 0),
             ("mod m { trait Copy {} impl<T: Copy> super::A<T> {} } mod n { impl<T: Copy> super::A<T> {} }", 0),
             ("impl<T> Clone for A<T> { fn clone(&self) -> A<T> { loop {} } } impl<T> A<T> {}", 0),

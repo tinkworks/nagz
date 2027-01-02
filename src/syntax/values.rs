@@ -15,7 +15,7 @@ use super::options::facts::facts;
 use super::options::ty::{Cx, Ty};
 use super::restrictions::{built_within, is_in_no_build, is_left_out, is_statement_left_out};
 use super::scan::{Demand, wanted};
-use super::scope::{import_of, in_scope, renames_one_of};
+use super::scope::{import_of, imported, in_scope, renames_here, renames_one_of};
 use super::usages::late_start;
 use super::{At, Name, Place, Sink, bare, segments};
 use crate::work::counted;
@@ -543,10 +543,12 @@ fn is_never(ty: Option<ast::Type>) -> bool {
 /// The functions of std's that return `!`.
 const ENDING_NAMES: &[&str] = &["abort", "exit", "handle_alloc_error", "panic_any", "resume_unwind", "unreachable_unchecked"];
 
-/// Each of them after its module.
+/// Each of them after its module, and `libc`'s.
 const ENDING: &[(&str, &str)] = &[
     ("alloc", "handle_alloc_error"),
     ("hint", "unreachable_unchecked"),
+    ("libc", "abort"),
+    ("libc", "exit"),
     ("panic", "panic_any"),
     ("panic", "resume_unwind"),
     ("process", "abort"),
@@ -560,7 +562,7 @@ pub(super) fn never_returns(name: &str, path: impl FnOnce() -> Option<Vec<String
     // The file's `use`s are around the call of the macro that `at` is in the arguments of.
     let in_file = outside.map_or(at, Place::outermost);
     let is_one_of_std_s = ENDING_NAMES.contains(&name);
-    let may_be_std_s = || is_one_of_std_s || renames_one_of(in_file, name, ENDING_NAMES);
+    let may_be_std_s = || is_one_of_std_s || renames_one_of(in_file, name, ENDING_NAMES) || renames_here(in_file, name, ENDING_NAMES);
     let Some(items) = facts.defs.get(name) else { return may_be_std_s() };
     let returned = |item: &SyntaxNode| ast::Fn::cast(item.clone()).and_then(|f| f.ret_type()).and_then(|r| r.ty());
     if items.iter().any(|item| is_never(returned(item))) {
@@ -587,14 +589,7 @@ pub(super) fn never_returns(name: &str, path: impl FnOnce() -> Option<Vec<String
         return false;
     }
     let meant = match import {
-        Some((by, to)) => {
-            let to: Vec<String> = to.into_iter().chain(path.iter().skip(1).cloned()).collect();
-            match in_scope(&to, &by) {
-                // A macro call beside the import has the word `std` in it, which doesn't make it another crate.
-                Name::Unknown if matches!(to.first().map(String::as_str), Some("alloc" | "core" | "std")) => Name::Foreign(to),
-                meant => meant,
-            }
-        }
+        Some((by, to)) => imported(to.into_iter().chain(path.iter().skip(1).cloned()).collect(), &by),
         None => in_scope(&path, in_file),
     };
     let path = if let Name::Foreign(meant) = meant { meant } else { path };
@@ -643,23 +638,42 @@ fn endless(node: &SyntaxNode, at: &At<'_, '_>, sink: &mut Sink<'_>) {
             is_known[usize::from(test)] && !leaving.is_in(body.syntax(), label.clone())
         });
     }
-    let around = around(node, outside);
+    if may_go_on_in(&around(node, outside)) {
+        let said = || (Lint::InfiniteLoop, node.clone(), late_start(node), "infinite loop detected".into());
+        at.one_build.report(builds.map(|is_endless| is_endless.then(said)), sink);
+    }
+}
+
+/// Is a loop with no end worth a word where it has `around` around it, the nearest first: in a function or a closure that doesn't say with a `!` that
+/// it never returns, and in no future that something else runs?
+fn may_go_on_in(around: &[SyntaxNode]) -> bool {
     let returned = around.iter().find_map(|n| match n.kind() {
         SyntaxKind::FN => Some(ast::Fn::cast(n.clone())?.ret_type()),
         SyntaxKind::CLOSURE_EXPR => Some(ast::ClosureExpr::cast(n.clone())?.ret_type()),
         _ => None,
     });
-    let Some(returned) = returned else { return };
+    let Some(returned) = returned else { return false };
     let is_async = |n: &SyntaxNode| {
         ast::BlockExpr::cast(n.clone()).is_some_and(|b| b.async_token().is_some())
             || ast::ClosureExpr::cast(n.clone()).is_some_and(|c| c.async_token().is_some())
     };
     // A future that nothing awaits here is run by something else, which may end it.
     let is_spawned = || around.iter().any(is_async) && !around.iter().any(|n| n.kind() == SyntaxKind::AWAIT_EXPR);
-    if !is_never(returned.and_then(|r| r.ty())) && !is_spawned() {
-        let said = || (Lint::InfiniteLoop, node.clone(), late_start(node), "infinite loop detected".into());
-        at.one_build.report(builds.map(|is_endless| is_endless.then(said)), sink);
+    !is_never(returned.and_then(|r| r.ty())) && !is_spawned()
+}
+
+/// Does what is around `calls`, each in what the one before it writes, leave nothing to say of the loop `node` that the last one writes? By itself what a
+/// call for a value writes looks like the body of a function that returns nothing.
+pub(super) fn may_end_around(node: &SyntaxNode, calls: &[SyntaxNode]) -> bool {
+    let mut all: Vec<SyntaxNode> = node.ancestors().collect();
+    for call in calls.iter().rev() {
+        if call.parent().is_some_and(|p| p.kind() == SyntaxKind::MACRO_EXPR) {
+            // The `fn f() {..}` that what it writes was put in, and its file.
+            all.truncate(all.len().saturating_sub(2));
+        }
+        all.extend(call.ancestors());
     }
+    !may_go_on_in(&all)
 }
 
 /// `[a].iter()`, `Some(a).iter()` and `None.iter()`.
@@ -766,11 +780,13 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              is left alone; code that a macro that nagz can't expand writes or gets"
         }
         Lint::InfiniteLoop => {
-            "a loop that calls a function of another file or crate that returns `!`, which is reported unless the function has the name of one of std's, and one of std's that a `use` in \
-             a body gives another name, or that has one by a glob of the module with that `use` where the file has a function of the name; one that calls \
+            "a loop that calls a function of another file or crate that returns `!`, which is reported unless the function has the name of one of std's, and one of std's \
+             that has another name by a glob of the module with that `use` where the file has a function of the name; one that calls \
              a function that has its name from a `use` of one of std's too, each under a `cfg`, which is left alone; one that calls a function with \
              such a name of another module of the file, by the name alone, which is left alone; a loop that calls a macro \
-             that is neither std's nor one that logs, which is left alone, as the macro may end the loop; code under a `cfg` in its file that isn't known to be on here, which is left alone; a loop that a definition writes, and one that a call gives without the function around it"
+             that is neither std's nor one that logs, which is left alone, as the macro may end the loop; code under a `cfg` in its file that isn't known to be on here, which is left alone; a loop in an `async` block that a call gives or a definition writes, with the `.await` after the call, \
+             one that a definition gives a macro of std's, as in `println!(\"{:?}\", $e)`, and one in a call among the arguments of such a macro; a loop in a closure \
+             among those arguments where a macro of the file is given the call in a function that returns `!`"
         }
         Lint::UnusedResultOk => {
             "an `ok()` of a type that isn't `Result`, which is reported where nothing in the file shows the type; a `Result`'s where the file has a function of this name and \
@@ -1036,6 +1052,8 @@ mod tests {
             "fn f() { loop { println!(\"{:?}\", quit(1)); } }",
             "fn f() { loop { println!(\"{:?}\", quit(1)); quit(1); } }",
             "fn f() { fn quit(a: i32) {} { use std::process::exit as quit; loop { quit(1); } } }",
+            "fn f() { use std::process::abort as ends; loop { ends(); } }",
+            "fn f() { loop { println!(\"{:?}\", ends()); } use std::process::{self, abort as ends}; }",
         ] {
             assert_eq!(count(&format!("{quit}\n{text}")), 0, "{text}");
         }
@@ -1050,9 +1068,86 @@ mod tests {
         // One of the file's, or of std's that returns, has the name by the import.
         for text in [
             "use m::exit as quit; mod m { pub fn exit(a: i32) {} } fn f() { loop { quit(1); } }",
+            "fn f() { use std::mem::drop as ends; loop { ends(1); } }",
+            "fn f() { { use std::process::abort as ends; } loop { ends(); } }",
             "use std::mem::drop as exit; fn f() { loop { exit(1); } }",
         ] {
             assert_eq!(count(text), 1, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_import_in_a_body_of_the_crate_s_own_function_with_a_name_of_std_s_is_not_std_s() {
+        let own = "pub mod m { pub fn exit(_a: i32) {} pub fn abort() -> u8 { return 1; } }\n";
+        let count = |lint: Lint, text: &str| places(lint, &format!("{own}{text}")).len();
+        for text in [
+            "pub fn a() { use crate::m::exit as quit; loop { quit(1); } }",
+            "pub fn a() { use self::m::exit as quit; loop { quit(1); } }",
+            "pub fn a() { use m::exit as quit; loop { quit(1); } }",
+            "pub fn a() { use crate::m::exit as quit; loop { println!(\"{:?}\", quit(1)); } }",
+        ] {
+            assert_eq!(count(Lint::InfiniteLoop, text), 1, "{text}");
+        }
+        assert_eq!(count(Lint::ImplicitReturn, "pub fn b() -> u8 { use crate::m::abort as quit; quit() }"), 1);
+        for text in [
+            "pub fn a() { use std::process::exit as quit; loop { quit(1); } }",
+            "pub fn a() { use ::std::process::exit as quit; loop { quit(1); } }",
+            "use std::process; pub fn a() { use process::exit as quit; loop { quit(1); } }",
+            "thread_local! { static A: u8 = { let std = 1; std }; } pub fn a() { use std::process::exit as quit; loop { quit(1); } }",
+        ] {
+            assert_eq!(count(Lint::InfiniteLoop, text), 0, "{text}");
+        }
+        assert_eq!(count(Lint::ImplicitReturn, "pub fn b() -> u8 { use std::process::abort as quit; quit() }"), 0);
+    }
+
+    #[test]
+    fn an_import_in_a_body_is_followed_through_the_modules_of_the_file() {
+        let own = "pub mod m { pub fn exit(_a: i32) {} pub fn abort() -> u8 { return 1; } }\n";
+        let count = |lint: Lint, text: &str| places(lint, &format!("{own}{text}")).len();
+        let body = "loop { quit(1); } }";
+        for (around, import) in [
+            ("use std::process; pub mod a {", "super::process::exit"),
+            ("pub mod a { use std::process;", "self::process::exit"),
+            ("pub mod a { pub mod b { pub use std::process as p; }", "self::b::p::exit"),
+            ("use std::process::exit as ends; pub mod a {", "super::ends"),
+            ("use std::process; pub mod a { use super::process as p;", "p::exit"),
+            ("use std::process; pub mod a { use super::process as p; pub mod b {} ", "self::p::exit"),
+            ("pub mod a {", "libc::exit"),
+            ("extern crate libc as c; pub mod a {", "super::c::exit"),
+        ] {
+            let text = format!("{around} pub fn f() {{ use {import} as quit; {body} }}");
+            assert_eq!(count(Lint::InfiniteLoop, &text), 0, "{text}");
+            let text = format!("{around} pub fn quit() {{}} pub fn f() {{ use {import} as quit; {body} }}");
+            assert_eq!(count(Lint::InfiniteLoop, &text), 0, "{text}");
+        }
+        let text =
+            "use std::process; pub mod a { pub mod b { pub fn f() { use super::super::process::exit as quit; loop { quit(1); } } } }";
+        assert_eq!(count(Lint::InfiniteLoop, text), 0);
+        for (around, import) in [
+            ("pub mod a {", "super::m::exit"),
+            ("use m as process; pub mod a {", "super::process::exit"),
+            ("use std::mem::drop as exit; pub mod a {", "super::exit"),
+            ("use std::process; pub mod a { pub mod process { pub fn exit(_a: i32) {} }", "self::process::exit"),
+            ("pub mod a { pub mod libc { pub fn exit(_a: i32) {} }", "self::libc::exit"),
+            ("pub mod a { use self::c as b; use self::b as c;", "self::b::exit"),
+        ] {
+            let text = format!("{around} pub fn f() {{ use {import} as quit; {body} }}");
+            assert_eq!(count(Lint::InfiniteLoop, &text), 1, "{text}");
+        }
+        for (import, want) in [("super::process::abort", 0), ("libc::abort", 0), ("super::m::abort", 1)] {
+            let text = format!("use std::process; pub mod a {{ pub fn f() -> u8 {{ use {import} as quit; quit() }} }}");
+            assert_eq!(count(Lint::ImplicitReturn, &text), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn crate_is_the_file_only_where_it_is_a_root() {
+        let text = "use std::process; pub mod a { pub fn f() { use crate::process::exit as quit; loop { quit(1); } } }";
+        let root = ra_ap_syntax::SourceFile::parse(text, ra_ap_syntax::Edition::Edition2024).tree();
+        let at = ra_ap_syntax::AstNode::syntax(&root).descendants().find(|n| n.kind() == super::SyntaxKind::LOOP_EXPR).expect("a loop");
+        for (has_a_mod, want) in [(false, true), (true, false)] {
+            crate::syntax::scan::enter(&at.ancestors().last().expect("a file"), (true, has_a_mod), |_| true);
+            assert_eq!(super::renames_here(&at, "quit", super::ENDING_NAMES), want);
         }
     }
 
