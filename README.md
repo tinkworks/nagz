@@ -3066,7 +3066,7 @@ clippy's are, until something turns one on, and in preview. The fifth of that gr
 - `wildcard_dependencies` looks at cargo's first package alone: that of the first entry of `members` that has one, or the root's. A `"*"` in another member is no finding of clippy's, nor of nagz's.
 - **clippy gives these no place.** nagz's are in the member's `Cargo.toml`: at the feature, the dependency or the field that is empty, and at `[package]` for a field that is missing. The scoreboard matches them by message and help.
 - `cargo-ignore-publish` is read, and the features that an optional dependency gives count.
-- With `--base`, both sides ask the levels of every package, not only of those that the change reaches, when a manifest, a `clippy.toml`, a build script or the attributes of a file change, or a Rust file comes or goes. No other change can add one of these findings.
+- With `--base`, both sides ask the levels of every package, not only of those that the change reaches, when a manifest, a `clippy.toml`, a build script or the attributes of a file change, or a Rust file comes or goes. No other change can add one of these findings. `lint_groups_priority`, which each crate has of the root's manifest, is asked in the same way.
 
 Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2027-01-01, Linux, 4 vCPU, toolchain 1.100.1), by line:
 

@@ -780,8 +780,8 @@ pub(crate) struct Scope {
     pub(crate) by_library: bool,
     /// The files linted; the others read only give the module tree its summaries.
     pub(crate) lint: HashSet<PathBuf>,
-    /// What [`crate::cargo_metadata`] says may be another: it is of all members, by the levels of all packages. When not, it is asked on
-    /// neither side.
+    /// What [`crate::cargo_metadata`] or [`crate::cargo_lints`] says may be another: it is by the levels of all packages. When not, it is
+    /// asked on neither side.
     pub(crate) members: bool,
 }
 
@@ -1564,8 +1564,8 @@ pub(crate) fn lint_scoped(
         let used = places.get(path.as_path()).is_none_or(|&i| used(i));
         if used { &mut report.too_deep } else { &mut report.skipped }.push(shown(path));
     }
-    add_crate_wide(source, &mut report.findings, crate_wide, &package_levels, (&tree, &summaries));
-    add_of_members(source, base, &mut report.findings, scope, (&packages, &package_levels), &summaries);
+    add_crate_wide(source, &mut report.findings, crate_wide, (&tree, &summaries));
+    add_of_manifests(source, base, &mut report.findings, scope, (&packages, &package_levels), &summaries);
     let unseen = files.iter().zip(&in_crates).filter(|((path, _), known)| !**known && !tree.is_empty() && linted(path));
     note_unseen(&mut report, &guessed, unseen.map(|((path, _), _)| path).collect(), root);
     let counted: Vec<&PathBuf> = files.iter().map(|(path, _)| path).filter(|p| !packages.skip.is_empty() && counts(p)).collect();
@@ -1932,13 +1932,11 @@ fn unread<'a>(files: &'a [(PathBuf, usize)], read: &'a [Option<Read>], idle: &'a
     files.iter().zip(read).filter(move |((path, _), r)| idle.contains(path) && !is_text(r)).map(|((path, _), _)| path)
 }
 
-/// The findings of whole crates, in the order of the files', then those of the root manifest. One that a file has by itself too, in another
-/// build perhaps, is there once.
+/// The findings of whole crates, in the order of the files'. One that a file has by itself too, in another build perhaps, is there once.
 fn add_crate_wide(
     source: &Whole<'_>,
     findings: &mut Vec<(String, Finding)>,
     crate_wide: BTreeMap<String, Vec<Finding>>,
-    packages: &[crate_lints::Package<'_>],
     (tree, summaries): (&ModTree, &HashMap<PathBuf, Summary>),
 ) {
     if !crate_wide.is_empty() {
@@ -1950,12 +1948,11 @@ fn add_crate_wide(
         findings.sort_by(|(a, f), (b, g)| (Path::new(a), f.line, f.column).cmp(&(Path::new(b), g.line, g.column)));
     }
     crate::module_paths::settle(findings, tree, summaries, source);
-    crate::cargo_lints::add(source, findings, || crate_levels(Lint::LintGroupsPriority, source, packages));
 }
 
-/// The findings of [`crate::cargo_metadata`]. One package that turns a lint on has those of all members, so a run on a part of the tree asks
-/// the levels of every package, and not of the ones in `packages` alone.
-fn add_of_members(
+/// The findings of [`crate::cargo_lints`] and [`crate::cargo_metadata`]. One package that turns a lint on has those of the root's manifest or
+/// of all members, so a run on a part of the tree asks the levels of every package, and not of the ones in `packages` alone.
+fn add_of_manifests(
     source: &Whole<'_>,
     base: &Config,
     findings: &mut Vec<(String, Finding)>,
@@ -1963,18 +1960,27 @@ fn add_of_members(
     (packages, levels): (&Packages<'_>, &[crate_lints::Package<'_>]),
     summaries: &HashMap<PathBuf, Summary>,
 ) {
+    let part = scope.filter(|s| !s.all);
+    // Made only where something is found, or a lint is on.
+    let every = std::cell::OnceCell::new();
+    let every = || every.get_or_init(|| files_of(source, base, &|_| true).0);
+    if part.is_none_or(|s| s.members) {
+        crate::cargo_lints::add(source, findings, || {
+            let lint = Lint::LintGroupsPriority;
+            if part.is_some() { crate_levels(lint, source, &levels_of(every())) } else { crate_levels(lint, source, levels) }
+        });
+    }
     let mut add = |packages: &[crate_lints::Package<'_>], attrs: &[&String]| {
         crate::cargo_metadata::add(source, findings, packages, attrs, |lint| crate_levels(lint, source, packages));
     };
-    let Some(scope) = scope.filter(|s| !s.all) else {
+    let Some(scope) = part else {
         let attrs: Vec<&String> = summaries.values().flat_map(|summary| &summary.inner.attrs).collect();
         return add(levels, &attrs);
     };
     if !scope.members || !crate::cargo_metadata::LINTS.iter().any(|&lint| packages.workspace.on.has(lint)) {
         return;
     }
-    let (every, _) = files_of(source, base, &|_| true);
-    let levels = levels_of(&every);
+    let levels = levels_of(every());
     let roots = levels.iter().flat_map(|(dir, _)| built(dir, source)).filter_map(|target| source.text(&target.root));
     let attrs: Vec<String> = roots.flat_map(|text| crate::source::crate_attrs(&text).0).collect();
     add(&levels, &attrs.iter().collect::<Vec<_>>());
