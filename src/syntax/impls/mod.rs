@@ -232,6 +232,22 @@ fn cfgs_around(node: &SyntaxNode) -> Vec<String> {
     node.ancestors().flat_map(|n| cfgs(&n)).collect()
 }
 
+/// [`cfgs_around`], with a `test` for each `#[test]` on `node` or around it: rustc leaves such a function out of any other build.
+fn builds_around(node: &SyntaxNode) -> Vec<String> {
+    let of = |a: String| crate::source::predicate(&a).map(str::to_string).or_else(|| test_when(&a));
+    node.ancestors().flat_map(|n| own_attrs(&n)).filter_map(of).collect()
+}
+
+/// The predicate that `attribute` puts what it is on under by a `#[test]`, which a `cfg_attr` may give: only where its own predicate holds.
+fn test_when(attribute: &str) -> Option<String> {
+    if crate::source::is_test(attribute) {
+        return Some("test".to_string());
+    }
+    let (when, given) = crate::source::cfg_attr(attribute)?;
+    let test = given.into_iter().find_map(test_when)?;
+    Some(format!("any({test},not({when}))"))
+}
+
 /// May the build here with `cfg(test)`, or without it, as `test` says, have what is under all of `cfgs`? A feature or a name that something
 /// else may set is one that it may have.
 pub(crate) fn may_be_there(cfgs: &[String], test: bool, config: &Config) -> bool {

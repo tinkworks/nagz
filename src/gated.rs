@@ -773,8 +773,15 @@ impl<'k, 't, 'a> Implementations<'k, 't, 'a> {
         let hidden = tree.hidden(krate, true, false)?;
         let beside: Option<Vec<_>> = hidden.files().filter(|f| !own.contains_key(f)).map(|f| texts.read(f).map(Cow::into_owned)).collect();
         let (mut written, mut words, mut renamed) = (BTreeSet::new(), Vec::new(), Renamed::new());
+        // What is in a body, which an outline has only for a file that may need safety docs, is read with the files ([`Written`]): that knows
+        // which of it is in a `#[test]` function.
+        let is_in_a_body = |m: &Module<'_>| {
+            let around = std::iter::successors(Some(m), |m| m.parent.map(|parent| &krate.modules[parent]));
+            around.take_while(|a| a.file == m.file).any(|a| a.block)
+        };
         for (module, item) in krate.modules.iter().flat_map(|m| m.items.iter().map(move |item| (m, item))) {
             match item {
+                Item::Implements { .. } | Item::Macro { .. } if is_in_a_body(module) => {}
                 Item::Implements { what, cfg, .. } => {
                     written.insert((what, texts_of(&module.attrs.cfg).chain(texts_of(cfg)).collect()));
                 }
