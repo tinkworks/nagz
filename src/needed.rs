@@ -421,6 +421,9 @@ impl Files for Whole<'_> {
         let nearest = dir.ancestors().find(|d| self.vendored.contains(*d) || self.members.dirs.contains(*d));
         nearest.is_some_and(|d| self.vendored.contains(d))
     }
+    fn size(&self, path: &Path) -> Option<u64> {
+        self.source.size(path)
+    }
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
         self.source.read(path)
     }

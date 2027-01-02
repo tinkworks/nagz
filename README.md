@@ -422,6 +422,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::disallowed_macros` | preview | gap; nothing generated |
 | `clippy::disallowed_methods` | preview | a difference on a corpus; gap; nothing generated |
 | `clippy::disallowed_names` | preview | gap |
+| `clippy::disallowed_script_idents` | preview | a corpus compared without it; gap; nothing generated |
 | `clippy::disallowed_types` | preview | gap; nothing generated |
 | `clippy::doc_broken_link` | preview | gap; nothing generated |
 | `clippy::doc_comment_double_space_linebreaks` | preview | gap; nothing generated |
@@ -517,6 +518,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::iterator_step_by_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
 | `clippy::just_underscores_and_digits` | preview | gap |
 | `clippy::large_digit_groups` | preview | gap |
+| `clippy::large_include_file` | preview | a corpus compared without it; gap; nothing generated |
 | `clippy::legacy_numeric_constants` | preview | gap; known: glob-in-module |
 | `clippy::let_underscore_untyped` | preview | a corpus compared without it; a difference in the fixtures; gap |
 | `clippy::let_with_type_underscore` | preview | gap |
@@ -701,6 +703,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::too_many_lines` | preview | a difference on a corpus; gap; nothing generated |
 | `clippy::toplevel_ref_arg` | preview | gap |
 | `clippy::trailing_empty_array` | preview | a corpus compared without it; gap |
+| `clippy::trivial_regex` | preview | a corpus compared without it; gap; nothing generated |
 | `clippy::trait_duplication_in_bounds` | preview | a corpus compared without it; gap |
 | `clippy::try_err` | preview | a corpus compared without it; gap |
 | `clippy::tuple_array_conversions` | preview | a corpus compared without it; a difference in the fixtures; gap |
@@ -3134,6 +3137,39 @@ The three types that are missed have a field of another crate's type, and the `*
 - **The one that the script can't explain** is in rustix, in a module that is `pub` or `pub(crate)` by a feature.
 - Most types that `derive_partial_eq_without_eq` misses have a field of a type of another file, and three are in the arguments of a macro.
 - This showed a false positive, an `assert!` in an arm of a `cfg_select!` for another platform, and types that were missed since a glob (`pub use Direction::*`) might have given another `PartialEq`. Both are fixed and in the tests.
+
+### Twenty-third batch of #112: 3 lints on regular expressions, on the scripts of names and on large files
+
+`trivial_regex` of clippy's `nursery` group, in `src/syntax/regexes.rs`, and `disallowed_script_idents` and `large_include_file` of its `restriction` group, in `src/scripts.rs` and `src/included_files.rs`, ported from
+clippy's source at 1.101.0. They are off, as clippy's are, until something turns one on, and in preview.
+
+- `trivial_regex` reads the expression with `regex-syntax`, as clippy does, but without its tables of Unicode: what needs one is a class of several letters, which is never trivial. The expression is a literal or a constant of the
+  same file, and the type is found by the file's `use`s.
+- `disallowed_script_idents` has a name once in a crate, where rustc reads it first: the root, then each module's file with those in it. Code under a `cfg` that is off counts, and the level is that of the crate's root alone, so an
+  `#[allow]` on an item does nothing, as in clippy. `unicode-script` says which scripts a letter is of, as in clippy, and `allowed-scripts` is read.
+- `large_include_file` asks for the size of the file and doesn't read it. `max-include-file-size` is read. A path may be a `concat!` and start with `env!("CARGO_MANIFEST_DIR")`. One of the two macros that is all of an argument of
+  another macro (`vec![include_str!("a")]`) has no finding, and one that is a part of it has (`vec![f(include_str!("a"))]`), as in clippy.
+- The last two are passes over a crate, so a change to another file is seen: a name that moves, or an included file that grows.
+
+Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2027-01-02, Linux, 4 vCPU, toolchain 1.101.0; with every lint on in each):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) |
+|---|--:|--:|--:|
+| `clippy::disallowed_script_idents` | 13 | 0 | 0 |
+| `clippy::large_include_file` | 27 | 0 | 0 |
+| `clippy::trivial_regex` | 35 | 0 | 0 |
+
+**crates.io** (2027-01-02, Linux, 4 vCPU, clippy 1.101.0), with a `clippy.toml` above the crates that allows no script and no file of more than 10 bytes, as the defaults leave nothing to find:
+
+- `python3 -I scripts/offline_registry.py run --nagz NAGZ --lints <the 3> --work DIR --target DIR --out result.json -- <129 crates of a local registry that have one of the macros, a regular expression or a name outside of ASCII>`,
+  then `table`; 45 of them build offline. Both give 56 `large_include_file`. nagz alone gives 48 in code under a `cfg` that is off and 2 in test code, and none that the script can't explain; clippy alone gives none.
+- `cargo clippy --lib --bins --tests` in 26 published crates that use `regex`, have such a name or include a file, by line, column and message: both give 15 `large_include_file`, 2 `trivial_regex` and 2
+  `disallowed_script_idents`. nagz alone gives a `trivial_regex` in a bench, which that run doesn't build. clippy alone gives a `large_include_file` in a file that a build script wrote and a `trivial_regex` in what a macro makes.
+
+So little real code has the last two that mostly the fixtures speak for them.
+
+**Time**, against main at d403500 with the lints off (2027-01-02, 4 vCPU, 16 GB, Linux 6.18): with no cache on one thread, waaagh at 62d69dd takes 4,943.8 M instructions before and 4,947.5 M after (+0.07%), and 5,091.9 M with the
+three on (`valgrind --tool=cachegrind --cache-sim=no nagz . --threads 1 --preview all`, and `-W` with each). The findings are the same with them off.
 
 ### First batch of #113: 8 of rustc's own lints
 

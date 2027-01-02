@@ -18,8 +18,8 @@ use crate::texts::{Texts, Wanted};
 use crate::trail::Trail;
 use crate::tree::on_threads;
 use crate::{
-    Cache, Config, Finding, deprecated, duplicate_mod, exported_items, gated, item_names, metavars, module_files, nesting, private_items,
-    safety_doc, unused_imports,
+    Cache, Config, Finding, Lint, deprecated, duplicate_mod, exported_items, gated, included_files, item_names, metavars, module_files,
+    nesting, private_items, safety_doc, scripts, unused_imports,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -172,7 +172,7 @@ pub(crate) fn lint_packages(
     let mut known = BTreeSet::new();
     for (path, f) in safety_doc::settle(sites).into_iter().chain(duplicates) {
         // The names in this one's message are those that a build doesn't use, which another may use some of.
-        let says = (f.lint == crate::Lint::UnusedImports).then(|| f.message.clone());
+        let says = (f.lint == Lint::UnusedImports).then(|| f.message.clone());
         if known.insert((path.clone(), f.line, f.column, f.lint, f.level, says)) {
             out.push((path, f));
         }
@@ -239,6 +239,8 @@ pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &C
     let one = crate::outline::outline_of(text, file);
     let demands = || {
         exported_items::every().any(|lint| config.on.has(lint) && config.may_report(lint, above.attrs.iter()))
+            || (config.on.has(Lint::DisallowedScriptIdents) && !text.is_ascii())
+            || (config.on.has(Lint::LargeIncludeFile) && included_files::may_include(text))
             || exported_items::may_name_one(text)
             || exported_items::may_write_one(text, exported_items::OF_CALLS)
     };
@@ -322,6 +324,8 @@ fn lint_crate<'w>(
         }
     });
     crate::work::metered("module_files", || module_files::check(krate, config, texts, tree.root(), &mut duplicates));
+    crate::work::metered("disallowed_script_idents", || scripts::check(krate, config, texts, &mut duplicates));
+    crate::work::metered("large_include_file", || included_files::check(krate, config, texts, start.files, &mut duplicates));
     crate::work::metered("macro_metavars", || metavars::check(krate, config, texts, &mut duplicates));
     crate::work::metered("deprecated", || deprecated::check(krate, config, texts, &mut duplicates));
     crate::work::metered("unused_imports", || unused_imports::check(krate, config, texts, tree, &mut duplicates));

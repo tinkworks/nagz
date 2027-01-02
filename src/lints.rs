@@ -65,6 +65,7 @@ pub enum Lint {
     DisallowedMacros,
     DisallowedMethods,
     DisallowedNames,
+    DisallowedScriptIdents,
     DisallowedTypes,
     DocBrokenLink,
     DocCommentDoubleSpaceLinebreaks,
@@ -160,6 +161,7 @@ pub enum Lint {
     IteratorStepByZero,
     JustUnderscoresAndDigits,
     LargeDigitGroups,
+    LargeIncludeFile,
     LegacyNumericConstants,
     LetUnderscoreUntyped,
     LetWithTypeUnderscore,
@@ -345,6 +347,7 @@ pub enum Lint {
     TooManyLines,
     ToplevelRefArg,
     TrailingEmptyArray,
+    TrivialRegex,
     TraitDuplicationInBounds,
     TryErr,
     TupleArrayConversions,
@@ -510,6 +513,7 @@ impl Lint {
         Lint::DisallowedMacros,
         Lint::DisallowedMethods,
         Lint::DisallowedNames,
+        Lint::DisallowedScriptIdents,
         Lint::DisallowedTypes,
         Lint::DocBrokenLink,
         Lint::DocCommentDoubleSpaceLinebreaks,
@@ -605,6 +609,7 @@ impl Lint {
         Lint::IteratorStepByZero,
         Lint::JustUnderscoresAndDigits,
         Lint::LargeDigitGroups,
+        Lint::LargeIncludeFile,
         Lint::LegacyNumericConstants,
         Lint::LetUnderscoreUntyped,
         Lint::LetWithTypeUnderscore,
@@ -790,6 +795,7 @@ impl Lint {
         Lint::TooManyLines,
         Lint::ToplevelRefArg,
         Lint::TrailingEmptyArray,
+        Lint::TrivialRegex,
         Lint::TraitDuplicationInBounds,
         Lint::TryErr,
         Lint::TupleArrayConversions,
@@ -918,6 +924,7 @@ impl Lint {
             Lint::DisallowedMacros => "clippy::disallowed_macros",
             Lint::DisallowedMethods => "clippy::disallowed_methods",
             Lint::DisallowedNames => "clippy::disallowed_names",
+            Lint::DisallowedScriptIdents => "clippy::disallowed_script_idents",
             Lint::DisallowedTypes => "clippy::disallowed_types",
             Lint::DocBrokenLink => "clippy::doc_broken_link",
             Lint::DocCommentDoubleSpaceLinebreaks => "clippy::doc_comment_double_space_linebreaks",
@@ -1013,6 +1020,7 @@ impl Lint {
             Lint::IteratorStepByZero => "clippy::iterator_step_by_zero",
             Lint::JustUnderscoresAndDigits => "clippy::just_underscores_and_digits",
             Lint::LargeDigitGroups => "clippy::large_digit_groups",
+            Lint::LargeIncludeFile => "clippy::large_include_file",
             Lint::LegacyNumericConstants => "clippy::legacy_numeric_constants",
             Lint::LetUnderscoreUntyped => "clippy::let_underscore_untyped",
             Lint::LetWithTypeUnderscore => "clippy::let_with_type_underscore",
@@ -1198,6 +1206,7 @@ impl Lint {
             Lint::TooManyLines => "clippy::too_many_lines",
             Lint::ToplevelRefArg => "clippy::toplevel_ref_arg",
             Lint::TrailingEmptyArray => "clippy::trailing_empty_array",
+            Lint::TrivialRegex => "clippy::trivial_regex",
             Lint::TraitDuplicationInBounds => "clippy::trait_duplication_in_bounds",
             Lint::TryErr => "clippy::try_err",
             Lint::TupleArrayConversions => "clippy::tuple_array_conversions",
@@ -1387,6 +1396,8 @@ impl Lint {
             | Lint::IterWithDrain
             | Lint::LargeDigitGroups
             | Lint::LetUnderscoreUntyped
+            | Lint::LargeIncludeFile
+            | Lint::DisallowedScriptIdents
             | Lint::Linkedlist
             | Lint::LiteralStringWithFormattingArgs
             | Lint::LittleEndianBytes
@@ -1482,6 +1493,7 @@ impl Lint {
             | Lint::TooLongFirstDocParagraph
             | Lint::TooManyLines
             | Lint::TrailingEmptyArray
+            | Lint::TrivialRegex
             | Lint::TraitDuplicationInBounds
             | Lint::TryErr
             | Lint::TupleArrayConversions
@@ -1937,6 +1949,8 @@ impl Lint {
             | Lint::IntegerDivisionRemainderUsed
             | Lint::IterOverHashType
             | Lint::LetUnderscoreUntyped
+            | Lint::LargeIncludeFile
+            | Lint::DisallowedScriptIdents
             | Lint::LittleEndianBytes
             | Lint::LossyFloatLiteral
             | Lint::MapErrIgnore
@@ -2040,6 +2054,7 @@ impl Lint {
             | Lint::SuspiciousOperationGroupings
             | Lint::TooLongFirstDocParagraph
             | Lint::TrailingEmptyArray
+            | Lint::TrivialRegex
             | Lint::TraitDuplicationInBounds
             | Lint::TupleArrayConversions
             | Lint::TypeRepetitionInBounds
@@ -2965,6 +2980,9 @@ impl Lint {
             Lint::MissingPanicsDoc => crate::syntax::may_panic::GAP,
             Lint::UninhabitedReferences => crate::syntax::uninhabited::GAP,
             Lint::UseSelf => crate::syntax::self_names::GAP,
+            Lint::DisallowedScriptIdents => crate::scripts::GAP,
+            Lint::LargeIncludeFile => crate::included_files::GAP,
+            Lint::TrivialRegex => crate::syntax::regexes::GAP,
             Lint::AllocInsteadOfCore | Lint::StdInsteadOfAlloc | Lint::StdInsteadOfCore => crate::syntax::std_crates::GAP,
             Lint::InlineAsmX86AttSyntax | Lint::InlineAsmX86IntelSyntax => crate::syntax::asm::GAP,
             Lint::SuspiciousOperationGroupings => crate::syntax::groupings::GAP,

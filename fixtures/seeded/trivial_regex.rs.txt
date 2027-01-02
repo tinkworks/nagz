@@ -1,0 +1,107 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::trivial_regex)]
+
+use regex::bytes::Regex as Bytes;
+use regex::{Regex, RegexBuilder, RegexSet, bytes};
+
+const FOO: &str = "^foo";
+static BAR: &str = "^bar";
+
+pub fn literals() {
+    let _ = Regex::new(""); //~ clippy::trivial_regex
+    let _ = Regex::new("^"); //~ clippy::trivial_regex
+    let _ = Regex::new("^$"); //~ clippy::trivial_regex
+    let _ = Regex::new(r"\b"); //~ clippy::trivial_regex
+    let _ = Regex::new("foo"); //~ clippy::trivial_regex
+    let _ = Regex::new("^foo"); //~ clippy::trivial_regex
+    let _ = Regex::new("foo$"); //~ clippy::trivial_regex
+    let _ = Regex::new("^foo$"); //~ clippy::trivial_regex
+    let _ = Regex::new(r"\Afoo\z"); //~ clippy::trivial_regex
+    let _ = Regex::new(r"a\.b"); //~ clippy::trivial_regex
+    let _ = Regex::new(r#"[a]"#); //~ clippy::trivial_regex
+    let _ = Regex::new("(?:a)"); //~ clippy::trivial_regex
+    let _ = Regex::new("a{1}"); //~ clippy::trivial_regex
+    let _ = Regex::new("(?i)1"); //~ clippy::trivial_regex
+    let _ = Regex::new("(?x) a b # c"); //~ clippy::trivial_regex
+    let _ = Regex::new("é"); //~ clippy::trivial_regex
+    let _ = Regex::new("|"); //~ clippy::trivial_regex
+    let _ = Regex::new(("foo")); //~ clippy::trivial_regex
+    let _ = Regex::new({ "foo" }); //~ clippy::trivial_regex
+}
+
+pub fn others() {
+    let _ = Regex::new("a|");
+    let _ = Regex::new("foo|bar");
+    let _ = Regex::new("^foo|bar$");
+    let _ = Regex::new("a.b");
+    let _ = Regex::new(".");
+    let _ = Regex::new("a*");
+    let _ = Regex::new("a{2}");
+    let _ = Regex::new("(a)");
+    let _ = Regex::new("[ab]");
+    let _ = Regex::new("^^");
+    let _ = Regex::new("a^");
+    let _ = Regex::new("$a");
+    let _ = Regex::new("(?m)^a");
+    let _ = Regex::new("(?i)a");
+    let _ = Regex::new("(?i)é");
+    let _ = Regex::new(r"\ba\b");
+    let _ = Regex::new(r"\d");
+    let _ = Regex::new(r"\p{Greek}");
+    let _ = Regex::new("[[:alpha:]]");
+}
+
+pub fn places() {
+    let _ = Regex::new(FOO); //~ clippy::trivial_regex
+    let _ = Regex::new(BAR);
+    let here = "foo";
+    let _ = Regex::new(here);
+    let _ = Regex::new(&"foo");
+    let _ = regex::Regex::new("foo").unwrap(); //~ clippy::trivial_regex
+    let _ = ::regex::Regex::new("foo"); //~ clippy::trivial_regex
+    let _ = RegexBuilder::new("foo"); //~ clippy::trivial_regex
+    let _ = Bytes::new("foo"); //~ clippy::trivial_regex
+    let _ = Bytes::new(r"(?-u)\xff"); //~ clippy::trivial_regex
+    let _ = Bytes::new("a.b");
+    let _ = bytes::RegexBuilder::new("foo"); //~ clippy::trivial_regex
+    let _ = "foo".parse::<Regex>();
+    #[allow(clippy::trivial_regex)]
+    let _ = Regex::new("foo");
+    dbg!(Regex::new("foo")).is_ok(); //~ clippy::trivial_regex
+    assert!(Regex::new("foo").ok().is_some()); //~ clippy::trivial_regex
+    let _ = vec![Regex::new("foo")]; //~ clippy::trivial_regex
+}
+
+pub fn sets() {
+    let _ = RegexSet::new(&["foo", "a.b"]); //~ clippy::trivial_regex
+    let _ = RegexSet::new(&[
+        "a.b",
+        "foo", //~ clippy::trivial_regex
+        FOO, //~ clippy::trivial_regex
+    ]);
+    let _ = bytes::RegexSet::new(&["foo"]); //~ clippy::trivial_regex
+    let _ = RegexSet::new(["foo"]);
+    let _ = RegexSet::new(&["foo"; 1]);
+    let _ = regex::RegexSetBuilder::new(&["foo"]);
+}
+
+fn later() -> Regex {
+    return Regex::new("foo").unwrap(); //~ clippy::trivial_regex
+}
+
+mod inner {
+    use super::*;
+
+    fn through_a_glob() {
+        let _ = Regex::new("foo"); //~ clippy::trivial_regex
+    }
+}
+
+fn another() {
+    struct Regex;
+    impl Regex {
+        fn new(_: &str) {}
+    }
+    Regex::new("foo");
+}

@@ -55,6 +55,8 @@ ra_ap_project_model = { version = "=0.0.372", default-features = false, optional
 ra_ap_parser = { version = "=0.0.372", default-features = false }
 ra_ap_syntax = { version = "=0.0.372", default-features = false }
 ra_ap_vfs = { version = "=0.0.372", default-features = false, optional = true }
+# What `trivial_regex` reads a regular expression with: clippy's own crate for it, without the tables of Unicode.
+regex-syntax = { version = "0.8", default-features = false }
 ring = "0.17"
 rowan = { version = "=0.18.0-alpha.2", default-features = false }
 serde = { version = "1", features = ["derive"] }
@@ -62,6 +64,8 @@ serde_json = "1"
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 # What `unicode_not_nfc` compares a string with: clippy's own crate for it, with no feature (it needs only `alloc`).
 unicode-normalization = { version = "0.1", default-features = false }
+# Which scripts a letter is of, for `disallowed_script_idents`: clippy's own crate for it. It has no dependencies.
+unicode-script = { version = "0.5", default-features = false }
 
 # The releases for Linux are musl builds, and musl's allocator has one lock for all threads: with it nagz took up to 20 times
 # as long on 4 cores (README, "Speed"). `ring` compiles C with `cc` already. `no_thp`: huge pages doubled the memory of a small run.

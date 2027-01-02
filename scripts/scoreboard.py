@@ -291,7 +291,7 @@ def nagz_json(root, binary):
 
 def uses_a_crate(fixture):
     """Whether a fixture uses one of fixtures/dependencies.toml. Few do, and to build them is most of the time that a small crate takes."""
-    return re.search(r"\b(serde|tracing)\b", fixture.read_text()) is not None
+    return re.search(r"\b(regex|serde|tracing)\b", fixture.read_text()) is not None
 
 
 def fixed(lint, members, edition, config, binary):

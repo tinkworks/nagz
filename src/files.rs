@@ -112,6 +112,10 @@ pub trait Files: Sync {
     fn text(&self, path: &Path) -> Option<String> {
         String::from_utf8(self.read(path)?).ok()
     }
+    /// How many bytes `path` has; `None` when it can't be read.
+    fn size(&self, path: &Path) -> Option<u64> {
+        u64::try_from(self.read(path)?.len()).ok()
+    }
     /// What the symlink `path` holds; `None` when it isn't one.
     fn link_to(&self, _path: &Path) -> Option<PathBuf> {
         None
@@ -389,6 +393,12 @@ impl Files for Dir {
         // What a doc comment includes from outside of the tree is read, and no link that leads there.
         let plain = self.set.contains(path) || !path.starts_with(&self.root);
         if plain || self.inside(path).is_some() { std::fs::read(path).ok() } else { None }
+    }
+    fn size(&self, path: &Path) -> Option<u64> {
+        // As [`Files::read`] has it, without the bytes: a file that is asked for this may be large.
+        let plain = self.set.contains(path) || !path.starts_with(&self.root);
+        let found = (plain || self.inside(path).is_some()).then(|| std::fs::metadata(path).ok()).flatten();
+        found.filter(std::fs::Metadata::is_file).map(|m| m.len())
     }
     fn link_to(&self, path: &Path) -> Option<PathBuf> {
         std::fs::read_link(path).ok()

@@ -169,6 +169,7 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::TrailingEmptyArray,
     Lint::TraitDuplicationInBounds,
     Lint::TryErr,
+    Lint::TrivialRegex,
     Lint::TupleArrayConversions,
     Lint::TypeRepetitionInBounds,
     Lint::Unimplemented,

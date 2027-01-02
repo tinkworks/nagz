@@ -1,0 +1,114 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+// The large file is the Cargo.toml of its crate, and the small one the clippy.toml.
+#![allow(dead_code, unused, clippy::all, clippy::nursery, clippy::pedantic, clippy::restriction)]
+#![warn(clippy::large_include_file)]
+
+const A: &str = include_str!("../Cargo.toml"); //~ clippy::large_include_file
+const B: &[u8] = include_bytes!("../Cargo.toml"); //~ clippy::large_include_file
+const SMALL: &str = include_str!("../clippy.toml");
+const C: &str = std::include_str!("../Cargo.toml"); //~ clippy::large_include_file
+const D: &str = core::include_str!(r"../src/../Cargo.toml",); //~ clippy::large_include_file
+const E: &str = include_str!(concat!("../", "Cargo", ".toml")); //~ clippy::large_include_file
+const F: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")); //~ clippy::large_include_file
+const G: usize = include_bytes!["../Cargo.toml"].len(); //~ clippy::large_include_file
+const H: &str = concat!(include_str!("../Cargo.toml"), "a");
+const I: &str = stringify!(include_str!("../Cargo.toml"));
+static J: usize = [0; include_bytes!("../Cargo.toml").len()].len(); //~ clippy::large_include_file
+
+#[allow(clippy::large_include_file)]
+const ALLOWED: &str = include_str!("../Cargo.toml");
+
+#[doc = include_str!("../Cargo.toml")] //~ clippy::large_include_file
+struct K {
+    #[doc = include_str!("../Cargo.toml")] //~ clippy::large_include_file
+    a: u8,
+    #[doc = include_str!("../clippy.toml")]
+    b: u8,
+}
+
+#[doc = include_str!(concat!("../", "Cargo.toml"))] //~ clippy::large_include_file
+fn k() {}
+
+// Not these: the attribute has to say `doc = include_str!`.
+#[doc = std::include_str!("../Cargo.toml")]
+fn l() {}
+
+#[doc = concat!("a", include_str!("../Cargo.toml"))]
+fn m() {}
+
+#[cfg_attr(all(), doc = include_str!("../Cargo.toml"))]
+fn n() {}
+
+#[allow(clippy::large_include_file)]
+#[doc = include_str!("../Cargo.toml")]
+fn o() {}
+
+macro_rules! text {
+    () => {
+        include_str!("../Cargo.toml")
+    };
+    ($file:literal) => {
+        include_str!($file)
+    };
+}
+
+const P: &str = text!();
+const Q: &str = text!("../Cargo.toml");
+
+thread_local! {
+    static WHOLE: &'static str = include_str!("../Cargo.toml");
+    static PART: usize = include_str!("../Cargo.toml").len(); //~ clippy::large_include_file
+}
+
+fn length(text: &str) -> usize {
+    text.len()
+}
+
+fn in_bodies(s: &str) {
+    include_str!("../Cargo.toml"); //~ clippy::large_include_file
+    length(include_str!("../Cargo.toml")); //~ clippy::large_include_file
+    if s == include_str!("../Cargo.toml") {} //~ clippy::large_include_file
+    for _ in include_str!("../Cargo.toml").chars() {} //~ clippy::large_include_file
+    let _ = || include_str!("../Cargo.toml"); //~ clippy::large_include_file
+    match s {
+        include_str!("../Cargo.toml") => {}
+        _ => {}
+    }
+    #[allow(clippy::large_include_file)]
+    let _ = include_str!("../Cargo.toml");
+    #[allow(clippy::large_include_file)]
+    {
+        length(include_str!("../Cargo.toml"));
+    }
+}
+
+// One that is all of an argument is the outer macro's.
+fn in_macros(s: &str) {
+    let _ = vec![include_str!("../Cargo.toml")];
+    let _ = vec![(include_str!("../Cargo.toml")), "a"];
+    let _ = vec![(include_str!("../Cargo.toml"), "a")]; //~ clippy::large_include_file
+    let _ = vec![length(include_str!("../Cargo.toml"))]; //~ clippy::large_include_file
+    let _ = vec![vec![include_str!("../Cargo.toml")]];
+    assert_eq!(s, include_str!("../Cargo.toml"));
+    assert_eq!(s, &*include_str!("../Cargo.toml")); //~ clippy::large_include_file
+    assert!(s == include_str!("../Cargo.toml")); //~ clippy::large_include_file
+    assert!(!include_str!("../Cargo.toml").is_empty(), "{}", s); //~ clippy::large_include_file
+    dbg!(include_str!("../Cargo.toml"));
+    println!("{}", include_str!("../Cargo.toml"));
+    println!("{}", (include_str!("../Cargo.toml")));
+    println!("{a}", a = include_str!("../Cargo.toml"));
+    println!("{}", s == include_str!("../Cargo.toml")); //~ clippy::large_include_file
+    println!("{}", include_str!("../Cargo.toml").len()); //~ clippy::large_include_file
+    println!("{}", (include_str!("../Cargo.toml")).len()); //~ clippy::large_include_file
+    println!("{}", std::include_str!("../Cargo.toml").len()); //~ clippy::large_include_file
+}
+
+#[test]
+fn in_a_test() {
+    let _ = include_str!("../Cargo.toml"); //~ clippy::large_include_file
+}
+
+#[cfg(any())]
+fn off() {
+    let _ = include_str!("../Cargo.toml");
+}
