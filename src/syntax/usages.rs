@@ -767,6 +767,14 @@ mod tests {
                 ("", ["#[cfg(test)] mod m {", "}"], 0),
                 ("", ["#[test] fn t() {", "}"], 0),
                 ("", nested, 0),
+                // A `#[cfg(test)]` on a call is gone with it, and one in a module's braces or a function's is the module's or the function's.
+                ("", ["#[cfg(test)] println!(\"{}\", {", "1 });"], 1),
+                ("", ["#[cfg(test)] println!(\"{}\", { #[cfg(test)]", "1 });"], 1),
+                ("", ["#[cfg(test)] { println!(\"{}\", {", "1 }); }"], 0),
+                ("", ["mod m { #![cfg(test)]", "}"], 0),
+                ("", ["mod m { #[cfg(test)]", "}"], 1),
+                ("", ["fn h() { #![cfg(test)]", "}"], 0),
+                ("", ["#[cfg(test)] println!(\"{}\", { mod m { #![cfg(test)]", "} 1 });"], 0),
                 ("#[cfg(test)]", ["", ""], 0),
                 ("#[cfg(test)]", ["#[cfg(test)]", ""], 0),
             ] {

@@ -202,6 +202,7 @@ mod tests {
             "struct S(E); type E = [u8; 0];",
             "#[derive(Clone)] #[must_use] struct S([u8; 0]);",
             "fn f() { struct S([u8; 0]); }",
+            "fn f() { println!(\"{}\", { #[cfg(test)] println!(\"{}\", { struct S([u8; 0]); 1 }); 1 }); }",
         ] {
             assert_eq!(count(text), 1, "{text}");
         }
@@ -218,6 +219,7 @@ mod tests {
             "#[cfg_attr(a, repr(C))] struct S([u8; 0]);",
             "struct S(u8, #[cfg(a)] [u8; 0]);",
             "#[cfg(test)] mod t { struct S([u8; 0]); }",
+            "fn f() { println!(\"{}\", { mod m { #![cfg(test)] struct S([u8; 0]); } 1 }); }",
         ] {
             assert_eq!(count(text), 0, "{text}");
         }
