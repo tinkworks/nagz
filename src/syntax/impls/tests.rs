@@ -651,6 +651,28 @@ fn a_to_string_on_a_type_with_parameters_beside_a_glob_waits_for_the_crate() {
     assert_eq!(of("", "", &format!("#[cfg(test)]\n{display}")), [1, 0]);
 }
 
+/// #394: each build is asked which type it has, beside a glob that may give the name `String` and the type's too.
+#[test]
+fn a_to_string_beside_a_glob_is_on_the_type_that_each_build_has() {
+    let of = |root: &str, types: &str, params: &str| {
+        let m = format!("use super::*;\n{types}impl{params} S{params} {{\n    pub fn to_string(&self) -> String {{ String::new() }}\n}}\n");
+        let files = [("src/lib.rs", format!("mod m;\n{root}")), ("src/m.rs", m)];
+        let files = files.each_ref().map(|(path, text)| (*path, text.as_str()));
+        in_crate(&files, Lint::InherentToString).len()
+    };
+    // On Linux it is the root's, whose derive gives a `Display`.
+    let root = "#[cfg(not(windows))]\n#[derive(Debug, thiserror::Error)]\n#[error(\"s\")]\n";
+    assert_eq!(of(&format!("{root}pub struct S;\n"), "#[cfg(windows)]\npub struct S;\n", ""), 0);
+    assert_eq!(of(&format!("{root}pub struct S<T>(T);\n"), "#[cfg(windows)]\npub struct S<T>(T);\n", "<T>"), 0);
+    // By an alias that only another build has.
+    let alias = "pub struct V<T>(T);\n#[cfg(windows)]\ntype S = V<u8>;\n";
+    assert_eq!(of(&format!("{root}pub struct S;\n"), alias, ""), 0);
+    assert_eq!(of("", &alias.replace("#[cfg(windows)]\n", ""), ""), 1);
+    // The build with tests has one that no derive is on.
+    let two = "#[cfg(test)]\npub struct S;\n#[cfg(not(test))]\n#[derive(Debug, thiserror::Error)]\n#[error(\"s\")]\npub struct S;\n";
+    assert_eq!(of("", two, ""), 1);
+}
+
 #[test]
 fn a_type_of_another_module_goes_by_its_path_in_the_crate() {
     let to_string = "pub fn to_string(&self) -> String { String::new() }";
