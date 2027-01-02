@@ -107,3 +107,101 @@ mod builds {
         }
     }
 }
+
+mod arguments {
+    #[derive(Hash)] //~ clippy::derived_hash_with_manual_eq
+    pub struct A(u8);
+    type B = A;
+    impl PartialEq<A> for B {
+        fn eq(&self, other: &Self) -> bool {
+            true
+        }
+    }
+
+    #[derive(Hash)] //~ clippy::derived_hash_with_manual_eq
+    pub struct C(u8);
+    type D = C;
+    impl PartialEq<D> for C {
+        fn eq(&self, other: &Self) -> bool {
+            true
+        }
+    }
+
+    // The alias is of another type, or of one of the types that `G` is.
+    #[derive(Hash)]
+    pub struct E(u8);
+    impl PartialEq<D> for E {
+        fn eq(&self, other: &D) -> bool {
+            true
+        }
+    }
+
+    #[derive(Hash)]
+    pub struct G<T>(T);
+    type H = G<u8>;
+    impl<T> PartialEq<H> for G<T> {
+        fn eq(&self, other: &H) -> bool {
+            true
+        }
+    }
+}
+
+mod imports {
+    #[derive(Hash)] //~ clippy::derived_hash_with_manual_eq
+    pub struct A(u8);
+    use self::A as B;
+    impl PartialEq<B> for A {
+        fn eq(&self, other: &Self) -> bool {
+            true
+        }
+    }
+
+    #[derive(Hash)] //~ clippy::derived_hash_with_manual_eq
+    pub struct C(u8);
+    mod inside {
+        use super::C as D;
+        impl PartialEq for D {
+            fn eq(&self, other: &Self) -> bool {
+                true
+            }
+        }
+    }
+
+    // The import is of another type.
+    #[derive(Hash)]
+    pub struct E(u8);
+    impl PartialEq<B> for E {
+        fn eq(&self, other: &B) -> bool {
+            true
+        }
+    }
+
+    #[derive(Hash)] //~ clippy::derived_hash_with_manual_eq
+    pub enum F {
+        V,
+    }
+    mod by_self {
+        use super::F::{self, V};
+        impl PartialEq for F {
+            fn eq(&self, other: &Self) -> bool {
+                true
+            }
+        }
+    }
+
+    // The glob is in no build here, and the import is in each.
+    #[derive(Hash)] //~ clippy::derived_hash_with_manual_eq
+    pub enum G {
+        W,
+    }
+    mod beside_a_glob {
+        #[cfg(target_feature = "avx512f")]
+        use super::G::*;
+        use super::G;
+        impl std::cmp::PartialEq for G {
+            fn eq(&self, other: &Self) -> bool {
+                true
+            }
+        }
+    }
+}

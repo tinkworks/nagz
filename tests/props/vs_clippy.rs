@@ -130,6 +130,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::default_union_representation",
     "clippy::deref_by_slicing",
     "clippy::derive_ord_xor_partial_ord",
+    "clippy::derive_partial_eq_without_eq",
     "clippy::derived_hash_with_manual_eq",
     "clippy::else_if_without_else",
     "clippy::empty_drop",
@@ -175,6 +176,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::min_ident_chars",
     "clippy::missing_assert_message",
     "clippy::missing_asserts_for_indexing",
+    "clippy::missing_panics_doc",
     "clippy::missing_trait_methods",
     "clippy::mixed_read_write_in_expression",
     "clippy::modulo_arithmetic",
@@ -231,6 +233,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::try_err",
     "clippy::tuple_array_conversions",
     "clippy::type_repetition_in_bounds",
+    "clippy::uninhabited_references",
     "clippy::unnecessary_rest_pattern",
     "clippy::unnecessary_safety_comment",
     "clippy::unnecessary_self_imports",
@@ -1092,10 +1095,10 @@ fn a_macro_in_the_crate_s_own_core_is_not_std_s() {
     assert!(count("src/lib.rs") >= 5 && count("src/core.rs") >= 5 && count("src/std_s.rs") >= 5, "{theirs:?}");
 }
 
-/// clippy finds no panic that a macro of std's is given as a whole value: the macro's own code is around it. It finds one in an
-/// expression there, and a `dbg!` anywhere.
+/// Since 1.101.0 clippy finds a panic that a macro of std's is given as a whole value, as it does a `dbg!`. Its
+/// `panic_in_result_fn` doesn't find an assertion that is one, and does find one in an expression there.
 #[test]
-fn a_panic_that_is_a_macro_s_whole_value_is_not_found() {
+fn a_panic_that_is_a_macro_s_whole_value_is_found() {
     let whole = ["vec![@]", "vec![1, @]", "vec![(@)]", "dbg!(@)", "matches!(@, 1)", "format!(\"{:?}\", @)", "format!(\"{x:?}\", x = @)"];
     let part = ["@", "vec![Some::<u8>(@)]", "vec![&@]", "vec![{ @ }]", "matches!(Some::<u8>(@), None)", "format!(\"{:?}\", Some::<u8>(@))"];
     let calls = [
@@ -1107,13 +1110,14 @@ fn a_panic_that_is_a_macro_s_whole_value_is_not_found() {
     ];
     let mut lines = vec!["#![allow(unused, unreachable_code)]".to_string()];
     let mut want = BTreeSet::new();
-    let forms = whole.iter().map(|form| (form, false)).chain(part.iter().map(|form| (form, true)));
-    for (form, found) in forms {
+    for form in whole.iter().chain(&part) {
         for (call, lint) in calls {
             lines.push(format!("pub fn f{}() {{ let _ = {}; }}", lines.len(), form.replace('@', call)));
-            if found || lint == "clippy::dbg_macro" || form.starts_with("dbg!") {
-                let lint = if found { lint } else { "clippy::dbg_macro" };
-                want.insert(("src/lib.rs".to_string(), u32::try_from(lines.len()).expect("a small number"), lint.to_string()));
+            let line = u32::try_from(lines.len()).expect("a small number");
+            want.insert(("src/lib.rs".to_string(), line, lint.to_string()));
+            // What `dbg!` is given is a finding of its own, and so is the `dbg!`.
+            if form.starts_with("dbg!") {
+                want.insert(("src/lib.rs".to_string(), line, "clippy::dbg_macro".to_string()));
             }
         }
     }
@@ -2232,6 +2236,26 @@ fn unused_self_is_silent_where_another_build_has_another_type_by_the_path_of_a_u
     }
 }
 
+/// #359: the module of the path has its `cfg` inside its braces.
+#[test]
+fn unused_self_is_silent_where_a_cfg_in_the_braces_of_a_module_leaves_it_out() {
+    for other in ["pub use b::*;", "pub use b::m;", "mod m {\n    pub use super::b::m::Q;\n}"] {
+        for (here, there, is_here) in [("windows", "not(windows)", cfg!(windows)), ("not(windows)", "windows", !cfg!(windows))] {
+            let m = format!("mod m {{\n    #![cfg({here})]\n    pub(super) struct Q;\n}}\n");
+            let b = "pub mod b {\n    pub mod m {\n        pub struct Q;\n    }\n}\n";
+            let z = "mod z {\n    use super::m::Q;\n    impl Q {\n        pub fn f(&self) {}\n    }\n}\n";
+            let lib = format!("{m}#[cfg({there})]\n{other}\n{b}{z}");
+            let files = [
+                ("Cargo.toml".to_string(), format!("{MANIFEST_2021}[lints.clippy]\nunused_self = \"warn\"\n[workspace]\n")),
+                ("src/lib.rs".to_string(), lib.clone()),
+            ];
+            let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+            assert_eq!(ours, theirs, "{lib}");
+            assert_eq!(theirs.iter().any(|f| f.2 == "clippy::unused_self"), is_here, "{lib}{theirs:?}");
+        }
+    }
+}
+
 /// #42: seed 3 at 300 cases. No build of an example has `cfg(test)`, so rustc never loads the file; a library's has.
 #[test]
 fn a_file_that_only_a_test_build_would_load_is_left_alone_in_a_target_that_has_none() {
@@ -2587,6 +2611,8 @@ fn a_to_string_on_a_type_of_another_module_is_found_in_the_builds_that_clippy_fi
             "pub mod g {{ {given} }}\nuse g::*;\npub struct ZZ;\nimpl ZZ {{\npub fn to_string(&self) -> String {{ todo!() }}\n}}\n"
         );
         shapes.push(text.clone());
+        // #394: whether it has parameters says nothing of the name.
+        shapes.push(text.replace("struct ZZ;", "struct ZZ<T>(T);").replace("impl ZZ {", "impl<T> ZZ<T> {"));
         if is_found {
             shapes.push(text + &display("ZZ"));
         }
@@ -2713,7 +2739,8 @@ fn known_differences_still_happen() {
 }
 
 /// The lints whose snippets are items that the crate has to export.
-const EXPORTED: &[&str] = &["clippy::exhaustive_enums", "clippy::exhaustive_structs", "clippy::missing_errors_doc"];
+const EXPORTED: &[&str] =
+    &["clippy::exhaustive_enums", "clippy::exhaustive_structs", "clippy::missing_errors_doc", "clippy::missing_panics_doc"];
 
 /// Each snippet in a module of its own under `attr`, so that a name is only its own snippet's; and the line where each one's starts, with
 /// its lint.
@@ -3214,7 +3241,7 @@ fn what_clippy_says_of_packages_is_about_all_members() {
 /// `lint_groups_priority` has the level that the attributes of each crate's root give it, or the command line.
 #[test]
 fn a_manifests_lint_has_the_level_of_the_root_and_of_the_command_line() {
-    let lints = "[lints.clippy]\npedantic = \"warn\"\ntodo = \"allow\"\n";
+    let lints = "[lints.rust]\nunused = \"warn\"\ndead_code = \"allow\"\n";
     let manifest =
         format!("{MANIFEST_2021}{lints}[workspace]\nmembers = [\"m\"]\n[workspace.lints.rust]\nunused = \"deny\"\ndead_code = \"allow\"\n");
     let member = format!("{MANIFEST_2021}{lints}").replace("\"p\"", "\"m\"");

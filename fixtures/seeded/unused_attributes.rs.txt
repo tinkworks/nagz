@@ -161,13 +161,13 @@ struct Nothing(#[deny()] u8); //~ unused_attributes
 #[cfg_attr(all(), cfg_attr(all(),))] //~ unused_attributes
 fn gives_nothing(#[allow()] a: u8) {} //~ unused_attributes
 
-fn no_body(f: fn(#[allow()] u8)) {}
+fn no_body(f: fn(#[allow()] u8)) {} //~ unused_attributes
 
 // On a macro's call.
 #[allow(dead_code)] //~ unused_attributes
 given! { struct Given; }
 
-#[allow(dead_code)]
+#[allow(dead_code)] //~ unused_attributes
 /// Docs.
 #[cold] //~ unused_attributes
 #[cold] //~ unused_attributes

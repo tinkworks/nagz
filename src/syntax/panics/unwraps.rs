@@ -244,7 +244,7 @@ fn is_panic(call: &ast::MacroCall, own: &OwnMacros<'_>) -> bool {
 }
 
 /// Is `call` an `unwrap` of an `Option` or a `Result`? Where the type of what it is called on isn't known it is taken for one, unless the file has a function of that name.
-fn is_unwrap(call: &ast::MethodCallExpr) -> bool {
+pub(in crate::syntax) fn is_unwrap(call: &ast::MethodCallExpr) -> bool {
     if call.name_ref().is_none_or(|n| bare(n.text()) != "unwrap") || call.arg_list().is_none_or(|l| l.args().next().is_some()) {
         return false;
     }

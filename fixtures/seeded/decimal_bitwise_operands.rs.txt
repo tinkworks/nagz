@@ -14,6 +14,7 @@ fn a(x: u32, y: &mut u32) {
     let _ = x & 0xFF;
     let _ = x & 9;
     let _ = x & 10; //~ clippy::decimal_bitwise_operands
+
     let _ = x & 1_000; //~ clippy::decimal_bitwise_operands
     let _ = x & 1000u32; //~ clippy::decimal_bitwise_operands
     let _ = x & (100); //~ clippy::decimal_bitwise_operands
@@ -22,6 +23,7 @@ fn a(x: u32, y: &mut u32) {
     let _ = x & (100 as u32); //~ clippy::decimal_bitwise_operands
     let _ = x & !100; //~ clippy::decimal_bitwise_operands
     let _ = x & -100i32 as u32; //~ clippy::decimal_bitwise_operands
+
     let _ = x & &100; //~ clippy::decimal_bitwise_operands
     let _ = x & *&100; //~ clippy::decimal_bitwise_operands
     let _ = x & 07_7; //~ clippy::decimal_bitwise_operands
@@ -31,6 +33,7 @@ fn a(x: u32, y: &mut u32) {
     *y |= 100; //~ clippy::decimal_bitwise_operands
     *y ^= 100; //~ clippy::decimal_bitwise_operands
     *y += 100;
+
     let _ = x + 100;
     let _ = x << 100;
     let _ = x & 0b1100;
@@ -39,6 +42,7 @@ fn a(x: u32, y: &mut u32) {
     let _ = x & 128;
     let _ = x & 31;
     let _ = x & 30; //~ clippy::decimal_bitwise_operands
+
     let _ = x & 4294967295;
     let _ = 18446744073709551615u64 & 3u64;
     assert_eq!(x & 100, 0); //~ clippy::decimal_bitwise_operands

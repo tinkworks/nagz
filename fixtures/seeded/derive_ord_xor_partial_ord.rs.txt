@@ -94,3 +94,61 @@ pub mod silent {
         }
     }
 }
+
+mod arguments {
+    use super::Ordering;
+
+    #[derive(PartialEq, Eq, Ord)] //~ clippy::derive_ord_xor_partial_ord
+    pub struct A(u8);
+    type B = A;
+    impl PartialOrd<A> for B {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            None
+        }
+    }
+
+    #[derive(PartialEq, Eq, Ord)] //~ clippy::derive_ord_xor_partial_ord
+    pub struct C(u8);
+    type D = C;
+    impl PartialOrd<D> for C {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            None
+        }
+    }
+}
+
+mod imports {
+    use super::Ordering;
+
+    #[derive(PartialEq, Eq, Ord)] //~ clippy::derive_ord_xor_partial_ord
+    pub struct A(u8);
+    use self::A as B;
+    impl PartialOrd<B> for A {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            None
+        }
+    }
+
+    #[derive(PartialEq, Eq, PartialOrd)]
+    pub struct C(u8);
+    use self::C as D;
+    impl Ord for D { //~ clippy::derive_ord_xor_partial_ord
+        fn cmp(&self, other: &Self) -> Ordering {
+            Ordering::Equal
+        }
+    }
+
+    #[derive(PartialEq, Eq, Ord)] //~ clippy::derive_ord_xor_partial_ord
+    pub enum F {
+        V,
+    }
+    mod by_self {
+        use super::F::{self, V};
+        use super::Ordering;
+        impl PartialOrd for F {
+            fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+                None
+            }
+        }
+    }
+}

@@ -207,9 +207,27 @@ impl Docs {
         !self.fragments.is_empty()
     }
 
-    /// Whether the names in them are the item's own module's: rustc's `inner_docs`.
+    /// Whether none of them is written outside what it is about: their names are the item's own module's then.
     pub(super) fn inner(&self) -> bool {
-        self.fragments.first().is_none_or(|f| f.inner)
+        self.fragments.iter().all(|f| f.inner)
+    }
+
+    /// Whether some are written outside and some inside: of a module rustdoc looks up the names of each in a module of its own.
+    pub(super) fn both_sides(&self) -> bool {
+        !self.inner() && self.fragments.iter().any(|f| f.inner)
+    }
+
+    /// The text of the outer ones and that of the inner ones, of the last `count`: rustc's `DocStrings`.
+    pub(super) fn sides(&self, count: usize) -> (String, String) {
+        let (mut outer, mut inner) = (String::new(), String::new());
+        for fragment in &self.fragments[self.fragments.len().saturating_sub(count)..] {
+            fragment.add_to(if fragment.inner { &mut inner } else { &mut outer });
+        }
+        (outer, inner)
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.fragments.len()
     }
 
     /// Whether all of it was written by another crate's macro: rustc doesn't lint that.
@@ -261,17 +279,18 @@ impl Docs {
         }
         if self.fragments.iter().any(|f| !f.comment) {
             let wanted = markdown.get(range.clone()).filter(|w| !w.is_empty())?;
-            let mut found = None;
-            for fragment in &self.fragments {
-                let Some(text) = snippet(&fragment.place) else { continue };
-                let Some(at) = text.find(wanted) else { continue };
-                // Twice is once too many, also when the two overlap.
-                if found.is_some() || text.as_bytes()[at + 1..].windows(wanted.len()).any(|w| w == wanted.as_bytes()) {
-                    return None;
-                }
-                found = Some((fragment.place.source.clone(), fragment.place.range.start + at));
-            }
-            return found;
+            // Only the fragment that the whole range is in, by the offsets of all of them in one text, has to have it once.
+            let mut text = String::new();
+            let fragment = self.fragments.iter().find(|fragment| {
+                let start = text.len();
+                fragment.add_to(&mut text);
+                start <= range.start && range.end <= text.len()
+            })?;
+            let text = snippet(&fragment.place)?;
+            let at = text.find(wanted)?;
+            // Twice is once too many, also when the two overlap.
+            let again = text.as_bytes()[at + 1..].windows(wanted.len()).any(|w| w == wanted.as_bytes());
+            return (!again).then(|| (fragment.place.source.clone(), fragment.place.range.start + at));
         }
         let first = &self.fragments.first()?.place;
         if self.fragments.iter().any(|f| f.place.source != first.source || f.place.written != first.written) {

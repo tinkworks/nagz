@@ -571,7 +571,7 @@ fn implemented(node: &SyntaxNode) -> Option<String> {
 pub(crate) const GAP: &str = "an item, a field or a variant under a `cfg` that isn't known to be on or off here has no finding itself, and one after it has one only where it has one with it and \
      without it; what is after a macro's call that isn't std's, of a library's macro or of one that isn't known, is compared with nothing; where `trait-impl-item-order` \
      allows the order of the trait, an `impl` of one is left alone; the items that a macro writes have no finding themselves, nor have those in a macro's arguments, and those that an attribute macro \
-     writes or takes away";
+     writes or takes away; a `#[test]` in a target that has `harness = false`, where rustc takes the test away, is compared with what is before it and after it";
 
 #[cfg(test)]
 mod tests {
@@ -653,6 +653,18 @@ mod tests {
         ] {
             assert_eq!(columns(text), at, "{text}");
         }
+    }
+
+    /// #371: clippy has a finding on `S` in an integration test, and none in one with `harness = false` (2027-01-02). nagz has it in both.
+    /// #451: nor has it one on the test itself, which needs functions that are sorted (2027-01-02).
+    #[test]
+    fn a_test_without_the_harness_is_a_gap() {
+        assert_eq!(columns("const A: u8 = 1; #[test] fn t() {} struct S;"), [43]);
+        let mut config = Config::default();
+        config.apply_clippy_toml("module-items-ordered-within-groupings = \"all\"").expect("a valid file");
+        assert_eq!(places_with(LINT, "fn main() {}\n#[test]\nfn a() {}\n", config), [(3, 4)]);
+        let gap = "a `#[test]` in a target that has `harness = false`, where rustc takes the test away, is compared with what is before it and after it";
+        assert!(LINT.gap().contains(gap), "{}", LINT.gap());
     }
 
     #[test]

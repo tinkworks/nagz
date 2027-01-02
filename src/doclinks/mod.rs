@@ -160,6 +160,8 @@ struct Written {
     module: hir::Module,
     /// The body the item is in, whose names the docs have too.
     body: Option<hir::Module>,
+    /// Of a module with docs on both sides, `module` and `body` are those of the inner ones, and these those of the outer ones.
+    outer: Option<(hir::Module, Option<hir::Module>)>,
     nodes: Vec<hir::InFile<SyntaxNode>>,
     docs: Docs,
 }
@@ -172,16 +174,43 @@ impl Written {
         let within = item.module(db)?;
         let docs = Docs::read(db, &workspace.vfs, within, &nodes, until);
         // `/// docs` above a `mod` are written outside it.
-        let module = if matches!(item, Item::Module(_)) && !docs.inner() { within.parent(db).unwrap_or(within) } else { within };
-        let body = items::in_body(module, db).then_some(module);
-        let module = if body.is_some() { module.nearest_non_block_module(db) } else { module };
-        Some(Written { item, module, body, nodes, docs })
+        let is_module = matches!(item, Item::Module(_));
+        let around = || within.parent(db).unwrap_or(within);
+        let in_body = |module: hir::Module| {
+            let body = items::in_body(module, db).then_some(module);
+            (if body.is_some() { module.nearest_non_block_module(db) } else { module }, body)
+        };
+        let both = is_module && docs.both_sides();
+        let (module, body) = in_body(if is_module && !both && !docs.inner() { around() } else { within });
+        let outer = both.then(|| in_body(around()));
+        Some(Written { item, module, body, outer, nodes, docs })
     }
 
     /// The docs, then the deprecation notes.
     fn texts(&self) -> impl Iterator<Item = &str> {
         std::iter::once(&self.docs.text).chain(&self.docs.notes).map(String::as_str)
     }
+
+    /// The text `text` of the docs of this, by itself or as the last `count` fragments of `docs`, with where its names are looked
+    /// up. A deprecation note is looked up as an outer doc is.
+    fn parts<'a>(&'a self, text: String, docs: &Docs, count: usize) -> Vec<Part<'a>> {
+        let Some((module, body)) = self.outer else { return vec![Part { item: self, module: self.module, body: self.body, text }] };
+        let (outer, inner) = docs.sides(count);
+        vec![Part { item: self, module, body, text: outer }, Part { item: self, module: self.module, body: self.body, text: inner }]
+    }
+
+    fn note(&self, text: String) -> Part<'_> {
+        let (module, body) = self.outer.unwrap_or((self.module, self.body));
+        Part { item: self, module, body, text }
+    }
+}
+
+/// A text with links, and what its names are looked up for.
+struct Part<'a> {
+    item: &'a Written,
+    module: hir::Module,
+    body: Option<hir::Module>,
+    text: String,
 }
 
 /// An item as the docs have it.
@@ -189,8 +218,8 @@ struct Page<'a> {
     name: String,
     item: &'a Written,
     docs: Cow<'a, Docs>,
-    /// The texts with links, each by what its names are looked up for.
-    texts: Vec<(&'a Written, String)>,
+    /// The texts with links.
+    texts: Vec<Part<'a>>,
 }
 
 impl<'a> Page<'a> {
@@ -198,7 +227,8 @@ impl<'a> Page<'a> {
     fn of(workspace: &load::Workspace, seen: &Seen, written: &'a Written, all: &'a HashMap<Item, Written>) -> Vec<Page<'a>> {
         let db = &workspace.db;
         let own = |name: String| {
-            let texts = written.texts().map(|t| (written, t.to_owned())).collect();
+            let mut texts = written.parts(written.docs.text.clone(), &written.docs, written.docs.count());
+            texts.extend(written.docs.notes.iter().map(|n| written.note(n.clone())));
             Page { name, item: written, docs: Cow::Borrowed(&written.docs), texts }
         };
         let places = seen.places(written.item);
@@ -249,10 +279,10 @@ impl<'a> Page<'a> {
         // rustdoc reads the block's and the item's as one text.
         let last = texts.pop().unwrap_or_default();
         let before = if block.is_some() { texts.remove(0) } else { String::new() };
-        let mut texts: Vec<(&Written, String)> = through.iter().map(|(w, _)| *w).zip(texts).collect();
-        texts.push((item, before + &last));
+        let mut texts: Vec<Part<'a>> = through.iter().map(|(w, _)| *w).zip(texts).map(|(w, text)| w.note(text)).collect();
+        texts.extend(item.parts(before + &last, &docs, own.count()));
         let all = through.iter().map(|(w, _)| *w).chain([item]);
-        texts.extend(all.flat_map(|w| w.docs.notes.iter().map(move |n| (w, n.clone()))));
+        texts.extend(all.flat_map(|w| w.docs.notes.iter().map(move |n| w.note(n.clone()))));
         Page { name, item, docs: Cow::Owned(docs), texts }
     }
 }
@@ -307,7 +337,7 @@ fn check(workspace: &load::Workspace, private_items: bool) -> Result<Report, Err
             }
             for path in known.lacks(db, &seen, w) {
                 let file = w.nodes.first().map_or_default(|n| workspace.name_of(n.file_id));
-                let why = "rustdoc 1.100.1 crashes on this link in the docs of an `extern` block or the deprecation note of a glob";
+                let why = "rustdoc 1.101.0 crashes on this link in the docs of an `extern` block or the deprecation note of a glob";
                 reporter.gaps.insert(format!("{file}: [{path}]: {why}"));
             }
         }
@@ -531,12 +561,12 @@ fn check_page(
     let mut failed = HashSet::new();
     let mut counts = HashMap::new();
     // rustdoc leaves out what is written on a `use` that isn't exported.
-    for (written, text) in page.texts.iter().filter(|(w, _)| seen.read(db, w.item)) {
+    for Part { item: written, module, body, text } in page.texts.iter().filter(|p| seen.read(db, p.item.item)) {
         let count = counts.entry(written.item).or_default();
         if !text.contains('[') {
             continue;
         }
-        let at = At { item: written.item, module: written.module, macros };
+        let at = At { item: written.item, module: *module, macros };
         for link in links::links(text) {
             let Some(path) = links::preprocess(&link) else { continue };
             *count += 1;
@@ -553,7 +583,7 @@ fn check_page(
                         reporter.gaps.insert(format!("{file}: [{}]: {why}", path.path));
                         continue;
                     }
-                    if written.body.is_some_and(|body| !same_in(db, resolver, at, body, &path)) {
+                    if body.is_some_and(|body| !same_in(db, resolver, at, body, &path)) {
                         let file = written.nodes.first().map_or_default(|n| reporter.workspace.name_of(n.file_id));
                         let why =
                             "it names something else in the body its impl is in, and rustdoc takes what the module's first such link names";

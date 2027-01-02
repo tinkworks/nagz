@@ -140,21 +140,22 @@ fn imports_a_private_type(imp: &SyntaxNode, name: &str, facts: &Facts) -> bool {
 
 /// Is what `import` names a type of the file with no plain `pub`, in each place where the file declares it?
 fn names_a_private_type(import: &Import, facts: &Facts) -> bool {
-    let Some((name, modules)) = import.path.split_last() else { return false };
-    let ups = modules.iter().take_while(|m| matches!(m.as_str(), "self" | "super")).count();
+    let path = import.path.names();
+    let Some((name, modules)) = path.split_last() else { return false };
+    let ups = modules.iter().take_while(|m| matches!(**m, "self" | "super")).count();
     let (start, modules) = modules.split_at(ups);
     let outer = |scope: SyntaxNode| scope.parent().filter(|m| m.kind() == SyntaxKind::MODULE)?.parent();
-    let start = start.iter().filter(|m| *m == "super").try_fold(import.scope.clone(), |scope, _| outer(scope));
+    let start = start.iter().filter(|m| **m == "super").try_fold(import.scope.clone(), |scope, _| outer(scope));
     // A module of the path may be a file too, under another `cfg`.
     let Some(start) = start.filter(|_| ups > 0 && (modules.is_empty() || !facts.any_out_of_line)) else { return false };
     let is_there = |ty: &&SyntaxNode| {
         let scope = modules.iter().rev().try_fold(ty.parent()?, |scope, module| {
             let named = ast::Module::cast(scope.parent()?)?.name()?;
-            (bare(named.text()) == module).then(|| outer(scope)).flatten()
+            (bare(named.text()) == *module).then(|| outer(scope)).flatten()
         });
         (scope? == start).then_some(())
     };
-    let types: Vec<&SyntaxNode> = facts.declared.get(name).into_iter().flatten().filter(|ty| is_there(ty).is_some()).collect();
+    let types: Vec<&SyntaxNode> = facts.declared.get(*name).into_iter().flatten().filter(|ty| is_there(ty).is_some()).collect();
     !types.is_empty()
         && types.iter().all(|ty| {
             let public = ast::AnyHasVisibility::cast((*ty).clone()).is_some_and(|d| is_pub(d.visibility()));
@@ -319,6 +320,15 @@ mod tests {
         assert_eq!(there(&format!("{m} #[cfg(b)] mod m {{ pub(super) struct Q; }}"), "use super::m::Q;"), 1);
         assert_eq!(there(&format!("{m} pub use b::n; mod o {{ pub use b::*; }}"), "use super::m::Q;"), 1);
         assert_eq!(there("mod m { pub(super) struct Q; } pub use b::*;", "use super::m::Q;"), 1);
+        // A module has its `cfg` inside its braces too (#359).
+        let m = "mod m { #![cfg(a)] pub(super) struct Q; }";
+        assert_eq!(there(&format!("{m} #[cfg(not(a))] pub use b::*;"), "use super::m::Q;"), 0);
+        assert_eq!(there(&format!("{m} #[cfg(not(a))] pub use b::m;"), "use super::m::Q;"), 0);
+        assert_eq!(there(&format!("{m} #[cfg(not(a))] mod m {{ pub use b::Q; }}"), "use super::m::Q;"), 0);
+        assert_eq!(there("mod m { #![cfg_attr(b, cfg(a))] pub(super) struct Q; } pub use b::*;", "use super::m::Q;"), 0);
+        assert_eq!(there(m, "use super::m::Q;"), 1);
+        assert_eq!(there("mod m { #![allow(unused)] pub(super) struct Q; } pub use b::*;", "use super::m::Q;"), 1);
+        assert_eq!(there("mod m { #[cfg(a)] struct P; pub(super) struct Q; } pub use b::*;", "use super::m::Q;"), 1);
         // An alias is another type.
         assert_eq!(there("pub struct T; type Q = T;", "use super::Q;"), 0);
     }

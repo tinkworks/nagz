@@ -16,24 +16,26 @@ pub(super) fn is_module(node: &SyntaxNode) -> bool {
         || (node.kind() == SyntaxKind::ITEM_LIST && node.parent().is_some_and(|p| p.kind() == SyntaxKind::MODULE))
 }
 
+/// The module that `names`, a path at `at` that begins with `crate`, `self` or `super`, begins at, and the names after those.
+pub(super) fn from_its_module<'a>(names: &'a [String], at: &SyntaxNode) -> Option<(SyntaxNode, &'a [String])> {
+    let ups = names.iter().take_while(|name| matches!(name.as_str(), "crate" | "self" | "super")).count();
+    // `crate` is this file only where it is a crate's root.
+    let module = if names[..ups].first()? == "crate" {
+        at.ancestors().last().filter(|_| is_the_root())?
+    } else {
+        let supers = names[..ups].iter().filter(|name| *name == "super").count();
+        at.ancestors().filter(is_module).nth(supers)?
+    };
+    Some((module, &names[ups..]))
+}
+
 /// The type or the module that `names`, a path at `at`, names.
 fn follow(names: &[String], at: &SyntaxNode, fuel: u32) -> Option<SyntaxNode> {
     let fuel = fuel.checked_sub(1)?;
-    let ups = names.iter().take_while(|name| matches!(name.as_str(), "crate" | "self" | "super")).count();
-    let (mut found, rest) = if ups == 0 {
-        let (first, rest) = names.split_first()?;
-        (named(first, at, fuel)?, rest)
-    } else {
-        // `crate` is this file only where it is a crate's root.
-        let from = if names[0] == "crate" {
-            at.ancestors().last().filter(|_| is_the_root())?
-        } else {
-            let supers = names[..ups].iter().filter(|name| *name == "super").count();
-            at.ancestors().filter(is_module).nth(supers)?
-        };
-        let (first, rest) = names[ups..].split_first()?;
-        (named(first, &from, fuel)?, rest)
-    };
+    let (from, names) =
+        if matches!(names.first()?.as_str(), "crate" | "self" | "super") { from_its_module(names, at)? } else { (at.clone(), names) };
+    let (first, rest) = names.split_first()?;
+    let mut found = named(first, &from, fuel)?;
     for name in rest {
         let items = ast::Module::cast(found)?.item_list()?;
         found = named(name, items.syntax(), fuel)?;

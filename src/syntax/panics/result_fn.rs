@@ -65,6 +65,12 @@ pub(in crate::syntax) fn is_result(mut ty: ast::Type, facts: &Facts) -> bool {
     false
 }
 
+/// Does the file of `facts` have `name` for something that isn't std's `Result`, or an alias of it?
+pub(in crate::syntax) fn is_another_s(name: &str, facts: &Facts) -> bool {
+    let is_std_s = |item: &SyntaxNode| ast::TypeAlias::cast(item.clone()).and_then(|a| a.ty()).is_some_and(|ty| is_result(ty, facts));
+    facts.foreign.contains(name) || facts.defs.get(name).is_some_and(|items| !items.iter().all(is_std_s))
+}
+
 /// Is there a panic in `body`, its closures too, that isn't in a constant or in an item of its own?
 fn has_panic(body: &SyntaxNode, own: &OwnMacros<'_>) -> bool {
     let names = Names::new(own.year);
