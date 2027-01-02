@@ -1449,6 +1449,7 @@ Seven more wait for the same and are in `Lint::within` too: `enum_variant_names`
 (`OF_CALLS` in `src/exported_items.rs`). Such an outline is made for them only of the files that define a macro and have a word that one of these lints is about, and the crate is asked again only where a macro
 wrote something that may be a finding. So what a crate may export is looked at when a macro of the same file writes it, and not when one of another file or a library does.
 `unused_async` is silent on a function that a call gives when something beside the call names it as a value, or when a module of a file of its own, or a macro that may load one, is beside the call.
+It is in `OF_CALLS` too, for the crate to take the finding back when a macro of another file that the file calls may name the function: one in the place of an item, of a macro of the same file.
 
 The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-31, 4 vCPU on Linux, clippy 1.100.1): 254 of the fixtures, each with all its
 code in a macro's definition, in the arguments of one that takes `$($t:tt)*` and in those of one that takes `$($i:item)*`, with the macro in the file of its call, in another one and in a library. nagz gives no finding there that clippy doesn't, by

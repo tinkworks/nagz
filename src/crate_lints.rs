@@ -306,8 +306,11 @@ fn lint_crate<'w>(
         again.proc_macro = krate.proc_macro;
         again.elsewhere = again.modules.iter().map(|m| m.file).filter(|file| krate.elsewhere.contains(file)).collect();
         if made.of_calls {
+            // `wanted` has the names of what the files write themselves.
+            let of_calls = OnceLock::new();
+            let wanted = || of_calls.get_or_init(|| Wanted::new(gated::unnamed(&again, config)));
             crate::work::metered("exports", || {
-                gated::check(&again, config, texts, tree, wanted, Some(exported_items::OF_CALLS), &mut duplicates, &mut by_macro);
+                gated::check(&again, config, texts, tree, &wanted, Some(exported_items::OF_CALLS), &mut duplicates, &mut by_macro);
             });
             crate::work::metered("crate_lints", || {
                 safety_doc::check(&again, config, &|path| texts.read(path).map(Cow::into_owned), &mut sites);

@@ -1176,7 +1176,9 @@ impl Reader<'_> {
             if of_calls && self.made.is_some() {
                 crate::work::metered("exports", || crate::item_names::candidates(node, &mut out));
                 exported_docs::candidates(node, true, false, &mut out);
-                out.retain(|c| exported_items::OF_CALLS.contains(&c.lint));
+                crate::syntax::uses::unused_async::candidates(node, &mut out);
+                // A function that another file may name has no finding of its file's that a macro could take back.
+                out.retain(|c| exported_items::OF_CALLS.contains(&c.lint) && !matches!(c.via, Via::Unnamed(_)));
             }
             if exported {
                 exported_items::candidates(node, &mut out);
