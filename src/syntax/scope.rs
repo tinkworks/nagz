@@ -310,6 +310,18 @@ pub(super) fn import_of(name: &str, at: &SyntaxNode) -> Option<(SyntaxNode, Vec<
     })
 }
 
+/// The `use` in the scope `scope` that gives the name `name`, as [`import_of`] has found that one does.
+pub(super) fn use_of(name: &str, scope: &SyntaxNode) -> Option<SyntaxNode> {
+    let gives = |tree: ast::UseTree| match tree.rename() {
+        Some(new) => new.name().is_some_and(|n| bare(n.text()) == name),
+        None => {
+            tree.use_tree_list().is_none() && tree.path().and_then(|p| segments(&p)).is_some_and(|s| s.last().is_some_and(|n| n == name))
+        }
+    };
+    let mut uses = crate::work::counted(scope.children()).filter(|n| n.kind() == SyntaxKind::USE);
+    uses.find(|u| u.descendants().filter_map(ast::UseTree::cast).any(gives))
+}
+
 /// How many `impl`s of one trait for one type are kept: more than code has.
 const MOST_IMPLS: usize = 16;
 

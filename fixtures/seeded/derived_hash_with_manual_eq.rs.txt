@@ -145,3 +145,34 @@ mod arguments {
         }
     }
 }
+
+mod imports {
+    #[derive(Hash)] //~ clippy::derived_hash_with_manual_eq
+    pub struct A(u8);
+    use self::A as B;
+    impl PartialEq<B> for A {
+        fn eq(&self, other: &Self) -> bool {
+            true
+        }
+    }
+
+    #[derive(Hash)] //~ clippy::derived_hash_with_manual_eq
+    pub struct C(u8);
+    mod inside {
+        use super::C as D;
+        impl PartialEq for D {
+            fn eq(&self, other: &Self) -> bool {
+                true
+            }
+        }
+    }
+
+    // The import is of another type.
+    #[derive(Hash)]
+    pub struct E(u8);
+    impl PartialEq<B> for E {
+        fn eq(&self, other: &B) -> bool {
+            true
+        }
+    }
+}
