@@ -4,6 +4,7 @@
 //! asks the compiler is read off what is written: the name a path gives, from the file's own `use`s and items, and, for
 //! what the crate exports, from the visibilities around an item.
 
+mod reach;
 mod types;
 
 #[cfg(test)]
@@ -382,7 +383,7 @@ fn pub_underscore(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
     // The struct: not an enum's variant or a union.
     let Some(structure) = node.parent().and_then(|l| l.parent()).and_then(ast::Struct::cast) else { return };
     let all = config.item_lints.all_pub_fields;
-    if !(all || vis.visibility_inner().is_none() && is_reachable_in_file(&structure)) {
+    if !(all || vis.visibility_inner().is_none() && reach::is_open(structure.syntax(), config)) {
         return;
     }
     // Hidden fields, and what a `cfg_attr` may hide, are left.
@@ -405,23 +406,10 @@ fn is_hidden(attr: &str) -> bool {
     attr.strip_prefix("doc(").and_then(|a| a.strip_suffix(')')).is_some_and(|args| args.split(',').any(|a| a == "hidden"))
 }
 
-/// Is the struct `pub`, in modules of the file that are `pub` too, and no body? Whether the file itself is reachable from the
-/// crate's root, and a `pub use` that makes what is in a private module reachable, are for the crate to say.
-fn is_reachable_in_file(structure: &ast::Struct) -> bool {
-    let is_pub = |node: &SyntaxNode| {
-        ast::AnyHasVisibility::cast(node.clone()).and_then(|n| n.visibility()).is_some_and(|v| v.visibility_inner().is_none())
-    };
-    structure.syntax().ancestors().all(|n| match n.kind() {
-        SyntaxKind::STRUCT | SyntaxKind::MODULE => is_pub(&n),
-        SyntaxKind::STMT_LIST => false,
-        _ => true,
-    })
-}
-
 /// What these lints get wrong, which [`Lint::gap`] says.
 pub(crate) fn gap(lint: Lint) -> &'static str {
-    // Every item of these lints is left under a `cfg` that a target decides (`target_*`, `unix`, `windows`), which clippy's
-    // one run may not see, and in a module that another file declares under one.
+    // Every item of these lints is left under a `cfg` that a target decides (`target_*`, `unix`, `windows`) and that isn't
+    // known to be on here, and in a module that another file declares under one.
     match lint {
         Lint::BorrowedBox => {
             "what is in a macro call's arguments; a `Box` or an `Any` that neither std's prelude nor the file's own `use`s give (a \
@@ -441,9 +429,10 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::NoMangleWithRustAbi => "`no_mangle` under a `cfg_attr` isn't read; a function in a macro call's arguments",
         _ => {
-            "with the default `pub-underscore-fields-behavior`, a struct that is `pub` in modules that are plain `pub`, in a file \
-             that every `mod` above makes plain `pub`, is taken to be reachable; one in a private module that a `pub use` \
-             makes reachable is missed, and a file whose crate nagz doesn't know says nothing"
+            "with the default `pub-underscore-fields-behavior`, a struct is taken to be reachable that is `pub` in modules that are plain `pub`, or \
+             that a `pub use` of the same file names, by itself or by a glob, in a file that every `mod` above makes plain `pub`; one in a private module \
+             that a `pub use` of another file makes reachable is missed, and so is one by a path from `crate`, by one without `self` in edition \
+             2015, by a name that only a `use` gives, or by the type of something that is `pub`; a file whose crate nagz doesn't know says nothing"
         }
     }
 }

@@ -14,7 +14,7 @@ use crate::source::head_start;
 use crate::texts::{Texts, Wanted};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
-use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
+use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -163,6 +163,23 @@ fn scope(function: &ast::Fn) -> Option<(bool, String)> {
     }
 }
 
+/// May something beside what a macro's call writes name the free function `node`, which it has, as a value? `calls` are the one in the file and those in it,
+/// each in what the one before writes. A file's own module may, where one is in the place of the call.
+pub(crate) fn may_be_a_value_beside(node: &SyntaxNode, calls: &[SyntaxNode]) -> bool {
+    let is_free = node.parent().is_some_and(|scope| scope.kind() != SyntaxKind::ASSOC_ITEM_LIST);
+    let name = ast::Fn::cast(node.clone()).filter(|_| is_free).and_then(|f| f.name());
+    name.is_some_and(|name| {
+        let name = bare(name.text());
+        // The first is in the file, and its facts are asked for with each function that a call writes.
+        calls.iter().enumerate().any(|(i, call)| {
+            let facts = if i == 0 { super::facts::of_file(call) } else { super::facts::of_apart(call, &calls[0]) };
+            let scope = call.parent().map(|scope| scope.text_range()).filter(|scope| facts.out_of_line_scopes.contains(scope));
+            let is_beside = |at: &TextRange| *at != call.text_range() && scope.is_some_and(|scope| scope.contains_range(*at));
+            facts.out_of_line.iter().any(is_beside) || facts.value_names.contains(name) || facts.indirect(call).has(name)
+        })
+    })
+}
+
 /// The finding of a free function `item` that another file may name as a value, which waits for the crate: the crate's
 /// pass reads every file of it, this one too, for a use of the name as a value. One that no other file can name is a finding of its
 /// file's ([`check`]), which the crate's pass takes back when a macro that the file calls may name it.
@@ -188,6 +205,7 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
         via: if elsewhere { Via::Unnamed(name) } else { Via::ByMacro(name) },
         traits: Vec::new(),
         hides: Vec::new(),
+        asks: None,
         unbuilt: None,
         spare: true,
     });
@@ -250,7 +268,7 @@ pub(crate) fn named_as_values(krate: &Crate<'_>, hidden: Option<Hidden>, texts: 
     for module in &krate.modules {
         let (_, above) = krate.may_have(module);
         let test = module.attrs.test.then(|| "cfg(test)".to_string());
-        let cfgs = module.attrs.cfg[above..].iter().map(|cfg| format!("cfg({cfg})"));
+        let cfgs = module.attrs.cfg.iter().skip(above).map(|cfg| format!("cfg({cfg})"));
         files.entry(module.file).or_default().insert(test.into_iter().chain(cfgs).collect());
     }
     let mut named = Values::default();

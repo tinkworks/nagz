@@ -8,8 +8,12 @@
 //! A scope's names are read once, and where each import and each glob leads is worked out once; the table of each scope is kept
 //! for the file that is being linted.
 
+use super::bare;
+use super::definitions::is_module;
 use super::impls::Written;
+use super::scan::is_the_root;
 use crate::syntax::walk::nodes;
+use crate::trail::Trail;
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
@@ -32,7 +36,7 @@ enum Entry {
     /// An item, or a type in an `extern` block.
     Here(SyntaxNode),
     /// `use a::b` (or `extern crate a`): where it leads, as written.
-    Use(Vec<String>),
+    Use(Trail),
 }
 
 /// The names a scope has: its items and its imports, in the namespace of types.
@@ -40,7 +44,7 @@ enum Entry {
 struct Table {
     types: HashMap<String, Vec<Entry>>,
     /// The paths of its globs.
-    globs: Vec<Vec<String>>,
+    globs: Vec<Trail>,
     /// The identifiers in the item-position macro calls of the scope, and in the macros of the file that they call: any
     /// of those may be an item with that name.
     from_macros: HashSet<String>,
@@ -71,10 +75,14 @@ struct Memo {
     macros: Option<Rc<HashMap<String, HashSet<String>>>>,
     /// What each `use .. as name` of the file renames: the last name of its path.
     renames: Option<Rc<HashMap<String, Vec<String>>>>,
+    /// Whether the file has an `as` after the name of a function of std's that returns `!`, for [`renames_here`].
+    renames_an_ending: Option<bool>,
     /// The `impl`s of a trait that a scope has, by the last names of the trait and the type; for those that were asked.
     impls: HashMap<SyntaxNode, HashMap<(String, String), Vec<ast::Impl>>>,
     /// What a body says of its `impl`s, for those that were asked.
     written: HashMap<SyntaxNode, Rc<Written>>,
+    /// The `impl`s of a `Display` in the file's bodies.
+    displays_in_bodies: Option<Rc<Vec<ast::Impl>>>,
 }
 
 thread_local! {
@@ -134,6 +142,78 @@ pub(super) fn renames_one_of(at: &SyntaxNode, name: &str, originals: &[&str]) ->
     })
 }
 
+/// Does the nearest `use` that gives the name `name` at `at`, in a body too, give it to one of `endings`, the functions of std's that return
+/// `!`, or to one of `libc`'s?
+pub(super) fn renames_here(at: &SyntaxNode, name: &str, endings: &[&str]) -> bool {
+    // Nearly no file does, and each call in a loop asks.
+    let may = with_memo(at, |memo| {
+        let root = &memo.root;
+        *memo.renames_an_ending.get_or_insert_with(|| super::scan::renames(root, |word| endings.contains(&word)))
+    });
+    may && import_of(name, at).is_some_and(|(by, to)| {
+        // One of the crate's own may have the name too: `use crate::m::exit as quit`.
+        let Name::Foreign(path) = imported(to, &by) else { return false };
+        match path.as_slice() {
+            [of, .., last] if is_std(of) => endings.contains(&last.as_str()),
+            [of, last] => of == "libc" && matches!(last.as_str(), "abort" | "exit"),
+            _ => false,
+        }
+    })
+}
+
+/// Is `name` the name of one of std's crates?
+fn is_std(name: &str) -> bool {
+    matches!(name, "alloc" | "core" | "std")
+}
+
+/// What the path `to` of an import in the scope `by` names, through the modules that the file writes out and their imports too. A macro call beside
+/// the import may have the word `std` in it, which doesn't make it another crate.
+pub(super) fn imported(to: Vec<String>, by: &SyntaxNode) -> Name {
+    let (mut to, mut by) = (to, by.clone());
+    for _ in 0..DEEPEST {
+        match in_scope(&to, &by) {
+            Name::Unknown if to.first().is_some_and(|of| is_std(of)) => return Name::Foreign(to),
+            Name::Unknown => {}
+            meant => return meant,
+        }
+        let Some(next) = through_an_import(&to, &by) else { return Name::Unknown };
+        (by, to) = next;
+    }
+    Name::Unknown
+}
+
+/// The path `to` in the scope `by` with the first import on its way put in, and the scope of that: `super::process::exit` is `std::process::exit`
+/// where the module around has `use std::process`. `None` where the file has no such import, or two.
+fn through_an_import(to: &[String], by: &SyntaxNode) -> Option<(SyntaxNode, Vec<String>)> {
+    let and = |path: Vec<String>, rest: &[String]| path.into_iter().chain(rest.iter().cloned()).collect();
+    let ups = to.iter().take_while(|name| matches!(name.as_str(), "crate" | "self" | "super")).count();
+    if ups == 0 {
+        let (first, rest) = to.split_first()?;
+        return import_of(first, by).map(|(scope, path)| (scope, and(path, rest)));
+    }
+    let mut module = if to[0] == "crate" {
+        // `crate` is this file only where it is a crate's root.
+        by.ancestors().last().filter(|_| is_the_root())?
+    } else {
+        let supers = to[..ups].iter().filter(|name| *name == "super").count();
+        by.ancestors().filter(is_module).nth(supers)?
+    };
+    let mut rest = &to[ups..];
+    while let Some((name, after)) = rest.split_first() {
+        let item = with_memo(&module, |memo| match table_of(memo, &module).types.get(name).map(Vec::as_slice) {
+            Some([Entry::Use(path)]) => Some(Err(path.iter().cloned().collect())),
+            Some([Entry::Here(item)]) => Some(Ok(item.clone())),
+            _ => None,
+        });
+        match item? {
+            Ok(item) => module = ast::Module::cast(item)?.item_list()?.syntax().clone(),
+            Err(path) => return Some((module, and(path, after))),
+        }
+        rest = after;
+    }
+    None
+}
+
 /// What `path` names, from where it is written.
 pub(crate) fn resolve(path: &ast::Path) -> Name {
     match segments(path) {
@@ -150,8 +230,10 @@ pub(super) enum Own {
     Parameter,
     /// No scope gives it, but for a glob that isn't of std, if `globs` says there is one.
     Nothing { globs: bool },
-    /// An import, a name that a macro may write, or one that two items have (under `cfg`s).
+    /// An import, or a name that two items have (under `cfg`s).
     Unclear,
+    /// A name that is in a macro's call or definition, which may write an item with it.
+    InAMacro,
 }
 
 /// What gives the name `name` in the scopes around `at`.
@@ -169,10 +251,10 @@ pub(super) fn own(name: &str, at: &SyntaxNode) -> Own {
             match table.types.get(name).map(Vec::as_slice) {
                 Some([Entry::Here(item)]) => return Own::Item(item.clone()),
                 Some(_) => return Own::Unclear,
-                None if table.from_macros.contains(name) => return Own::Unclear,
+                None if table.from_macros.contains(name) => return Own::InAMacro,
                 None => {}
             }
-            let of_std = |glob: &Vec<String>| matches!(glob.first().map(String::as_str), Some("std" | "core" | "alloc"));
+            let of_std = |glob: &Trail| matches!(glob.first().map(String::as_str), Some("std" | "core" | "alloc"));
             foreign_globs |= !table.globs.iter().all(of_std);
             if matches!(scope.kind(), SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE) {
                 break;
@@ -180,6 +262,64 @@ pub(super) fn own(name: &str, at: &SyntaxNode) -> Own {
         }
         Own::Nothing { globs: foreign_globs }
     })
+}
+
+/// The items with the name `name` in the scope for which [`own`] says [`Own::Unclear`], which `cfg`s pick one of. None where an import has it too.
+pub(super) fn picked_by_cfg(name: &str, at: &SyntaxNode) -> Vec<SyntaxNode> {
+    let item = |entry: &Entry| match entry {
+        Entry::Here(item) => Some(item.clone()),
+        Entry::Use(_) => None,
+    };
+    with_memo(at, |memo| {
+        let mut scopes =
+            at.ancestors().filter(|s| matches!(s.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE));
+        let items =
+            scopes.find_map(|scope| table_of(memo, &scope).types.get(name).map(|all| all.iter().map(item).collect::<Option<Vec<_>>>()));
+        items.flatten().unwrap_or_default()
+    })
+}
+
+/// As [`picked_by_cfg`], where an import may have the name too: the items alone.
+pub(super) fn items_of(name: &str, at: &SyntaxNode) -> Vec<SyntaxNode> {
+    let item = |entry: &Entry| match entry {
+        Entry::Here(item) => Some(item.clone()),
+        Entry::Use(_) => None,
+    };
+    with_memo(at, |memo| {
+        let mut scopes =
+            at.ancestors().filter(|s| matches!(s.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE));
+        scopes.find_map(|scope| table_of(memo, &scope).types.get(name).map(|all| all.iter().filter_map(item).collect())).unwrap_or_default()
+    })
+}
+
+/// The import of the name `name` that the code at `at` sees, where no glob gives it: its scope and its path as written. Unlike [`in_scope`] this takes
+/// no macro call for one that may write an item with the name, so it answers for a name in a macro's arguments too.
+pub(super) fn import_of(name: &str, at: &SyntaxNode) -> Option<(SyntaxNode, Vec<String>)> {
+    with_memo(at, |memo| {
+        for scope in at.ancestors() {
+            if !matches!(scope.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE) {
+                continue;
+            }
+            match table_of(memo, &scope).types.get(name).map(Vec::as_slice) {
+                Some([Entry::Use(path)]) => return Some((scope, path.iter().cloned().collect())),
+                None if scope.kind() == SyntaxKind::STMT_LIST => {}
+                _ => return None,
+            }
+        }
+        None
+    })
+}
+
+/// The `use` in the scope `scope` that gives the name `name`, as [`import_of`] has found that one does.
+pub(super) fn use_of(name: &str, scope: &SyntaxNode) -> Option<SyntaxNode> {
+    let gives = |tree: ast::UseTree| match tree.rename() {
+        Some(new) => new.name().is_some_and(|n| bare(n.text()) == name),
+        None => {
+            tree.use_tree_list().is_none() && tree.path().and_then(|p| segments(&p)).is_some_and(|s| s.last().is_some_and(|n| n == name))
+        }
+    };
+    let mut uses = crate::work::counted(scope.children()).filter(|n| n.kind() == SyntaxKind::USE);
+    uses.find(|u| u.descendants().filter_map(ast::UseTree::cast).any(gives))
 }
 
 /// How many `impl`s of one trait for one type are kept: more than code has.
@@ -219,6 +359,24 @@ pub(super) fn written(list: &SyntaxNode) -> Rc<Written> {
     written
 }
 
+/// The `impl`s in the bodies of the file of `at` that are of a trait whose last name is `Display`: read once, for the few files that ask.
+pub(super) fn displays_in_bodies(at: &SyntaxNode) -> Rc<Vec<ast::Impl>> {
+    with_memo(at, |memo| {
+        let root = &memo.root;
+        let read = || {
+            let is_display = |imp: &ast::Impl| match imp.trait_() {
+                Some(ast::Type::PathType(of)) => {
+                    of.path().and_then(|p| segments(&p)).is_some_and(|s| s.last().is_some_and(|n| n == "Display"))
+                }
+                _ => false,
+            };
+            let all = crate::work::counted(super::walk::nodes(root, |kind| kind == SyntaxKind::IMPL)).filter_map(ast::Impl::cast);
+            Rc::new(all.filter(|imp| is_display(imp) && !crate::gated::in_modules(imp.syntax())).collect())
+        };
+        Rc::clone(memo.displays_in_bodies.get_or_insert_with(read))
+    })
+}
+
 /// What the names `segments` name, from the scopes around `at`.
 pub(super) fn in_scope(segments: &[String], at: &SyntaxNode) -> Name {
     with_memo(at, |memo| lookup_path(memo, segments, at, true, DEEPEST))
@@ -236,26 +394,30 @@ fn with_memo<R>(at: &SyntaxNode, f: impl FnOnce(&mut Memo) -> R) -> R {
                 meanings: HashMap::new(),
                 macros: None,
                 renames: None,
+                renames_an_ending: None,
                 impls: HashMap::new(),
                 written: HashMap::new(),
+                displays_in_bodies: None,
             });
         }
         f(memo.as_mut().unwrap_or_else(|| unreachable!("it was just made")))
     })
 }
 
-fn lookup_path(memo: &mut Memo, segments: &[String], at: &SyntaxNode, globs: bool, depth: usize) -> Name {
+fn lookup_path<S: AsRef<str>>(memo: &mut Memo, segments: &[S], at: &SyntaxNode, globs: bool, depth: usize) -> Name {
     let Some((first, rest)) = segments.split_first() else { return Name::Unknown };
+    let first = first.as_ref();
+    let rest = || rest.iter().map(|name| name.as_ref().to_string());
     if first.is_empty() {
         // `::std::cmp::PartialEq`: the first name after it is a crate's.
-        return Name::Foreign(rest.to_vec());
+        return Name::Foreign(rest().collect());
     }
-    if matches!(first.as_str(), "crate" | "self" | "super") {
+    if matches!(first, "crate" | "self" | "super") {
         return Name::Unknown;
     }
-    match find(memo, first, at, !rest.is_empty(), globs, depth) {
+    match find(memo, first, at, segments.len() > 1, globs, depth) {
         Name::Foreign(mut path) => {
-            path.extend(rest.iter().cloned());
+            path.extend(rest());
             Name::Foreign(path)
         }
         other => other,
@@ -314,7 +476,7 @@ fn meaning(memo: &mut Memo, name: &str, entries: &[Entry], scope: &SyntaxNode, d
     }
     let mut found = crate::work::counted(entries.iter()).map(|entry| match entry {
         Entry::Here(_) => Name::Here,
-        Entry::Use(path) => lookup_path(memo, path, scope, false, depth - 1),
+        Entry::Use(path) => lookup_path(memo, &path.names(), scope, false, depth - 1),
     });
     // Two entries of one name (under `cfg`s) that mean the same thing mean it.
     let first = found.next().unwrap_or(Name::Unknown);
@@ -331,7 +493,7 @@ fn globs_of(memo: &mut Memo, table: &Table, scope: &SyntaxNode, depth: usize) ->
     }
     let mut out = Globs::default();
     for glob in crate::work::counted(table.globs.iter()) {
-        match lookup_path(memo, glob, scope, false, depth - 1) {
+        match lookup_path(memo, &glob.names(), scope, false, depth - 1) {
             Name::Foreign(path) => {
                 // Two globs that give a name make it unknown, and more say no more.
                 if crate::syntax::std_items::has_items(&path) && out.std.iter().filter(|p| **p == path).count() < 2 {
@@ -357,13 +519,14 @@ fn outside(name: &str, prefix: bool, shadowed: bool) -> Name {
     }
 }
 
-/// Does `scope` (an item with generics) have a generic parameter called `name`?
-fn declares_parameter(scope: &SyntaxNode, name: &str) -> bool {
+/// Does `scope` (an item with generics) have a generic parameter called `name`? `r#type` is the name `type`.
+pub(crate) fn declares_parameter(scope: &SyntaxNode, name: &str) -> bool {
     let Some(item) = ast::AnyHasGenericParams::cast(scope.clone()) else { return false };
+    let name = bare(name);
     item.generic_param_list().is_some_and(|list| {
         list.generic_params().any(|p| match p {
-            ast::GenericParam::TypeParam(p) => p.name().is_some_and(|n| n.text() == name),
-            ast::GenericParam::ConstParam(p) => p.name().is_some_and(|n| n.text() == name),
+            ast::GenericParam::TypeParam(p) => p.name().is_some_and(|n| bare(n.text()) == name),
+            ast::GenericParam::ConstParam(p) => p.name().is_some_and(|n| bare(n.text()) == name),
             ast::GenericParam::LifetimeParam(_) => false,
         })
     })
@@ -417,13 +580,13 @@ fn build(scope: &SyntaxNode, macros: &HashMap<String, HashSet<String>>) -> Table
         match &item {
             ast::Item::Use(u) => {
                 if let Some(tree) = u.use_tree() {
-                    flatten(&tree, &[], &mut table);
+                    flatten(&tree, &Trail::new(), &mut table);
                 }
             }
             ast::Item::ExternCrate(c) => {
                 if let Some(of) = c.name_ref() {
                     let name = c.rename().and_then(|r| r.name()).map_or_else(|| of.text().to_string(), |n| n.text().to_string());
-                    table.types.entry(name).or_default().push(Entry::Use(vec![String::new(), of.text().to_string()]));
+                    table.types.entry(name).or_default().push(Entry::Use(vec![String::new(), of.text().to_string()].into()));
                 }
             }
             ast::Item::MacroCall(call) => {
@@ -462,26 +625,28 @@ fn named(item: &impl HasName) -> String {
 }
 
 /// `use a::{b as c, d::*}` as the entries `c` -> `a::b` and the glob of `a::d`.
-fn flatten(tree: &ast::UseTree, above: &[String], table: &mut Table) {
-    let mut path = above.to_vec();
+fn flatten(tree: &ast::UseTree, above: &Trail, table: &mut Table) {
+    let mut own = Vec::new();
     if let Some(p) = tree.path() {
         let Some(more) = segments(&p) else { return };
-        path.extend(more);
+        own = more;
     }
     if let Some(list) = tree.use_tree_list() {
+        let path = above.then(own);
         for inner in list.use_trees() {
             flatten(&inner, &path, table);
         }
         return;
     }
     if tree.star_token().is_some() {
-        table.globs.push(path);
+        table.globs.push(above.then(own));
         return;
     }
     // `a::{self}` is `a`.
-    if path.len() > 1 && path.last().is_some_and(|s| s == "self") {
-        path.pop();
+    if above.len() + own.len() > 1 && own.last().is_some_and(|s| s == "self") {
+        own.pop();
     }
+    let path = above.then(own);
     let name = match tree.rename() {
         Some(r) => match r.name() {
             Some(n) => n.text().to_string(),

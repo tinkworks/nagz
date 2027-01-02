@@ -764,7 +764,9 @@ fn calls_that_macros_make_are_clippys() {
     let without = nagz(&dir.nagz(&[]));
     // `unwrap` has another message there.
     let mut calls = without.keys().filter(|f| !f.ends_with("clippy::unwrap_used"));
-    assert!(without.len() < clippys.len() / 4 && calls.all(|f| clippys.contains_key(f)), "{without:#?}");
+    assert!(calls.all(|f| clippys.contains_key(f)), "{without:#?}");
+    // It has those that a call of the file's own macros gives, and none of what a definition or another crate's macro makes.
+    assert!(without.len() < clippys.len() / 2, "{} of {}: {without:#?}", without.len(), clippys.len());
 }
 
 /// The same with the macros in other crates, one of them of proc macros, and with an edition that has no `c".."`.
@@ -788,6 +790,88 @@ fn calls_that_macros_of_other_crates_make_are_clippys() {
     assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
     assert!(clippys.len() > 70, "{}: {clippys:#?}", clippys.len());
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+/// A workspace of the code `lib` and of the proc macros `m` that it calls, with `levels`.
+fn with_proc_macros(name: &str, levels: &str, lib: &str) -> Dir {
+    let dir = Dir::new(name);
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n");
+    dir.write("Cargo.toml", &format!("{}[workspace]\n\n[dependencies]\nm.path = \"m\"\n\n{levels}", head("a")));
+    dir.write("m/Cargo.toml", &format!("{}[lib]\nproc-macro = true\n", head("m")));
+    dir.write("m/src/lib.rs", include_str!("types/made/placed_macros.rs.txt")).write("src/lib.rs", lib);
+    dir
+}
+
+/// A proc macro says where each token is that it writes: at its call, or at what it was given, by names of its own or by those there. The
+/// levels are those of the call, whatever is at the place.
+#[test]
+fn what_proc_macros_put_in_a_place_is_clippys() {
+    let warn = LINTS.map(|lint| format!("{} = \"warn\"\n", lint.trim_start_matches("clippy::"))).concat();
+    let levels = format!("[lints.clippy]\neq_op = \"allow\"\n{warn}\n{}", all_on());
+    let dir = with_proc_macros("placed", &levels, include_str!("types/made/placed.rs.txt"));
+    dir.write(
+        "clippy.toml",
+        "disallowed-methods = [\"std::option::Option::unwrap\"]\ndisallowed-types = [\"std::iter::Empty\"]\ndisallowed-macros = [\"std::println\"]\n",
+    );
+    is_clippys(&dir, 150);
+}
+
+/// No text of the workspace's has what the macro writes, and one lint is on: the name of the macro has the body read.
+#[test]
+fn what_a_proc_macro_alone_writes_is_seen_without_a_list() {
+    let levels = "[lints.clippy]\nexpect_used = \"warn\"\nidentity_op = \"allow\"\nzero_ptr = \"allow\"\n\n[workspace.metadata.nagz]\npreview = [\"clippy::expect_used\"]\n";
+    let dir = with_proc_macros("placed-alone", levels, "pub fn f(x: u8) {\n    m::one!(x);\n}\n");
+    is_clippys(&dir, 1);
+    dir.write("src/lib.rs", "pub fn f() {\n    #[m::run]\n    fn g() {\n        drop((1, 2));\n    }\n}\n");
+    is_clippys(&dir, 1);
+}
+
+/// The same where the `macro_rules!` that calls the proc macro is of a crate outside of the workspace, whose bodies nobody reads.
+#[test]
+fn what_a_proc_macro_writes_by_a_dependency_s_macro_is_seen_without_a_list() {
+    let dir = Dir::new("placed-by-another");
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n");
+    dir.write("m/Cargo.toml", &format!("{}[lib]\nproc-macro = true\n", head("m")));
+    dir.write("m/src/lib.rs", include_str!("types/made/placed_macros.rs.txt"));
+    dir.write("dep/Cargo.toml", &format!("{}[dependencies]\nm.path = \"../m\"\n", head("dep")));
+    let through = "pub use m;\n#[macro_export]\nmacro_rules! through {\n    ($($t:tt)*) => { $crate::m::unwrap_at!($($t)*) };\n}\n";
+    dir.write("dep/src/lib.rs", through);
+    let levels = "[lints.clippy]\nunwrap_used = \"warn\"\n\n[workspace.metadata.nagz]\npreview = [\"clippy::unwrap_used\"]\n";
+    dir.write("in/Cargo.toml", &format!("{}[dependencies]\ndep.path = \"../dep\"\n\n{levels}", head("in")));
+    dir.write("in/src/lib.rs", "pub fn f(o: Option<u8>) {\n    dep::through!(o);\n}\n");
+    is_clippys(&Dir(dir.0.join("in")), 1);
+}
+
+/// A pattern at the call has its path at the macro's function for rust-analyzer: the call is around the same offsets of another file.
+#[test]
+fn a_pattern_at_a_call_isn_t_compared_with_the_macro_s_file() {
+    let levels = "[lints.clippy]\nunneeded_struct_pattern = \"warn\"\n\n[workspace.metadata.nagz]\npreview = [\"clippy::unneeded_struct_pattern\"]\n";
+    let lib = format!("pub fn f(x: u8) {{\n    m::none! {{ x {} }}\n}}\n", " ".repeat(2000));
+    let dir = with_proc_macros("placed-pattern", levels, &lib);
+    let none = "use proc_macro::{Group, Span, TokenStream, TokenTree};\n\
+                fn put(ts: TokenStream, span: Span) -> TokenStream {\n    ts.into_iter().map(|t| match t {\n        \
+                TokenTree::Group(g) => { let mut n = Group::new(g.delimiter(), put(g.stream(), span)); n.set_span(span); TokenTree::Group(n) }\n        \
+                mut t => { t.set_span(span); t }\n    }).collect()\n}\n\
+                #[proc_macro]\npub fn none(i: TokenStream) -> TokenStream {\n    \
+                let span = Span::call_site().resolved_at(i.into_iter().next().unwrap().span());\n    \
+                put(\"match Some(1) { None {} => {} _ => {} }\".parse().unwrap(), span)\n}\n";
+    dir.write("m/src/lib.rs", none);
+    is_clippys(&dir, 0);
+}
+
+/// What came by a `$e:expr` is a group for a proc macro, and rustc has that in the definition. rust-analyzer says that it is where the tokens in it
+/// are, so there is no answer for what is put there, and that is said where the lint is on.
+#[test]
+fn what_a_proc_macro_puts_at_a_group_is_said() {
+    let lib = "macro_rules! through {\n    ($e:expr) => { m::unwrap_at!($e) };\n}\npub fn f(o: Option<u8>) {\n    through!(o);\n}\n\
+               #[allow(clippy::unwrap_used)]\npub fn g(o: Option<u8>) {\n    through!(o);\n}\n";
+    let levels = "[lints.clippy]\nunwrap_used = \"warn\"\n\n[workspace.metadata.nagz]\npreview = [\"clippy::unwrap_used\"]\n";
+    let dir = with_proc_macros("placed-group", levels, lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out), clippy(&dir)), (Some(4), Findings::new(), Findings::new()), "{err}");
+    let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, ["5"], "{err}");
 }
 
 /// A call that a macro that can't be expanded was given has no answer, and one that only a build without `cfg(test)` gives a macro has a
@@ -1347,6 +1431,50 @@ fn a_file_that_nests_too_deep_loads_nothing() {
     assert!(stderr(&out).contains("src/lib.rs nests too deep"), "{}", stderr(&out));
 }
 
+/// What `skip` in nagz's table leaves out needs no answer: a package that is no member, and one that `exclude` names and the
+/// package in `member` depends on, which rust-analyzer loads. `root` ends with nagz's table.
+fn the_table_skips(name: &str, root: &str, member: &str) {
+    let unwrap = "pub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n";
+    let gap = "pub fn gap() {\n    missing!(Some(1).unwrap());\n}\n";
+    let dir = Dir::new(name);
+    dir.write("Cargo.toml", root).write(&format!("{member}src/lib.rs"), unwrap);
+    if !member.is_empty() {
+        let depends = "[dependencies]\nused.path = \"../fixtures/used\"\n";
+        dir.write(&format!("{member}Cargo.toml"), &format!("{}\n{depends}", warned("a")));
+    }
+    dir.write("fixtures/x/Cargo.toml", &warned("x")).write("fixtures/x/src/lib.rs", unwrap);
+    dir.write("fixtures/used/Cargo.toml", &warned("used")).write("fixtures/used/src/lib.rs", gap);
+    let out = dir.nagz(&["--types"]);
+    assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+    for file in ["fixtures/x/src/lib.rs", "fixtures/used/src/lib.rs"] {
+        assert!(stderr(&out).contains(&format!("{file} wasn't checked")), "{}", stderr(&out));
+    }
+    dir.write("Cargo.toml", &format!("{root}skip = [\"fixtures\"]\n"));
+    let out = dir.nagz(&["--types"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let found = nagz(&out);
+    let places: Vec<&str> = found.keys().filter_map(|f| f.split_once(" at ")).map(|(_, at)| at).collect();
+    assert_eq!(places, [format!("{member}src/lib.rs:2:5 by clippy::unwrap_used")]);
+}
+
+/// The manifest of a package with `unwrap_used` at warn.
+fn warned(name: &str) -> String {
+    format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lints.clippy]\nunwrap_used = \"warn\"\n")
+}
+
+#[test]
+fn what_the_table_skips_needs_no_answer() {
+    let root = format!("{PACKAGE}exclude = [\"fixtures/used\"]\n\n[dependencies]\nused.path = \"fixtures/used\"\n\n{LEVELS}");
+    the_table_skips("skip", &root, "");
+}
+
+#[test]
+fn what_the_table_of_a_virtual_root_skips_needs_no_answer() {
+    let root = "[workspace]\nmembers = [\"a\"]\nexclude = [\"fixtures/used\"]\nresolver = \"3\"\n\n\
+                [workspace.metadata.nagz]\npreview = [\"clippy::unwrap_used\"]\n";
+    the_table_skips("skip-virtual", root, "a/");
+}
+
 /// rust-analyzer has no body of a package that is no member, such as a fixture: an error, unless the root's table skips it.
 #[test]
 fn a_package_that_the_table_skips_needs_no_types() {
@@ -1417,6 +1545,27 @@ fn what_disallowed_paths_name_is_clippys() {
     dir.write("src/lib.rs", include_str!("types/disallowed/names.rs.txt"))
         .write("clippy.toml", include_str!("types/disallowed/names.toml"));
     is_clippys(&dir, 45);
+}
+
+/// #138: a type alias of another crate is one that only types follow, so with them nothing is left unchecked.
+#[test]
+fn types_answer_what_a_crate_may_hand_on() {
+    let dir = Dir::new("disallowed-alias");
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n");
+    dir.write("dep/Cargo.toml", &head("dep")).write("dep/src/lib.rs", "pub type Instant = std::time::Instant;\n");
+    dir.write("Cargo.toml", &format!("{}[workspace]\n\n{DISALLOWED}\n[dependencies]\ndep.path = \"dep\"\n", head("alias")));
+    dir.write("src/lib.rs", "pub fn f() {\n    let _ = dep::Instant::now();\n}\n");
+    dir.write("clippy.toml", "disallowed-methods = [\"std::time::Instant::now\"]\n");
+    for (args, code, found) in [(&["-D", "warnings"][..], 4, false), (&["-D", "warnings", "--types"], 1, true)] {
+        let out = dir.nagz(args);
+        let [found_there, err] = [&out.stdout, &out.stderr].map(|text| String::from_utf8_lossy(text).into_owned());
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {err}");
+        assert_eq!(
+            (found_there.contains("src/lib.rs:2:13"), err.contains("`dep::Instant::now` is the disallowed")),
+            (found, !found),
+            "{err}"
+        );
+    }
 }
 
 /// A workspace whose members have lists of their own: calls in macros of each kind, in items of blocks, and in each build; std that a

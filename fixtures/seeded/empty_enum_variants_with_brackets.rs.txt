@@ -1,0 +1,54 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::empty_enum_variants_with_brackets)]
+
+pub enum A {
+    B {}, //~ clippy::empty_enum_variants_with_brackets
+    C { }, //~ clippy::empty_enum_variants_with_brackets
+    /// Docs.
+    #[doc(hidden)]
+    D {}, //~ clippy::empty_enum_variants_with_brackets
+    E,
+    F(u8),
+    G { a: u8 },
+    H { /* a */ },
+    I {
+        // a
+    },
+    J { #[cfg(any())] a: u8 },
+    K(),
+    L( ),
+}
+
+enum Private {
+    M {}, //~ clippy::empty_enum_variants_with_brackets
+    N(), //~ clippy::empty_enum_variants_with_brackets
+    O (), //~ clippy::empty_enum_variants_with_brackets
+    P(/* a */),
+    Q(#[cfg(any())] u8),
+    R(),
+    S(),
+    T(), //~ clippy::empty_enum_variants_with_brackets
+}
+
+#[repr(u8)]
+enum Numbered {
+    U {} = 1,
+    V() = 2,
+    W = 3,
+}
+
+fn uses(a: Private) {
+    let b = Private::N();
+    let c = Some(1).map(|_| Private::R);
+    let d = Private::S;
+    match a { Private::N() => {} Private::T { .. } => {} _ => {} }
+}
+
+fn in_a_body() {
+    enum X { Y {}, Z() } //~ clippy::empty_enum_variants_with_brackets
+    pub enum V { Last() } //~ clippy::empty_enum_variants_with_brackets
+}
+
+pub(crate) enum Wide { BB {} } //~ clippy::empty_enum_variants_with_brackets
+struct S {}

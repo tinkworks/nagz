@@ -1,0 +1,277 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::multiple_inherent_impl)]
+
+struct Once;
+
+impl Once {
+    fn a() {}
+}
+
+struct Twice;
+
+impl Twice {
+    fn a() {}
+}
+
+impl Twice { //~ clippy::multiple_inherent_impl
+    fn b() {}
+}
+
+/// Docs.
+impl Twice {} //~ clippy::multiple_inherent_impl
+
+impl Clone for Twice {
+    fn clone(&self) -> Twice {
+        Twice
+    }
+}
+
+unsafe trait Unsafe {}
+unsafe impl Unsafe for Twice {}
+
+enum Before {}
+
+impl Before {
+    fn a() {}
+}
+
+mod inner {
+    impl super::Before { //~ clippy::multiple_inherent_impl
+        fn b() {}
+    }
+
+    pub struct FromInside;
+
+    impl FromInside {
+        fn a() {}
+    }
+
+    pub struct Twice;
+
+    impl Twice {}
+}
+
+impl inner::FromInside { //~ clippy::multiple_inherent_impl
+    fn b() {}
+}
+
+use inner::FromInside as Renamed;
+
+impl Renamed { //~ clippy::multiple_inherent_impl
+    fn c() {}
+}
+
+type Alias = Before;
+
+impl Alias { //~ clippy::multiple_inherent_impl
+    fn c() {}
+}
+
+struct Generic<T>(T);
+
+impl Generic<u8> {
+    fn a() {}
+}
+
+impl Generic<u16> {
+    fn b() {}
+}
+
+impl Generic<u8> { //~ clippy::multiple_inherent_impl
+    fn c() {}
+}
+
+impl<T> Generic<T> {
+    fn d() {}
+}
+
+impl<T> Generic<T> { //~ clippy::multiple_inherent_impl
+    fn e() {}
+}
+
+impl<U> Generic<U> {
+    fn f() {}
+}
+
+impl<T: Clone> Generic<T> {
+    fn g() {}
+}
+
+impl<T> Generic<T> where T: Clone { //~ clippy::multiple_inherent_impl
+    fn h() {}
+}
+
+impl<T: Clone + Copy> Generic<T> {
+    fn i() {}
+}
+
+impl<T: Copy + Clone> Generic<T> { //~ clippy::multiple_inherent_impl
+    fn j() {}
+}
+
+impl<T> Generic<Vec<T>> {
+    fn k() {}
+}
+
+impl<T> Generic<Vec<T>> { //~ clippy::multiple_inherent_impl
+    fn l() {}
+}
+
+impl<T: ?Sized> Generic<Box<T>> {
+    fn m() {}
+}
+
+impl<T> Generic<Box<T>> {
+    fn n() {}
+}
+
+struct Borrowed<'a>(&'a u8);
+
+impl<'a> Borrowed<'a> {
+    fn a() {}
+}
+
+impl<'a> Borrowed<'a> { //~ clippy::multiple_inherent_impl
+    fn b() {}
+}
+
+impl<'b> Borrowed<'b> {
+    fn c() {}
+}
+
+impl Borrowed<'_> {
+    fn d() {}
+}
+
+impl Borrowed<'_> { //~ clippy::multiple_inherent_impl
+    fn e() {}
+}
+
+impl Borrowed<'static> {
+    fn f() {}
+}
+
+struct Sized1<const N: usize>;
+
+impl<const N: usize> Sized1<N> {
+    fn a() {}
+}
+
+impl<const N: usize> Sized1<N> { //~ clippy::multiple_inherent_impl
+    fn b() {}
+}
+
+impl Sized1<1> {
+    fn c() {}
+}
+
+impl Sized1<1> { //~ clippy::multiple_inherent_impl
+    fn d() {}
+}
+
+impl Sized1<2> {
+    fn e() {}
+}
+
+struct FirstAllowed;
+
+#[allow(clippy::multiple_inherent_impl)]
+impl FirstAllowed {}
+
+impl FirstAllowed {}
+
+impl FirstAllowed {} //~ clippy::multiple_inherent_impl
+
+struct SecondAllowed;
+
+impl SecondAllowed {}
+
+#[allow(clippy::multiple_inherent_impl)]
+impl SecondAllowed {}
+
+#[allow(clippy::multiple_inherent_impl)]
+struct TypeAllowed;
+
+impl TypeAllowed {}
+
+impl TypeAllowed {}
+
+struct WithTests;
+
+impl WithTests {}
+
+#[cfg(test)]
+impl WithTests {}
+
+#[cfg(test)]
+impl WithTests {} //~ clippy::multiple_inherent_impl
+
+#[cfg(not(test))]
+impl WithTests {} //~ clippy::multiple_inherent_impl
+
+#[cfg(any())]
+impl WithTests {}
+
+struct ByPlatform;
+
+#[cfg(unix)]
+impl ByPlatform {}
+
+#[cfg(windows)]
+impl ByPlatform {}
+
+struct Written;
+
+macro_rules! writes {
+    ($name:ident) => {
+        impl $name {}
+    };
+}
+writes!(Written);
+
+impl Written {}
+
+writes!(Written);
+
+impl Written {} //~ clippy::multiple_inherent_impl
+
+trait Object {}
+
+impl dyn Object {
+    fn a() {}
+}
+
+impl dyn Object { //~ clippy::multiple_inherent_impl
+    fn b() {}
+}
+
+mod a {
+    pub struct Same;
+}
+
+mod b {
+    pub struct Same;
+}
+
+impl Generic<a::Same> {}
+
+impl Generic<b::Same> {}
+
+mod c {
+    use super::{Generic, a::Same};
+    impl Generic<Same> {}
+}
+
+mod d {
+    use super::{Generic, b::Same};
+    impl Generic<Same> {}
+}
+
+impl self::Once {} //~ clippy::multiple_inherent_impl
+
+fn body() {
+    struct InABody;
+    impl InABody {}
+    impl InABody {}
+}

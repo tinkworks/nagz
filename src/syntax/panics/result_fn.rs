@@ -31,7 +31,7 @@ pub(super) fn check(node: &SyntaxNode, own: &OwnMacros<'_>, sink: &mut Sink<'_>)
 const MOST_ALIASES: usize = 8;
 
 /// Is `ty` std's `Result`, by its name, one of std's aliases or one of the file's?
-fn is_result(mut ty: ast::Type, facts: &Facts) -> bool {
+pub(in crate::syntax) fn is_result(mut ty: ast::Type, facts: &Facts) -> bool {
     for _ in 0..MOST_ALIASES {
         while let ast::Type::ParenType(p) = &ty {
             let Some(inner) = p.ty() else { return false };
@@ -63,6 +63,12 @@ fn is_result(mut ty: ast::Type, facts: &Facts) -> bool {
         }
     }
     false
+}
+
+/// Does the file of `facts` have `name` for something that isn't std's `Result`, or an alias of it?
+pub(in crate::syntax) fn is_another_s(name: &str, facts: &Facts) -> bool {
+    let is_std_s = |item: &SyntaxNode| ast::TypeAlias::cast(item.clone()).and_then(|a| a.ty()).is_some_and(|ty| is_result(ty, facts));
+    facts.foreign.contains(name) || facts.defs.get(name).is_some_and(|items| !items.iter().all(is_std_s))
 }
 
 /// Is there a panic in `body`, its closures too, that isn't in a constant or in an item of its own?

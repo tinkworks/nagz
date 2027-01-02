@@ -139,3 +139,42 @@ pub mod many {
     impl Three {}
     const FOUR: u8 = 4;
 }
+
+pub mod by_a_cfg_attr {
+    #[cfg_attr(not(any()), cfg(test))]
+    mod tests {} //~ clippy::items_after_test_module
+
+    fn after() {}
+}
+
+pub mod by_a_cfg_attr_that_is_off {
+    #[cfg_attr(any(), cfg(test))]
+    mod tests {}
+
+    fn after() {}
+}
+
+pub mod a_test_module_before {
+    #[cfg_attr(not(any()), cfg(test))]
+    mod tests {}
+
+    #[cfg(test)]
+    mod more_tests {}
+
+    fn after() {}
+}
+
+pub mod a_test_module_that_is_off_before {
+    #[cfg(any())]
+    #[cfg(test)]
+    mod tests {}
+
+    #[cfg(target_os = "none")]
+    #[cfg(test)]
+    mod more_tests {}
+
+    #[cfg(test)]
+    mod the_tests {} //~ clippy::items_after_test_module
+
+    fn after() {}
+}

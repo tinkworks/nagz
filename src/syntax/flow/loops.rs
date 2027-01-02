@@ -1,6 +1,7 @@
 //! `empty_loop` and `single_element_loop`.
 
-use super::{Sink, bare, is_empty_block, peel_parens};
+use super::super::restrictions::{has_attributes, is_statement_left_out};
+use super::{OneBuild, Sink, bare, is_empty_block, peel_parens};
 use crate::gated::{Call, Candidate, Via, When};
 use crate::outline::before_lines;
 use crate::source::head_start;
@@ -13,10 +14,30 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
+/// In which builds here, the one without `cfg(test)` and the one with it, is there nothing in `body`?
+fn is_empty_in(body: &ast::BlockExpr, config: &Config) -> [bool; 2] {
+    if is_empty_block(body) {
+        return [true; 2];
+    }
+    let Some(list) = body.stmt_list() else { return [false; 2] };
+    let there = || counted(list.syntax().children()).filter(|n| !matches!(n.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT));
+    // Nearly every loop has something that no `cfg` is on.
+    if there().any(|n| !has_attributes(&n) && !is_a_semicolon(&n)) {
+        return [false; 2];
+    }
+    [false, true].map(|test| there().all(|n| is_a_semicolon(&n) || is_statement_left_out(&n, config, test)))
+}
+
+/// Is `node` a statement of nothing but a `;`?
+fn is_a_semicolon(node: &SyntaxNode) -> bool {
+    node.kind() == SyntaxKind::EXPR_STMT && node.first_child().is_none()
+}
+
 /// `loop {}`, but not in a `#[panic_handler]`, where it is what the function is for.
-pub(super) fn empty_loop(node: &SyntaxNode, sink: &mut Sink<'_>) {
+pub(super) fn empty_loop(node: &SyntaxNode, config: &Config, one_build: &OneBuild, sink: &mut Sink<'_>) {
     let Some(body) = ast::LoopExpr::cast(node.clone()).and_then(|l| l.loop_body()) else { return };
-    if !is_empty_block(&body) {
+    let builds = is_empty_in(&body, config);
+    if builds == [false; 2] {
         return;
     }
     let function = node.ancestors().find_map(ast::Fn::cast);
@@ -33,7 +54,8 @@ pub(super) fn empty_loop(node: &SyntaxNode, sink: &mut Sink<'_>) {
     if function.is_some_and(|f| f.attrs().any(is_handler)) {
         return;
     }
-    sink(Lint::EmptyLoop, node, head_start(node), "empty `loop {}` wastes CPU cycles".into());
+    let said = || (Lint::EmptyLoop, node.clone(), head_start(node), "empty `loop {}` wastes CPU cycles".into());
+    one_build.report(builds.map(|is_empty| is_empty.then(said)), sink);
 }
 
 /// The one element of `&[x]`, `&mut [x]`, `[x].iter()`, `[x].iter_mut()`, `[x].into_iter()` and, from edition 2021,
@@ -108,10 +130,17 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
             via: Via::Jumps(calls),
             traits: Vec::new(),
             hides: Vec::new(),
+            asks: None,
             unbuilt: None,
             spare: true,
         });
     }
+}
+
+/// Does the loop that a finding of `single_element_loop` at `node` is about, which is the loop or its iterable, call a macro that isn't std's?
+pub(crate) fn calls_a_macro(node: &SyntaxNode) -> bool {
+    let body = node.ancestors().find_map(ast::ForExpr::cast).and_then(|f| f.loop_body());
+    body.is_some_and(|body| !Jumps::of(body.syntax()).calls_in(body.syntax()).is_empty())
 }
 
 /// Where `text` may have a `for` over one element: the `[` of `for x in &mut [a]`. A scan that may say yes for nothing.

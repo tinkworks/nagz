@@ -1,0 +1,488 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). What gives the value of a body here is the call of a
+// macro of the file: clippy has the finding where an argument is written that is all of it, and at the call for the rest.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::implicit_return)]
+
+macro_rules! id { ($e:expr) => { $e }; }
+macro_rules! par { ($e:expr) => { ($e) }; }
+macro_rules! blk { ($e:expr) => { { $e } }; }
+macro_rules! stm { ($e:expr) => { { let one = 1; $e } }; }
+macro_rules! add { ($a:expr, $b:expr) => { $a + $b }; }
+macro_rules! met { ($a:expr) => { $a.max(1) }; }
+macro_rules! lit { () => { 1 }; }
+macro_rules! ret { ($e:expr) => { return $e }; }
+macro_rules! iff { ($c:expr, $a:expr, $b:expr) => { if $c { $a } else { $b } }; }
+macro_rules! ifr { ($c:expr, $a:expr) => { if $c { return 1 } else { $a } }; }
+macro_rules! mat { ($c:expr, $a:expr) => { match $c { 1 => $a, 2 => return 2, _ => panic!() } }; }
+macro_rules! pan { () => { panic!("a") }; }
+macro_rules! fmt { ($e:expr) => { format!("{}", $e) }; }
+macro_rules! nest { ($e:expr) => { id!($e) }; }
+macro_rules! nest1 { () => { lit!() }; }
+macro_rules! nblk { ($e:expr) => { { id!($e) } }; }
+macro_rules! tt { ($($t:tt)*) => { $($t)* }; }
+macro_rules! lop { ($e:expr) => { loop { break $e; } }; }
+macro_rules! name { ($i:ident) => { $i }; }
+macro_rules! two { ($e:expr) => { let one = $e; one }; }
+macro_rules! bl { ($e:block) => { $e }; }
+macro_rules! paren { ($e:expr) => { (($e)) }; }
+macro_rules! nestp { ($e:expr) => { id!(($e)) }; }
+macro_rules! nadd { ($e:expr) => { id!($e + 1) }; }
+macro_rules! into { ($e:expr) => { id!(blk!($e)) }; }
+macro_rules! cl { ($e:expr) => { || $e }; }
+macro_rules! asy { ($e:expr) => { async { $e } }; }
+macro_rules! ord { ($e:expr) => { { { g($e) } } }; }
+macro_rules! attr { ($e:expr) => { { #[allow(clippy::implicit_return)] { $e } } }; }
+macro_rules! rec { (@ $e:expr) => { $e }; ($e:expr) => { rec!(@ $e) }; }
+macro_rules! ta { ($a:tt, $b:tt) => { $a + $b }; }
+macro_rules! die { ($e:expr) => { stop($e) }; }
+macro_rules! vv { ($($e:expr),*) => { vec![$($e),*] }; }
+
+pub fn g(x: u8) -> u8 {
+    return x;
+}
+
+pub fn stop(x: u8) -> ! {
+    panic!()
+}
+
+pub fn a01(x: u8) -> u8 {
+    id!(
+        x + 1 //~ clippy::implicit_return
+    )
+}
+
+pub fn a02(x: u8) -> u8 {
+    par!(
+        x + 1 //~ clippy::implicit_return
+    )
+}
+
+pub fn a03(x: u8) -> u8 {
+    blk!( //~ clippy::implicit_return
+        x + 1
+    )
+}
+
+pub fn a04(x: u8) -> u8 {
+    stm!( //~ clippy::implicit_return
+        x + 1
+    )
+}
+
+pub fn a05(x: u8) -> u8 {
+    add!( //~ clippy::implicit_return
+        x,
+        1
+    )
+}
+
+pub fn a08(x: u8) -> u8 {
+    met!( //~ clippy::implicit_return
+        x
+    )
+}
+
+pub fn a09() -> u8 {
+    lit!( //~ clippy::implicit_return
+    )
+}
+
+pub fn a10(x: u8) -> u8 {
+    ret!(
+        x
+    )
+}
+
+pub fn a12(x: u8) -> u8 {
+    iff!( //~ clippy::implicit_return
+        x == 1,
+        1,
+        2
+    )
+}
+
+pub fn a13(x: u8) -> u8 {
+    ifr!( //~ clippy::implicit_return
+        x == 1,
+        1
+    )
+}
+
+pub fn a14(x: u8) -> u8 {
+    mat!( //~ clippy::implicit_return
+        x,
+        1
+    )
+}
+
+pub fn a15(x: u8) -> u8 {
+    pan!(
+    )
+}
+
+pub fn a16(x: u8) -> String {
+    fmt!( //~ clippy::implicit_return
+        x
+    )
+}
+
+pub fn a17(x: u8) -> u8 {
+    nest!(
+        x //~ clippy::implicit_return
+    )
+}
+
+pub fn a18(x: u8) -> u8 {
+    nest1!( //~ clippy::implicit_return
+    )
+}
+
+pub fn a19(x: u8) -> u8 {
+    nblk!( //~ clippy::implicit_return
+        x
+    )
+}
+
+pub fn a20(x: u8) -> u8 {
+    tt!(
+        x + 1 //~ clippy::implicit_return
+    )
+}
+
+pub fn a21(x: u8) -> u8 {
+    lop!( //~ clippy::implicit_return
+        x + 1
+    )
+}
+
+pub fn a22(x: u8) -> u8 {
+    name!( //~ clippy::implicit_return
+        x
+    )
+}
+
+pub fn a27(x: u8) -> u8 {
+    two! { //~ clippy::implicit_return
+        x
+    }
+}
+
+pub fn a29(x: u8) -> u8 {
+    bl!( //~ clippy::implicit_return
+        { 1 }
+    )
+}
+
+pub fn a31(x: u8) -> u8 {
+    if x == 1 {
+        id!(
+            1 //~ clippy::implicit_return
+        )
+    } else {
+        lit!( //~ clippy::implicit_return
+        )
+    }
+}
+
+pub fn a32(x: u8) -> u8 {
+    match x {
+        1 => id!(
+            1 //~ clippy::implicit_return
+        ),
+        _ => blk!( //~ clippy::implicit_return
+            2
+        ),
+    }
+}
+
+pub fn a33(x: u8) -> u8 {
+    id!(
+        if x == 1 {
+            1 //~ clippy::implicit_return
+        } else {
+            return 2;
+        }
+    )
+}
+
+pub fn a34(x: u8) -> u8 {
+    id!(
+        lit!( //~ clippy::implicit_return
+        )
+    )
+}
+
+pub fn a35(x: u8) -> u8 {
+    blk!( //~ clippy::implicit_return
+        lit!(
+        )
+    )
+}
+
+pub fn a37(x: u8) -> u8 {
+    #[allow(clippy::implicit_return)]
+    {
+        id!(
+            1
+        )
+    }
+}
+
+pub fn a38(x: u8) -> u8 {
+    loop {
+        break id!( //~ clippy::implicit_return
+            1
+        );
+    }
+}
+
+pub fn a39() {
+    let c = |x: u8| -> u8 {
+        id!(
+            1 //~ clippy::implicit_return
+        )
+    };
+    let c = |x: u8| -> u8 { lit!( //~ clippy::implicit_return
+        ) };
+    let c = |x: u8| id!(
+        1 //~ clippy::implicit_return
+    );
+    let c = |x: u8| {
+        id!(
+            1 //~ clippy::implicit_return
+        )
+    };
+    let c = |x: u8| {
+        lit!( //~ clippy::implicit_return
+        )
+    };
+    let c = async {
+        id!(
+            1 //~ clippy::implicit_return
+        )
+    };
+    let c = async {
+        blk!( //~ clippy::implicit_return
+            1
+        )
+    };
+}
+
+pub fn a42(x: u8) -> u8 {
+    'a: {
+        if x == 1 { break 'a 1; }
+        lit!( //~ clippy::implicit_return
+        )
+    }
+}
+
+pub fn a44(x: u8) -> u8 {
+    id!(
+        loop {
+            break 1; //~ clippy::implicit_return
+        }
+    )
+}
+
+pub fn b00(x: u8) -> u8 {
+    id!(
+        {
+            1 //~ clippy::implicit_return
+        }
+    )
+}
+
+pub fn b01(x: u8) -> u8 {
+    tt!(
+        {
+            1 //~ clippy::implicit_return
+        }
+    )
+}
+
+pub fn b02(x: u8) -> u8 {
+    tt!(
+        x //~ clippy::implicit_return
+    )
+}
+
+pub fn b06(x: u8) -> u8 {
+    bl!( //~ clippy::implicit_return
+        {
+            1 }
+    )
+}
+
+pub fn b08(x: u8) -> u8 {
+    (
+        lit!( //~ clippy::implicit_return
+        ))
+}
+
+pub fn b10(x: u8) -> u8 {
+    ( //~ clippy::implicit_return
+        id!(
+            1))
+}
+
+pub fn b11(x: u8) -> u8 {
+    id!(
+        ( //~ clippy::implicit_return
+            1
+        ))
+}
+
+pub fn b16(x: u8) -> u8 {
+    paren!(
+        x //~ clippy::implicit_return
+    )
+}
+
+pub fn b18(x: u8) -> u8 {
+    nestp!(
+        x //~ clippy::implicit_return
+    )
+}
+
+pub fn b19(x: u8) -> u8 {
+    nadd!( //~ clippy::implicit_return
+        x
+    )
+}
+
+pub fn b20(x: u8) -> u8 {
+    into!( //~ clippy::implicit_return
+        x
+    )
+}
+
+pub fn b24(x: u8) -> u8 {
+    attr!(
+        x
+    )
+}
+
+pub fn b25(x: u8) -> u8 {
+    rec!(
+        x //~ clippy::implicit_return
+    )
+}
+
+pub fn b27(x: u8) -> u8 {
+    id!(
+        if x == 1 { 2 } else { //~ clippy::implicit_return
+            lit!() } //~ clippy::implicit_return
+    )
+}
+
+pub fn b29(x: u8) -> u8 {
+    tt!{
+        let one = 1;
+        id!(
+            one) //~ clippy::implicit_return
+    }
+}
+
+pub fn b30(x: u8) -> u8 {
+    id!(
+        match x { 1 =>
+            1, _ => //~ clippy::implicit_return
+            blk!(2) } //~ clippy::implicit_return
+    )
+}
+
+pub fn b35(x: u8) -> u8 {
+    id!(
+        loop { if x == 1 {
+                break 1; } } //~ clippy::implicit_return
+    )
+}
+
+pub fn b37(x: u8) -> u8 {
+    #[allow(clippy::implicit_return)]
+    id!(
+        1) //~ clippy::implicit_return
+}
+
+pub fn c01(x: u8) -> u8 {
+    ta!( //~ clippy::implicit_return
+        x,
+        1)
+}
+
+pub fn c08(x: u8) -> u8 {
+    id!(
+        stop(x))
+}
+
+pub fn c09(x: u8) -> u8 {
+    die!(
+        x)
+}
+
+pub fn c13(x: u8) -> Vec<u8> {
+    vv!( //~ clippy::implicit_return
+        x)
+}
+
+pub fn c15(x: u8) -> u8 {
+    id!(
+        (id!( //~ clippy::implicit_return
+                1)))
+}
+
+pub fn c17(x: u8) -> u8 {
+    fn inner() -> u8 {
+        id!(
+            2) //~ clippy::implicit_return
+    }
+    return inner();
+}
+
+pub fn closures_0() {
+    let c = || id!(
+        1); //~ clippy::implicit_return
+    let c = || lit!(
+    );
+    let c = || { lit!( //~ clippy::implicit_return
+        ) };
+    let c = || -> u8 { blk!( //~ clippy::implicit_return
+            1) };
+}
+
+pub fn closures_1() {
+    let c = || { id!(
+            g(1)) }; //~ clippy::implicit_return
+    let c = || { blk!( //~ clippy::implicit_return
+            g(1)) };
+    let c = cl!(
+        1);
+    let c = asy!(
+        1); //~ clippy::implicit_return
+}
+
+pub fn closures_2() {
+    let c = async { lit!( //~ clippy::implicit_return
+        ) };
+    let c = async { id!(
+            g(1)) }; //~ clippy::implicit_return
+    let c = Some(1).map(|x| id!(
+            g(x))); //~ clippy::implicit_return
+    let c = Some(1).map(|x| { blk!( //~ clippy::implicit_return
+                g(x)) });
+}
+
+pub fn closures_3() {
+    let c = || { tt!(
+            ()) };
+    let c = || (id!(
+            1));
+    let c = async move { ord!( //~ clippy::implicit_return
+            1) };
+    let c = || { println!() };
+}
+
+trait T { fn a(&self) -> u8 { lit!( //~ clippy::implicit_return
+        ) } }
+struct S; impl T for S { fn a(&self) -> u8 { id!(
+            1) } } //~ clippy::implicit_return

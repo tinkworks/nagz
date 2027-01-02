@@ -1,0 +1,143 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::fallible_impl_from)]
+
+struct A;
+impl From<String> for A { //~ clippy::fallible_impl_from
+    fn from(a: String) -> Self {
+        let b = a.parse::<u8>().unwrap();
+        A
+    }
+}
+
+/// Docs.
+impl From<u8> for A { //~ clippy::fallible_impl_from
+    fn from(a: u8) -> Self {
+        if a != 1 {
+            panic!();
+        }
+        A
+    }
+}
+
+#[doc(hidden)]
+impl std::convert::From<Option<u8>> for A { //~ clippy::fallible_impl_from
+    fn from(a: Option<u8>) -> Self {
+        a.unwrap();
+        A
+    }
+}
+
+impl core::convert::From<Result<u8, u8>> for A { //~ clippy::fallible_impl_from
+    fn from(a: Result<u8, u8>) -> Self {
+        let b = vec![a.unwrap()];
+        println!("{}", a.unwrap());
+        A
+    }
+}
+
+impl From<u16> for A { //~ clippy::fallible_impl_from
+    fn from(a: u16) -> Self {
+        std::panic!("a")
+    }
+}
+
+impl<'a> From<&'a str> for A { //~ clippy::fallible_impl_from
+    fn from(a: &'a str) -> Self {
+        a.chars().next().unwrap();
+        A
+    }
+}
+
+impl<T: Clone> From<Vec<T>> for A //~ clippy::fallible_impl_from
+where
+    T: Default,
+{
+    fn from(a: Vec<T>) -> Self {
+        match a.first() {
+            Some(_) => A,
+            None => core::panic!("none"),
+        }
+    }
+}
+
+struct B;
+impl From<String> for B {
+    fn from(a: String) -> Self {
+        a.parse::<u8>().expect("a number");
+        B
+    }
+}
+impl From<u8> for B {
+    fn from(a: u8) -> Self {
+        assert!(a == 1);
+        B
+    }
+}
+impl From<u16> for B {
+    fn from(a: u16) -> Self {
+        unreachable!()
+    }
+}
+impl From<u32> for B {
+    fn from(a: u32) -> Self {
+        todo!()
+    }
+}
+impl From<u64> for B {
+    fn from(a: u64) -> Self {
+        let b = || Some(1).unwrap();
+        let c = || panic!();
+        fn d() {
+            Some(1).unwrap();
+            panic!();
+        }
+        const E: u8 = Some(1).unwrap();
+        B
+    }
+}
+impl From<i8> for B {
+    fn from(a: i8) -> Self {
+        a.unwrap_or_else_it();
+        Some(1).unwrap_or(2);
+        B
+    }
+}
+trait It {
+    fn unwrap_or_else_it(&self) {}
+}
+impl It for i8 {}
+impl TryFrom<char> for B {
+    type Error = ();
+    fn try_from(a: char) -> Result<Self, ()> {
+        Some(1).unwrap();
+        Ok(B)
+    }
+}
+impl B {
+    fn from(a: Option<u8>) -> Self {
+        a.unwrap();
+        B
+    }
+}
+mod own {
+    trait From<T> {
+        fn from(t: T) -> Self;
+    }
+    struct D;
+    impl From<Option<u8>> for D {
+        fn from(t: Option<u8>) -> Self {
+            t.unwrap();
+            D
+        }
+    }
+}
+
+struct E;
+#[allow(clippy::fallible_impl_from)]
+impl From<Option<u8>> for E {
+    fn from(a: Option<u8>) -> Self {
+        a.unwrap();
+        E
+    }
+}

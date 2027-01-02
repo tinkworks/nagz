@@ -1,0 +1,132 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::debug_assert_with_mut_call)]
+
+struct S {
+    v: Vec<u8>,
+}
+
+impl S {
+    fn by_ref(&self) -> bool {
+        false
+    }
+    fn by_mut(&mut self) -> bool {
+        debug_assert!(self.by_ref());
+        debug_assert!(self.by_mut()); //~ clippy::debug_assert_with_mut_call
+        debug_assert!(self.v.pop().is_none());
+        false
+    }
+    fn takes_mut(&self, _: &mut u32) -> bool {
+        false
+    }
+}
+
+fn by_ref(_: &u32) -> bool {
+    false
+}
+
+fn by_mut(_: &mut u32) -> bool {
+    false
+}
+
+fn second(_: u32, _: &mut u32) -> u32 {
+    0
+}
+
+fn any_value<T>(_: T) -> bool {
+    false
+}
+
+fn functions(a: &mut u32, mut x: u32) {
+    debug_assert!(by_mut(&mut 3)); //~ clippy::debug_assert_with_mut_call
+    debug_assert!(!by_mut(&mut 3)); //~ clippy::debug_assert_with_mut_call
+    debug_assert!(by_mut(a)); //~ clippy::debug_assert_with_mut_call
+    debug_assert_eq!(0, second(1, &mut 3)); //~ clippy::debug_assert_with_mut_call
+    debug_assert_eq!(second(x, &mut 3), 0); //~ clippy::debug_assert_with_mut_call
+    debug_assert_ne!(1, second(1, &mut 3)); //~ clippy::debug_assert_with_mut_call
+}
+
+fn methods(mut s: S) {
+    debug_assert!(s.by_mut()); //~ clippy::debug_assert_with_mut_call
+    debug_assert!(!s.by_mut()); //~ clippy::debug_assert_with_mut_call
+    debug_assert!(s.takes_mut(&mut 3)); //~ clippy::debug_assert_with_mut_call
+    debug_assert!(by_mut(&mut 3), "without a format"); //~ clippy::debug_assert_with_mut_call
+    debug_assert!(by_mut(&mut 3), "{} format", "with"); //~ clippy::debug_assert_with_mut_call
+    std::debug_assert!(by_mut(&mut 3)); //~ clippy::debug_assert_with_mut_call
+}
+
+fn methods_of_std(mut v: Vec<u32>, w: &mut Vec<u32>, mut o: Option<u32>) {
+    debug_assert_eq!(v.pop(), Some(1)); //~ clippy::debug_assert_with_mut_call
+    debug_assert_ne!(Some(3), v.pop()); //~ clippy::debug_assert_with_mut_call
+    debug_assert_eq!(v.pop().unwrap(), 3); //~ clippy::debug_assert_with_mut_call
+    debug_assert!(w.pop().is_none()); //~ clippy::debug_assert_with_mut_call
+    debug_assert!(o.take().is_none()); //~ clippy::debug_assert_with_mut_call
+    debug_assert!(v.iter_mut().next().is_none()); //~ clippy::debug_assert_with_mut_call
+}
+
+fn blocks(mut x: u32) {
+    debug_assert!(!(by_ref(&second(1, &mut 3)))); //~ clippy::debug_assert_with_mut_call
+    debug_assert!({
+        by_mut(&mut x); //~ clippy::debug_assert_with_mut_call
+        x > 10
+    });
+    debug_assert!((|| {
+        let mut y = 42;
+        by_mut(&mut y); //~ clippy::debug_assert_with_mut_call
+        y > 10
+    })());
+    debug_assert!({
+        while x > 1 { //~ clippy::debug_assert_with_mut_call
+            x -= 1;
+        }
+        true
+    });
+    debug_assert!({
+        for i in 0..1 { //~ clippy::debug_assert_with_mut_call
+            x = i;
+        }
+        true
+    });
+}
+
+fn branches(mut x: u32, v: Vec<u32>) {
+    debug_assert!(x == 1 && if x == 1 { true } else { false }); //~ clippy::debug_assert_with_mut_call
+    debug_assert!(match x {
+        1 if by_mut(&mut 1) => true, //~ clippy::debug_assert_with_mut_call
+        _ => false,
+    });
+    debug_assert!([1, 2].iter().any(|y| by_mut(&mut 1))); //~ clippy::debug_assert_with_mut_call
+    debug_assert!((x, by_mut(&mut 1)).1); //~ clippy::debug_assert_with_mut_call
+    let mut i = v.iter();
+    debug_assert!(i.next().is_none()); //~ clippy::debug_assert_with_mut_call
+    debug_assert!(i.all(|y| *y == 1)); //~ clippy::debug_assert_with_mut_call
+    #[allow(clippy::debug_assert_with_mut_call)]
+    {
+        debug_assert!(by_mut(&mut 3));
+    }
+}
+
+fn not_found(mut s: S, mut x: u32, a: &mut u32, mut v: Vec<u32>, mut o: Option<u32>) {
+    debug_assert!(by_ref(&3));
+    debug_assert!(by_ref(a));
+    debug_assert!(*a == 1);
+    debug_assert!(a.checked_add(1).is_none());
+    debug_assert!(any_value(a));
+    debug_assert!(s.by_ref());
+    debug_assert!(s.v.pop().is_none());
+    debug_assert_eq!(v.get(0), Some(&1));
+    debug_assert_ne!(v[0], 2);
+    debug_assert!(v.is_empty());
+    debug_assert!(o.is_none());
+    debug_assert!(if x == 1 { true } else { false });
+    debug_assert_eq!(x, 1, "{}", by_mut(&mut 1));
+    debug_assert!(cfg!(unix));
+    debug_assert!(matches!(x, 1 | 2));
+    assert!(by_mut(&mut 3));
+    assert_eq!(v.pop(), None);
+    let _ = vec![debug_assert!(by_mut(&mut 1))];
+}
+
+async fn awaits() {
+    debug_assert!(async { by_mut(&mut 3) }.await);
+}

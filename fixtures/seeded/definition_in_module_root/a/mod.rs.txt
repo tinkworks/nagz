@@ -1,0 +1,45 @@
+//! Docs.
+mod b;
+pub use b::Inside;
+use std::fmt::Debug;
+
+/// Docs.
+#[derive(Clone)]
+pub struct Struct; //~ clippy::definition_in_module_root
+pub(crate) enum Enum {} //~ clippy::definition_in_module_root
+union Union { a: u8 } //~ clippy::definition_in_module_root
+const _: () = (); //~ clippy::definition_in_module_root
+static STATIC: u8 = 1; //~ clippy::definition_in_module_root
+fn function() { //~ clippy::definition_in_module_root
+    struct InABody; //~ clippy::definition_in_module_root
+}
+impl Struct { //~ clippy::definition_in_module_root
+    fn method() { const IN_A_METHOD: u8 = 1; } //~ clippy::definition_in_module_root
+}
+trait Trait { //~ clippy::definition_in_module_root
+    fn declared();
+}
+type Alias = u8; //~ clippy::definition_in_module_root
+unsafe extern "C" { //~ clippy::definition_in_module_root
+    fn foreign();
+}
+macro_rules! own { //~ clippy::definition_in_module_root
+    () => {
+        struct Made;
+    };
+}
+own!();
+mod inline {
+    struct InAnInlineModule;
+    fn function() { struct InItsBody; }
+}
+#[cfg(any())]
+struct Off;
+#[cfg(test)]
+mod tests {
+    fn helper() {}
+}
+#[test]
+fn test() {} //~ clippy::definition_in_module_root
+#[allow(clippy::definition_in_module_root)]
+fn allowed() { struct InIt; }

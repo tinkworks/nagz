@@ -17,7 +17,8 @@
 use crate::Config;
 use crate::builds::Features;
 use crate::conf::{self, Outside, Place};
-use crate::files::{Files, Listing, SKIPPED, lexical, named, skipped};
+use crate::files::{Files, Listing, SKIPPED, named, named_in, skipped};
+use crate::krate::Cut;
 use crate::manifest::{self, path_dependencies};
 use crate::modtree::inside;
 use crate::units::Units;
@@ -43,7 +44,7 @@ pub(crate) struct Members {
 /// The texts in the list `key` of the `[workspace]` in `doc`, as paths from `root`.
 pub(crate) fn listed(doc: &Table, key: &str, root: &Path) -> Vec<PathBuf> {
     let list = doc.get("workspace").and_then(|w| w.get(key)).and_then(Value::as_array);
-    list.into_iter().flatten().filter_map(Value::as_str).map(|p| lexical(&root.join(p))).collect()
+    list.into_iter().flatten().filter_map(Value::as_str).map(|p| named_in(root, p)).collect()
 }
 
 fn is_pattern(part: Component<'_>) -> bool {
@@ -113,7 +114,7 @@ pub(crate) fn expand(pattern: &Path, root: &Path, files: &dyn Files) -> Vec<Path
 /// manifest in `root`.
 pub(crate) fn dependencies(doc: &Table, dir: &Path, of_root: &Table, root: &Path) -> Vec<(PathBuf, PathBuf)> {
     let from = |of_root: bool| if of_root { root } else { dir };
-    path_dependencies(doc, of_root).into_iter().map(|(p, of_root)| (lexical(&from(of_root).join(p)), dir.to_path_buf())).collect()
+    path_dependencies(doc, of_root).into_iter().map(|(p, of_root)| (named_in(from(of_root), p), dir.to_path_buf())).collect()
 }
 
 /// Whether the manifest `doc` in `root` is a workspace's that may have the package in `dir` for a member.
@@ -175,6 +176,21 @@ impl Members {
         self.any || self.dirs.contains(dir)
     }
 
+    /// The directories of the packages that are known, and the root's.
+    pub(crate) fn dirs(&self) -> &BTreeSet<PathBuf> {
+        &self.dirs
+    }
+
+    /// The directory of the package that `cargo metadata` has first: that of the first entry of `members` with one, or the root's.
+    pub(crate) fn first(&self, files: &dyn Files) -> Option<PathBuf> {
+        let root = files.root();
+        let named = self.patterns.iter().find_map(|pattern| {
+            let dirs = if pattern.components().any(is_pattern) { expand(pattern, root, files) } else { vec![pattern.clone()] };
+            dirs.into_iter().find(|dir| self.dirs.contains(dir))
+        });
+        named.or_else(|| self.dirs.contains(root).then(|| root.to_path_buf()))
+    }
+
     /// Whether `dir`, which couldn't be listed, may be a member or hold one.
     pub(crate) fn may_be_in(&self, dir: &Path) -> bool {
         let fits = |pattern: &Path| {
@@ -214,12 +230,16 @@ pub(crate) struct Whole<'f> {
     vendored: HashSet<PathBuf>,
     /// [`Config::conf_dir`](crate::Config::conf_dir).
     conf_dir: Option<PathBuf>,
+    /// [`Config::cargo_home`](crate::Config::cargo_home).
+    pub(crate) cargo_home: Option<PathBuf>,
     /// [`Config::environment`](crate::Config::environment).
     pub(crate) environment: Features,
     /// What a run with flags of cargo's compiles; `None` for the run that nagz takes when it is told none.
     pub(crate) units: Option<Units>,
     /// The clippy configuration outside of the tree, once a package asked for it.
     conf_outside: OnceLock<Option<Outside>>,
+    /// What the run leaves out of its crates.
+    pub(crate) cut: Cut,
 }
 
 /// The packages of `source` that `cargo vendor` wrote and that aren't members.
@@ -250,9 +270,11 @@ impl<'f> Whole<'f> {
             members,
             vendored,
             conf_dir: None,
+            cargo_home: None,
             environment: Features::new(),
             units: None,
             conf_outside: OnceLock::new(),
+            cut: Cut::default(),
         };
         let mut links: HashSet<PathBuf> = HashSet::new();
         whole.link(&own_links, &mut links);
@@ -297,7 +319,12 @@ impl<'f> Whole<'f> {
 
     /// The tree of `source` in a run with the configuration `base`, which says what of the environment counts.
     pub(crate) fn of_run(source: &'f dyn Files, base: &Config) -> Whole<'f> {
-        Whole { conf_dir: base.conf_dir.clone(), environment: base.environment.clone(), ..Whole::new(source) }
+        Whole {
+            conf_dir: base.conf_dir.clone(),
+            cargo_home: base.cargo_home.clone(),
+            environment: base.environment.clone(),
+            ..Whole::new(source)
+        }
     }
 
     /// Where the configuration is that clippy reads for the package in `dir`.

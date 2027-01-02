@@ -75,7 +75,7 @@ type Constants = (SyntaxNode, HashMap<SyntaxNode, Rc<HashSet<String>>>);
 
 /// Does a scope around `node`, up to its module, have a constant, a static or a unit or tuple struct called `name`, which an
 /// identifier pattern means instead of a new binding? A module doesn't see the names around it.
-fn names_a_constant(node: &SyntaxNode, name: &str) -> bool {
+pub(super) fn names_a_constant(node: &SyntaxNode, name: &str) -> bool {
     thread_local! {
         static LAST: RefCell<Option<Constants>> = const { RefCell::new(None) };
     }
@@ -211,6 +211,7 @@ mod tests {
         let text = "fn f(r#gen: u8, _gen: u8, r#async: u8, _async: u8) {}\n";
         for (edition, columns) in [(2015, &[6, 27][..]), (2018, &[6]), (2021, &[6]), (2024, &[])] {
             let mut config = crate::Config::default();
+            config.set(crate::Lint::DeadCode, crate::Level::Allow);
             config.edition = edition;
             config.set(Lint::DuplicateUnderscoreArgument, crate::Level::Warn);
             let found: Vec<u32> = crate::lint_source(text, &config).iter().map(|f| f.column).collect();

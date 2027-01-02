@@ -1,0 +1,473 @@
+// Names that a `use` brings in and no code asks for. A trait is used by its methods, so nagz is silent of one, and has no line here.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::nursery, clippy::restriction)]
+#![warn(unused_imports)]
+
+pub mod kinds {
+    pub struct Record {
+        pub env: u8,
+    }
+    pub enum Kind {
+        One,
+        Two,
+        Three,
+    }
+    pub trait Trait {
+        fn call(&self) {}
+    }
+    impl Trait for u8 {}
+    pub type Alias = u8;
+    pub const LIMIT: usize = 3;
+    pub static ALL_OF: usize = 3;
+    pub fn function() {}
+    pub mod inner {
+        pub struct Deep;
+        pub fn deep() {}
+    }
+}
+
+mod by_std {
+    use std::collections::HashMap; //~ unused_imports
+    use std::collections::{BTreeMap, HashSet as Set}; //~ unused_imports
+    use std::fmt; //~ unused_imports
+    use std::io::Error; //~ unused_imports
+    use std::num::NonZeroU8; //~ unused_imports
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst}; //~ unused_imports
+    use std::f64::consts::PI; //~ unused_imports
+    use ::std::env; //~ unused_imports
+    use std::{
+        path::{
+            Path, //~ unused_imports
+            PathBuf,
+        },
+        time::Duration,
+    };
+    use std::thread::{self, sleep}; //~ unused_imports
+    use std::r#mem as r#type; //~ unused_imports
+    pub(crate) use std::num::Wrapping; //~ unused_imports
+    pub(super) use std::marker::PhantomData; //~ unused_imports
+    use {}; //~ unused_imports
+    use std::rc::{}; //~ unused_imports
+
+    // One of two.
+    use std::ffi::{CStr, CString}; //~ unused_imports
+    pub fn f(_: &CStr) {}
+}
+
+mod by_crate {
+    use super::kinds::{Record, function}; //~ unused_imports
+    use super::kinds::Alias; //~ unused_imports
+    use super::kinds::Kind::{One, Two}; //~ unused_imports
+    use super::kinds::LIMIT; //~ unused_imports
+    use super::kinds::inner; //~ unused_imports
+    use super::kinds::inner::Deep as Low; //~ unused_imports
+}
+
+mod in_bodies {
+    pub fn f() {
+        use std::rc::Weak; //~ unused_imports
+        {
+            use std::env::{var, vars}; //~ unused_imports
+            let _ = vars();
+        }
+        // The function's own `use` isn't there for the others.
+        use std::cell::Cell;
+        let _ = Cell::new(1);
+    }
+    pub fn g(_: std::rc::Weak<u8>) {
+        use std::cell::Cell; //~ unused_imports
+    }
+    pub struct S;
+    impl S {
+        pub fn f() {
+            use std::collections::VecDeque; //~ unused_imports
+        }
+    }
+}
+
+/// What has the name and doesn't ask for the import: a [`HashMap`] in docs, a "HashMap" in a string.
+mod other_names {
+    use std::collections::HashMap; //~ unused_imports
+    use std::env; //~ unused_imports
+    use std::mem::swap; //~ unused_imports
+    use std::fmt::Formatter; //~ unused_imports
+    use super::kinds::Record;
+
+    // HashMap
+    /// [`HashMap`]
+    pub fn f(a: &mut [u8], r: &Record) -> &'static str {
+        a.swap(0, 1);
+        let _ = r.env;
+        let _ = Record { env: 1 };
+        let Record { env: _ } = r;
+        "HashMap and Formatter"
+    }
+    pub fn g(_: &std::collections::HashMap<u8, u8>, _: &std::fmt::Formatter<'_>) {}
+    pub struct Has {
+        pub env: u8,
+    }
+}
+
+/// A module that can't see the import has its own of the name.
+mod parents {
+    use std::path::Path; //~ unused_imports
+    use std::path::PathBuf;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    mod with_its_own {
+        use std::path::Path;
+        pub fn f(_: &Path) {}
+    }
+    mod with_a_glob_too {
+        use super::*;
+        use std::path::Path;
+        pub fn f(_: &Path, _: &PathBuf) {}
+    }
+    mod by_name {
+        use super::Rc;
+        pub fn f(_: Rc<u8>, _: super::Arc<u8>) {}
+    }
+}
+
+/// Only tests ask: a build without them has a warning.
+mod for_tests {
+    use std::collections::BTreeSet; //~ unused_imports
+    #[cfg(test)]
+    use std::collections::BTreeMap;
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn t() {
+            let _ = (BTreeSet::<u8>::new(), BTreeMap::<u8, u8>::new());
+        }
+    }
+}
+
+mod allowed {
+    #[allow(unused_imports)]
+    use std::path::Path;
+    #[allow(unused)]
+    mod inside {
+        use std::path::Path;
+    }
+}
+
+/// All of these are used.
+mod used {
+    use super::kinds::Kind::{One, Three, Two};
+    use super::kinds::{ALL_OF, Kind, LIMIT, Record, Trait, function};
+    use std::borrow::Cow;
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    use std::fmt::{self, Debug, Write as _};
+    use std::mem::{size_of, swap};
+    use std::num::ParseIntError as Failed;
+    use std::rc::Rc;
+    use std::vec;
+
+    #[derive(Debug)]
+    pub struct S(Rc<u8>);
+    impl fmt::Display for S {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "{LIMIT} {:1$} {ALL_OF:?}", 1, 2)
+        }
+    }
+    pub fn f<T: Debug>(k: &Kind, mut a: u8, mut b: u8, _: T) -> Result<usize, Failed> {
+        let mut text = String::new();
+        let _ = write!(text, "a");
+        1u8.call();
+        swap(&mut a, &mut b);
+        let has: Vec<HashMap<u8, u8>> = vec![HashMap::new()];
+        let of = std::iter::once(1).map(|_: u8| BTreeMap::<u8, u8>::new());
+        let _: HashSet<u8> = of.map(|m| m.len() as u8).collect();
+        match k {
+            One => function(),
+            Two | Three => {}
+        }
+        match 3 {
+            LIMIT => {}
+            _ => {}
+        }
+        let env = 1;
+        let _ = Record { env };
+        Ok(size_of::<Cow<'_, str>>() + "1".parse::<usize>()?)
+    }
+}
+
+/// What a macro writes is where its call is.
+mod by_macros {
+    macro_rules! make {
+        ($name:ident) => {
+            pub fn $name() -> LinkedList<u8> {
+                LinkedList::new()
+            }
+        };
+    }
+    mod calls {
+        use std::collections::LinkedList;
+        use std::path::PathBuf;
+        make!(made);
+        pub fn f() {
+            println!("{:?}", PathBuf::new());
+        }
+    }
+}
+
+/// A glob in a macro's arguments gives what one outside of them does.
+mod by_a_glob_in_a_macro {
+    macro_rules! same {
+        ($($all:tt)*) => { $($all)* };
+    }
+    use std::ffi::OsStr; //~ unused_imports
+    use std::path::Path;
+    mod calls {
+        same! {
+            use super::*;
+            pub fn f(_: &Path) {}
+        }
+    }
+}
+
+/// A function has no name that a type or a module has.
+mod by_namespace {
+    use std::fmt;
+    use std::mem; //~ unused_imports
+    mod calls {
+        use super::*;
+        pub fn fmt(_: &fmt::Formatter<'_>) {}
+        mod mem {
+            pub struct Own;
+        }
+        pub fn f(_: &mem::Own) {}
+    }
+}
+
+/// A module may be called as the one that it imports from.
+mod path {
+    use std::path::Path;
+    use std::path::PathBuf; //~ unused_imports
+    mod inner {
+        use super::super::path::Path;
+        pub fn f(_: &Path, _: &std::path::PathBuf) {}
+    }
+}
+
+/// A `pub use` that nothing exports is unused like any other, and a glob is when all that it gives is.
+mod by_export {
+    mod hidden {
+        mod items {
+            pub fn first_item() {}
+            pub fn second_item() {}
+        }
+        pub use self::items::first_item; //~ unused_imports
+        pub use self::items::*; //~ unused_imports
+    }
+    mod named {
+        mod items {
+            pub fn third_item() {}
+        }
+        pub use self::items::third_item;
+    }
+    mod globbed {
+        mod items {
+            pub fn fourth_item() {}
+            pub fn fifth_item() {}
+        }
+        use self::items::*;
+        pub fn f() {
+            fifth_item();
+        }
+    }
+    pub fn f() {
+        named::third_item();
+    }
+}
+
+pub mod exported {
+    mod items {
+        pub fn sixth_item() {}
+        pub fn seventh_item() {}
+    }
+    pub use self::items::sixth_item;
+    pub use self::items::*;
+}
+
+pub mod primitives {
+    pub mod holders {
+        pub fn f32() {}
+        pub const i128: u8 = 1;
+        pub mod i8 {}
+    }
+    pub mod of_a_function {
+        use super::holders::f32; //~ unused_imports
+        pub fn f(x: f32) -> bool {
+            x < f32::MAX
+        }
+    }
+    pub mod of_a_constant {
+        use super::holders::i128; //~ unused_imports
+        pub fn f(x: Vec<i128>) {}
+    }
+    pub mod of_a_call {
+        use super::holders::f32;
+        pub fn f(x: f32) {
+            f32()
+        }
+    }
+    pub mod of_a_module {
+        use super::holders::i8;
+        pub fn f(x: i8) {}
+    }
+}
+
+pub mod globs_in_bodies {
+    pub enum Kind {
+        A,
+    }
+    pub mod holders {
+        pub fn eighth_item() -> u8 {
+            8
+        }
+        pub fn ninth_item() -> u8 {
+            9
+        }
+    }
+    pub mod beside_it {
+        use super::holders::eighth_item; //~ unused_imports
+        pub mod inner {
+            pub fn kind() -> super::super::Kind {
+                use super::super::Kind::*;
+                A
+            }
+            pub fn f() -> u8 {
+                let eighth_item = 1;
+                eighth_item
+            }
+        }
+    }
+    pub mod around_it {
+        use super::holders::ninth_item;
+        pub mod inner {
+            pub fn f() -> u8 {
+                use super::*;
+                ninth_item()
+            }
+        }
+    }
+}
+
+pub mod locals {
+    pub mod holders {
+        pub fn tenth_item() -> u8 {
+            10
+        }
+        pub fn eleventh_item() -> u8 {
+            11
+        }
+    }
+    pub mod of_a_variable {
+        use super::holders::tenth_item; //~ unused_imports
+        pub fn f() -> u8 {
+            let tenth_item = 1;
+            tenth_item
+        }
+    }
+    pub mod of_a_parameter {
+        use std::fs::read; //~ unused_imports
+        pub fn f(read: u8) -> u8 {
+            println!("{read} {}", read);
+            read
+        }
+    }
+    pub mod of_a_pattern {
+        use std::fs::write; //~ unused_imports
+        pub fn f(a: Option<u8>) -> u8 {
+            match a {
+                Some(write) if write > 1 => write,
+                _ => 0,
+            }
+        }
+    }
+    pub mod of_an_item {
+        use super::holders::tenth_item; //~ unused_imports
+        pub fn f() -> u8 {
+            fn tenth_item() -> u8 {
+                1
+            }
+            tenth_item()
+        }
+    }
+    pub mod before_it {
+        use super::holders::eleventh_item;
+        pub fn f() -> u8 {
+            let eleventh_item = eleventh_item();
+            eleventh_item
+        }
+    }
+}
+
+pub mod by_another_name {
+    pub mod used {
+        mod a {
+            mod parser {
+                pub struct Parser;
+            }
+            pub use parser::Parser;
+        }
+        use a as parser;
+        pub fn f() {
+            drop(parser::Parser);
+        }
+    }
+    pub mod used_in_a_body {
+        mod b {
+            mod reader {
+                pub struct Reader;
+            }
+            pub(crate) use reader::Reader;
+        }
+        pub fn f() {
+            use b as reader;
+            drop(reader::Reader);
+        }
+    }
+    pub mod of_another_module {
+        mod c {
+            mod writer {
+                pub struct Writer;
+            }
+            pub use writer::Writer; //~ unused_imports
+        }
+        mod d {
+            pub struct Writer;
+        }
+        use d as writer;
+        pub fn f() {
+            drop(writer::Writer);
+        }
+    }
+    macro_rules! given {
+        ($($t:tt)*) => { $($t)* };
+    }
+    pub mod used_first_in_a_macros_arguments {
+        mod e {
+            mod lexer {
+                pub struct Lexer;
+            }
+            pub(crate) use lexer::Lexer;
+        }
+        given!(use e as lexer; pub fn f() { drop(lexer::Lexer); });
+    }
+    pub mod of_another_module_in_a_macros_arguments {
+        mod g {
+            mod lexer {
+                pub struct Lexer;
+            }
+            pub(crate) use lexer::Lexer; //~ unused_imports
+        }
+        mod h {
+            pub struct Lexer;
+        }
+        given!(use h as lexer; pub fn f() { drop(lexer::Lexer); });
+    }
+}

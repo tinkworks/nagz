@@ -134,22 +134,53 @@ mod tests {
         assert!(nodes(&module, |_| true).eq(module.descendants()));
     }
 
-    /// A kind that a family looks at and doesn't declare is a lint that never fires, and says nothing of it.
-    #[test]
-    fn a_family_finds_nothing_on_the_kinds_it_does_not_declare() {
+    /// How many tests the fixtures are dealt to: nextest runs them side by side. One test for all of them grew with each
+    /// fixture, to 29.6 s of its 30 s on a slow runner of CI (2026-12-30, run 52786043248).
+    const SHARDS: usize = 4;
+
+    /// What a shard's part of the fixtures finds is the same when every family sees every kind.
+    fn finds_the_same_on_every_kind(shard: usize) {
         let mut config = Config::default();
         for &lint in Lint::ALL {
             config.set(lint, Level::Warn);
         }
+        let mut files = texts(&["fixtures"]);
+        // A file costs about its length: dealt in that order, the shards take about as long.
+        files.sort_by(|(a, x), (b, y)| y.len().cmp(&x.len()).then_with(|| a.cmp(b)));
         let mut found = 0;
-        for (path, text) in texts(&["fixtures"]) {
-            let fed = lint_source(&text, &config);
+        for (path, text) in files.iter().skip(shard).step_by(SHARDS) {
+            let fed = lint_source(text, &config);
             EVERY_KIND.set(true);
-            let everywhere = lint_source(&text, &config);
+            let everywhere = lint_source(text, &config);
             EVERY_KIND.set(false);
             assert_eq!(fed, everywhere, "{}", path.display());
             found += fed.len();
         }
-        assert!(found > 5000, "{found} findings");
+        assert!(found > 2000, "{found} findings");
+    }
+
+    /// One test per shard, and the list of the shards there are tests for.
+    macro_rules! shards {
+        ($($name:ident = $shard:literal,)*) => {
+            /// A kind that a family looks at and doesn't declare is a lint that never fires, and says nothing of it.
+            mod a_family_finds_nothing_on_the_kinds_it_does_not_declare {
+                $(#[test]
+                fn $name() {
+                    super::finds_the_same_on_every_kind($shard);
+                })*
+
+                #[test]
+                fn every_shard_has_a_test() {
+                    assert!([$($shard),*].into_iter().eq(0..super::SHARDS));
+                }
+            }
+        };
+    }
+
+    shards! {
+        shard_0 = 0,
+        shard_1 = 1,
+        shard_2 = 2,
+        shard_3 = 3,
     }
 }

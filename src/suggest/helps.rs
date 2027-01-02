@@ -114,7 +114,7 @@ pub(super) fn of(lint: Lint, at: &At<'_>) -> Vec<Help> {
 /// The type whose `impl` has the method that the finding is on.
 fn type_with_method(at: &At<'_>) -> Option<String> {
     let imp = at.node.ancestors().find_map(ast::Impl::cast)?;
-    crate::syntax::impls::type_name(&imp.self_ty()?)
+    crate::syntax::impls::implementing(&imp)
 }
 
 /// The help that every finding of `lint` has, whatever it is on.

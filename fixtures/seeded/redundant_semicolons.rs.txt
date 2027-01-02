@@ -1,0 +1,63 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::no_effect)]
+#![warn(redundant_semicolons)]
+
+macro_rules! unit {
+    () => {
+        ()
+    };
+}
+
+fn statements(a: u8) {
+    ; //~ redundant_semicolons
+    let x = 1;; //~ redundant_semicolons
+    let x = 2; ; ; //~ redundant_semicolons
+    let x = 3;
+    ; //~ redundant_semicolons
+    // A comment between them.
+    ;
+    struct Q {}; //~ redundant_semicolons
+    fn k() {}; //~ redundant_semicolons
+    unit!();; //~ redundant_semicolons
+    let y = || { ; }; //~ redundant_semicolons
+    ; //~ redundant_semicolons
+}
+
+fn ends(a: u8) {
+    if a == 1 {};
+    {};
+    match a {
+        _ => {}
+    };
+    while a == 2 {};
+    unit! {};
+    unsafe {};
+    loop {
+        break;
+    };
+    return;
+}
+
+const fn a_constant() -> u8 {
+    const { ; }; //~ redundant_semicolons
+    1
+}
+
+#[allow(redundant_semicolons)]
+fn allowed() {
+    ;
+}
+
+struct S {}
+impl S {
+    fn method(&self) {
+        let x = 1;; //~ redundant_semicolons
+    }
+}
+
+fn in_arguments(a: u8) {
+    println!("{}", {
+        let x = 1;; //~ redundant_semicolons
+        x
+    });
+}

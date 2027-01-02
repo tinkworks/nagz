@@ -2,15 +2,18 @@
 
 use crate::builds::Features;
 use crate::builds::NEVER;
+use crate::check_cfg::CheckCfg;
 pub use crate::levels::Level;
 pub(crate) use crate::levels::Set;
 use crate::levels::{after_attribute, after_flag, reported, warnings_level};
 use crate::preview::{self, LintSet};
 use crate::targets::Builds;
 use crate::{Lint, Rustflags, cfg, manifest};
+use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 impl Level {
     pub(crate) fn parse(word: &str) -> Option<Level> {
@@ -95,6 +98,23 @@ impl ImportRename {
     }
 }
 
+/// The `clippy.toml` that is the first file clippy has loaded, before the root of the crate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Loaded {
+    /// There is none: the root is the first.
+    Nothing,
+    /// One with no text, which has no first line.
+    Empty,
+    Lines,
+}
+
+impl Loaded {
+    /// What the `clippy.toml` with the text `text` is. rustc takes a byte order mark away.
+    pub(crate) fn of(text: &str) -> Loaded {
+        if text.strip_prefix('\u{feff}').unwrap_or(text).is_empty() { Loaded::Empty } else { Loaded::Lines }
+    }
+}
+
 /// Which lints run, at what level, and the `clippy.toml` options the ported lints read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -118,6 +138,8 @@ pub struct Config {
     pub allow_expect_in_consts: bool,
     /// `allow-panic-in-tests` in clippy.toml: `panic` is silent in test code.
     pub allow_panic_in_tests: bool,
+    /// `allow-comparison-to-zero` in clippy.toml: `modulo_arithmetic` leaves `a % 2 == 0`.
+    pub allow_comparison_to_zero: bool,
     /// `allow-indexing-slicing-in-tests` in clippy.toml: `indexing_slicing` is silent in test code.
     pub allow_indexing_slicing_in_tests: bool,
     /// `suppress-restriction-lint-in-const` in clippy.toml: `indexing_slicing` and `out_of_bounds_indexing` are silent in constants and `const fn`s.
@@ -158,8 +180,12 @@ pub struct Config {
     pub max_struct_bools: u64,
     /// `max-fn-params-bools` in clippy.toml.
     pub max_fn_params_bools: u64,
+    /// `max-trait-bounds` in clippy.toml.
+    pub max_trait_bounds: u64,
     /// `struct-field-name-threshold` in clippy.toml.
     pub struct_field_name_threshold: u64,
+    /// Which `clippy.toml` clippy loads before the crate: it looks for some comments in the first file that it has loaded.
+    pub(crate) loaded: Loaded,
     /// `accept-comment-above-attributes` in clippy.toml: `undocumented_unsafe_blocks` takes a comment above the attributes.
     pub accept_comment_above_attributes: bool,
     /// `accept-comment-above-statement` in clippy.toml: `undocumented_unsafe_blocks` takes a comment above the statement.
@@ -214,6 +240,11 @@ pub struct Config {
     pub check_cfg_off: bool,
     /// Whether that is left to clippy: neither the caller nor the codebase asked for it.
     pub(crate) only_built: bool,
+    /// For the lints on one file or module: whether the build here without `cfg(test)`, and the one with it, surely lacks it by what is above it,
+    /// where it is checked all the same. What this run says of a `cfg_attr` counts for nothing in such code.
+    pub(crate) off_above: [bool; 2],
+    /// Which names a `cfg` may have in the package, for `unexpected_cfgs`. Without it, as for a text by itself, that says nothing.
+    pub(crate) check_cfg: Option<Arc<CheckCfg>>,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`. A later `warnings`
     /// of [`Config::set_on_command_line`] sets it anew.
     pub deny_warnings: bool,
@@ -222,6 +253,8 @@ pub struct Config {
     pub conf_dir: Option<PathBuf>,
     /// The names in a `cfg` that the environment may set, for a run on a tree: see [`Config::read_environment`].
     pub(crate) environment: Features,
+    /// Cargo's own directory, where it keeps the sources of what the tree depends on: see [`Config::read_environment`].
+    pub(crate) cargo_home: Option<PathBuf>,
     /// The files and directories, by their paths from the root, whose files aren't linted unless a crate of the workspace is
     /// seen to load them: see [`crate::Skip`]. Only a run's own configuration has any, and no file's: they change no answer.
     /// `skip` in nagz's table of the root's manifest names more.
@@ -293,6 +326,7 @@ impl Default for Config {
             allow_expect_in_tests: false,
             allow_expect_in_consts: true,
             allow_panic_in_tests: false,
+            allow_comparison_to_zero: true,
             allow_indexing_slicing_in_tests: false,
             suppress_restriction_lint_in_const: false,
             allow_dbg_in_tests: false,
@@ -312,7 +346,9 @@ impl Default for Config {
             too_many_lines_threshold: 100,
             max_struct_bools: 3,
             max_fn_params_bools: 3,
+            max_trait_bounds: 3,
             struct_field_name_threshold: 3,
+            loaded: Loaded::Nothing,
             accept_comment_above_attributes: true,
             accept_comment_above_statement: true,
             await_holding_invalid_types: Vec::new(),
@@ -339,8 +375,11 @@ impl Default for Config {
             host: None,
             check_cfg_off: false,
             only_built: false,
+            off_above: [false; 2],
+            check_cfg: None,
             deny_warnings: false,
             conf_dir: None,
+            cargo_home: None,
             environment: Features::new(),
             skip: Vec::new(),
             items: crate::item_options::ItemOptions::default(),
@@ -368,7 +407,8 @@ pub(crate) fn check_options(doc: &toml::Table) -> Result<(), String> {
     crate::syntax::imports::Options::default().apply(doc).map_err(strip)?;
     crate::syntax::non_expressive_names::Options::default().apply(doc).map_err(strip)?;
     crate::syntax::item_lints::Options::default().apply(doc).map_err(strip)?;
-    crate::syntax::numbers::Options::default().apply(doc).map_err(strip)
+    crate::syntax::numbers::Options::default().apply(doc).map_err(strip)?;
+    crate::order_options::OrderOptions::default().apply(doc)
 }
 
 /// Whether the Rust `version` ("1.16" or "1.16.0") is before 1.`minor`.
@@ -388,6 +428,14 @@ impl Config {
 /// The edition that `Cargo.toml`'s `edition` is, as a year.
 fn year_of(edition: &toml::Value) -> Option<u16> {
     edition.as_str()?.parse().ok()
+}
+
+/// May `text` name `lint`, by itself, by an old name or by one of its groups? It may say yes for nothing.
+pub(crate) fn may_name(lint: Lint, text: &str) -> bool {
+    let bare = lint.name().trim_start_matches("clippy::");
+    text.contains(bare)
+        || crate::old_names::old_names(lint.name()).any(|old| text.contains(old))
+        || lint.groups().iter().any(|g| text.contains(g.trim_start_matches("clippy::")))
 }
 
 /// Whether `name` names `lint`: by itself (false) or by one of its groups (true). A lint's old name is its own.
@@ -426,17 +474,18 @@ impl Config {
     /// May `lint`, which is off by default, be reported under this and under `attrs`, the attributes above a file as
     /// [`crate::modtree::attr_text`] gives them? It may say yes for nothing.
     pub(crate) fn may_report<'a>(&'a self, lint: Lint, attrs: impl Iterator<Item = &'a String>) -> bool {
-        let named = |text: &str| {
-            let bare = lint.name().trim_start_matches("clippy::");
-            text.contains(bare)
-                || crate::old_names::old_names(lint.name()).any(|old| text.contains(old))
-                || lint.groups().iter().any(|g| text.contains(g.trim_start_matches("clippy::")))
-        };
         self.on.has(lint)
             && (self.level(lint) > Level::Allow
                 || self.force_warn.contains(&lint)
                 || self.command_line.iter().any(|(name, level)| *level > Level::Allow && names(lint, name).is_some())
-                || self.crate_levels.iter().chain(attrs).any(|text| named(text)))
+                || self.crate_levels.iter().chain(attrs).any(|text| may_name(lint, text)))
+    }
+
+    /// These with only the lints on that are in `lints` too.
+    pub(crate) fn only(&self, lints: &LintSet) -> Config {
+        let mut out = self.clone();
+        out.on = self.on.split(lints).0;
+        out
     }
 
     /// Check the lint `name` in a run on a tree though it is in preview, or every one with `all`: `--preview`. Its level is
@@ -459,8 +508,11 @@ impl Config {
     /// Take what the variables `vars` of the environment say of the names in a `cfg`, by `RUSTFLAGS` and the like, and what the
     /// configuration in cargo's own directory `home` does: code under such a name isn't known to be off. Without this call nagz takes
     /// neither to set any, and leaves out findings in code that clippy builds only with them.
+    ///
+    /// `home` also has the sources of the packages outside of the tree, which `disallowed_methods` reads for what they hand on of std's.
     pub fn read_environment(&mut self, vars: impl Iterator<Item = (String, String)>, home: Option<&std::path::Path>) {
         self.environment = crate::setters::by_environment(vars, home);
+        self.cargo_home = home.map(PathBuf::from);
     }
 
     /// What `-W` and the like name on the command line.
@@ -657,11 +709,58 @@ impl Config {
     /// Whether clippy's build here, with `cfg(test)` or without it, as `test` says, is known to lack what is under all of `attrs`,
     /// as [`crate::modtree::attr_text`] gives them, and such code isn't checked. Where a predicate isn't known, it is.
     pub(crate) fn leaves_out<'a>(&self, test: bool, mut attrs: impl Iterator<Item = &'a str>) -> bool {
-        let known = |when: &str| cfg::surely_here(when, test, &self.features, self.build_target.as_deref());
+        let known = |when: &str| self.surely_here(when, test);
         // Of a package that is in no run here, nobody knows which targets a run has, nor of one that something else may ask for a feature.
         let unsure = || self.features.contains(&cfg::unsure_of("*")) || self.features.contains(&cfg::asked_for("*"));
         let of_a_target = |text: &str| crate::source::predicate(text) == Some(NEVER) && unsure();
         self.only_built && attrs.any(|text| crate::source::keeps(text, &known) == Some(false) && !of_a_target(text))
+    }
+
+    /// Whether the predicate `when` holds in the build with `cfg(test)` or not that a run here makes, where that is known.
+    pub(crate) fn surely_here(&self, when: &str, test: bool) -> Option<bool> {
+        cfg::surely_here(when, test, &self.features, self.build_target.as_deref())
+    }
+
+    /// Whether a `cfg_attr` with the predicate `when` gives what it holds in that build: by what every run of clippy settles, or else by
+    /// what this one does, unless it has no such code ([`Config::off_above`]).
+    pub(crate) fn gives_here(&self, when: &str, test: bool) -> Option<bool> {
+        let here = || if self.off_above[usize::from(test)] { None } else { self.surely_here(when, test) };
+        cfg::holds_in(when, test, &self.features).or_else(here)
+    }
+
+    /// This for code that `views` have, each with the attributes above it: with [`Config::off_above`] where none of them is in the build.
+    pub(crate) fn under<'a, V: Iterator<Item = &'a String>>(&self, views: impl Iterator<Item = V> + Clone) -> Cow<'_, Config> {
+        if self.only_built || views.clone().next().is_none() {
+            return Cow::Borrowed(self);
+        }
+        let off_above = [false, true].map(|test| {
+            let known = |when: &str| self.surely_here(when, test);
+            views.clone().all(|mut attrs| attrs.any(|text| crate::source::keeps(text, &known) == Some(false)))
+        });
+        if off_above == [false; 2] { Cow::Borrowed(self) } else { Cow::Owned(Config { off_above, ..self.clone() }) }
+    }
+
+    /// [`Config::surely_here`] for code that is only looked at where it is known to be there: a feature that is on is one, whatever
+    /// else may ask for it.
+    pub(crate) fn built_here(&self, when: &str, test: bool) -> Option<bool> {
+        cfg::built_here(when, test, &self.features, self.build_target.as_deref())
+    }
+
+    /// Whether a build here, with `cfg(test)` or without it, is known to have what is under all of `predicates`.
+    pub(crate) fn surely_built<'a>(&self, predicates: impl Iterator<Item = &'a String> + Clone) -> bool {
+        [false, true].iter().any(|&test| predicates.clone().all(|p| self.built_here(p, test) == Some(true)))
+    }
+
+    /// Whether the attribute `attr`, as [`crate::modtree::attr_text`] gives it, leaves what it is on in the build here with `cfg(test)` or without
+    /// it, by [`Config::built_here`]: only a `cfg` may leave it out, also one that a `cfg_attr` gives. `None` where that isn't known.
+    pub(crate) fn keeps(&self, attr: &str, test: bool) -> Option<bool> {
+        crate::source::keeps(attr, &|when| self.built_here(when, test))
+    }
+
+    /// Whether that build is known to have what is under all of `attrs`. Where [`Config::leaves_out`] says no too, that isn't known.
+    pub(crate) fn surely_has<'a>(&self, test: bool, mut attrs: impl Iterator<Item = &'a str>) -> bool {
+        let known = |when: &str| self.surely_here(when, test);
+        self.only_built && attrs.all(|text| crate::source::keeps(text, &known) == Some(true))
     }
 
     /// Those of the `builds` that count for what is under the predicates `cfgs` in a crate that has the builds `of_crate`: all of them,
@@ -766,12 +865,13 @@ impl Config {
     /// Clippy refuses the file: it isn't TOML, or a key is unknown or has a value of the wrong type.
     pub fn apply_clippy_toml(&mut self, text: &str) -> Result<(), String> {
         let (doc, _) = manifest::clippy_toml(text).map_err(|e| format!("clippy.toml: {e}"))?;
-        self.take_clippy_toml(&doc);
+        self.take_clippy_toml(&doc, Loaded::of(text));
         Ok(())
     }
 
-    /// [`Config::apply_clippy_toml`] from what [`manifest::clippy_toml`] read.
-    pub(crate) fn take_clippy_toml(&mut self, doc: &toml::Table) {
+    /// [`Config::apply_clippy_toml`] from what [`manifest::clippy_toml`] read, and what the text is to clippy.
+    pub(crate) fn take_clippy_toml(&mut self, doc: &toml::Table, loaded: Loaded) {
+        self.loaded = loaded;
         let count = |key: &str| doc.get(key).and_then(toml::Value::as_integer).and_then(|n| u64::try_from(n).ok());
         if let Some(n) = count("too-many-arguments-threshold") {
             self.too_many_arguments_threshold = usize::try_from(n).unwrap_or(usize::MAX);
@@ -783,6 +883,7 @@ impl Config {
             ("allow-expect-in-tests", &mut self.allow_expect_in_tests),
             ("allow-expect-in-consts", &mut self.allow_expect_in_consts),
             ("allow-panic-in-tests", &mut self.allow_panic_in_tests),
+            ("allow-comparison-to-zero", &mut self.allow_comparison_to_zero),
             ("allow-indexing-slicing-in-tests", &mut self.allow_indexing_slicing_in_tests),
             ("suppress-restriction-lint-in-const", &mut self.suppress_restriction_lint_in_const),
             ("allow-dbg-in-tests", &mut self.allow_dbg_in_tests),
@@ -801,6 +902,7 @@ impl Config {
             ("max-struct-bools", &mut self.max_struct_bools),
             ("literal-representation-threshold", &mut self.literal_representation_threshold),
             ("max-fn-params-bools", &mut self.max_fn_params_bools),
+            ("max-trait-bounds", &mut self.max_trait_bounds),
             ("struct-field-name-threshold", &mut self.struct_field_name_threshold),
         ] {
             *field = count(key).unwrap_or(*field);
@@ -877,6 +979,10 @@ impl Config {
             self.take_workspace_package(&doc);
         }
         self.take_lints(&lints);
+        if doc.contains_key("package") {
+            let of_lints = if workspace || lints.inherits { doc.get("workspace").and_then(|w| w.get("lints")) } else { doc.get("lints") };
+            self.check_cfg = Some(Arc::new(CheckCfg::of(&doc, of_lints.and_then(toml::Value::as_table), &[], &self.features)));
+        }
         Ok(())
     }
 
@@ -1030,7 +1136,7 @@ mod tests {
     fn a_cfg_attr_sets_a_level_in_the_builds_that_have_it() {
         use Level::{Deny, Warn};
         let all = |attrs: &str| {
-            let text = format!("{attrs}\nfn f(c: bool) -> bool {{ if c {{ true }} else {{ false }} }}\n");
+            let text = format!("{attrs}\npub fn f(c: bool) -> bool {{ if c {{ true }} else {{ false }} }}\n");
             lint_source(&text, &Config::default()).iter().map(|f| f.level).collect::<Vec<_>>()
         };
         for (attrs, want) in [

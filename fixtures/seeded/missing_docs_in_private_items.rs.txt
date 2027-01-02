@@ -1,0 +1,331 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::missing_docs_in_private_items)]
+
+struct Bare { //~ clippy::missing_docs_in_private_items
+    a: u8, //~ clippy::missing_docs_in_private_items
+    /// Docs.
+    b: u8,
+    _c: u8, //~ clippy::missing_docs_in_private_items
+    #[doc = "Docs."]
+    d: u8,
+}
+
+/// Docs.
+struct Documented {
+    pub a: u8, //~ clippy::missing_docs_in_private_items
+    pub(crate) b: u8, //~ clippy::missing_docs_in_private_items
+}
+
+/// Docs.
+#[derive(Clone, Debug, PartialEq, Default)]
+struct Derived {
+    a: u8, //~ clippy::missing_docs_in_private_items
+}
+
+struct Positional(u8, pub u8); //~ clippy::missing_docs_in_private_items
+
+struct Unit; //~ clippy::missing_docs_in_private_items
+
+/// Docs.
+pub struct Exported {
+    a: u8, //~ clippy::missing_docs_in_private_items
+    pub b: u8,
+    pub(crate) c: u8, //~ clippy::missing_docs_in_private_items
+    /// Docs.
+    d: u8,
+}
+
+pub struct ExportedWithout(u8);
+
+enum Plain { //~ clippy::missing_docs_in_private_items
+    A, //~ clippy::missing_docs_in_private_items
+    /// Docs.
+    B,
+    C(u8), //~ clippy::missing_docs_in_private_items
+    D { a: u8 }, //~ clippy::missing_docs_in_private_items
+}
+
+pub enum ExportedEnum {
+    A,
+    B { a: u8 },
+}
+
+union Either { //~ clippy::missing_docs_in_private_items
+    a: u8, //~ clippy::missing_docs_in_private_items
+    b: i8, //~ clippy::missing_docs_in_private_items
+}
+
+/// Docs.
+pub union ExportedUnion {
+    pub a: u8,
+    b: i8, //~ clippy::missing_docs_in_private_items
+}
+
+fn plain() {} //~ clippy::missing_docs_in_private_items
+
+/// Docs.
+fn documented() {}
+
+/** Docs. */
+fn documented_in_a_block() {}
+
+#[doc = "Docs."]
+fn documented_by_an_attribute() {}
+
+#[doc(alias = "a")]
+fn with_an_alias() {} //~ clippy::missing_docs_in_private_items
+
+#[doc(hidden)]
+fn hidden() {}
+
+// A comment.
+fn commented() {} //~ clippy::missing_docs_in_private_items
+
+//// Four.
+fn with_four() {} //~ clippy::missing_docs_in_private_items
+
+#[inline]
+pub(crate) unsafe extern "C" fn with_attributes() {} //~ clippy::missing_docs_in_private_items
+
+pub fn exported() {}
+
+async fn later() {} //~ clippy::missing_docs_in_private_items
+
+const fn constant_fn() {} //~ clippy::missing_docs_in_private_items
+
+const CONSTANT: u8 = 0; //~ clippy::missing_docs_in_private_items
+
+const _: () = ();
+
+static STATIC: u8 = 0; //~ clippy::missing_docs_in_private_items
+
+static mut MUTABLE: u8 = 0; //~ clippy::missing_docs_in_private_items
+
+type Alias = u8; //~ clippy::missing_docs_in_private_items
+
+pub type ExportedAlias = u8;
+
+#[cfg_attr(all(), doc = "Docs.")]
+fn documented_by_a_cfg() {}
+
+#[cfg_attr(any(), doc = "Docs.")]
+fn not_documented_by_a_cfg() {} //~ clippy::missing_docs_in_private_items
+
+#[allow(clippy::missing_docs_in_private_items)]
+fn allowed() {}
+
+#[allow(clippy::missing_docs_in_private_items)]
+struct Allowed {
+    a: u8,
+}
+
+struct PartlyAllowed { //~ clippy::missing_docs_in_private_items
+    #[allow(clippy::missing_docs_in_private_items)]
+    a: u8,
+}
+
+#[cfg(test)]
+fn of_tests() {}
+
+#[cfg(not(test))]
+fn not_of_tests() {} //~ clippy::missing_docs_in_private_items
+
+#[cfg(any())]
+fn never() {}
+
+trait Trait { //~ clippy::missing_docs_in_private_items
+    const A: u8; //~ clippy::missing_docs_in_private_items
+    type B; //~ clippy::missing_docs_in_private_items
+    fn a(); //~ clippy::missing_docs_in_private_items
+    /// Docs.
+    fn b();
+    fn c() {} //~ clippy::missing_docs_in_private_items
+}
+
+pub trait ExportedTrait {
+    const A: u8;
+    type B;
+    fn a();
+}
+
+impl Trait for Unit {
+    const A: u8 = 0;
+    type B = u8;
+    fn a() {}
+    fn b() {}
+}
+
+impl Unit {
+    const A: u8 = 0; //~ clippy::missing_docs_in_private_items
+    pub const B: u8 = 0; //~ clippy::missing_docs_in_private_items
+    fn a() {} //~ clippy::missing_docs_in_private_items
+    pub fn b() {} //~ clippy::missing_docs_in_private_items
+    /// Docs.
+    fn c() {}
+    pub(crate) fn d() { //~ clippy::missing_docs_in_private_items
+        struct InABody {
+            a: u8,
+        }
+    }
+}
+
+impl Exported {
+    const A: u8 = 0; //~ clippy::missing_docs_in_private_items
+    pub const B: u8 = 0;
+    fn a() {} //~ clippy::missing_docs_in_private_items
+    pub fn b() {}
+    pub(crate) fn c() {} //~ clippy::missing_docs_in_private_items
+}
+
+#[doc(hidden)]
+impl Exported {
+    fn e() {}
+}
+
+fn with_a_body() { //~ clippy::missing_docs_in_private_items
+    fn inner() {}
+    struct Inner {
+        a: u8,
+    }
+    const C: u8 = 0;
+    mod inside {
+        fn f() {}
+    }
+}
+
+const WITH_A_BODY: u8 = { //~ clippy::missing_docs_in_private_items
+    fn inner() {}
+    0
+};
+
+unsafe extern "C" {
+    fn foreign();
+    static FOREIGN: u8;
+}
+
+use std::collections::BTreeMap as Map;
+extern crate core as other;
+
+mod inner { //~ clippy::missing_docs_in_private_items
+    fn a() {} //~ clippy::missing_docs_in_private_items
+    pub fn b() {} //~ clippy::missing_docs_in_private_items
+    pub(super) fn c() {} //~ clippy::missing_docs_in_private_items
+    pub(crate) struct D { //~ clippy::missing_docs_in_private_items
+        pub a: u8, //~ clippy::missing_docs_in_private_items
+    }
+    pub fn reexported() {}
+    pub struct Reexported {
+        pub a: u8,
+        b: u8, //~ clippy::missing_docs_in_private_items
+    }
+    impl Reexported {
+        pub fn a() {}
+        fn b() {} //~ clippy::missing_docs_in_private_items
+    }
+    mod deep { //~ clippy::missing_docs_in_private_items
+        pub fn a() {} //~ clippy::missing_docs_in_private_items
+    }
+}
+pub use inner::{Reexported, reexported};
+
+/// Docs.
+mod documented_module {
+    fn a() {} //~ clippy::missing_docs_in_private_items
+}
+
+mod documented_inside {
+    //! Docs.
+
+    fn a() {} //~ clippy::missing_docs_in_private_items
+}
+
+pub mod open {
+    pub fn a() {}
+    fn b() {} //~ clippy::missing_docs_in_private_items
+    pub mod deep {
+        pub fn a() {}
+        fn b() {} //~ clippy::missing_docs_in_private_items
+    }
+}
+
+#[doc(hidden)]
+mod hidden_module {
+    fn a() {}
+    pub struct B {
+        a: u8,
+    }
+}
+
+#[doc(hidden)]
+struct HiddenStruct {
+    a: u8,
+}
+
+#[allow(clippy::missing_docs_in_private_items)]
+mod allowed_module {
+    fn a() {}
+    #[warn(clippy::missing_docs_in_private_items)]
+    fn b() {} //~ clippy::missing_docs_in_private_items
+}
+
+macro_rules! unnamed { //~ clippy::missing_docs_in_private_items
+    () => {};
+}
+
+/// Docs.
+macro_rules! documented_macro {
+    () => {};
+}
+
+#[macro_export]
+macro_rules! exported_macro {
+    () => {};
+}
+
+macro_rules! writes { //~ clippy::missing_docs_in_private_items
+    ($name:ident) => {
+        struct $name {
+            a: u8,
+        }
+        fn written() {}
+        impl $name {
+            fn a() {}
+        }
+    };
+}
+writes!(Written);
+
+/// Docs.
+macro_rules! passes {
+    ($($t:tt)*) => { $($t)* };
+}
+passes! {
+    fn passed() {} //~ clippy::missing_docs_in_private_items
+    pub fn passed_and_exported() {}
+    struct Passed { //~ clippy::missing_docs_in_private_items
+        a: u8, //~ clippy::missing_docs_in_private_items
+    }
+}
+
+/// Docs.
+macro_rules! passes_an_item {
+    ($t:item) => { $t };
+}
+passes_an_item! {
+    fn passed_as_an_item() {} //~ clippy::missing_docs_in_private_items
+}
+
+enum Raw { //~ clippy::missing_docs_in_private_items
+    r#type,
+}
+
+fn r#type() {} //~ clippy::missing_docs_in_private_items
+
+struct Generic<T: Clone, const N: usize> where T: Copy { //~ clippy::missing_docs_in_private_items
+    r#in: [T; N],
+}
+
+fn last(#[allow(unused)] a: u8) -> impl Fn() { //~ clippy::missing_docs_in_private_items
+    || {}
+}

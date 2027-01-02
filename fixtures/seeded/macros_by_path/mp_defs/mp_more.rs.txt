@@ -1,0 +1,13 @@
+macro_rules! mp_handed {
+    ($name:ident) => {
+        pub const $name: u32 = 0111; //~ clippy::zero_prefixed_literal
+    };
+}
+pub(crate) use mp_handed;
+
+macro_rules! mp_of_glob {
+    ($name:ident) => {
+        pub const $name: u32 = 0112; //~ clippy::zero_prefixed_literal
+    };
+}
+pub(crate) use mp_of_glob;

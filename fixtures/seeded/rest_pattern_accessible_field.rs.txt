@@ -1,0 +1,97 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::rest_pattern_accessible_field)]
+
+mod inner {
+    #[derive(Default)]
+    pub struct Mixed {
+        pub a: u8,
+        pub(crate) b: u8,
+        pub(super) c: u8,
+        d: u8,
+    }
+
+    #[derive(Default)]
+    pub struct Hidden {
+        a: u8,
+    }
+
+    pub struct Tuple(pub u8, u8);
+
+    pub enum Kind {
+        Named { a: u8, b: u8 },
+        Tuple(u8, u8),
+        Unit,
+    }
+
+    fn sees(mixed: Mixed, hidden: Hidden) {
+        let Mixed { a, b, c, .. } = mixed; //~ clippy::rest_pattern_accessible_field
+        let Hidden { .. } = hidden; //~ clippy::rest_pattern_accessible_field
+    }
+
+    mod deep {
+        fn sees(mixed: super::Mixed) {
+            let super::Mixed { a, b, c, .. } = mixed; //~ clippy::rest_pattern_accessible_field
+        }
+    }
+}
+
+use inner::{Kind, Mixed as Renamed};
+
+struct Own {
+    a: u8,
+    r#type: u8,
+}
+
+impl Own {
+    fn part(&self) {
+        let Self { a, .. } = self; //~ clippy::rest_pattern_accessible_field
+        let Self { a, r#type, .. } = self;
+    }
+}
+
+fn structs(mixed: Renamed, hidden: inner::Hidden, tuple: inner::Tuple, own: Own) {
+    let Renamed { a, b, c, .. } = mixed;
+    let inner::Mixed { a, b, .. } = inner::Mixed::default(); //~ clippy::rest_pattern_accessible_field
+    let inner::Hidden { .. } = hidden;
+    let inner::Tuple { 0: a, .. } = tuple;
+    let inner::Tuple { .. } = tuple; //~ clippy::rest_pattern_accessible_field
+    let Own { r#type: kind, .. } = own; //~ clippy::rest_pattern_accessible_field
+    let Own { ref a, r#type: _ } = own;
+    let Own { ref a, .. } = own; //~ clippy::rest_pattern_accessible_field
+}
+
+fn variants(kind: &Kind) -> bool {
+    match kind {
+        Kind::Named { a: 1, .. } => true, //~ clippy::rest_pattern_accessible_field
+        Kind::Tuple { .. } => false, //~ clippy::rest_pattern_accessible_field
+        Kind::Tuple(..) => false,
+        Kind::Unit { .. } => false,
+        inner::Kind::Named { a, b, .. } => false,
+    }
+}
+
+fn elsewhere(own: Option<Own>) {
+    if let Some(Own { .. }) = own {} //~ clippy::rest_pattern_accessible_field
+    let f = |Own { a, .. }: Own| a; //~ clippy::rest_pattern_accessible_field
+    assert!(matches!(own, Some(Own { a: 1, .. }))); //~ clippy::rest_pattern_accessible_field
+}
+
+#[allow(clippy::rest_pattern_accessible_field)]
+fn allowed(own: Own) {
+    let Own { .. } = own;
+}
+
+fn of_std(range: std::ops::Range<u8>) {
+    let Own { a, .. } = Own { a: range.start, r#type: 1 }; //~ clippy::rest_pattern_accessible_field
+}
+
+#[non_exhaustive]
+struct Open {
+    a: u8,
+}
+
+fn open(open: Open) {
+    let Open { .. } = open; //~ clippy::rest_pattern_accessible_field
+    let Open { a, .. } = open;
+}

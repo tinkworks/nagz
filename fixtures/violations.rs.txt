@@ -2,7 +2,7 @@
 // ending in a tilde mark (two slashes, a tilde, the lint's name) is where that lint fires; no other
 // line may have a finding. The test compares the tool with the marks, and the fidelity script
 // compares real clippy with them.
-#![allow(dead_code, unused, clippy::as_conversions, clippy::else_if_without_else, clippy::inline_trait_bounds, clippy::ref_patterns, clippy::partial_pub_fields, clippy::pub_with_shorthand, clippy::single_char_lifetime_names, clippy::undocumented_unsafe_blocks, clippy::unseparated_literal_suffix, reason = "a fixture")]
+#![allow(dead_code, deprecated, non_camel_case_types, unused, clippy::absolute_paths, clippy::alloc_instead_of_core, clippy::arbitrary_source_item_ordering, clippy::as_conversions, clippy::doc_paragraphs_missing_punctuation, clippy::else_if_without_else, clippy::exhaustive_enums, clippy::exhaustive_structs, clippy::implicit_return, clippy::infinite_loop, clippy::inline_modules, clippy::inline_trait_bounds, clippy::let_underscore_untyped, clippy::min_ident_chars, clippy::missing_assert_message, clippy::missing_docs_in_private_items, clippy::missing_errors_doc, clippy::missing_inline_in_public_items, clippy::missing_trait_methods, clippy::module_name_repetitions, clippy::multiple_inherent_impl, clippy::partial_pub_fields, clippy::pub_with_shorthand, clippy::redundant_pub_crate, clippy::ref_patterns, clippy::rest_pattern_accessible_field, clippy::shadow_unrelated, clippy::single_char_lifetime_names, clippy::std_instead_of_alloc, clippy::std_instead_of_core, clippy::type_repetition_in_bounds, clippy::undocumented_unsafe_blocks, clippy::unnecessary_rest_pattern, clippy::unseparated_literal_suffix, clippy::use_self, reason = "a fixture")]
 #![warn(clippy::dbg_macro, clippy::todo, clippy::unwrap_used, clippy::needless_return)]
 #![warn(clippy::redundant_field_names, clippy::too_many_arguments, clippy::type_complexity)]
 #![warn(unsafe_code)]
@@ -14,7 +14,7 @@
 #![warn(clippy::mistyped_literal_suffixes, clippy::option_env_unwrap, clippy::possible_missing_comma)]
 #![warn(clippy::mut_from_ref, clippy::serde_api_misuse)]
 #![warn(clippy::expect_used, clippy::indexing_slicing, clippy::self_assignment)]
-#![warn(clippy::approx_constant, clippy::modulo_one)]
+#![warn(clippy::approx_constant, clippy::integer_division_remainder_used, clippy::modulo_one)]
 #![warn(clippy::borrowed_box, clippy::checked_conversions, clippy::doc_broken_link, clippy::doc_lazy_continuation)]
 #![warn(clippy::doc_link_with_quotes, clippy::doc_markdown, clippy::doc_nested_refdefs, clippy::doc_overindented_list_items)]
 #![warn(clippy::double_comparisons, clippy::elidable_lifetime_names, clippy::empty_docs, clippy::enum_glob_use)]
@@ -511,6 +511,7 @@ pub fn idioms(p: *const u8, s: &str, mut out: String) {
     let e = std::iter::Empty::<u8>::default(); //~ clippy::default_instead_of_iter_empty
     let f = b"f\0".as_ptr(); //~ clippy::manual_c_str_literals
     let g = 5u8 % 1; //~ clippy::modulo_one
+    //~^ clippy::integer_division_remainder_used
     for h in (0)..2 {} //~ clippy::needless_parens_on_range_literals
     println!("{}", "h"); //~ clippy::print_literal
     //~^ clippy::print_stdout

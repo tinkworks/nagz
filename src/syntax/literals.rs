@@ -60,6 +60,11 @@ pub(super) fn decimal(text: &str) -> Option<u128> {
     number.integer.replace('_', "").parse().ok()
 }
 
+/// Is `text` an integer, in any radix? `1f32` isn't.
+pub(super) fn integer(text: &str) -> bool {
+    Number::of(text).is_some_and(|n| !n.float)
+}
+
 /// The value of the float `text`, `1f32` too.
 pub(super) fn float(text: &str) -> Option<f64> {
     let number = Number::of(text).filter(|n| n.radix == 10 && n.float)?;
@@ -380,6 +385,7 @@ mod tests {
     #[test]
     fn clippy_toml_says_whether_a_long_fraction_is_unreadable() {
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         let count = |config: &Config| lint_source("const A: f64 = 1_234.1234567;", config).len();
         assert_eq!(count(&config), 0);
         config.apply_clippy_toml("unreadable-literal-lint-fractions = false").expect("valid");
@@ -389,6 +395,7 @@ mod tests {
     #[test]
     fn a_long_number_is_unreadable_and_a_long_group_is_large() {
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         config.set(Lint::UnreadableLiteral, Level::Warn);
         config.set(Lint::LargeDigitGroups, Level::Warn);
         let at = |text: &str, config: &Config| {

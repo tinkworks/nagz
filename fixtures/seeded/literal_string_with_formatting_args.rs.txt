@@ -1,0 +1,111 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::literal_string_with_formatting_args)]
+
+const IN_A_CONSTANT: &str = "{:?}";
+
+static IN_A_STATIC: &str = "{:?}";
+
+#[doc = "{:?}"]
+fn plain(y: &str, x: Option<u8>) {
+    x.expect("{y} {}"); //~ clippy::literal_string_with_formatting_args
+    x.expect(" {y} bla"); //~ clippy::literal_string_with_formatting_args
+    x.expect("{:?}"); //~ clippy::literal_string_with_formatting_args
+    x.expect("{y:?}"); //~ clippy::literal_string_with_formatting_args
+    x.expect(" {y:?} {y:?} "); //~ clippy::literal_string_with_formatting_args
+    x.expect(r"{y:?}"); //~ clippy::literal_string_with_formatting_args
+    x.expect(r##" {y:?} "##); //~ clippy::literal_string_with_formatting_args
+    x.expect("———{:?}"); //~ clippy::literal_string_with_formatting_args
+    x.expect("{y:>5}"); //~ clippy::literal_string_with_formatting_args
+    x.expect("{y:.2}"); //~ clippy::literal_string_with_formatting_args
+    x.expect("{y:1$}"); //~ clippy::literal_string_with_formatting_args
+    x.expect("{:.*}"); //~ clippy::literal_string_with_formatting_args
+    x.expect("a {x} {z:?} {y}"); //~ clippy::literal_string_with_formatting_args
+    x.expect(" {} ");
+    x.expect(" {   } ");
+    x.expect("{{y}}");
+    x.expect("{{{y}}}"); //~ clippy::literal_string_with_formatting_args
+    x.expect(" {0} ");
+    x.expect(" {0:?} "); //~ clippy::literal_string_with_formatting_args
+    x.expect("{z:?}"); //~ clippy::literal_string_with_formatting_args
+    x.expect("{ y }");
+    x.expect("{ y:?}");
+    x.expect("{y:?");
+    x.expect("\u{0052}");
+    x.expect("\t\t{y}"); //~ clippy::literal_string_with_formatting_args
+    x.expect("
+        {y}"); //~ clippy::literal_string_with_formatting_args
+    x.expect("a\n
+        {y}"); //~ clippy::literal_string_with_formatting_args
+    let c = b"{y}";
+    let d = c"{y}";
+}
+
+fn of_variables() {
+    let before = "{later}"; //~ clippy::literal_string_with_formatting_args
+    let later = 1;
+    {
+        let inner = 2;
+    }
+    let after = "{inner} {after:?}"; //~ clippy::literal_string_with_formatting_args
+    for item in 0..3 {
+        let _ = "{item}"; //~ clippy::literal_string_with_formatting_args
+    }
+    match later {
+        bound => "{bound}", //~ clippy::literal_string_with_formatting_args
+        _ => "{other}",
+    };
+}
+
+fn in_macros(y: &str) {
+    println!("{y}");
+    println!("{}", "{y}"); //~ clippy::literal_string_with_formatting_args
+    assert!("{y}".is_ascii()); //~ clippy::literal_string_with_formatting_args
+    assert_eq!("{y}", y); //~ clippy::literal_string_with_formatting_args
+    let _ = vec!["{y}"]; //~ clippy::literal_string_with_formatting_args
+    let _ = format!("{}", "{y}".len()); //~ clippy::literal_string_with_formatting_args
+    panic!("{y}");
+}
+
+fn in_closures(y: &str) {
+    let a = || "{y}";
+    let b = || {
+        y.len();
+        "{y}" //~ clippy::literal_string_with_formatting_args
+    };
+    let c = |z: u8| "{z}"; //~ clippy::literal_string_with_formatting_args
+    let d = "{z}";
+    let e = move || "{w:?} {:?}"; //~ clippy::literal_string_with_formatting_args
+    const INNER: &str = "{y}";
+    fn nested() -> &'static str {
+        "{y}"
+    }
+}
+
+async fn waits(y: u8) -> &'static str {
+    let z = 1;
+    let _ = "{z}"; //~ clippy::literal_string_with_formatting_args
+    "{y}" //~ clippy::literal_string_with_formatting_args
+}
+
+fn in_patterns(y: &str) {
+    match y {
+        "{y}" => {}
+        _ => {}
+    }
+    #[allow(clippy::literal_string_with_formatting_args)]
+    let a = "{y}";
+    let b = ["{y:?}", "{y}"]; //~ clippy::literal_string_with_formatting_args
+}
+
+struct Method;
+
+impl Method {
+    fn on(self) -> &'static str {
+        "{self}" //~ clippy::literal_string_with_formatting_args
+    }
+
+    fn with(&self, name: u8) -> &'static str {
+        "{name:?}"
+    }
+}

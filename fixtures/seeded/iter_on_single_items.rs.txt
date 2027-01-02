@@ -1,0 +1,66 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::iter_on_single_items)]
+
+fn takes(a: impl Iterator<Item = u8>) {}
+
+struct S<T> { a: T }
+
+fn found(mut b: Vec<u8>) {
+    let a = [1].iter(); //~ clippy::iter_on_single_items
+    let a = [1].iter_mut(); //~ clippy::iter_on_single_items
+    let a = [1].into_iter(); //~ clippy::iter_on_single_items
+    let a = Some(1).iter(); //~ clippy::iter_on_single_items
+    let a = Some(1).iter_mut(); //~ clippy::iter_on_single_items
+    let a = Some(1).into_iter(); //~ clippy::iter_on_single_items
+    let a = ([1]).iter(); //~ clippy::iter_on_single_items
+    let a = [1].iter().map(|b| b + 1).count(); //~ clippy::iter_on_single_items
+    let a = [ //~ clippy::iter_on_single_items
+        1,
+    ].into_iter().next();
+    let a = b.iter().chain([1].iter()).count(); //~ clippy::iter_on_single_items
+    let a = b.iter().zip(Some(1).into_iter()).count(); //~ clippy::iter_on_single_items
+    b.extend([1].into_iter()); //~ clippy::iter_on_single_items
+    [1].iter(); //~ clippy::iter_on_single_items
+    [1].iter().count(); //~ clippy::iter_on_single_items
+    match [1].iter() { _ => {} } //~ clippy::iter_on_single_items
+    if let Some(c) = [1].iter().next() {} //~ clippy::iter_on_single_items
+    if let c = [1].iter() {} //~ clippy::iter_on_single_items
+    let a = &[1].iter(); //~ clippy::iter_on_single_items
+    let a = ([1].iter(), 2); //~ clippy::iter_on_single_items
+    let a = [[1].iter()]; //~ clippy::iter_on_single_items
+    let a = vec![[1].into_iter()]; //~ clippy::iter_on_single_items
+    println!("{:?}", [1].iter()); //~ clippy::iter_on_single_items
+    assert_eq!([1].iter().count(), 1); //~ clippy::iter_on_single_items
+    let a = { [1].iter() }; //~ clippy::iter_on_single_items
+    let a = Option::Some(1).into_iter(); //~ clippy::iter_on_single_items
+    let a = [[1, 2]].iter(); //~ clippy::iter_on_single_items
+    let mut c = [1].iter(); //~ clippy::iter_on_single_items
+    c = [2].iter(); //~ clippy::iter_on_single_items
+}
+
+fn others(b: Vec<u8>, c: bool) {
+    let a = [1, 2].iter();
+    let a = [1; 1].iter();
+    let a = vec![1].iter().count();
+    let a: std::slice::Iter<u8> = [1].iter();
+    for a in [1].iter() {}
+    for a in [1] {}
+    takes([1].into_iter());
+    takes(Some(1).into_iter());
+    let a = Some([1].iter());
+    let a = if c { [1].iter() } else { [2].iter() };
+    let a = match c { true => [1].iter(), false => [2].iter() };
+    let a = || [1].iter().count() > 0; //~ clippy::iter_on_single_items
+    let a = || [1].into_iter();
+    let a = S { a: [1].into_iter() };
+    let a = b.iter().fold([1].into_iter(), |c, d| c);
+    let a = [1].as_slice().iter();
+    let a = (&[1]).iter();
+    let a = vec![[1].into_iter(); 2];
+    let a = [1].len();
+}
+
+fn tail() -> impl Iterator<Item = u8> { [1].into_iter() }
+fn returned() -> impl Iterator<Item = u8> { return [1].into_iter(); }
+fn more() -> impl Iterator<Item = u8> { [1].into_iter().map(|a| a + 1) } //~ clippy::iter_on_single_items

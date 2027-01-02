@@ -14,7 +14,7 @@ use crate::syntax::uses::mentions::includes;
 use crate::texts::Texts;
 use crate::{Config, Finding, Lint};
 use ra_ap_syntax::ast::{self, HasName, HasVisibility, VisibilityKind};
-use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -141,6 +141,7 @@ fn enum_variant_names(e: &ast::Enum, out: &mut Vec<Candidate>) {
                 via: Via::Item,
                 traits: Vec::new(),
                 hides: Vec::new(),
+                asks: None,
                 unbuilt: None,
                 spare: true,
             });
@@ -156,6 +157,7 @@ fn enum_variant_names(e: &ast::Enum, out: &mut Vec<Candidate>) {
                 via: Via::Item,
                 traits: Vec::new(),
                 hides: Vec::new(),
+                asks: None,
                 unbuilt: None,
                 spare: true,
             });
@@ -171,6 +173,7 @@ fn enum_variant_names(e: &ast::Enum, out: &mut Vec<Candidate>) {
             via: Via::Item,
             traits: Vec::new(),
             hides: Vec::new(),
+            asks: None,
             unbuilt: None,
             spare: true,
         });
@@ -254,6 +257,7 @@ fn upper_case_name(node: &SyntaxNode, name: &ast::Name, out: &mut Vec<Candidate>
         via: Via::Item,
         traits: Vec::new(),
         hides: Vec::new(),
+        asks: None,
         unbuilt: None,
         spare: true,
     });
@@ -300,6 +304,7 @@ fn manual_non_exhaustive(s: &ast::Struct, out: &mut Vec<Candidate>) {
             via: Via::Item,
             traits: Vec::new(),
             hides: Vec::new(),
+            asks: None,
             unbuilt: None,
             spare: false,
         });
@@ -349,6 +354,7 @@ fn manual_non_exhaustive_enum(e: &ast::Enum, out: &mut Vec<Candidate>) {
         via: Via::Item,
         traits: Vec::new(),
         hides: Vec::new(),
+        asks: None,
         unbuilt: Some((bare(name.text()).to_string(), bare(variant_name.text()).to_string())),
         spare: false,
     });
@@ -395,7 +401,7 @@ pub(crate) fn built_in<'p>(files: impl IntoIterator<Item = &'p Path>, variant: &
         if !text.contains(variant) && !includes(&text) {
             continue;
         }
-        let file = SourceFile::parse(&text, Edition::Edition2024).tree();
+        let Some(file) = crate::nesting::tree(&text) else { return Built { any: true, ..built } };
         for token in file.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| t.kind() == SyntaxKind::IDENT) {
             match (bare(token.text()) == variant).then(|| builds(&token)).flatten() {
                 Some(Builds::Of(enumeration)) => drop(built.enums.insert(enumeration)),
@@ -508,7 +514,7 @@ pub(crate) fn inception_in_a_body(node: &SyntaxNode, config: &Config, sink: &mut
 }
 
 /// Is the module `m` declared `pub`? The root is.
-fn is_public(krate: &Crate<'_>, m: usize) -> bool {
+pub(crate) fn is_public(krate: &Crate<'_>, m: usize) -> bool {
     let Some(parent) = krate.modules[m].parent else { return true };
     krate.modules[parent]
         .children

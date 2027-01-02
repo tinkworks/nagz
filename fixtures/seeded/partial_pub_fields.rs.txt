@@ -68,3 +68,41 @@ pub struct WithCfg {
 
 #[cfg(any())]
 pub struct Gone(pub u8, u8);
+
+pub struct InOneBuild {
+    a: u8,
+    #[cfg(test)]
+    pub b: u8, //~ clippy::partial_pub_fields
+}
+
+pub struct FirstInOneBuild {
+    #[cfg_attr(not(any()), cfg(test))]
+    a: u8,
+    pub b: u8, //~ clippy::partial_pub_fields
+    c: u8,     //~ clippy::partial_pub_fields
+}
+
+struct NeverBoth {
+    #[cfg(test)]
+    a: u8,
+    #[cfg(not(test))]
+    pub b: u8,
+}
+
+#[cfg(test)]
+pub struct NotThere {
+    a: u8,
+    #[cfg(not(test))]
+    pub b: u8,
+}
+
+fn in_a_macro() {
+    println!("{:?}", {
+        pub struct S {
+            a: u8,
+            #[cfg(test)]
+            pub b: u8, //~ clippy::partial_pub_fields
+        }
+        1
+    });
+}

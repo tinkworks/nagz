@@ -1,0 +1,42 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::unused_result_ok)]
+
+use std::fmt::Write as _;
+
+struct Own;
+
+impl Own {
+    fn fine(&self) -> Option<u8> { None }
+}
+
+fn result() -> Result<u8, u8> { Ok(1) }
+
+fn found(a: Result<u8, u8>, w: &mut String) {
+    a.ok(); //~ clippy::unused_result_ok
+    result().ok(); //~ clippy::unused_result_ok
+    (result().ok()); //~ clippy::unused_result_ok
+    result() //~ clippy::unused_result_ok
+        .ok();
+    "1".parse::<u8>().ok(); //~ clippy::unused_result_ok
+    write!(w, "a").ok(); //~ clippy::unused_result_ok
+    std::fs::remove_file("a").ok(); //~ clippy::unused_result_ok
+    Ok::<u8, u8>(1).map(|b| b + 1).ok(); //~ clippy::unused_result_ok
+    { result().ok(); } //~ clippy::unused_result_ok
+    if w.is_empty() { result().ok(); } else { a.ok(); } //~ clippy::unused_result_ok
+    let b = || { result().ok(); }; //~ clippy::unused_result_ok
+    let c = vec![{ result().ok(); 1 }]; //~ clippy::unused_result_ok
+    match w.len() { 0 => { result().ok(); } _ => {} } //~ clippy::unused_result_ok
+}
+
+fn others(a: Result<u8, u8>, b: Option<Result<u8, u8>>) -> Option<u8> {
+    let c = a.ok();
+    let _ = a.ok();
+    a.ok().map(|b| b + 1);
+    a.ok()?;
+    a.err();
+    b.map(|b| b.ok());
+    drop(a.ok());
+    match c { None => { a.ok() } _ => a.ok() };
+    a.ok()
+}

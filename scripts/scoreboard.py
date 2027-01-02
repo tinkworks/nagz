@@ -60,12 +60,39 @@ that file is missing); --update writes it.
 import argparse, concurrent.futures, difflib, json, os, pathlib, posixpath, re, shutil, subprocess, sys, tempfile, tomllib
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
+# clippy gives the findings of these no place: they are about the packages that `cargo metadata` has. nagz's are in a manifest. Where a
+# corpus is compared, each of them is one finding of the whole run; the fixtures compare the messages (`said_of_packages`).
+OF_THE_PACKAGES = {
+    "clippy::cargo_common_metadata",
+    "clippy::negative_feature_names",
+    "clippy::redundant_feature_names",
+    "clippy::wildcard_dependencies",
+}
 TOOLCHAIN = tomllib.loads((REPO / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
 # rustc lints beside clippy's that nagz ports.
-RUSTC_LINTS = {"unsafe_code"}
+RUSTC_LINTS = {
+    "dead_code",
+    "deprecated",
+    "ellipsis_inclusive_range_patterns",
+    "non_camel_case_types",
+    "non_snake_case",
+    "non_upper_case_globals",
+    "path_statements",
+    "redundant_semicolons",
+    "unexpected_cfgs",
+    "unsafe_code",
+    "unused_attributes",
+    "unused_braces",
+    "unused_doc_comments",
+    "unused_imports",
+    "unused_labels",
+    "unused_macros",
+    "unused_parens",
+    "while_true",
+}
 # The fixtures whose module isn't `pub`: clippy doesn't look for `single_component_path_imports` in a `pub` one. A
 # `pub use` exports their items all the same, which `missing_safety_doc` needs.
-PRIVATE = {"single_component_path_imports", "violations"}
+PRIVATE = {"expansions_beside_calls", "single_component_path_imports", "violations"}
 
 
 def env():
@@ -92,6 +119,20 @@ def run_clippy_in(root, args):
 def clippy(root, extra):
     """The set of (file, line, lint) clippy reports in `root`."""
     return run_clippy_in(root, ["--all-targets", *extra])[1]
+
+
+def said_of_packages(stdout):
+    """What cargo's or nagz's JSON messages say of packages: {(lint, message, the help that isn't a link or about levels): (file, line)}."""
+    out = {}
+    for m in messages(stdout):
+        # cargo's messages have rustc's in them; nagz's are like rustc's.
+        m = m["message"] if isinstance(m.get("message"), dict) else m
+        code = (m.get("code") or {}).get("code")
+        if code in OF_THE_PACKAGES:
+            helps = tuple(c["message"] for c in m["children"] if c["level"] == "help" and not c["message"].startswith(("for further", "to override")))
+            at = next(((s["file_name"], s["line_start"]) for s in m["spans"] if s["is_primary"]), ("", 0))
+            out[code, m["message"], helps] = at
+    return out
 
 
 def messages(stdout):
@@ -124,6 +165,9 @@ def parse_clippy(stdout, root):
         f = spans[0]["file_name"]
         # A `#[path = "../x.rs"]` module keeps its `..` in rustc's name for it.
         f = posixpath.normpath(f[len(rootp):] if f.startswith(rootp) else f)
+        if code in OF_THE_PACKAGES:
+            found.add(("Cargo.toml", 0, code))
+            continue
         if f.startswith(("/", "../", "target/")):
             continue
         found.add((f, spans[0]["line_start"], code))
@@ -181,7 +225,7 @@ def nagz(root, binary, extra=(), soft=False, undecided=None):
             path = (m[1], int(m[2]))
         m = re.match(r"\s+= note: `([^`]+)`", line)
         if m and path:
-            found.add((path[0], path[1], m[1]))
+            found.add(("Cargo.toml", 0, m[1]) if m[1] in OF_THE_PACKAGES else (path[0], path[1], m[1]))
     if r.returncode not in (0, 1) and not only_lints(r.returncode, r.stderr, undecided):
         if soft:
             print(f"  nagz failed ({r.returncode}): {r.stderr.strip()[-400:]}", file=sys.stderr)
@@ -440,7 +484,15 @@ def fixtures(args):
             m = re.search(r"//~(\^*) (\S+)\s*$", l)
             if m:
                 marks.setdefault(f.name.removesuffix(".rs.txt"), set()).add((i - len(m[1]), m[2]))
-    lints = sorted({m for ms in marks.values() for _, m in ms})
+    # The marks in the files that a fixture loads: some lints are only about those.
+    loaded = {}
+    for f in files:
+        for x in sorted(f.with_name(f.name.removesuffix(".rs.txt")).rglob("*.rs.txt")):
+            at = str(x.relative_to(f.with_name(f.name.removesuffix(".rs.txt")))).removesuffix(".txt")
+            for i, l in enumerate(x.read_text().splitlines(), 1):
+                if m := re.search(r"//~(\^*) (\S+)\s*$", l):
+                    loaded.setdefault(f, set()).add((at, i - len(m[1]), m[2]))
+    lints = sorted({m for ms in marks.values() for _, m in ms} | {m for ms in loaded.values() for _, _, m in ms})
     clip, ngz, want = set(), set(), set()
     suggested, wrong, missing, unhelped = set(), [], set(), set()
     binary = nagz_binary()
@@ -463,6 +515,7 @@ def fixtures(args):
             # Only the lints that nagz has: rustc's own say things too.
             unhelped |= {(re.sub(r"^g\d+_", "", pathlib.Path(at[0]).name), at[3]) for at in none if at[3] in lints}
         want |= {(f"src/bin/{n}.rs" if n in programs else f"src/{n}.rs", line, lint) for f, n in zip(members, names) for line, lint in marks.get(f.name.removesuffix(".rs.txt"), ())}
+        want |= {(f"src/{n}/{at}", line, lint) for f, n in zip(members, names) for at, line, lint in loaded.get(f, ())}
     if want - clip:
         for x in sorted(want - clip): print("marked, clippy silent:", x)
         sys.exit("a fixture disagrees with real clippy: fix the fixture (marks are what clippy does)")
@@ -483,7 +536,14 @@ def fixtures(args):
                 to = m / x.relative_to(loaded)
                 to.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(x, to.with_name(to.name.removesuffix(".txt") if to.name.endswith(".rs.txt") else to.name))
-            there, ours = clippy(m, []), nagz(m, binary)
+            stdout, there = run_clippy_in(m, ["--all-targets"])
+            ours = nagz(m, binary)
+            # These have no place in clippy's answer: its message is looked for among nagz's, whose line the mark is then held against.
+            r = subprocess.run([str(binary), str(m), "--preview", "all", "--message-format", "json"], capture_output=True, text=True)
+            theirs, placed = said_of_packages(stdout), said_of_packages(r.stdout)
+        for x in sorted(theirs.keys() ^ placed.keys()): print("only clippy says:" if x in theirs else "only nagz says:", x)
+        there = {x for x in there if x[2] not in OF_THE_PACKAGES} | {(*placed.get(x, ("Cargo.toml", 0)), x[0]) for x in theirs}
+        ours = {x for x in ours if x[2] not in OF_THE_PACKAGES} | {(*at, x[0]) for x, at in placed.items()}
         want_m = {(name, i - len(g[1]), g[2]) for i, l in enumerate(lines, 1) if (g := re.search(r"#~(\^*) (\S+)\s*$", l))}
         got = {(name, line, lint) for p, line, lint in there if p == "Cargo.toml"}
         if want_m - got:
@@ -495,9 +555,9 @@ def fixtures(args):
         marks[name] = {(line, lint) for _, line, lint in want_m}
     same, differ = compare_fixes(files, marks, suggested, missing, binary)
     print(f"suggestions: {len(suggested)} lints; {len(wrong)} that aren't clippy's; none where clippy has one in {len(missing)} fixtures: "
-          + ", ".join(sorted(f"{lint.split('::')[1]} in {name}" for name, lint in missing)))
+          + ", ".join(sorted(f"{lint.split('::')[-1]} in {name}" for name, lint in missing)))
     print(f"help without an edit: none where clippy has one in {len(unhelped)} fixtures: "
-          + ", ".join(sorted(f"{lint.split('::')[1]} in {name}" for name, lint in unhelped)))
+          + ", ".join(sorted(f"{lint.split('::')[-1]} in {name}" for name, lint in unhelped)))
     print(f"--fix: {same} fixtures as `cargo clippy --fix` writes them, {len(differ)} not")
     for x in wrong + differ: print(x)
     result = table(clip, ngz)

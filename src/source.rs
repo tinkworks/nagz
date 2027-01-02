@@ -4,10 +4,14 @@ use crate::builds::{Having, surely_has};
 #[cfg(feature = "types")]
 use crate::config::DisallowedPath;
 use crate::config::{Aside, Set, sets_a_level};
-use crate::modtree::{Inherited, View, attr_text};
+use crate::lints::Within;
+use crate::modtree::plain::Inherited;
+use crate::modtree::{View, attr_text};
+use crate::preview::LintSet;
 use crate::syntax::arguments::{OwnMacros, StdNames};
-use crate::syntax::walk;
+use crate::syntax::{test_module, walk};
 use crate::targets::Builds;
+use crate::trail::{NOTHING, Trail};
 #[cfg(feature = "types")]
 use crate::types::bodies::{Site, Verdict, named};
 #[cfg(feature = "types")]
@@ -20,14 +24,16 @@ use crate::work::metered;
 use crate::{Config, Level, Lint, Suggestion, cfg, nesting, tokens, work};
 #[cfg(feature = "types")]
 use ra_ap_syntax::SyntaxElement;
-use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasName};
-use ra_ap_syntax::{AstNode, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::ast::{self, HasArgList, HasGenericArgs, HasName};
+use ra_ap_syntax::{AstNode, Direction, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::cell::{Cell, LazyCell, RefCell};
+#[cfg(feature = "types")]
+use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
-#[cfg(feature = "types")]
-use std::{borrow::Cow, collections::HashSet};
+use std::sync::{LazyLock, OnceLock};
 
 /// One thing a lint found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,7 +65,7 @@ pub fn lint_source(text: &str, config: &Config) -> Vec<Finding> {
 /// As [`lint_source_with`] does.
 #[must_use]
 pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Finding> {
-    lint_source_with(text, config, &Inherited { attrs: Vec::new(), test: in_test_file, test_code: in_test_file })
+    lint_source_with(text, config, &Inherited { test: in_test_file, test_code: in_test_file, ..Inherited::default() })
 }
 
 /// [`lint_source`] for a file that inherits `above` from the modules that declare it: their
@@ -67,10 +73,11 @@ pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Fi
 /// crate see a crate with this one file.
 ///
 /// # Panics
-/// When the code nests too deep to be checked ([`Report::too_deep`](crate::Report::too_deep)): no findings would look like
-/// a clean file.
+/// When the code nests too deep to be checked ([`Report::too_deep`](crate::Report::too_deep)), or has modules in more ways than are followed
+/// ([`Report::cut`](crate::Report::cut)): no findings would look like a clean file.
 #[must_use]
 pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<Finding> {
+    let above = &crate::modtree::Inherited::from(above);
     // A library's file, as far as anything says.
     let view = View {
         above: above.clone(),
@@ -86,12 +93,14 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
         elsewhere: false,
         below: BTreeMap::new(),
     };
-    let crates = [Crates { config, views: vec![view], seen: true }];
+    let crates = [Crates::new(config, vec![view], true)];
     let (found, too_deep) = nesting::watch(|| {
         let file = nesting::tree_in(text, config.edition)?;
-        Some((lint_syntax(text, &file, &crates, &StdNames::default()), crate::crate_lints::lint_alone(text, &file, config, above)))
+        Some((lint_syntax(text, &file, &crates, &StdNames::default(), &[]), crate::crate_lints::lint_alone(text, &file, config, above)?))
     });
-    let Some((mut out, crate_wide)) = found.filter(|_| !too_deep) else { panic!("the code nests too deep to be checked") };
+    let Some((mut out, crate_wide)) = found.filter(|_| !too_deep) else {
+        panic!("the code nests too deep, or has its modules in too many ways, to be checked")
+    };
     if !crate_wide.is_empty() {
         out.extend(crate_wide);
         out.sort_by_key(|f| (f.line, f.column));
@@ -107,18 +116,80 @@ pub(crate) struct Crates<'a> {
     pub(crate) views: Vec<View>,
     /// Whether a crate is seen to have the file, so that `views` says which builds do. A macro may load any other.
     pub(crate) seen: bool,
+    /// See [`Crates::lacks`].
+    lacking: OnceLock<Vec<[bool; 2]>>,
+}
+
+impl<'a> Crates<'a> {
+    pub(crate) fn new(config: &'a Config, views: Vec<View>, seen: bool) -> Crates<'a> {
+        Crates { config, views, seen, lacking: OnceLock::new() }
+    }
+
+    /// The configuration for the lints on the file by itself.
+    fn config_here(&self) -> Cow<'a, Config> {
+        self.config.under(self.views.iter().map(|view| view.above.attrs.iter()))
+    }
+
+    /// Whether what is above the file counts: it is known how a crate has it, as `view` says, and that nothing else loads it.
+    fn knows(&self, view: &View) -> bool {
+        self.config.only_built && self.seen && !view.unsure && !view.elsewhere
+    }
+
+    /// For each of the views, whether what is above the file leaves it out of the build without `cfg(test)` and of the one with it. Worked out once for all findings: a file that a
+    /// `cfg_if!` with many branches loads is under a long predicate.
+    fn lacks(&self) -> &[[bool; 2]] {
+        self.lacking.get_or_init(|| {
+            let of = |view: &View| {
+                let known = self.knows(view);
+                [false, true].map(|test| known && self.config.leaves_out(test, view.above.attrs.iter().map(String::as_str)))
+            };
+            self.views.iter().map(of).collect()
+        })
+    }
+
+    /// Whether no build here has the file, for a file that isn't a crate's root: nothing in it is reported.
+    pub(crate) fn is_left_out(&self) -> bool {
+        let is_out =
+            |(view, lacks): (&View, &[bool; 2])| view.of_mod.is_some() && view.builds.all().iter().all(|&test| lacks[usize::from(test)]);
+        !self.views.is_empty() && self.views.iter().zip(self.lacks()).all(is_out)
+    }
+
+    /// Whether one is seen to have the file, and to load it by a `mod`.
+    fn seen_as(&self) -> (bool, bool) {
+        (self.seen, self.seen && self.views.iter().any(|v| v.of_mod.is_some()))
+    }
 }
 
 /// The lints that read one file and nothing else: [`lint_source_with`] without those that need its crate. `file` is
-/// `text`, parsed. `macros` are the names of std's macros that the package gives to its own. A finding is there once for
+/// `text`, parsed. `macros` are the names of std's macros that the package gives to its own, and `handed` those that
+/// the file's `mod`s give to macros of others. A finding is there once for
 /// each level that it has in one of the `crates`, as clippy prints it.
-pub(crate) fn lint_syntax(text: &str, file: &SourceFile, crates: &[Crates<'_>], macros: &StdNames) -> Vec<Finding> {
+pub(crate) fn lint_syntax(
+    text: &str,
+    file: &SourceFile,
+    crates: &[Crates<'_>],
+    macros: &StdNames,
+    handed: &[crate::expansion::HandedOn],
+) -> Vec<Finding> {
     let lines = LineIndex::new(text);
     let attrs = AttrsAbove::default();
     // The one that `file` was parsed in: the first crate's.
     let year = crates.first().map_or(2024, |c| c.config.edition);
     let own = OwnMacros::new(text, file.syntax(), macros, year);
-    let mut out: Vec<Finding> = (0..crates.len()).flat_map(|at| lint_for(text, file, crates, at, (&lines, &attrs, &own))).collect();
+    let written = LazyCell::new(|| metered("expansions", || crate::expansion::of_file(text, file.syntax(), &own, handed)));
+    let mut out: Vec<Finding> = Vec::new();
+    for at in 0..crates.len() {
+        out.extend(lint_for(text, file, crates, at, (&lines, &attrs, &own)));
+        if asks_for_expansions(crates[at].config) {
+            let mut known: BTreeSet<_> = out.iter().map(|f| (f.lint, f.level, f.line, f.column)).collect();
+            lint_expansions(file, crates, at, (&attrs, &own), &written, &[], &mut |lint, level, (_, start), message| {
+                let (line, column) = lines.position(text, start);
+                if known.insert((lint, level, line, column)) {
+                    out.push(Finding { lint, level, line, column, message: message.to_string(), suggestion: None });
+                }
+            });
+        }
+    }
     // One node can have a finding after those of the nodes in it.
     out.sort_by_key(|f| (f.line, f.column));
     if crates.len() < 2 {
@@ -133,6 +204,65 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, crates: &[Crates<'_>], 
         }
     }
     once
+}
+
+/// A finding that a file has by a macro of another file of its crate ([`crate::shared_macros`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ByShared {
+    /// Where it is: 0 for the file itself, or from 1 on the place of the macro among those that were given.
+    pub(crate) of: usize,
+    /// Its place in the macro, in bytes. The line and the column of `finding` are those in the file, when it is there.
+    pub(crate) at: u32,
+    pub(crate) finding: Finding,
+}
+
+/// What [`lint_syntax`] finds for a file, beside `found`, in what the macros `given` write: those that other files define and that it calls. And in
+/// what those of `libraries` write, by itself or in what the file's own and the `given` ones write.
+pub(crate) fn lint_shared(
+    text: &str,
+    file: &SourceFile,
+    crates: &[Crates<'_>],
+    macros: &StdNames,
+    (given, handed, libraries): (&[crate::expansion::Given<'_>], &[crate::expansion::HandedOn], &[crate::expansion::Given<'_>]),
+    found: &[Finding],
+) -> Vec<ByShared> {
+    let attrs = AttrsAbove::default();
+    let own = OwnMacros::new(text, file.syntax(), macros, crates.first().map_or(2024, |c| c.config.edition));
+    let mut out = Vec::new();
+    if !crates.iter().any(|c| asks_for_expansions(c.config)) {
+        return out;
+    }
+    let mut written = metered("expansions", || crate::expansion::of_given(text, file.syntax(), &own, given));
+    if !libraries.is_empty() {
+        let all = [given, libraries].concat();
+        // Some lints may be about any call, whatever it is given.
+        let above = |c: &Crates<'_>| c.views.iter().flat_map(|v| v.above.attrs.iter().chain(v.below.values().flatten())).cloned().collect();
+        let may = |c: &Crates<'_>| -> bool {
+            let above: Vec<String> = above(c);
+            OF_ANY_CALL.iter().any(|lint| c.config.may_report(*lint, above.iter()))
+        };
+        let wants_values = text.contains("restriction") || names_any(text, OF_ANY_CALL) || crates.iter().any(may);
+        let names: Vec<&str> = crates.iter().flat_map(|c| &c.config.items.disallowed_names).map(String::as_str).collect();
+        let wanted = crate::expansion::Wanted { values: wants_values, names: &names };
+        let of_libraries = || crate::expansion::of_libraries(text, file.syntax(), &own, (&all, handed), wanted);
+        written.extend(metered("expansions", of_libraries));
+    }
+    if written.is_empty() {
+        return out;
+    }
+    let lines = LineIndex::new(text);
+    let there: BTreeSet<_> = found.iter().map(|f| (f.lint, f.level, f.line, f.column)).collect();
+    let mut known = BTreeSet::new();
+    for at in 0..crates.len() {
+        lint_expansions(file, crates, at, (&attrs, &own), &written, given, &mut |lint, level, (of, start), message| {
+            let (line, column) = if of == 0 { lines.position(text, start) } else { (0, 0) };
+            if (of != 0 || !there.contains(&(lint, level, line, column))) && known.insert((of, start, lint, level)) {
+                let finding = Finding { lint, level, line, column, message: message.to_string(), suggestion: None };
+                out.push(ByShared { of, at: start.into(), finding });
+            }
+        });
+    }
+    out
 }
 
 /// What the types say of the calls, comparisons and remainders at `sites` in one file, at the levels that the crates which have it
@@ -763,7 +893,7 @@ fn lint_for(
     at: usize,
     (lines, attrs, own): (&LineIndex, &AttrsAbove, &OwnMacros<'_>),
 ) -> Vec<Finding> {
-    let config = crates[at].config;
+    let config = &*crates[at].config_here();
     let mut out = Vec::new();
     let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
     let (mut shadow, docs) = (crate::syntax::shadows::Shadow::default(), crate::suggest::Docs::default());
@@ -772,7 +902,7 @@ fn lint_for(
         if inner.constant && is_allowed_in_consts(lint, config) {
             return;
         }
-        let (shadow, head) = (shadow.over(lint, start), attrs_above(node, start));
+        let (shadow, head) = (shadow.over(lint, node, start), attrs_above(node, start));
         let more = (shadow.is_some() || head.is_some()).then(|| tokens::Scope { shadow, head, ..inner.clone() });
         let levels = levels(lint, node, &attrs.of(node), more.as_ref().unwrap_or(inner), (crates, at), &macros);
         if levels.is_empty() {
@@ -789,20 +919,406 @@ fn lint_for(
             }
         }
         let finding = |level| Finding { lint, level, line, column, message: message.clone(), suggestion: suggestion.clone() };
-        out.extend(levels.into_iter().map(finding));
+        let found = levels.into_iter().map(finding);
+        if inner.given {
+            // Each build may have it by code of its own, such as two `impl`s for one type: clippy prints it once.
+            let new: Vec<Finding> = found.filter(|f| !out.contains(f)).collect();
+            out.extend(new);
+        } else {
+            out.extend(found);
+        }
     };
-    let outside = tokens::Scope::default();
     crate::work::metered("names_scan", || {
-        let above = || crates[at].views.iter().flat_map(|v| &v.above.attrs);
-        crate::syntax::scan::enter(file.syntax(), |lint| config.may_report(lint, above()));
+        // What is on a `mod` has the levels that its file sets too.
+        let above = || crates[at].views.iter().flat_map(|v| v.above.attrs.iter().chain(v.below.values().flatten()));
+        crate::syntax::scan::enter(file.syntax(), crates[at].seen_as(), |lint| config.may_report(lint, above()));
     });
+    lint_nodes(file.syntax(), config, own, &mut report);
+    if config.restriction_on_command_line {
+        out.extend(restriction_group(file.syntax(), (crates, at), attrs, &macros));
+    }
+    out
+}
+
+/// The lints that may be about a plain name or value that a library's macro is given (`v[0]`, `a / b`), or about the value of its call. All of
+/// them are off by default. Where one is on, no call is skipped by what it is given ([`crate::expansion::Wanted::values`]).
+const OF_ANY_CALL: &[Lint] = &[
+    Lint::AbsolutePaths,
+    Lint::AllocInsteadOfCore,
+    Lint::AsConversions,
+    Lint::AsPtrCastMut,
+    Lint::AsUnderscore,
+    Lint::BigEndianBytes,
+    Lint::CloneOnRefPtr,
+    Lint::CollectionIsNeverRead,
+    Lint::CreateDir,
+    Lint::DebugAssertWithMutCall,
+    Lint::DerefBySlicing,
+    Lint::FiletypeIsFile,
+    Lint::FloatArithmetic,
+    Lint::FnToNumericCastAny,
+    Lint::HostEndianBytes,
+    Lint::ImplicitReturn,
+    Lint::ImpreciseFlops,
+    Lint::IndexingSlicing,
+    Lint::IntegerDivision,
+    Lint::IntegerDivisionRemainderUsed,
+    Lint::IterOnEmptyCollections,
+    Lint::IterOnSingleItems,
+    Lint::IterOverHashType,
+    Lint::IterWithDrain,
+    Lint::LittleEndianBytes,
+    Lint::MapWithUnusedArgumentOverRanges,
+    Lint::MemForget,
+    Lint::MinIdentChars,
+    Lint::MissingAssertMessage,
+    Lint::ModuloArithmetic,
+    Lint::NonZeroSuggestions,
+    Lint::QuestionMarkUsed,
+    Lint::RcBuffer,
+    Lint::RcMutex,
+    Lint::StdInsteadOfAlloc,
+    Lint::StdInsteadOfCore,
+    Lint::StrToString,
+    Lint::StringLitAsBytes,
+    Lint::StringSlice,
+    Lint::SuboptimalFlops,
+    Lint::SuspiciousXorUsedAsPow,
+    Lint::TryErr,
+    Lint::UnusedResultOk,
+    Lint::VerboseFileReads,
+];
+
+/// Whether `text` names one of `lints` as an attribute does, by its path: `fs::create_dir_all` doesn't name `clippy::create_dir`.
+fn names_any(text: &str, lints: &[Lint]) -> bool {
+    let in_word = |c: char| c == '_' || c.is_alphanumeric();
+    let after_clippy = text.match_indices("clippy").filter(|(at, _)| !text[..*at].ends_with(in_word));
+    let mut paths = after_clippy.filter_map(|(at, word)| text[at + word.len()..].trim_start().strip_prefix("::"));
+    paths.any(|path| {
+        let path = path.trim_start();
+        let name = &path[..path.find(|c| !in_word(c)).unwrap_or(path.len())];
+        lints.iter().any(|lint| lint.name().strip_prefix("clippy::") == Some(name))
+    })
+}
+
+/// What takes a finding with what is around it in a macro's arguments.
+type Report<'a> = dyn FnMut(Lint, &SyntaxNode, TextSize, String, &tokens::Scope) + 'a;
+
+/// The lints that have findings in what a macro of the file writes.
+static IN_EXPANSIONS: LazyLock<LintSet> = LazyLock::new(|| {
+    let lints: Vec<Lint> = Lint::ALL.iter().copied().filter(|l| l.within() != Within::Nothing).collect();
+    LintSet::of(&lints)
+});
+
+/// Is a lint on that has findings in what a macro writes, or by that?
+fn asks_for_expansions(config: &Config) -> bool {
+    config.on.meets(&IN_EXPANSIONS) || config.on.has(Lint::ArbitrarySourceItemOrdering)
+}
+
+/// What takes a finding with the text that has it and its place there.
+type Placed<'a> = dyn FnMut(Lint, Level, (crate::expansion::Source, TextSize), &str) + 'a;
+
+/// The inline modules that `node` is in, as far as its tree goes.
+fn modules_around(node: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> + use<> {
+    node.ancestors().skip(1).filter(|n| n.kind() == SyntaxKind::MODULE)
+}
+
+/// What comes after `node` in its list.
+fn after(node: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> + use<> {
+    crate::work::counted(node.siblings(Direction::Next).skip(1))
+}
+
+/// Which of `written`, what the calls of the file write, has `call`.
+fn what_has<'a>(call: &SyntaxNode, written: &'a [crate::expansion::Expanded]) -> Option<&'a crate::expansion::Expanded> {
+    let root = call.ancestors().last();
+    written.iter().find(|outer| root.as_ref() == Some(&outer.root))
+}
+
+/// The calls that `made` is in and another call writes, outermost first.
+fn written_calls(made: &crate::expansion::Expanded) -> &[SyntaxNode] {
+    made.calls.get(1..).unwrap_or_default()
+}
+
+/// Has a definition a part in one of the nodes that `beside` has for one of `calls`, which other calls write? `written` is what the calls of
+/// the file write. One that isn't among them may be a definition's.
+fn a_definition_has<'a, I: Iterator<Item = SyntaxNode>>(
+    mut calls: impl Iterator<Item = &'a SyntaxNode>,
+    written: &[crate::expansion::Expanded],
+    beside: impl Fn(&SyntaxNode) -> I,
+) -> bool {
+    calls.any(|call| {
+        let outer = LazyCell::new(|| what_has(call, written));
+        beside(call).any(|node| outer.is_none_or(|outer| !outer.has(&node, Within::Given)))
+    })
+}
+
+/// Where clippy has its finding on the test module `node` of `made`, which the file has at `start`: at the first in the file of that and the items after
+/// it. A definition may put them in another order than the call gives them.
+fn first_of_its_items(
+    node: &SyntaxNode,
+    start: TextSize,
+    made: &crate::expansion::Expanded,
+    written: &[crate::expansion::Expanded],
+    config: &Config,
+) -> TextSize {
+    // rustc has an import at what it names.
+    let named = |item: &SyntaxNode| ast::Use::cast(item.clone())?.use_tree();
+    let starts = |item: &SyntaxNode| named(item).map_or_else(|| head_start(item), |tree| tree.syntax().text_range().start());
+    let here = test_module::items_after(node, config).filter_map(|item| made.in_file(starts(&item)));
+    let around = test_module::calls_in_its_module(node, written_calls(made)).filter_map(|call| Some((call, what_has(call, written)?)));
+    let around = around.flat_map(|(call, outer)| after(call).filter_map(|item| outer.in_file(starts(&item))));
+    here.chain(around).fold(start, TextSize::min)
+}
+
+/// Does what a definition writes around `node`, in `made` or in what the calls around that write, take the finding of `lint` away?
+fn is_beside_a_definition_s(
+    lint: Lint,
+    node: &SyntaxNode,
+    made: &crate::expansion::Expanded,
+    written: &[crate::expansion::Expanded],
+) -> bool {
+    let is_given = |node: SyntaxNode| made.has(&node, Within::Given);
+    match lint {
+        // Clippy doesn't look in a module of the definition's for it.
+        Lint::SingleComponentPathImports => {
+            !modules_around(node).all(is_given) || a_definition_has(written_calls(made).iter(), written, modules_around)
+        }
+        // An item of the definition's after the test module makes clippy say nothing.
+        Lint::ItemsAfterTestModule => {
+            !after(node).all(is_given) || a_definition_has(test_module::calls_in_its_module(node, written_calls(made)), written, after)
+        }
+        Lint::InfiniteLoop => made.ends_in_a_block_put_there(node),
+        _ => false,
+    }
+}
+
+/// Which lints that are off by default the crates `here` may report in `file`, as [`lint_for`] asks: what its macros write has the levels of their calls.
+fn demand_of(file: &SourceFile, here: &Crates<'_>, config: &Config) -> crate::syntax::scan::Demand {
+    let above = || here.views.iter().flat_map(|v| v.above.attrs.iter().chain(v.below.values().flatten()));
+    crate::syntax::scan::Demand::in_file(file.syntax(), |lint| config.may_report(lint, above()))
+}
+
+/// Has the file `root` a function of this name?
+fn has_a_function(root: &SyntaxNode, name: &str) -> bool {
+    let mut functions = walk::nodes(root, |kind| kind == SyntaxKind::FN).filter_map(ast::Fn::cast);
+    functions.any(|f| f.name().is_some_and(|n| n.text() == name))
+}
+
+/// Is what the function `node` returns named by a path of more than one name (`std::io::Result<()>`)? What the file calls `Result` says nothing of it.
+fn returns_a_path_with_a_qualifier(node: &SyntaxNode) -> bool {
+    let mut ty = ast::Fn::cast(node.clone()).and_then(|f| f.ret_type()).and_then(|r| r.ty());
+    while let Some(ast::Type::ParenType(inner)) = ty {
+        ty = inner.ty();
+    }
+    matches!(ty, Some(ast::Type::PathType(of)) if of.path().is_some_and(|p| p.qualifier().is_some()))
+}
+
+/// Give `found` what the lints find in `written`, the code that macros write in `file`, for the crates at `at` in `crates`: each with its
+/// place in the text that has it. One that two calls give is there twice.
+fn lint_expansions(
+    file: &SourceFile,
+    crates: &[Crates<'_>],
+    at: usize,
+    (attrs, own): (&AttrsAbove, &OwnMacros<'_>),
+    written: &[crate::expansion::Expanded],
+    given: &[crate::expansion::Given<'_>],
+    found: &mut Placed<'_>,
+) {
+    if written.is_empty() {
+        return;
+    }
+    let config = &crates[at].config_here().only(&IN_EXPANSIONS);
+    let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
+    // What a macro writes doesn't show that a type of the file has a method of this name.
+    let has_expect = LazyCell::new(|| has_a_function(file.syntax(), "expect"));
+    // Kept here, as `single_option_map` asks for the names of the expansion each time.
+    let declares = LazyCell::new(|| crate::syntax::declared_in(file.syntax()));
+    let has_another_result = LazyCell::new(|| crate::syntax::has_another_result(file.syntax()));
+    let has_a_glob = LazyCell::new(|| crate::syntax::provided_methods::has_a_glob_import(file.syntax()));
+    // The definitions of other files that have an `unsafe`, as trees. What a macro writes doesn't have the comments of its text.
+    let definitions: RefCell<BTreeMap<usize, Option<SyntaxNode>>> = RefCell::default();
+    let is_explained = |(of, at): (crate::expansion::Source, TextSize)| {
+        let Some(of) = of.checked_sub(1) else { return crate::syntax::blocks::may_be_explained(file.syntax(), at) };
+        let read = || Some(nesting::parse(given.get(of)?.text?, nesting::edition(config.edition))?.tree().syntax().clone());
+        definitions
+            .borrow_mut()
+            .entry(of)
+            .or_insert_with(read)
+            .as_ref()
+            .is_none_or(|root| crate::syntax::blocks::may_be_explained(root, at))
+    };
+    let (of_the_file, mut bodies) = (demand_of(file, &crates[at], config), crate::syntax::tails::Bodies::default());
+    for made in written {
+        let given = |node: &SyntaxNode| made.has(node, Within::Given);
+        let own = own.within(&made.text, &made.root, &given);
+        let there = if made.attrs.is_empty() { of_the_file } else { of_the_file.and(|lint| config.may_report(lint, made.attrs.iter())) };
+        crate::syntax::scan::enter_with(&made.root, crates[at].seen_as(), there);
+        let mut shadow = crate::syntax::shadows::Shadow::default();
+        lint_nodes(&made.root, config, &own, &mut |lint, node, start, message, inner| {
+            crate::work::found(lint);
+            // It is asked of each finding, those that aren't kept too.
+            let shadow = shadow.over(lint, node, start);
+            let constant = made.constant || inner.constant || tokens::in_const_context(node);
+            // Clippy says nothing of these in a constant and in a `const fn`, or something else, and the expansion doesn't show what the call is in,
+            // nor what a call around that one is in.
+            let is_not_for_consts = matches!(lint, Lint::CheckedConversions | Lint::EquatableIfLet | Lint::IfThenSomeElseNone);
+            let is_the_file_s = || {
+                // A constant that a pattern names is no variable, and what a function returns may have no name.
+                let asks_what_a_name_is =
+                    lint == Lint::LetUnderscoreUntyped || lint == Lint::NonSnakeCase && node.kind() == SyntaxKind::IDENT_PAT;
+                lint.names_of_std().iter().any(|name| declares(name))
+                    || asks_what_a_name_is
+                        && crate::syntax::any_token(node, |kind, text| kind == SyntaxKind::IDENT as u16 && declares(text))
+            };
+            let hidden = || {
+                constant && is_allowed_in_consts(lint, config)
+                    || is_not_for_consts && made.calls.iter().any(crate::syntax::is_in_const)
+                    || lint == Lint::ExpectUsed && *has_expect
+                    || lint == Lint::MissingErrorsDoc && *has_another_result && !returns_a_path_with_a_qualifier(node)
+                    || lint == Lint::ManualCStrLiterals && made.calls.iter().any(is_for_from_ptr)
+                    || is_the_file_s()
+                    // Of `f(($e))` the parentheses around what the call gives are nobody's in the expansion.
+                    || lint == Lint::DoubleParens && !made.gives(node)
+                    || lint == Lint::UnusedParens && !made.gives_parentheses(start)
+                    || lint == Lint::NeedlessElse && has_comment_before_else(file, made, node)
+                    // All of it is of one of them: clippy has nothing for a definition's `a + $b == ONE` and `(a[0], a[$b])`.
+                    || matches!(lint, Lint::FloatCmpConst | Lint::TupleArrayConversions) && !made.has(node, Within::OneOf)
+                    || lint == Lint::MissingTraitMethods
+                        && crate::syntax::provided_methods::may_be_of_another_trait(node, &made.calls, &|name| declares(name), &|| *has_a_glob)
+                    || is_beside_a_definition_s(lint, node, made, written)
+                    // Among the tokens that a definition gives a macro of std's, the `+` may be the call's: clippy has nothing there.
+                    || lint == Lint::StringAdd && node.kind() == SyntaxKind::MACRO_CALL && !given(node)
+                    || crate::syntax::around_calls::hides(lint, node, start, &made.calls, config)
+            };
+            let whole = compared_whole(lint, node, start);
+            if !made.has(whole.as_ref().unwrap_or(node), lint.within()) || hidden() {
+                return;
+            }
+            let inside = start;
+            let Some(start) = place_in(file, (made, written), node, (start, inner.end), lint, config) else { return };
+            if lint == Lint::UndocumentedUnsafeBlocks && is_explained(start) {
+                return;
+            }
+            let (within, is_in_tests) = attrs_within(node);
+            let in_tests = made.in_tests || is_in_tests && !is_for_tests_by_its_own(lint, node) || is_made_a_test_by(inner, lint);
+            let around = made.attrs.iter().cloned().chain(within).chain(inner.attrs.iter().cloned());
+            // A build may have another file's definition without this call: only one that is sure to be in a build counts for it.
+            let sure = inner.sure || start.0 != 0;
+            // Which macro prints is asked of the call that does, not of the one that writes it.
+            let by = (lint == Lint::UseDebug).then(|| node.clone());
+            let unexpanded = unexpanded(made, node, inside);
+            let (attrs_there, in_tests) = (Rc::new(around.collect()), Some(in_tests));
+            let scope = tokens::Scope { attrs: attrs_there, in_tests, unexpanded, constant, sure, shadow, by, ..inner.clone() };
+            let levels = levels(lint, &made.call, &attrs.of(&made.call), &scope, (crates, at), &macros);
+            // There is no suggestion: the node's places are the expansion's, and an edit of a definition is one of all its calls.
+            for level in levels {
+                found(lint, level, start, &message);
+            }
+        });
+        // What it gives may be the value of a body of the file.
+        metered("implicit_return", || {
+            crate::syntax::tails::in_a_call(made, written, config, &own, &mut bodies, &mut |node, start| {
+                let lint = Lint::ImplicitReturn;
+                crate::work::found(lint);
+                let around = made.attrs.iter().cloned().chain(attrs_within(node).0);
+                let scope = tokens::Scope { attrs: Rc::new(around.collect()), constant: made.constant, ..tokens::Scope::default() };
+                for level in levels(lint, &made.call, &attrs.of(&made.call), &scope, (crates, at), &macros) {
+                    found(lint, level, (0, start), crate::syntax::tails::MESSAGE);
+                }
+            });
+        });
+    }
+    // What is after a call is compared with what that writes.
+    metered("ordering", || {
+        crate::syntax::ordering::after_calls(written, &crates[at].config_here(), own, &mut |lint, node, start, message, build| {
+            crate::work::found(lint);
+            let scope = crate::syntax::in_build(build);
+            for level in levels(lint, node, &attrs.of(node), &scope, (crates, at), &macros) {
+                found(lint, level, (0, start), &message);
+            }
+        });
+    });
+}
+
+/// The code around `node` that a finding of `lint` at `start` is about, where that is more than `node`: what has to be of the part that [`Lint::within`] says.
+pub(crate) fn compared_whole(lint: Lint, node: &SyntaxNode, start: TextSize) -> Option<SyntaxNode> {
+    let around = |kind| node.ancestors().find(|n| n.kind() == kind);
+    match lint {
+        // The finding on a `write!(..).unwrap()` comes with the `write!` alone.
+        Lint::ExplicitWrite => around(SyntaxKind::METHOD_CALL_EXPR),
+        // By rustc's hygiene a definition's `x` isn't the call's: what reads one and what sets it are both of one of them.
+        Lint::MixedReadWriteInExpression => crate::syntax::mixed_reads::statement(node, start),
+        // Clippy has nothing on the names in a type where the call gives its name alone, or one of them, and rustc has a `$e;` in the definition.
+        Lint::EnumVariantNames => around(SyntaxKind::ENUM),
+        Lint::PathStatements => around(SyntaxKind::EXPR_STMT),
+        Lint::StructFieldNames => around(SyntaxKind::STRUCT),
+        _ => None,
+    }
+}
+
+/// May the file have a comment between the block of the `if` at `node`, which a call gives, and the end of its `else`? A call that gives its tokens one by one
+/// leaves the comments out of what is written.
+fn has_comment_before_else(file: &SourceFile, made: &crate::expansion::Expanded, node: &SyntaxNode) -> bool {
+    let between = || {
+        let then = ast::IfExpr::cast(node.clone())?.then_branch()?;
+        // The last byte of each, as what is after it may be of something else.
+        let last = |node: &SyntaxNode| made.in_file(node.text_range().end().checked_sub(TextSize::from(1))?);
+        let (from, to) = (last(then.syntax())?, last(node)?);
+        (from <= to).then(|| file.syntax().text().slice(from..to))
+    };
+    between().is_none_or(|text| text.contains_char('/'))
+}
+
+/// [`Expanded::place`](crate::expansion::Expanded::place) in `file`, for `unused_unit` too: that starts with the space before the arrow, which an
+/// expansion has in its own way. For `items_after_test_module` it is that of [`first_of_its_items`], which `written`, what the file's calls write, has.
+fn place_in(
+    file: &SourceFile,
+    (made, written): (&crate::expansion::Expanded, &[crate::expansion::Expanded]),
+    node: &SyntaxNode,
+    (start, end): (TextSize, Option<TextSize>),
+    lint: Lint,
+    config: &Config,
+) -> Option<(crate::expansion::Source, TextSize)> {
+    let text = &made.text[usize::from(start)..];
+    let space = if lint == Lint::UnusedUnit { text.len() - text.trim_start().len() } else { 0 };
+    let (of, at) = made.place(node, start + TextSize::try_from(space).ok()?, end, lint)?;
+    if lint == Lint::ItemsAfterTestModule && of == 0 {
+        return Some((of, first_of_its_items(node, at, made, written, config)));
+    }
+    if space == 0 || of != 0 {
+        return Some((of, at));
+    }
+    let before = file.syntax().token_at_offset(at).right_biased().and_then(|arrow| arrow.prev_token());
+    Some((of, before.filter(|t| t.kind() == SyntaxKind::WHITESPACE).map_or(at, |t| t.text_range().start())))
+}
+
+/// Is the macro call `call` what a `CStr::from_ptr` is given? Clippy has its finding on a literal in there at that alone.
+fn is_for_from_ptr(call: &SyntaxNode) -> bool {
+    use SyntaxKind as K;
+    let is_a_part = |n: &SyntaxNode| matches!(n.kind(), K::ARG_LIST | K::CAST_EXPR | K::MACRO_EXPR | K::METHOD_CALL_EXPR | K::PAREN_EXPR);
+    let around = call.ancestors().skip(1).find(|n| !is_a_part(n)).and_then(ast::CallExpr::cast);
+    let callee = around.and_then(|call| if let ast::Expr::PathExpr(callee) = call.expr()? { callee.path() } else { None });
+    callee.and_then(|path| path.segment()?.name_ref()).is_some_and(|name| name.text() == "from_ptr")
+}
+
+/// The attributes on `node` and on what is around it in what a macro writes, outermost first, and whether they make it test code.
+pub(crate) fn attrs_within(node: &SyntaxNode) -> (Vec<String>, bool) {
+    let above = AttrsAbove::default().of(node);
+    (above.attrs.clone(), above.test_code)
+}
+
+/// Run every lint of one node on those of `root`: a file, or what a macro writes.
+fn lint_nodes(root: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, report: &mut Report<'_>) {
+    let outside = tokens::Scope::default();
     let names = tokens::Names::new(own.year);
-    for node in walk::nodes(file.syntax(), |kind| wants(kind) || crate::syntax::wants(kind)) {
+    let of_syntax = |kind| if own.is_within() { crate::syntax::wants_in_expansions(kind, &config.on) } else { crate::syntax::wants(kind) };
+    for node in walk::nodes(root, |kind| wants(kind) || of_syntax(kind)) {
         let mut at = |lint: Lint, node: &SyntaxNode, message: String| report(lint, node, head_start(node), message, &outside);
+        crate::returns::in_expression(&node, &mut at);
         match node.kind() {
             SyntaxKind::MACRO_CALL => {
                 if let Some(call) = ast::MacroCall::cast(node.clone()) {
-                    on_macro_call(&call, own, &names, &mut report);
+                    on_macro_call(&call, own, &names, report);
                 }
             }
             SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR | SyntaxKind::REF_EXPR | SyntaxKind::ARRAY_EXPR => {
@@ -856,12 +1372,8 @@ fn lint_for(
                 report(Lint::UnsafeCode, &node, start, message, &outside);
             }
         });
-        metered("std_macro_arguments", || crate::syntax::lint(&node, config, own, &mut report));
+        metered("std_macro_arguments", || crate::syntax::lint(&node, config, own, report));
     }
-    if config.restriction_on_command_line {
-        out.extend(restriction_group(file.syntax(), (crates, at), attrs, &macros));
-    }
-    out
 }
 
 /// `restriction` on the command line is a finding of each crate, which clippy gives no place but the first of its root.
@@ -871,10 +1383,8 @@ fn restriction_group(
     attrs: &AttrsAbove,
     macros: &LazyCell<HashMap<String, bool>, impl FnOnce() -> HashMap<String, bool>>,
 ) -> Vec<Finding> {
-    let roots: Vec<Crates<'_>> = crates
-        .iter()
-        .map(|c| Crates { config: c.config, views: c.views.iter().filter(|v| v.of_mod.is_none()).cloned().collect(), seen: c.seen })
-        .collect();
+    let roots: Vec<Crates<'_>> =
+        crates.iter().map(|c| Crates::new(c.config, c.views.iter().filter(|v| v.of_mod.is_none()).cloned().collect(), c.seen)).collect();
     let first = tokens::Scope { head: attrs_above(root, TextSize::from(0)), ..tokens::Scope::default() };
     let lint = Lint::BlanketClippyRestrictionLints;
     let suggestion = crate::suggest::always_of(lint);
@@ -1058,83 +1568,10 @@ fn fn_lints(f: &ast::Fn, config: &Config, at: &mut Sink<'_>) {
         metered("type_complexity", || signature_types(f.param_list(), written, config, at));
     }
     metered("needless_return", || {
-        if let Some(stmts) = f.body().and_then(|b| b.stmt_list()) {
-            needless_return_in(&stmts, at);
+        if let Some(body) = f.body() {
+            crate::returns::in_function(&body, at);
         }
     });
-}
-
-/// `return x;` as the last statement, or `return x` as the tail, of a function's body, or in the
-/// tail position of an `if`/`else`, `match` arm or block there.
-fn needless_return_in(list: &ast::StmtList, at: &mut Sink<'_>) {
-    if let Some(tail) = list.tail_expr() {
-        needless_return_expr(&tail, at);
-        return;
-    }
-    let Some(last) = list.statements().last() else { return };
-    // clippy skips a block whose last statement is followed by a `#[cfg]`: with that cfg off, the
-    // statement before is the last one. nagz sees every cfg at once, so a last statement under a
-    // `cfg` is that case for some build, and a `return` with attributes is skipped anyway (below).
-    let attrs_of = match &last {
-        ast::Stmt::ExprStmt(s) => s.expr().and_then(|e| ast::AnyHasAttrs::cast(e.syntax().clone())),
-        other => ast::AnyHasAttrs::cast(other.syntax().clone()),
-    };
-    if attrs_of.is_some_and(|s| s.attrs().any(|a| attr_text(&a).starts_with("cfg("))) {
-        return;
-    }
-    if let ast::Stmt::ExprStmt(s) = last
-        && let Some(e) = s.expr()
-    {
-        needless_return_expr(&e, at);
-    }
-}
-
-fn needless_return_expr(e: &ast::Expr, at: &mut Sink<'_>) {
-    match e {
-        // A `return` with attributes is how code puts `#[cfg]` or `#[allow]` on a final
-        // expression: clippy accepts it (clippy#9361), save an `expect` of this lint.
-        ast::Expr::ReturnExpr(r) if has_attrs(r) => {}
-        ast::Expr::ReturnExpr(r) => {
-            at(Lint::NeedlessReturn, r.syntax(), "unneeded `return` statement".into());
-        }
-        ast::Expr::IfExpr(i) => {
-            for block in [
-                i.then_branch(),
-                match i.else_branch() {
-                    Some(ast::ElseBranch::Block(b)) => Some(b),
-                    _ => None,
-                },
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if let Some(list) = block.stmt_list() {
-                    needless_return_in(&list, at);
-                }
-            }
-            if let Some(ast::ElseBranch::IfExpr(inner)) = i.else_branch() {
-                needless_return_expr(&ast::Expr::IfExpr(inner), at);
-            }
-        }
-        ast::Expr::MatchExpr(m) => {
-            for arm in m.match_arm_list().into_iter().flat_map(|l| l.arms()) {
-                if let Some(e) = arm.expr() {
-                    needless_return_expr(&e, at);
-                }
-            }
-        }
-        ast::Expr::BlockExpr(b) if b.label().is_none() && b.unsafe_token().is_none() && b.const_token().is_none() => {
-            if let Some(list) = b.stmt_list() {
-                needless_return_in(&list, at);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Attributes on a `return` (a statement's attributes are its expression's).
-fn has_attrs(r: &ast::ReturnExpr) -> bool {
-    r.attrs().any(|a| !attr_text(&a).starts_with("expect("))
 }
 
 fn redundant_field(f: &ast::RecordExprField, node: &SyntaxNode, at: &mut Sink<'_>) {
@@ -1170,19 +1607,43 @@ fn complexity(ty: &ast::Type, parameter: bool, config: &Config, at: &mut Sink<'_
 }
 
 /// Is `node` an item of an `impl Trait for T`?
-fn in_trait_impl(node: &SyntaxNode) -> bool {
+pub(crate) fn in_trait_impl(node: &SyntaxNode) -> bool {
     node.parent().and_then(|list| list.parent()).and_then(ast::Impl::cast).is_some_and(|i| i.trait_().is_some())
 }
 
 /// Is `node` an item of an `extern` block, which declares and doesn't define?
-fn in_extern_block(node: &SyntaxNode) -> bool {
+pub(crate) fn in_extern_block(node: &SyntaxNode) -> bool {
     node.parent().is_some_and(|p| p.kind() == SyntaxKind::EXTERN_ITEM_LIST)
 }
 
-/// May a macro make a `#[test]` of what `node`, under the attributes `attrs`, is in? One of the file's shows what it
-/// does, and `test`, which says that only a test build has the file, decides for the others.
-fn may_be_made_a_test<'a>(node: &SyntaxNode, mut attrs: impl Iterator<Item = &'a str>, test: bool, macros: &HashMap<String, bool>) -> bool {
-    (test && attrs.any(|a| !is_builtin(a))) || item_macro(node).is_some_and(|name| macros.get(&name).copied().unwrap_or(test))
+/// May one of the attributes `attrs` be a macro that makes a `#[test]` of what is under them? `test` says that only a test build has that.
+fn may_be_rewritten_as_a_test<'a>(mut attrs: impl Iterator<Item = &'a str>, test: bool) -> bool {
+    test && attrs.any(|a| !is_builtin(a))
+}
+
+/// May a macro make a `#[test]` of what is at `inner` in the arguments of `node`? One of the file's shows what it
+/// does, and `test`, which says that only a test build has the file, decides for the others. What a macro writes shows what it makes a test of, but for
+/// the arguments of a call in there that isn't expanded.
+fn may_be_made_a_test(node: &SyntaxNode, inner: &tokens::Scope, test: bool, macros: &HashMap<String, bool>) -> bool {
+    let makes_one = |name: &String| macros.get(name).copied().unwrap_or(test);
+    inner.unexpanded.iter().any(makes_one) || inner.in_tests.is_none() && item_macro(node).is_some_and(|name| makes_one(&name))
+}
+
+/// [`tokens::Scope::unexpanded`] of what is at `start` in `call`, which `made` has where items are: that one's macro, if it isn't expanded, and those of
+/// the calls in its arguments.
+fn unexpanded(made: &crate::expansion::Expanded, call: &SyntaxNode, start: TextSize) -> Vec<String> {
+    let Some(name) = item_macro(call) else { return Vec::new() };
+    // The arguments of a call among tokens: `name ! ( .. )`.
+    let named = |tree: SyntaxNode| {
+        let mut before = std::iter::successors(tree.prev_sibling_or_token(), ra_ap_syntax::SyntaxElement::prev_sibling_or_token);
+        let mut next = || before.find(|e| !e.kind().is_trivia());
+        next().filter(|e| e.kind() == SyntaxKind::BANG)?;
+        next()?.into_token().filter(|t| t.kind() == SyntaxKind::IDENT).map(|t| t.text().to_string())
+    };
+    let at = call.token_at_offset(start).right_biased();
+    let trees = at.into_iter().flat_map(|t| t.parent_ancestors()).take_while(|n| n != call);
+    let within = trees.filter(|n| n.kind() == SyntaxKind::TOKEN_TREE).filter_map(named);
+    within.chain((!made.expands(call)).then_some(name)).collect()
 }
 
 /// The lints that clippy runs on a file as it is written, before a `cfg` takes anything out of it.
@@ -1193,6 +1654,39 @@ const BEFORE_CFG: &[Lint] = &[
     Lint::NonstandardMacroBraces,
     Lint::UnnecessaryClippyCfg,
 ];
+
+/// The lints that find nothing in test code, whatever the options say: clippy asks `is_in_test` for them.
+const NEVER_IN_TESTS: &[Lint] =
+    &[Lint::DisallowedNames, Lint::ExplicitWrite, Lint::ImplTraitInParams, Lint::MissingAssertMessage, Lint::TrailingEmptyArray];
+
+/// Those of [`NEVER_IN_TESTS`] that are on an item: clippy asks what is around it, and its own `#[cfg(test)]` doesn't count.
+const ITEMS_NOT_IN_TESTS: &[Lint] = &[Lint::ImplTraitInParams, Lint::TrailingEmptyArray];
+
+/// Is a `lint` at `node` one of those, where nothing but the item's own `#[cfg(test)]` makes it test code? The item is in a macro's call there, if
+/// `node` is one, and what that is in is around it.
+fn is_for_tests_by_its_own(lint: Lint, node: &SyntaxNode) -> bool {
+    ITEMS_NOT_IN_TESTS.contains(&lint) && node.kind() != SyntaxKind::MACRO_CALL && is_for_tests_by_itself(node)
+}
+
+/// [`tokens::Scope::in_tests`] of a `lint` at `node` in the arguments of one of std's macros, by what is on it and around it there: known
+/// for those of [`ITEMS_NOT_IN_TESTS`] alone.
+pub(crate) fn in_tests_within(lint: Lint, node: &SyntaxNode) -> Option<bool> {
+    ITEMS_NOT_IN_TESTS.contains(&lint).then(|| attrs_within(node).1 && !is_for_tests_by_its_own(lint, node))
+}
+
+/// Is what is at `inner` in a macro's arguments test code by an attribute there? That one build alone has the finding, for a part of an item, says
+/// nothing of what is around the item.
+fn is_made_a_test_by(inner: &tokens::Scope, lint: Lint) -> bool {
+    let by_an_attribute = || inner.attrs.iter().any(|a| is_test_attr(a)) && !(inner.given && ITEMS_NOT_IN_TESTS.contains(&lint));
+    inner.in_tests.unwrap_or_else(by_an_attribute)
+}
+
+/// Is the function or the struct that `node` is, or is in, test code by nothing but a `#[cfg(test)]` of its own?
+fn is_for_tests_by_itself(node: &SyntaxNode) -> bool {
+    let Some(item) = node.ancestors().find(|a| matches!(a.kind(), SyntaxKind::FN | SyntaxKind::STRUCT)) else { return false };
+    let is_test = |of: &SyntaxNode| own_attrs(of).any(|a| is_test_attr(&a));
+    !own_attrs(&item).any(|a| is_test_attr(&a) && !gives_only_cfg_test(&a)) && !item.ancestors().skip(1).any(|a| is_test(&a))
+}
 
 /// The levels that a `lint` at `node` is reported at, over the builds of the crates at `at` in `crates` that count
 /// ([`crate::builds`]). `inner` is what is around it within a macro's arguments.
@@ -1216,10 +1710,14 @@ fn levels(
         Lint::ExpectUsed => config.allow_expect_in_tests,
         Lint::IndexingSlicing => config.allow_indexing_slicing_in_tests,
         Lint::Panic => config.allow_panic_in_tests,
-        // Never in tests, whatever the options say: clippy's `is_in_test`.
-        Lint::DisallowedNames | Lint::ExplicitWrite | Lint::ImplTraitInParams => true,
+        lint if NEVER_IN_TESTS.contains(&lint) => true,
         Lint::PrintLiteral | Lint::PrintStderr | Lint::PrintStdout | Lint::PrintWithNewline | Lint::PrintlnEmptyString => {
             config.allow_print_in_tests
+        }
+        // `write!` is none of the macros that the option is for.
+        Lint::UseDebug => {
+            let name = ast::MacroCall::cast(inner.by.as_ref().unwrap_or(node).clone()).and_then(|c| c.path()?.segment()?.name_ref());
+            config.allow_print_in_tests && name.is_some_and(|n| !n.text().starts_with("write"))
         }
         _ => false,
     };
@@ -1234,25 +1732,24 @@ fn levels(
     };
     // What is above the file counts where it is known how a crate has it, and that nothing else loads it. A lint that clippy runs before it takes away what a `cfg` leaves
     // out sees all of a file that some build of the crate loads.
-    let left_out = |of: &Crates<'_>, view: &View, test: bool| {
-        let known = of.config.only_built && of.seen && !view.unsure && !view.elsewhere;
-        let above = || view.above.attrs.iter().filter(|_| known).map(String::as_str);
+    let left_out = |of: &Crates<'_>, (place, view): (usize, &View), test: bool| {
+        let (known, above) = (of.knows(view), |build: bool| of.lacks()[place][usize::from(build)]);
         let here = || own.iter().chain(inner.attrs.iter()).map(String::as_str);
         if early {
             // A `#[cfg(test)]` on a `mod` above is in `test` alone.
-            let lacks = |build: bool| (view.above.test && !build) || of.config.leaves_out(build, above());
-            return known && view.builds.all().iter().all(|&build| lacks(build));
+            return known && view.builds.all().iter().all(|&build| (view.above.test && !build) || above(build));
         }
-        (known && !view.builds.all().contains(&test)) || of.config.leaves_out(test, above().chain(here()))
+        (known && !view.builds.all().contains(&test)) || above(test) || of.config.leaves_out(test, here())
     };
-    let some_crate = crates.iter().any(|of| of.views.iter().any(|view| having(of, view).any()));
+    let is_left_out = crates[at].is_left_out();
+    let some_crate = is_left_out || crates.iter().any(|of| of.views.iter().any(|view| having(of, view).any()));
     // Code that no build has is reported all the same. An attribute that no build is given isn't there to report: one in a
     // `cfg_attr(not(test), ..)` of an integration test.
-    if inner.given && !some_crate && crates[at].seen {
+    if is_left_out || inner.given && !some_crate && crates[at].seen {
         return BTreeSet::new();
     }
     let mut levels = BTreeSet::new();
-    for view in &crates[at].views {
+    for (place, view) in crates[at].views.iter().enumerate() {
         if inner.sure {
             let attrs = view.above.attrs.iter().chain(own).map(String::as_str);
             let built = view.builds.all().contains(&true) && !view.unsure;
@@ -1263,6 +1760,7 @@ fn levels(
         // clippy leaves a build script's prints to it: that is how it talks to cargo.
         if (lint == Lint::SingleComponentPathImports && !view.private)
             || (lint == Lint::PrintStdout && view.builds == Builds::Script)
+            || (lint == Lint::TestsOutsideTestModule && (view.above.cfg_test || own.iter().chain(&*inner.attrs).any(|a| is_cfg_test(a))))
             || (lint == Lint::PubUnderscoreFields && !view.open && !crates[at].config.item_lints.all_pub_fields)
             || (view.hidden && node.kind() == SyntaxKind::SOURCE_FILE && crate::syntax::is_doc_lint(lint))
         {
@@ -1272,10 +1770,11 @@ fn levels(
         let is_test = || {
             let attrs = own.iter().chain(inner.attrs.iter()).map(String::as_str);
             view.above.test_code
-                || *test_code
-                || inner.attrs.iter().any(|a| is_test_attr(a))
+                || (*test_code && !is_for_tests_by_its_own(lint, node))
+                || is_made_a_test_by(inner, lint)
+                || may_be_rewritten_as_a_test(attrs, only_tests(view))
                 // The file's macros are read only here: most findings never ask.
-                || may_be_made_a_test(node, attrs, only_tests(view), macros)
+                || may_be_made_a_test(node, inner, only_tests(view), macros)
         };
         if in_tests_allowed && is_test() {
             continue;
@@ -1286,16 +1785,17 @@ fn levels(
         // `cfg(all(test, ..))` leaves out of it, nor code that no build has.
         let builds: Vec<bool> =
             if skips_test_builds { vec![false; usize::from(having.has_a_build_without_test())] } else { builds.to_vec() };
-        let builds: Vec<bool> = builds.into_iter().filter(|&test| !left_out(&crates[at], view, test)).collect();
+        let builds: Vec<bool> = builds.into_iter().filter(|&test| !left_out(&crates[at], (place, view), test)).collect();
         let above = &view.above.attrs;
         // What clippy has when it loads a file is the `mod` that loads it, expanded, and the file as it is written. A crate's
         // own attributes are expanded too.
         let of_mod = view.of_mod.unwrap_or(0);
         let expanded = above.len() + if view.of_mod.is_none() { *of_file } else { 0 };
         // Clippy hasn't read the module's file when it looks at its `mod` as that is written.
-        let below = if early { &[] } else { view.levels_below(node) };
+        let below = if early { &NOTHING } else { view.levels_below(node) };
         let of_crate = view.of_mod.map_or(above.len() + *of_file, |_| view.of_crate);
-        let attrs = above.iter().chain(own).chain(below).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();
+        let own_levels = if inner.of_what_loads && view.of_mod.is_some() { &[] } else { own.as_slice() };
+        let attrs = above.iter().chain(own_levels).chain(below).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();
         let attrs = attrs.take(if inner.of_crate { of_crate } else { usize::MAX });
         let attrs = attrs.filter(|(i, a)| !early || (*i >= of_mod && (*i < expanded || !a.starts_with("cfg_attr("))));
         let attrs: Vec<&str> = attrs.map(|(_, a)| a).collect();
@@ -1321,7 +1821,7 @@ fn levels(
 /// The levels of a `lint` in the head of a crate's root, with `head` of its attributes `own` above it, in a build that one of those further down
 /// leaves the crate out of. rustc takes the items away then, and the attributes from that `cfg` on: clippy still has those above it
 /// (`expand_cfg_false` in rustc's `rustc_expand/src/expand.rs`), and no level that a later one sets.
-fn levels_in_a_head(lint: Lint, config: &Config, test: bool, (above, own): (&[String], &[String]), head: usize) -> BTreeSet<Level> {
+fn levels_in_a_head(lint: Lint, config: &Config, test: bool, (above, own): (&Trail, &[String]), head: usize) -> BTreeSet<Level> {
     let cut = own.iter().position(|a| config.leaves_out(test, std::iter::once(a.as_str())));
     let Some(kept) = cut.filter(|&cut| cut >= head).map(|cut| &own[..cut]) else { return BTreeSet::new() };
     let attrs: Vec<&str> = above.iter().chain(kept).map(String::as_str).collect();
@@ -1347,10 +1847,64 @@ pub(crate) fn predicate(attr: &str) -> Option<&str> {
     attr.strip_prefix("cfg(")?.strip_suffix(')')
 }
 
+/// What the attribute `attr` has of `cfg`s: itself, or a `cfg_attr` that gives them and nothing else.
+fn only_cfgs(attr: &str) -> Option<String> {
+    if predicate(attr).is_some() {
+        return Some(attr.to_string());
+    }
+    let (when, given) = cfg_attr(attr)?;
+    let given: Vec<String> = given.into_iter().filter_map(only_cfgs).collect();
+    (!given.is_empty()).then(|| format!("cfg_attr({when},{})", given.join(",")))
+}
+
+/// Whether clippy runs the pass of `lint` in a build of one of `crates`, by what the file says: it does where the lint isn't at allow in the crate's
+/// root, or at anything with an attribute that names it. An `expect` turns it on too. What the file's own macros write counts, and not what
+/// those of other files do.
+pub(crate) fn is_on_in(lint: Lint, text: &str, file: &SourceFile, crates: &[Crates<'_>]) -> bool {
+    let attrs = AttrsAbove::default();
+    let owners = |root: &SyntaxNode| -> Vec<SyntaxNode> {
+        let named = walk::nodes(root, |kind| kind == SyntaxKind::ATTR).filter_map(ast::Attr::cast);
+        named.filter(|a| crate::config::may_name(lint, &attr_text(a))).filter_map(|a| a.syntax().parent()).collect()
+    };
+    // `node` is in the file, and `within` what is around the place in what a macro's call there writes.
+    let is_on = |of: &Crates<'_>, node: &SyntaxNode, within: &[String]| {
+        let own = attrs.of(node);
+        of.views.iter().zip(of.lacks()).any(|(view, lacks)| {
+            let here = || own.attrs.iter().chain(within).map(String::as_str);
+            let only_tests = view.above.test || here().any(needs_test);
+            let all =
+                || view.above.attrs.iter().map(String::as_str).chain(here()).chain(view.levels_below(node).iter().map(String::as_str));
+            let cfgs: Vec<&str> = all().filter_map(predicate).collect();
+            view.builds.all().iter().any(|&test| {
+                let is_there = !lacks[usize::from(test)] && (test || !only_tests) && !of.config.leaves_out(test, here());
+                is_there && !of.config.allows_lint(lint, test, &cfgs, all())
+            })
+        })
+    };
+    let is_root = |of: &&Crates<'_>| of.views.iter().any(|view| view.of_mod.is_none());
+    if crates.iter().filter(is_root).any(|of| is_on(of, file.syntax(), &[])) {
+        return true;
+    }
+    if !crate::config::may_name(lint, text) {
+        return false;
+    }
+    if owners(file.syntax()).iter().any(|node| crates.iter().any(|of| is_on(of, node, &[]))) {
+        return true;
+    }
+    let (macros, year) = (StdNames::default(), crates.first().map_or(2024, |c| c.config.edition));
+    let own = OwnMacros::new(text, file.syntax(), &macros, year);
+    metered("expansions", || crate::expansion::of_file(text, file.syntax(), &own, &[])).iter().any(|made| {
+        owners(&made.root).iter().any(|node| {
+            let within: Vec<String> = made.attrs.iter().cloned().chain(attrs_within(node).0).collect();
+            crates.iter().any(|of| is_on(of, &made.call, &within))
+        })
+    })
+}
+
 /// What is above a node in its file.
 struct Above {
     /// The attributes on it and on what is around it, outermost first and in source order within an item, as
-    /// [`attr_text`] gives them. Of those on a macro's call only the `cfg`s are there: rustc drops the others with the call.
+    /// [`attr_text`] gives them. Of those on a macro's call only the `cfg`s are there, also those that a `cfg_attr` gives: rustc drops the others with the call.
     attrs: Vec<String>,
     /// How many of the first are the file's own.
     of_file: usize,
@@ -1381,10 +1935,14 @@ impl AttrsAbove {
             let kind = around.kind();
             let attrs = own.entry(around).or_insert_with_key(|n| Rc::new(own_attrs(n).chain(inner_attrs(n)).collect()));
             above.test |= attrs.iter().any(|a| needs_test(a));
-            above.test_code |= attrs.iter().any(|a| is_test_attr(a));
             let is_call = matches!(kind, SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR);
-            let stays = |a: &&String| !is_call || predicate(a).is_some();
-            above.attrs.extend(attrs.iter().filter(stays).cloned());
+            // A `#[cfg(test)]` on a call is gone with it when clippy asks.
+            above.test_code |= attrs.iter().any(|a| is_test_attr(a) && !(is_call && gives_only_cfg_test(a)));
+            if is_call {
+                above.attrs.extend(attrs.iter().filter_map(|a| only_cfgs(a)));
+            } else {
+                above.attrs.extend(attrs.iter().cloned());
+            }
             if kind == SyntaxKind::SOURCE_FILE {
                 above.of_file = above.attrs.len();
             }
@@ -1396,7 +1954,7 @@ impl AttrsAbove {
 }
 
 /// The `#![..]` in the body of the item `node`, which are the item's as much as those before it.
-fn inner_attrs(node: &SyntaxNode) -> impl Iterator<Item = String> + use<> {
+pub(crate) fn inner_attrs(node: &SyntaxNode) -> impl Iterator<Item = String> + use<> {
     let body = match node.kind() {
         SyntaxKind::FN => node.last_child().and_then(|b| b.first_child()).filter(|b| b.kind() == SyntaxKind::STMT_LIST),
         SyntaxKind::EXTERN_BLOCK | SyntaxKind::IMPL | SyntaxKind::MODULE | SyntaxKind::TRAIT => node.last_child(),
@@ -1452,6 +2010,16 @@ pub(crate) fn is_test_attr(attr: &str) -> bool {
         Some(rest) => cfg::split(rest).into_iter().skip(1).any(is_test_attr),
         None => attr == "cfg(test)" || attr_name(attr).contains("test"),
     }
+}
+
+/// Is the attribute `#[cfg(test)]`, with nothing more in the `cfg`, or a `cfg_attr` that gives it?
+pub(crate) fn is_cfg_test(attr: &str) -> bool {
+    attr == "cfg(test)" || cfg_attr(attr).is_some_and(|(_, given)| given.into_iter().any(is_cfg_test))
+}
+
+/// Is the attribute, which [`is_test_attr`] is true of, that by nothing but a `cfg(test)`, which a `cfg_attr` may give?
+fn gives_only_cfg_test(attr: &str) -> bool {
+    attr == "cfg(test)" || cfg_attr(attr).is_some_and(|(_, given)| given.into_iter().all(|a| !is_test_attr(a) || gives_only_cfg_test(a)))
 }
 
 /// Is the attribute `#[test]`, or one such as `#[tokio::test]` that writes it: is what it is on in a test build alone?
@@ -1574,6 +2142,33 @@ pub(crate) fn cfg_attr(text: &str) -> Option<(&str, Vec<&str>)> {
     (!parts.is_empty()).then(|| (parts.remove(0), parts))
 }
 
+/// Whether the build here, with `cfg(test)` or without it, as `test` says, surely lacks `node`, by the `cfg`s on it, on what is around it
+/// and on the `mod`s above its file.
+pub(crate) fn is_off(node: &SyntaxNode, test: bool, config: &Config) -> bool {
+    let off = |text: String| predicate(&text).is_some_and(|when| config.surely_here(when, test) == Some(false));
+    config.off_above[usize::from(test)] || work::counted(node.ancestors()).any(|n| own_attrs(&n).any(off))
+}
+
+/// Whether `node` may have the attribute `word` in both builds here, with `cfg(test)` and without it: as it is written, or from a `cfg_attr`
+/// whose predicate isn't known to be off. In code that no build here has, what only this run says of a predicate isn't known.
+pub(crate) fn may_have(node: &SyntaxNode, word: &str, config: &Config) -> bool {
+    [false, true].into_iter().all(|test| {
+        let is_out = |when: &str| {
+            let settled = cfg::holds_in(when, test, &config.features);
+            settled.map_or_else(|| config.surely_here(when, test) == Some(false) && !is_off(node, test, config), |holds| !holds)
+        };
+        own_attrs(node).any(|attr| may_give(&attr, word, &is_out))
+    })
+}
+
+/// Whether the attribute `text` is `word`, or a `cfg_attr` that may give it: `is_out` says which predicates are known to be off.
+pub(crate) fn may_give(text: &str, word: &str, is_out: &dyn Fn(&str) -> bool) -> bool {
+    match cfg_attr(text) {
+        Some((when, attrs)) => attrs.into_iter().any(|a| may_give(a, word, is_out)) && !is_out(when),
+        None => text == word,
+    }
+}
+
 /// Where a node's own text starts: after the attributes and comments that lead it, which is
 /// where clippy points.
 pub(crate) fn head_start(node: &SyntaxNode) -> TextSize {
@@ -1612,7 +2207,36 @@ impl LineIndex {
 
 /// The attributes of the file `text` itself, as [`attr_text`] gives them.
 pub(crate) fn file_attrs(text: &str) -> Vec<String> {
-    nesting::tree(text).iter().flat_map(ast::HasAttrs::attrs).map(|a| attr_text(&a)).collect()
+    nesting::tree(top(text)).iter().flat_map(ast::HasAttrs::attrs).map(|a| attr_text(&a)).collect()
+}
+
+/// The part of a file's `text` that has its inner attributes: rustc refuses one after the first item or what is on that, and a crate's
+/// root is read for them in every run. All of `text` where what is there isn't plainly attributes, comments and then an item.
+fn top(text: &str) -> &str {
+    use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind as T, tokenize};
+    let (mut open, mut before, mut last, mut at) = (Vec::new(), [T::Semi; 2], 0, 0);
+    for token in tokenize(text, FrontmatterAllowed::No) {
+        let kind = token.kind;
+        let from = at;
+        at += token.len as usize;
+        match (kind, open.last(), before) {
+            (T::Whitespace | T::LineComment { .. } | T::BlockComment { .. }, ..) => continue,
+            (T::OpenParen, Some(_), _) => open.push(T::CloseParen),
+            (T::OpenBrace, Some(_), _) => open.push(T::CloseBrace),
+            (T::OpenBracket, Some(_), _) | (T::OpenBracket, None, [T::Pound, T::Bang]) => open.push(T::CloseBracket),
+            (T::CloseParen | T::CloseBrace | T::CloseBracket, Some(&closes), _) if kind == closes => {
+                open.pop();
+            }
+            (T::CloseParen | T::CloseBrace | T::CloseBracket, ..) => return text,
+            (_, Some(_), _) | (T::Pound, None, [_, T::Semi | T::CloseBracket]) | (T::Bang, None, [_, T::Pound]) => {}
+            (T::Ident, None, [_, T::Semi | T::CloseBracket]) => return &text[..from],
+            // An attribute of an item, from its `#` on.
+            (T::OpenBracket, None, [_, T::Pound]) => return &text[..last],
+            _ => return text,
+        }
+        (before, last) = ([before[1], kind], from);
+    }
+    text
 }
 
 /// Whether the attribute `text` leaves what it is on in the build, when `known` says which predicates hold: `None` when that isn't
@@ -1632,11 +2256,42 @@ pub(crate) fn keeps(text: &str, known: &dyn Fn(&str) -> Option<bool>) -> Option<
 /// A crate root's inner attributes that set a level for its whole crate, in order, as [`attr_text`] gives them, and whether
 /// it has `#![no_std]`.
 pub(crate) fn crate_attrs(text: &str) -> (Vec<String>, bool) {
-    // One that nests too deep is refused where it is linted.
-    let Some(file) = nesting::tree(text) else { return (Vec::new(), false) };
-    let attrs: Vec<String> = file.attrs().map(|a| attr_text(&a)).collect();
+    let attrs = file_attrs(text);
     let no_std = attrs.iter().any(|a| a == "no_std");
     (attrs.into_iter().filter(|a| sets_a_level(a)).collect(), no_std)
+}
+
+#[cfg(test)]
+mod top_tests {
+    use super::*;
+
+    /// What is read of a file's top has the attributes that a parse of all of it has.
+    #[test]
+    fn the_top_of_a_file_has_all_of_its_attributes() {
+        let item = "fn f() { let a = [1]; }\n";
+        for (attrs, is_cut) in [
+            ("", true),
+            ("// a\n/* b */ //! c\n", true),
+            ("#![allow(a)]\n#![no_std]\n", true),
+            ("//! c\n#![doc = \"]\"]\n/// d\n", true),
+            ("# /* ] */ ! [cfg_attr(a, allow(b, c = r#\"[\"#))]\n", true),
+            ("#![a { b [c] }]\n#[allow(d)]\n", true),
+            ("#![a b]\n#![c]\n", true),
+            ("#![a(]\n#![c]\n", false),
+            ("#![a\n", false),
+            ("#! a\n#![c]\n", false),
+            ("#!/bin/a\n#![c]\n", false),
+            ("---\na = 1\n---\n#![c]\n", false),
+            ("\u{feff}#![c]\n", false),
+            (";\n#![c]\n", false),
+            ("::a!();\n#![c]\n", false),
+        ] {
+            let text = format!("{attrs}{item}");
+            let whole: Vec<String> = nesting::tree(&text).iter().flat_map(ast::HasAttrs::attrs).map(|a| attr_text(&a)).collect();
+            assert_eq!(file_attrs(&text), whole, "{text}");
+            assert_eq!(top(&text).len() < text.len(), is_cut, "{text}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1698,9 +2353,40 @@ mod cfg_return_tests {
     fn a_plain_return_and_one_with_an_expect_of_the_lint_are_still_needless() {
         assert_eq!(returns("fn f() -> u8 {\n    return 1;\n}\n"), 1);
         let mut c = Config::default();
+        c.set(Lint::DeadCode, Level::Allow);
         c.set(Lint::NeedlessReturn, Level::Warn);
         // The expect is fulfilled by the finding, which it then allows: no output, as in clippy.
         let expect = "fn f() -> u8 {\n    #[expect(clippy::needless_return)]\n    return 1;\n}\n";
         assert_eq!(lint_source(expect, &c), []);
+    }
+}
+
+#[cfg(test)]
+mod names_any_tests {
+    use super::*;
+
+    /// One that is on by default would have every call of a library's macro expanded, in every run.
+    #[test]
+    fn those_of_any_call_are_off_by_default() {
+        let on: Vec<_> = OF_ANY_CALL.iter().filter(|l| l.default_level() != Level::Allow).map(|l| l.name()).collect();
+        assert!(on.is_empty(), "{on:?}");
+    }
+
+    #[test]
+    fn a_function_with_a_lints_name_in_its_own_names_no_lint() {
+        for text in [
+            "fs::create_dir_all(p)",
+            "fs::create_dir(p)",
+            "clippy::create_dirs",
+            "my_clippy::create_dir",
+            "clippy::all",
+            "clippy",
+            "clippy::",
+        ] {
+            assert!(!names_any(text, OF_ANY_CALL), "{text}");
+        }
+        for text in ["#![warn(clippy::create_dir)]", "#[deny(clippy::all, clippy :: try_err)]", "clippy::\n    try_err"] {
+            assert!(names_any(text, OF_ANY_CALL), "{text}");
+        }
     }
 }

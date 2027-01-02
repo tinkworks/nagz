@@ -164,3 +164,95 @@ pub mod its_nested {
         }
     }
 }
+
+pub struct ItsAliased;
+type ItsAlias = ItsAliased;
+type ItsAliasAgain = ItsAlias;
+
+impl ItsAliasAgain {
+    fn to_string(&self) -> String { //~ clippy::inherent_to_string
+        String::new()
+    }
+}
+
+pub fn body_with_an_alias() {
+    struct ItsInnerAliased<T>(T);
+    type ItsInnerAlias = ItsInnerAliased<u8>;
+    impl ItsInnerAlias {
+        fn to_string(&self) -> String { //~ clippy::inherent_to_string
+            String::new()
+        }
+    }
+}
+
+pub mod its_elsewhere {
+    #[derive(Debug, Clone)]
+    pub struct ItsElsewhere;
+    pub struct ItsImported;
+    pub struct ItsOfAnAlias;
+    pub struct ItsGlobbed;
+    pub struct ItsShown;
+
+    impl std::fmt::Display for ItsShown {
+        fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            Ok(())
+        }
+    }
+}
+
+impl its_elsewhere::ItsElsewhere {
+    fn to_string(&self) -> String { //~ clippy::inherent_to_string
+        String::new()
+    }
+}
+
+use its_elsewhere::ItsImported;
+
+impl ItsImported {
+    fn to_string(&self) -> String { //~ clippy::inherent_to_string
+        String::new()
+    }
+}
+
+type ItsAliasElsewhere = its_elsewhere::ItsOfAnAlias;
+
+impl ItsAliasElsewhere {
+    fn to_string(&self) -> String { //~ clippy::inherent_to_string
+        String::new()
+    }
+}
+
+pub mod its_beside_a_macro {
+    pub mod made {
+        macro_rules! its_function {
+            () => {
+                pub fn its_made() {}
+            };
+        }
+        its_function!();
+    }
+    use self::made::*;
+    pub struct ItsBesideAMacro;
+
+    impl ItsBesideAMacro {
+        fn to_string(&self) -> String { //~ clippy::inherent_to_string
+            String::new()
+        }
+    }
+}
+
+pub mod its_glob {
+    use super::its_elsewhere::*;
+
+    impl ItsGlobbed {
+        fn to_string(&self) -> String { //~ clippy::inherent_to_string
+            String::new()
+        }
+    }
+
+    impl ItsShown {
+        fn to_string(&self) -> String {
+            String::new()
+        }
+    }
+}

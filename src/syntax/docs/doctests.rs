@@ -8,6 +8,10 @@ use pulldown_cmark::{BrokenLink, CodeBlockKind, CowStr, Event, Options, Parser, 
 use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
 use std::ops::Range;
 
+/// rustdoc's `main_body_opts`, without smart punctuation, as clippy has them.
+pub(super) const OPTIONS: Options =
+    Options::ENABLE_TABLES.union(Options::ENABLE_FOOTNOTES).union(Options::ENABLE_STRIKETHROUGH).union(Options::ENABLE_TASKLISTS);
+
 /// What the markdown says, as the place where it is in the file and the lint.
 pub(super) struct Found {
     pub(super) lint: Lint,
@@ -71,11 +75,10 @@ pub(super) fn check(doc: &str, fragments: &[Fragment], place: &dyn Fn(&Range<usi
     if !(doc.contains("main") || doc.contains("#[test]") || doc.contains("[^")) {
         return Vec::new();
     }
-    let options = Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut fake = |_: BrokenLink<'_>| Some((CowStr::from("fake"), CowStr::from("fake")));
     let mut out = Vec::new();
     let (mut code, mut in_link, mut ticks_unbalanced): (Option<CodeTags>, Option<CowStr<'_>>, bool) = (None, None, false);
-    for (event, range) in Parser::new_with_broken_link_callback(doc, options, Some(&mut fake)).into_offset_iter() {
+    for (event, range) in Parser::new_with_broken_link_callback(doc, OPTIONS, Some(&mut fake)).into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(kind)) => {
                 code = Some(match kind {

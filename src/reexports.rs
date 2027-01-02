@@ -8,13 +8,14 @@
 
 use crate::builds::Features;
 use crate::cfg;
-use crate::files::{Files, lexical};
-use crate::krate::Crate;
+use crate::files::{Files, named_in};
+use crate::krate::{Crate, Cut};
 use crate::manifest::{self, dependency_tables};
 use crate::modtree::inside;
 use crate::outline::{Attrs, Item, Mod, Outline, Use, Vis};
 use crate::syntax::scan::places;
 use crate::targets::targets;
+use crate::trail::Trail;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -32,17 +33,51 @@ pub(crate) struct Reexports {
     pub(crate) crates: BTreeSet<String>,
     /// The last names of the paths that end in another one in std.
     pub(crate) renamed: BTreeSet<String>,
+    /// The libraries that may hand on more than `paths` says, by their names.
+    unsure: BTreeMap<String, Unsure>,
 }
+
+/// What a library may hand on, in a way that nagz doesn't follow or that its source isn't there to tell.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Unsure {
+    /// How a path through the library may end, and the item in std that it is then.
+    pub(crate) ends: BTreeSet<Reexport>,
+    /// The paths of the library's own items, with its name, which are no other's.
+    pub(crate) own: BTreeSet<Vec<String>>,
+    /// The library's source isn't there.
+    pub(crate) missing: bool,
+}
+
+/// How the message of a finding starts that stands for a call of which nagz can't tell what it is: the run says it among what it
+/// didn't check ([`crate::Report::maybe_disallowed`]), and it is no finding there.
+pub(crate) const UNDECIDED: char = '\0';
 
 impl Reexports {
     pub(crate) fn of(paths: BTreeSet<Reexport>) -> Reexports {
         let crates = paths.iter().filter_map(|(path, _)| path.first().cloned()).collect();
         let renamed = paths.iter().filter(|(path, item)| path.last() != item.last()).filter_map(|(path, _)| path.last().cloned()).collect();
-        Reexports { paths: paths.into_iter().collect(), crates, renamed }
+        Reexports { paths: paths.into_iter().collect(), crates, renamed, unsure: BTreeMap::new() }
+    }
+
+    /// This, and what the libraries `unsure` may hand on.
+    pub(crate) fn and_maybe(mut self, unsure: BTreeMap<String, Unsure>) -> Reexports {
+        self.crates.extend(unsure.keys().cloned());
+        let ends = unsure.values().flat_map(|one| &one.ends);
+        self.renamed.extend(ends.filter(|(end, item)| end.last() != item.last()).filter_map(|(end, _)| end.last().cloned()));
+        self.unsure = unsure;
+        self
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.paths.is_empty()
+        self.paths.is_empty() && self.unsure.is_empty()
+    }
+
+    /// The items in std that `path` may be by what its library hands on, when nagz can't tell, and whether that is since the
+    /// library's source isn't there.
+    pub(crate) fn may_be(&self, path: &[String]) -> Option<(impl Iterator<Item = &Vec<String>>, bool)> {
+        let (first, rest) = path.split_first()?;
+        let one = self.unsure.get(first).filter(|one| !(2..=path.len()).any(|n| one.own.contains(&path[..n])))?;
+        Some((one.ends.iter().filter(|(end, _)| rest.ends_with(end)).map(|(_, item)| item), one.missing))
     }
 
     /// The path in std that `path` is, by the longest start of it that a library hands on: what is below that is std's.
@@ -61,13 +96,24 @@ pub(crate) struct Exports {
     names: BTreeMap<Vec<String>, Vec<String>>,
     /// The modules with a glob of std's: the module, the path of the glob, and the names there that hide the glob's.
     globs: Vec<(Vec<String>, Vec<String>, Hidden)>,
+    /// The items of its own that have one of the names in [`Suspects::names`].
+    pub(crate) own: BTreeSet<Vec<String>>,
+}
+
+/// What [`exports`] looks out for among a library's own items.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Suspects {
+    /// The names under which the library may hand on something of std's.
+    pub(crate) names: BTreeSet<String>,
+    /// The files that may do so: what one has that isn't parsed isn't known to be its own.
+    pub(crate) files: HashSet<PathBuf>,
 }
 
 impl Exports {
     /// Those that the configured paths `wanted` go through, under the crate's name `krate`.
-    pub(crate) fn under<'w>(&self, krate: &str, wanted: impl Iterator<Item = &'w str> + Clone) -> BTreeSet<Reexport> {
+    pub(crate) fn under<'w>(&self, krate: &str, wanted: impl Iterator<Item = &'w Vec<String>>) -> BTreeSet<Reexport> {
         let named = |path: &[String]| std::iter::once(krate.to_string()).chain(path.iter().cloned()).collect::<Vec<_>>();
-        let wanted: Vec<Vec<String>> = wanted.map(|w| of_std(&w.split("::").map(String::from).collect::<Vec<_>>())).collect();
+        let wanted: Vec<&Vec<String>> = wanted.collect();
         let mut out = BTreeSet::new();
         for (path, item) in &self.names {
             if wanted.iter().any(|w| w.starts_with(&of_std(item))) {
@@ -87,7 +133,7 @@ impl Exports {
 }
 
 /// `path` with `core` and `alloc` as `std`.
-fn of_std(path: &[String]) -> Vec<String> {
+pub(crate) fn of_std(path: &[String]) -> Vec<String> {
     let mut out = path.to_vec();
     if let Some(first) = out.first_mut().filter(|f| matches!(f.as_str(), "core" | "alloc")) {
         *first = "std".to_string();
@@ -95,7 +141,7 @@ fn of_std(path: &[String]) -> Vec<String> {
     out
 }
 
-fn is_std(name: &str) -> bool {
+pub(crate) fn is_std(name: &str) -> bool {
     matches!(name, "std" | "core" | "alloc")
 }
 
@@ -103,7 +149,7 @@ fn is_std(name: &str) -> bool {
 const NEAR: usize = 256;
 
 /// Where what follows the `pub` or `pub(..)` at `at` starts, after the spaces.
-fn after_vis(text: &str, at: usize) -> Option<usize> {
+pub(crate) fn after_vis(text: &str, at: usize) -> Option<usize> {
     let skip = |at: usize| text.len() - text[at..].trim_start().len();
     let from = skip(at + 3);
     if !text[from..].starts_with('(') {
@@ -119,7 +165,7 @@ fn after_pub(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// May an item start at `at`, by what is before it on its line? What a string or a sentence quotes has something else there.
-fn may_start_an_item(text: &str, at: usize) -> bool {
+pub(crate) fn may_start_an_item(text: &str, at: usize) -> bool {
     let (mut quotes, mut last) = (0, None);
     for b in text.as_bytes()[..at].iter().rev().take(NEAR).take_while(|b| **b != b'\n') {
         quotes += usize::from(*b == b'"');
@@ -231,6 +277,15 @@ pub(crate) fn given(items: &[Item]) -> Vec<(usize, String)> {
     out
 }
 
+/// The items of std's that the paths in `text`, one or a file of them, name: each path from `std`.
+pub(crate) fn items_of(text: &str) -> BTreeSet<Vec<String>> {
+    let starts = ["std::", "core::", "alloc::"].into_iter().flat_map(|root| text.match_indices(root).map(|(at, _)| at));
+    let starts = starts.filter(|at| !text[..*at].ends_with(|c| in_word(c) || c == ':'));
+    let paths = starts.map(|at| &text[at..]).map(|rest| &rest[..rest.find(|c| !in_word(c) && c != ':').unwrap_or(rest.len())]);
+    let paths = paths.map(|path| of_std(&path.split("::").map(String::from).collect::<Vec<_>>()));
+    paths.filter(|path| path.len() > 2 && path.iter().all(|name| !name.is_empty())).collect()
+}
+
 /// The modules of std's that the paths in `text`, one or a file of them, start in.
 pub(crate) fn modules_of(text: &str) -> BTreeSet<String> {
     let after =
@@ -239,7 +294,7 @@ pub(crate) fn modules_of(text: &str) -> BTreeSet<String> {
     first.filter(|module| !module.is_empty()).map(String::from).collect()
 }
 
-fn in_word(c: char) -> bool {
+pub(crate) fn in_word(c: char) -> bool {
     c == '_' || c.is_alphanumeric()
 }
 
@@ -298,9 +353,14 @@ impl<'a> Manifests<'a> {
         Manifests { files, read: HashMap::new() }
     }
 
-    fn of(&mut self, dir: &Path) -> &Table {
+    pub(crate) fn of(&mut self, dir: &Path) -> &Table {
         let read = || self.files.text(&dir.join("Cargo.toml")).map_or_default(|text| manifest::table(&text));
         self.read.entry(dir.to_path_buf()).or_insert_with(read)
+    }
+
+    /// The names that the package in `dir` gives its dependencies.
+    pub(crate) fn names(&mut self, dir: &Path) -> BTreeSet<String> {
+        dependency_tables(self.of(dir)).map(|(_, key, _)| key.replace('-', "_")).collect()
     }
 
     /// The libraries of the tree that the crates of the package in `dir` name: its dependencies by a `path`, and its own. Each
@@ -313,7 +373,7 @@ impl<'a> Manifests<'a> {
         for (_, key, own) in dependency_tables(self.of(dir)) {
             let inherits = own.get("workspace").and_then(Value::as_bool) == Some(true);
             let (from, says) = if inherits { (root, shared.as_ref().and_then(|s| s.get(key))) } else { (dir, Some(own)) };
-            let to = text(says, "path").map(|path| lexical(&from.join(path))).filter(|to| inside(root, to));
+            let to = text(says, "path").map(|path| named_in(from, path)).filter(|to| inside(root, to));
             let renamed = text(says, "package").is_some_and(|package| package != key);
             named.extend(to.map(|to| (key.replace('-', "_"), renamed, to)));
         }
@@ -330,19 +390,21 @@ impl<'a> Manifests<'a> {
 }
 
 /// The name that the manifest `doc` gives the package's library.
-fn library_name(doc: &Table) -> Option<String> {
+pub(crate) fn library_name(doc: &Table) -> Option<String> {
     let of = |table: &str| doc.get(table)?.get("name")?.as_str();
     of("lib").or_else(|| of("package")).map(|name| name.replace('-', "_"))
 }
 
 /// What the library of the package in `dir` hands on, with the features `on`. `text` gives the text of a file, and `outline` its
 /// outline.
+/// `suspects` says which of its own items are asked for.
 pub(crate) fn exports<T: AsRef<str>>(
     dir: &Path,
-    files: &dyn Files,
+    (files, cut): (&dyn Files, &Cut),
     on: &Features,
     text: &dyn Fn(&Path) -> Option<T>,
     outline: &dyn Fn(&Path, &str) -> Outline,
+    suspects: &Suspects,
 ) -> Exports {
     // In edition 2015 a path starts elsewhere.
     let Some(lib) = targets(dir, files).into_iter().find(|t| t.lib && !t.edition_2015) else { return Exports::default() };
@@ -350,7 +412,7 @@ pub(crate) fn exports<T: AsRef<str>>(
     // The files that hand nothing on: what they have of a name is their own, and they aren't parsed.
     let mut own: HashSet<PathBuf> = HashSet::new();
     let krate = loop {
-        let krate = Crate::walk(&lib.root, &Attrs::default(), &outlines, files);
+        let krate = Crate::walk(&lib.root, &Attrs::default(), &outlines, files, cut);
         let missing: Vec<PathBuf> = krate.missing.iter().filter(|p| !outlines.contains_key(*p)).cloned().collect();
         if missing.is_empty() {
             break krate;
@@ -368,8 +430,8 @@ pub(crate) fn exports<T: AsRef<str>>(
             outlines.insert(path, found);
         }
     };
-    let names =
-        Names { tables: krate.modules.iter().map(|m| Given::of(m.items)).collect(), krate: &krate, on, own: &own, fuel: Cell::new(FUEL) };
+    let tables = krate.modules.iter().map(|m| Given::of(m.items)).collect();
+    let names = Names { tables, krate: &krate, on, own: &own, suspects, fuel: Cell::new(FUEL) };
     let mut out = Exports::default();
     names.export(0, &mut Vec::new(), &mut vec![0], &mut out);
     // One that isn't read to its end may lack the name that hides another.
@@ -392,6 +454,8 @@ enum Meaning {
     Std(Vec<String>),
     /// A module of the library.
     Module(usize),
+    /// An item that the library itself has: it is none of std's.
+    Own,
     /// Something else, or nobody can tell.
     Other,
 }
@@ -438,6 +502,7 @@ struct Names<'c, 'a> {
     tables: Vec<Given<'a>>,
     on: &'c Features,
     own: &'c HashSet<PathBuf>,
+    suspects: &'c Suspects,
     fuel: Cell<usize>,
 }
 
@@ -454,9 +519,9 @@ impl Names<'_, '_> {
     }
 
     /// `None` too when no work is left.
-    fn holds(&self, cfgs: &[String]) -> Option<bool> {
+    fn holds(&self, cfgs: &Trail) -> Option<bool> {
         // A predicate is read for each host.
-        if !self.spend(1 + cfgs.iter().map(String::len).sum::<usize>() / 16) {
+        if !self.spend(1 + cfgs.weight() / 16) {
             return None;
         }
         cfg::on_hosts(cfgs.iter().map(String::as_str), self.on)
@@ -464,32 +529,46 @@ impl Names<'_, '_> {
 
     /// What `name` is in the module `m`, `None` when nothing there gives it. `public` asks for what other crates see.
     fn lookup(&self, m: usize, name: &str, public: bool, depth: usize) -> Option<Meaning> {
-        if depth > DEEPEST || !self.spend(1) || self.own.contains(self.krate.modules[m].file) {
+        if depth > DEEPEST || !self.spend(1) {
             return Some(Meaning::Other);
         }
+        let file = self.krate.modules[m].file;
+        if self.own.contains(file) {
+            return Some(if self.suspects.files.contains(file) { Meaning::Other } else { Meaning::Own });
+        }
         let mut found: Vec<Meaning> = Vec::new();
+        // An item that only some builds have hides nothing in the others.
+        let mut is_sure = true;
         for &i in self.tables[m].items.get(name).into_iter().flatten() {
             let (vis, meanings) = self.meanings(m, i, depth);
             for (holds, meaning) in meanings {
+                let is_seen = !public || vis == Vis::Public;
+                is_sure &= holds.is_some();
                 match holds {
                     Some(false) => {}
-                    Some(true) if !public || vis == Vis::Public => found.push(meaning()),
-                    _ => found.push(Meaning::Other),
+                    Some(true) if is_seen => found.push(meaning()),
+                    // Where it is there and seen, it is the library's own: a constructor may be private where its type isn't.
+                    _ => found.push(if meaning() == Meaning::Own { Meaning::Own } else { Meaning::Other }),
                 }
             }
         }
-        if found.is_empty() {
+        if found.is_empty() || !is_sure {
+            let is_there = !found.is_empty();
             for glob in &self.tables[m].globs {
+                // It gives others nothing in the builds that lack the item.
+                if is_there && public && glob.vis != Vis::Public {
+                    continue;
+                }
                 match self.holds(&glob.cfg) {
                     Some(false) => continue,
                     Some(true) => {}
                     None => return Some(Meaning::Other),
                 }
-                match self.resolve(m, &glob.path, depth + 1) {
+                match self.resolve(m, &glob.path.names(), depth + 1) {
                     Meaning::Module(t) => found.extend(self.lookup(t, name, true, depth + 1)),
                     // Whether std has the name isn't known here, only when it is asked for ([`Exports::globs`]).
-                    Meaning::Std(_) => {}
-                    Meaning::Other => found.push(Meaning::Other),
+                    Meaning::Std(_) if is_sure => {}
+                    Meaning::Std(_) | Meaning::Own | Meaning::Other => found.push(Meaning::Other),
                 }
                 if public && glob.vis != Vis::Public && !found.is_empty() {
                     return Some(Meaning::Other);
@@ -508,7 +587,9 @@ impl Names<'_, '_> {
     fn meanings<'s>(&'s self, m: usize, i: usize, depth: usize) -> (Vis, Vec<(Option<bool>, Box<dyn Fn() -> Meaning + 's>)>) {
         let module = &self.krate.modules[m];
         let other =
-            |cfg: &[String]| -> Vec<(Option<bool>, Box<dyn Fn() -> Meaning + 's>)> { vec![(self.holds(cfg), Box::new(|| Meaning::Other))] };
+            |cfg: &Trail| -> Vec<(Option<bool>, Box<dyn Fn() -> Meaning + 's>)> { vec![(self.holds(cfg), Box::new(|| Meaning::Other))] };
+        let own =
+            |cfg: &Trail| -> Vec<(Option<bool>, Box<dyn Fn() -> Meaning + 's>)> { vec![(self.holds(cfg), Box::new(|| Meaning::Own))] };
         match &module.items[i] {
             Item::Mod(found) => {
                 let children = module.children.get(&i).map_or(&[][..], Vec::as_slice);
@@ -520,23 +601,25 @@ impl Names<'_, '_> {
                 };
                 (found.vis, children.iter().map(one).collect())
             }
-            Item::Use(u) => (u.vis, vec![(self.holds(&u.cfg), Box::new(move || self.resolve(m, &u.path, depth + 1)))]),
-            Item::Fn { vis, cfg, .. } | Item::Type { vis, cfg, .. } | Item::Value { vis, cfg, .. } => (*vis, other(cfg)),
-            Item::Trait { vis, attrs, .. } => (*vis, other(&attrs.cfg)),
-            _ => (Vis::Private, other(&[])),
+            Item::Use(u) => (u.vis, vec![(self.holds(&u.cfg), Box::new(move || self.resolve(m, &u.path.names(), depth + 1)))]),
+            // Another name for something.
+            Item::Type { vis, cfg, alias, .. } if !alias.is_empty() => (*vis, other(cfg)),
+            Item::Fn { vis, cfg, .. } | Item::Type { vis, cfg, .. } | Item::Value { vis, cfg, .. } => (*vis, own(cfg)),
+            Item::Trait { vis, attrs, .. } => (*vis, own(&attrs.cfg)),
+            _ => (Vis::Private, other(&Trail::new())),
         }
     }
 
     /// What the path of a `use` in the module `m` leads to.
-    fn resolve(&self, m: usize, path: &[String], depth: usize) -> Meaning {
-        if !self.spend_on(path) {
+    fn resolve(&self, m: usize, path: &[&str], depth: usize) -> Meaning {
+        if !self.spend(path.iter().map(|name| name.len()).sum::<usize>() / 64) {
             return Meaning::Other;
         }
         let mut at = m;
         let mut rest = path;
         let mut from_here = false;
         while let Some((first, more)) = rest.split_first() {
-            at = match first.as_str() {
+            at = match *first {
                 "crate" => 0,
                 "self" => at,
                 "super" => match self.krate.modules[at].parent {
@@ -554,19 +637,21 @@ impl Names<'_, '_> {
             _ => (first, more, false),
         };
         // A glob or a macro that gave the name of a crate would make it ambiguous, which rustc refuses.
-        let is_the_crate = is_std(first) && !from_here && (external || !self.tables[at].items.contains_key(first.as_str()));
+        let is_the_crate = is_std(first) && !from_here && (external || !self.tables[at].items.contains_key(first));
         let mut meaning = match () {
-            () if is_the_crate => Meaning::Std(vec![first.clone()]),
+            () if is_the_crate => Meaning::Std(vec![(*first).to_string()]),
             () if external => return Meaning::Other,
             () => self.lookup(at, first, false, depth).unwrap_or(Meaning::Other),
         };
         for name in more {
             meaning = match meaning {
                 Meaning::Std(mut path) => {
-                    path.push(name.clone());
+                    path.push((*name).to_string());
                     Meaning::Std(path)
                 }
                 Meaning::Module(t) => self.lookup(t, name, false, depth + 1).unwrap_or(Meaning::Other),
+                // What an item of the library's has below it is the library's too.
+                Meaning::Own => return Meaning::Own,
                 Meaning::Other => return Meaning::Other,
             };
         }
@@ -589,7 +674,7 @@ impl Names<'_, '_> {
         for glob in &table.globs {
             all &= match (self.holds(&glob.cfg), glob.vis == Vis::Public) {
                 (Some(false), _) => true,
-                (Some(true), public) => match self.resolve(m, &glob.path, 1) {
+                (Some(true), public) => match self.resolve(m, &glob.path.names(), 1) {
                     Meaning::Module(t) if public => self.given(t, seen, names, globs),
                     Meaning::Std(path) if public => {
                         globs.insert(path);
@@ -616,6 +701,7 @@ impl Names<'_, '_> {
                     self.export(t, path, around, out);
                     around.pop();
                 }
+                Some(Meaning::Own) if self.suspects.names.contains(name) && self.spend_on(path) => drop(out.own.insert(path.clone())),
                 _ => {}
             }
             path.pop();
@@ -642,14 +728,24 @@ mod tests {
         let files = Memory::new(all);
         let on: BTreeSet<String> = features.iter().map(ToString::to_string).collect();
         let text = |path: &Path| files.text(path);
-        exports(Path::new(""), &files, &on, &text, &|_, text| outline(text, 2024))
+        exports(
+            Path::new(""),
+            (&files, &crate::krate::Cut::default()),
+            &on,
+            &text,
+            &|_, text| outline(text, 2024),
+            &super::Suspects::default(),
+        )
     }
 
     /// What a library of `files` hands on of `Instant` and `sleep`, as `path = item`.
     fn handed_on(files: &[(&str, &str)], features: &[&str]) -> Vec<String> {
         let found = exported(files, features);
-        let wanted = ["std::time::Instant::now", "std::thread::sleep"];
-        found.under("shim", wanted.into_iter()).into_iter().map(|(p, i)| format!("{} = {}", p.join("::"), i.join("::"))).collect()
+        found
+            .under("shim", super::items_of("std::time::Instant::now std::thread::sleep").iter())
+            .into_iter()
+            .map(|(p, i)| format!("{} = {}", p.join("::"), i.join("::")))
+            .collect()
     }
 
     fn of(text: &str) -> Vec<String> {

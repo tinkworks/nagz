@@ -1,6 +1,6 @@
 //! `pointers_in_nomem_asm_block`: a pointer that goes into an `asm!` whose options say that it touches no memory.
 
-use super::super::arguments::Inner;
+use super::super::arguments::{Above, Inner};
 use super::super::bare;
 use super::super::idioms::resolve::{Mode, Ns, resolve};
 use super::disallowed::{binding, starts_with_generic, type_of, written_type};
@@ -33,7 +33,7 @@ pub(super) fn check(call: &SyntaxNode, name: &SyntaxToken, tree: &SyntaxNode, ye
                 let message = "passing pointers to nomem asm block\n  \
                                = note: the option `nomem` means that no memory write or read happens inside the asm! block\n  \
                                = note: if this is intentional and no pointers are read or written to, consider allowing the lint";
-                sink(Lint::PointersInNomemAsmBlock, start, message.into(), Vec::new());
+                sink(Lint::PointersInNomemAsmBlock, start, message.into(), Above::default());
                 return;
             }
         }
@@ -53,9 +53,10 @@ fn is_nomem(piece: &[SyntaxElement]) -> bool {
     name.text() == "options" && list.children_with_tokens().filter_map(NodeOrToken::into_token).any(|t| t.text() == "nomem")
 }
 
-/// The place and the text of the value that `piece` puts in, when it is an operand that does.
+/// The place of `piece`, its name if it has one, and the text of the value that it puts in, when it is an operand that does.
 fn operand(piece: &[SyntaxElement]) -> Option<(TextSize, String)> {
     let named = matches!(piece, [_, equals, ..] if equals.kind() == SyntaxKind::EQ);
+    let start = piece.first()?.text_range().start();
     let piece = if named { &piece[2..] } else { piece };
     let [NodeOrToken::Token(direction), NodeOrToken::Node(_), value @ ..] = piece else { return None };
     if !matches!(direction.text(), "in" | "inout" | "inlateout") {
@@ -71,7 +72,7 @@ fn operand(piece: &[SyntaxElement]) -> Option<(TextSize, String)> {
     let text = std::iter::successors(Some(first.clone()), SyntaxElement::next_sibling_or_token);
     let end = last.text_range().end();
     let text = text.take_while(|t| t.text_range().end() <= end).map(|t| t.to_string()).collect();
-    Some((direction.text_range().start(), text))
+    Some((start, text))
 }
 
 /// Is the value written `text` a pointer? `None` when it doesn't say.
@@ -145,7 +146,7 @@ mod tests {
         {
             assert_eq!(found("p: *const u8", &format!("asm!(\"\", {operand}, options(nomem))")), [(3, 10)], "{operand}");
         }
-        assert_eq!(found("p: fn()", "asm!(\"\", x = in(reg) p, options(nostack), options(pure, nomem))"), [(3, 14)]);
+        assert_eq!(found("p: fn()", "asm!(\"\", x = in(reg) p, options(nostack), options(pure, nomem))"), [(3, 10)]);
         assert_eq!(found("p: *mut u8", "std::arch::asm!(\"\", in(reg) 1,\n in(reg) p, options(nomem))"), [(4, 2)]);
     }
 

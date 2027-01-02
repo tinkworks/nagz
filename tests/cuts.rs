@@ -57,7 +57,37 @@ fn pieces() -> Vec<String> {
 /// The five on a result that is always the same and on a method's number (#111), as short, took 0.8% more.
 /// The 12 fixtures of the lints that forbid the use of something (#112), of four statements a function at most, took 1.9% more.
 /// The bodies and types of `from_over_into`'s fixture that its suggestions turn on (#108), as short, took 0.8% more.
-const BUDGET: u64 = 26_800_000;
+/// The nine fixtures of the lints on what a few constructs say (#112), of four statements a function at most, took 1.5% more.
+/// The eight of the lints on docs and on the layout of modules (#112), whose docs are long, took 3% more.
+/// The eight of the lints on names, shadowing and `mod.rs` (#112), of long functions, left the thinnest piece 49 cuts: 2.9% more.
+/// The eight of rustc's own lints (#113), of a few statements a function, took 1.1% more.
+/// The four on parentheses, braces and paths that do nothing (#113), of four statements a function at most, took 0.35% more.
+/// The one of `unexpected_cfgs` (#113), a longer one with many items, took 1.4% more.
+/// The one of `deprecated` (#113), whose items stand together in modules, left the thinnest piece 49 cuts: 1% more.
+/// The one of `unused_imports` (#113), a longer one of modules with many imports, left it 49 cuts: 0.7% more.
+/// The eight of the lints on paths, assembly and exports (#112), once beside those of rustc's own, left the thinnest piece 49 cuts: 1.4% more.
+/// The two of `dead_code` and `unused_macros` (#113), of short items in modules, left it 49 cuts: 1.3% more.
+/// The one of what macros write (#109), of 260 lines, took 5% more.
+/// The eight of the lints on values and the names of traits (#112), a few long functions among them, left the thinnest piece 48 cuts: 3% more.
+/// The nine that ask for the type of a value (#112), of 700 lines, left the thinnest piece 49 cuts: 1.5% more.
+/// These together, in main at 8bb9217, left it 49 cuts, and the case of #291 is on top: 0.3% more.
+/// The one of bodies that end in a call of the file's own macro (#42), of 55 short functions, left it 49 cuts: 1.2% more.
+/// The eight on arithmetic, casts and `drain` (#112), of 670 lines, left it 49 cuts: 1.8% more.
+/// The seven on floats, hash tables and what is written the long way round (#112), of 890 lines, left it 48 cuts: 2.9% more.
+/// The second one of what macros write (#109), of 110 lines, left it 49 cuts: 0.9% more.
+/// The six on how a value is handled (#112), of 650 lines, left it 49 cuts: 1.1% more.
+/// The five on the order of items, on `let`s and on strings (#112), of 790 lines, left it 49 cuts: 1.4% more.
+/// The five on comments, reads, pointers, names and enums (#112), of 1,628 lines, left it 48 cuts: 3.3% more.
+/// The five on assertions, floats, indices, traits and tuples (#112), of 1,400 lines of short functions, left it 48 cuts: 2.4% more.
+/// Their fixtures beside those of the third one of what macros write (#109) left it 49 cuts: 1% more.
+/// The fourth one of what macros write (#109), of 190 lines, left it 49 cuts: 1.3% more.
+/// The four on where an item is among the crate's modules (#112), of 890 lines of short items, left it 49 cuts: 1.3% more.
+/// The fifth one of what macros write (#109), of 180 lines, left it 49 cuts: 1% more.
+/// The sixth one of what macros write (#109), of 200 lines, is on top: 1% more.
+/// The seventh one of what macros write (#109) and the three on the crate that a path names (#112), together, left it 49 cuts: 0.5% more.
+/// The three of `use_self` and of a struct's pattern with a `..` (#112), of 620 lines, left it 49 cuts: 1.2% more.
+/// The cases of a body's import through the file's modules (#423), beside those of `unused_imports` (#421), left it 49 cuts: 0.5% more.
+const BUDGET: u64 = 41_600_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a
@@ -511,13 +541,16 @@ fn cut_at(text: &str, ends: &[usize], config: &Config) {
 /// The lints for an older edition, on their fixtures: the package's manifest says which edition it is.
 #[test]
 fn no_file_of_an_older_edition_that_is_cut_off_makes_a_lint_panic() {
-    let manifest = "[package]\nname = \"a\"\nedition = \"2021\"\n[lints.clippy]\nall = \"warn\"\n";
+    let seeded = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/seeded");
+    let of =
+        |edition| std::fs::read_dir(seeded.join(format!("edition-{edition}"))).expect("the fixtures").map(move |entry| (edition, entry));
     let mut cuts = 0;
-    for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/seeded/edition-2021")).expect("the fixtures") {
+    for (edition, entry) in of(2018).chain(of(2021)) {
+        let manifest = format!("[package]\nname = \"a\"\nedition = \"{edition}\"\n[lints.clippy]\nall = \"warn\"\n");
         let text = std::fs::read_to_string(entry.expect("an entry").path()).expect("a fixture");
         for item in text.split_inclusive("\n}\n") {
             for (end, _) in item.char_indices() {
-                let files = [("Cargo.toml", manifest), ("src/lib.rs", &item[..end])];
+                let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", &item[..end])];
                 let files = Memory::new(files.map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec())));
                 let report = lint_files(&files, &Config::with_every_preview(), &mut Cache::default(), 1);
                 assert_eq!((report.files, report.unchecked()), (1, vec![]), "cut after {:?}", &item[..end]);

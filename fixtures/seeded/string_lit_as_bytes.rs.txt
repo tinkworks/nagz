@@ -1,0 +1,59 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::string_lit_as_bytes)]
+
+fn literals() {
+    let a = "abc".as_bytes(); //~ clippy::string_lit_as_bytes
+    let a = r#"a"b"#.as_bytes(); //~ clippy::string_lit_as_bytes
+    let a = ("abc").as_bytes().len(); //~ clippy::string_lit_as_bytes
+    let a = "a\n".as_bytes(); //~ clippy::string_lit_as_bytes
+}
+
+fn lengths() {
+    let a = "12345678901234567890123456789012".as_bytes(); //~ clippy::string_lit_as_bytes
+    let a = "123456789012345678901234567890123".as_bytes();
+    let a = "é".as_bytes();
+    let a = "\u{e9}".as_bytes();
+}
+
+fn owned() {
+    let a = "abc".to_owned().into_bytes(); //~ clippy::string_lit_as_bytes
+    let a = ("abc".to_string()).into_bytes(); //~ clippy::string_lit_as_bytes
+    let a = "é".to_owned().into_bytes();
+    let a = String::from("abc").into_bytes();
+}
+
+fn files() {
+    let a = include_str!("string_lit_as_bytes/a.txt").as_bytes(); //~ clippy::string_lit_as_bytes
+    let a = std::include_str!("string_lit_as_bytes/a.txt").as_bytes();
+    let a = env!("CARGO_PKG_NAME").as_bytes();
+    let a = concat!("a", "b").as_bytes();
+}
+
+fn matched(b: &[u8]) {
+    match "abc".as_bytes() { _ => {} }
+    match { "abc".as_bytes() } { _ => {} }
+    match b { _ => "abc".as_bytes() }; //~ clippy::string_lit_as_bytes
+    if let b"abc" = "abc".as_bytes() {} //~ clippy::string_lit_as_bytes
+}
+
+fn in_expressions(b: &[u8]) {
+    for x in "abc".as_bytes() {} //~ clippy::string_lit_as_bytes
+    let a = b == "abc".as_bytes(); //~ clippy::string_lit_as_bytes
+    let a = if a { "abc".as_bytes() } else { b }; //~ clippy::string_lit_as_bytes
+    match b { x if x == "abc".as_bytes() => {} _ => {} } //~ clippy::string_lit_as_bytes
+}
+
+fn in_arguments(b: &[u8]) {
+    assert_eq!(b, "abc".as_bytes()); //~ clippy::string_lit_as_bytes
+    println!("{:?} {:?}", "a".as_bytes(), "b".to_string().into_bytes()); //~ clippy::string_lit_as_bytes
+    dbg!("abc".as_bytes());
+    let a = matches!("abc".as_bytes(), b"abc");
+}
+
+fn others(s: &str) {
+    let a = s.as_bytes();
+    let a = "abc".bytes();
+    let a = b"abc".as_slice();
+    let a = str::as_bytes("abc");
+}

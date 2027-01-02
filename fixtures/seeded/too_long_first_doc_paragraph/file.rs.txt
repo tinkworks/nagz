@@ -1,0 +1,4 @@
+//! A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+//! paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+//! all of what there is to say.
+//~^^^ clippy::too_long_first_doc_paragraph

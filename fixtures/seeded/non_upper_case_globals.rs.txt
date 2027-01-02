@@ -1,0 +1,63 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(non_upper_case_globals)]
+
+const lower: u8 = 1; //~ non_upper_case_globals
+const Camel: u8 = 1; //~ non_upper_case_globals
+const GOOD_ONE: u8 = 1;
+const _: u8 = 1;
+const É: u8 = 1;
+const é: u8 = 1; //~ non_upper_case_globals
+const r#in: u8 = 1; //~ non_upper_case_globals
+static a_static: u8 = 1; //~ non_upper_case_globals
+static mut a_mutable: u8 = 1; //~ non_upper_case_globals
+static FINE: u8 = 1;
+
+#[unsafe(no_mangle)]
+pub static exported_by_name: u8 = 1;
+
+#[used]
+static with_an_attribute: u8 = 1; //~ non_upper_case_globals
+
+unsafe extern "C" {
+    static foreign: u8;
+}
+
+trait T {
+    const of_a_trait: u8; //~ non_upper_case_globals
+    const with_a_value: u8 = 1; //~ non_upper_case_globals
+    const FINE: u8;
+}
+
+struct S;
+impl T for S {
+    const of_a_trait: u8 = 1;
+    const FINE: u8 = 1;
+}
+impl S {
+    const of_a_type: u8 = 1; //~ non_upper_case_globals
+}
+
+struct Array<const n: usize>([u8; n]); //~ non_upper_case_globals
+
+fn patterns(a: u8, b: Option<u8>) {
+    const in_a_body: u8 = 2; //~ non_upper_case_globals
+    match a {
+        lower => {} //~ non_upper_case_globals
+        in_a_body => {} //~ non_upper_case_globals
+        GOOD_ONE => {}
+        S::of_a_type => {}
+        _ => {}
+    }
+    if let Some(lower | Camel) = b {} //~ non_upper_case_globals
+}
+
+#[allow(non_upper_case_globals)]
+const allowed: u8 = 1;
+
+fn in_arguments() {
+    println!("{}", {
+        const in_it: u8 = 1; //~ non_upper_case_globals
+        in_it
+    });
+}

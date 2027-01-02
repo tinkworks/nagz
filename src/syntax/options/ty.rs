@@ -6,6 +6,7 @@
 //! strings and a few types of `std::fs` that keep or change a type. Where two things of one name could be meant, or anything
 //! else could be, the type is `Unknown`.
 
+use super::super::arguments::{OwnMacros, is_std};
 use super::super::idioms::around;
 use super::super::idioms::resolve::{Ns, std_path};
 use super::super::{Place, bare};
@@ -34,19 +35,78 @@ pub(in crate::syntax) enum Ty {
     Array(Box<Ty>, Length),
     Vec(Box<Ty>),
     /// A `VecDeque`, a `HashMap` or a `BTreeMap`, by what an index into it gives.
-    Keyed(Box<Ty>),
+    Keyed(Box<Ty>, Keys),
     /// A `Box`, an `Rc`, an `Arc`, a `Cow` or the guard of a lock.
-    Owner(Box<Ty>),
+    Owner(Box<Ty>, Pointer),
     /// A `Mutex` or an `RwLock`.
     Lock(Box<Ty>),
     /// A reference, and whether it is `&mut`.
     Ref(Box<Ty>, bool),
     /// The one struct, enum or union of this name in the file.
     Adt(String),
+    DirEntry,
     OpenOptions,
     File,
+    FileType,
     Metadata,
     Permissions,
+    Path,
+    PathBuf,
+    /// An `f32` or an `f64`: a [`Ty::Prim`] but for [`Cx::exact`], as is the next, and as those after it are an [`Ty::Unknown`] or a [`Ty::Named`].
+    Float,
+    /// An integer, where it is known to be one: what may be a `bool` or a `char` too is a [`Ty::Prim`] still.
+    Int(Sign),
+    /// A function, by its name or by a pointer to one.
+    Fn,
+    /// A `HashSet`, a `BTreeSet`, a `BinaryHeap` or a `LinkedList`.
+    Bag(Bag),
+    /// An iterator, and whether it is one of a `HashMap`'s or a `HashSet`'s own, such as its `keys`, with nothing around it.
+    Iter(bool),
+    /// The `Weak` of an `Rc` or an `Arc`.
+    Weak,
+    /// A `NonZero` of an integer.
+    NonZero,
+    /// The generic parameter of this name.
+    Param(String),
+    /// A `*const T` or a `*mut T`: a [`Ty::Unknown`] but for [`Cx::with_pointers`], as is the next.
+    Raw,
+    Tuple(Vec<Ty>),
+}
+
+/// Can an integer be negative?
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::syntax) enum Sign {
+    Signed,
+    Unsigned,
+    /// That of a literal without a suffix, which what is around it says.
+    Open,
+}
+
+/// Which type of std's a [`Ty::Bag`] is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::syntax) enum Bag {
+    BTreeSet,
+    BinaryHeap,
+    HashSet,
+    LinkedList,
+}
+
+/// Which type of std's a [`Ty::Keyed`] is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::syntax) enum Keys {
+    BTreeMap,
+    HashMap,
+    VecDeque,
+}
+
+/// Which type of std's a [`Ty::Owner`] is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::syntax) enum Pointer {
+    Arc,
+    Box,
+    Cow,
+    Guard,
+    Rc,
 }
 
 /// The length of an array, as written.
@@ -69,10 +129,43 @@ impl Ty {
         at
     }
 
+    /// Is it an integer that is known to be one, or a reference to one?
+    fn has_a_sign(&self) -> bool {
+        match self {
+            Ty::Int(_) => true,
+            Ty::Ref(inner, _) => inner.has_a_sign(),
+            _ => false,
+        }
+    }
+
+    /// Is it an integer, for a value that is divided, added to or an index: a `bool` or a `char` can't be?
+    pub(in crate::syntax) fn is_integer(&self) -> bool {
+        matches!(self, Ty::Prim | Ty::Int(_))
+    }
+
+    /// This type, read from another item than the one that asks: what a parameter of that item is given isn't known there.
+    pub(in crate::syntax) fn of_another_item(self) -> Ty {
+        let of = |inner: Box<Ty>| Box::new(inner.of_another_item());
+        match self {
+            Ty::Param(_) => Ty::Unknown,
+            Ty::Option(inner) => Ty::Option(of(inner)),
+            Ty::Result(inner) => Ty::Result(of(inner)),
+            Ty::Sure(inner) => Ty::Sure(of(inner)),
+            Ty::Slice(inner) => Ty::Slice(of(inner)),
+            Ty::Array(inner, length) => Ty::Array(of(inner), length),
+            Ty::Vec(inner) => Ty::Vec(of(inner)),
+            Ty::Keyed(inner, keys) => Ty::Keyed(of(inner), keys),
+            Ty::Owner(inner, pointer) => Ty::Owner(of(inner), pointer),
+            Ty::Lock(inner) => Ty::Lock(of(inner)),
+            Ty::Ref(inner, is_mut) => Ty::Ref(of(inner), is_mut),
+            other => other,
+        }
+    }
+
     /// Is a value of this type copied when it is used twice? `Unknown` is not known to be.
     pub(super) fn is_copy(&self) -> bool {
         match self {
-            Ty::Prim | Ty::Ref(_, false) => true,
+            Ty::Prim | Ty::Float | Ty::Int(_) | Ty::NonZero | Ty::Ref(_, false) => true,
             Ty::Option(inner) => inner.is_copy(),
             _ => false,
         }
@@ -89,6 +182,12 @@ pub(in crate::syntax) struct Cx<'a> {
     /// The node the question is about, which names are looked up from.
     at: SyntaxNode,
     fuel: Rc<Cell<u32>>,
+    /// Is a `file_type()` of an unknown type taken for a `DirEntry`'s ([`Cx::guessing_file_types`])?
+    guesses_file_types: bool,
+    /// Set for [`Cx::exact`]: which macros are the file's own.
+    exact: Option<&'a OwnMacros<'a>>,
+    /// Is a raw pointer told, and a tuple ([`Cx::with_pointers`])?
+    pointers: bool,
 }
 
 /// What a name written as a local is.
@@ -100,11 +199,36 @@ enum Local {
 
 impl<'a> Cx<'a> {
     pub(in crate::syntax) fn new(at: &SyntaxNode, outside: Option<&'a Place<'a>>) -> Cx<'a> {
-        Cx { facts: facts(at, outside), outside, at: at.clone(), fuel: Rc::new(Cell::new(FUEL)) }
+        Cx {
+            facts: facts(at, outside),
+            outside,
+            at: at.clone(),
+            fuel: Rc::new(Cell::new(FUEL)),
+            guesses_file_types: false,
+            exact: None,
+            pointers: false,
+        }
+    }
+
+    /// The same place, where what a `file_type()` of an unknown type gives is taken for the `Result<FileType, _>` of std's `DirEntry`. Only for a question about
+    /// the `FileType` in it: that of another crate may be an `Option`, as `ignore`'s is, or the `FileType` itself.
+    pub(in crate::syntax) fn guessing_file_types(self) -> Cx<'a> {
+        Cx { guesses_file_types: true, ..self }
+    }
+
+    /// The same place, where more is told: which type a float, a `Weak` and a parameter is, and what is made by std's own `new`s, by its macros and by
+    /// more of its methods. The lints that don't ask for it know a [`Ty`] without those.
+    pub(in crate::syntax) fn exact(self, own: &'a OwnMacros<'a>) -> Cx<'a> {
+        Cx { exact: Some(own), ..self }
+    }
+
+    /// The same place, where raw pointers and what a tuple holds are told too.
+    pub(in crate::syntax) fn with_pointers(self) -> Cx<'a> {
+        Cx { pointers: true, ..self }
     }
 
     /// The same place, for a question about the node `at`.
-    fn about(&self, at: &SyntaxNode) -> Cx<'a> {
+    pub(in crate::syntax) fn about(&self, at: &SyntaxNode) -> Cx<'a> {
         // The nodes of the file's own tree are looked up as they are; those of a macro's arguments from where they are.
         let same_tree = at.ancestors().last() == self.at.ancestors().last();
         Cx {
@@ -112,6 +236,9 @@ impl<'a> Cx<'a> {
             outside: if same_tree { self.outside } else { None },
             at: at.clone(),
             fuel: Rc::clone(&self.fuel),
+            guesses_file_types: self.guesses_file_types,
+            exact: self.exact,
+            pointers: self.pointers,
         }
     }
 
@@ -131,14 +258,18 @@ impl<'a> Cx<'a> {
             ast::Expr::ParenExpr(p) => p.expr().map_or(Ty::Unknown, |i| self.expr(&i)),
             ast::Expr::RefExpr(r) => match r.expr() {
                 Some(inner) if r.raw_token().is_none() => Ty::Ref(Box::new(self.expr(&inner)), r.mut_token().is_some()),
+                Some(_) if self.pointers => Ty::Raw,
                 _ => Ty::Unknown,
             },
             ast::Expr::PrefixExpr(p) => match (p.op_kind(), p.expr()) {
                 (Some(ast::UnaryOp::Deref), Some(inner)) => match self.expr(&inner) {
-                    Ty::Ref(inner, _) | Ty::Owner(inner) => *inner,
+                    Ty::Ref(inner, _) | Ty::Owner(inner, _) => *inner,
                     _ => Ty::Unknown,
                 },
-                (Some(ast::UnaryOp::Neg | ast::UnaryOp::Not), Some(inner)) if self.expr(&inner) == Ty::Prim => Ty::Prim,
+                (Some(ast::UnaryOp::Neg | ast::UnaryOp::Not), Some(inner)) => match self.expr(&inner) {
+                    number @ (Ty::Prim | Ty::Float | Ty::Int(_)) => number,
+                    _ => Ty::Unknown,
+                },
                 _ => Ty::Unknown,
             },
             ast::Expr::TryExpr(t) => match t.expr().map(|i| self.expr(&i).peeled()) {
@@ -146,6 +277,10 @@ impl<'a> Cx<'a> {
                 _ => Ty::Unknown,
             },
             ast::Expr::Literal(l) => match l.kind() {
+                ast::LiteralKind::FloatNumber(_) if self.exact.is_some() => Ty::Float,
+                // `1f32` is an integer to the parser.
+                ast::LiteralKind::IntNumber(n) if self.exact.is_some() && n.suffix().is_some_and(is_float_name) => Ty::Float,
+                ast::LiteralKind::IntNumber(n) if self.exact.is_some() => Ty::Int(n.suffix().and_then(sign_of).unwrap_or(Sign::Open)),
                 ast::LiteralKind::IntNumber(_)
                 | ast::LiteralKind::FloatNumber(_)
                 | ast::LiteralKind::Bool(_)
@@ -156,7 +291,10 @@ impl<'a> Cx<'a> {
             },
             ast::Expr::BinExpr(b) => self.binary(b),
             ast::Expr::CastExpr(c) => match c.ty() {
-                Some(ast::Type::PathType(t)) if t.path().is_some_and(|p| p.qualifier().is_none() && is_prim(&p)) => Ty::Prim,
+                Some(ast::Type::PathType(t)) if t.path().is_some_and(|p| p.qualifier().is_none() && is_prim(&p)) => {
+                    t.path().and_then(|p| path_names(&p)).map_or(Ty::Prim, |n| self.plain(&n[0]))
+                }
+                Some(t) if self.pointers => self.ty(&t),
                 _ => Ty::Unknown,
             },
             ast::Expr::PathExpr(p) => self.path_value(p),
@@ -180,36 +318,64 @@ impl<'a> Cx<'a> {
                 self.branches(i.then_branch().map(ast::Expr::BlockExpr).into_iter().chain([last]))
             }
             ast::Expr::MatchExpr(m) => self.branches(m.match_arm_list().into_iter().flat_map(|l| l.arms()).filter_map(|arm| arm.expr())),
+            ast::Expr::ArrayExpr(a) if self.exact.is_some() => self.array(a),
+            ast::Expr::TupleExpr(t) if self.pointers => Ty::Tuple(t.fields().map(|e| self.expr(&e)).collect()),
+            ast::Expr::RangeExpr(r) if self.exact.is_some() && ast::RangeItem::start(r).is_some() => Ty::Iter(false),
+            ast::Expr::MacroExpr(m) => self.exact.zip(m.macro_call()).map_or(Ty::Unknown, |(own, call)| written_by(&call, own)),
             _ => Ty::Unknown,
         }
     }
 
-    /// The type of a value that is one of `branches`: they have one type, so the first that is settled to be an `Option` or a
-    /// `Result` says it. Of another type a branch may be coerced to that of the rest.
+    /// The type of the number, the `bool` or the `char` called `name`.
+    fn plain(&self, name: &str) -> Ty {
+        match sign_of(name) {
+            _ if self.exact.is_none() => Ty::Prim,
+            Some(sign) => Ty::Int(sign),
+            None if is_float_name(name) => Ty::Float,
+            None => Ty::Prim,
+        }
+    }
+
+    /// The type of a value that is one of `branches`: they have one type, so the first that is settled to be an `Option`, a
+    /// `Result` or a `PathBuf` says it. Of another type a branch may be coerced to that of the rest.
     fn branches(&self, mut branches: impl Iterator<Item = ast::Expr>) -> Ty {
-        let settled = |t: &Ty| matches!(t, Ty::Option(_) | Ty::Result(_));
+        let settled = |t: &Ty| matches!(t, Ty::Option(_) | Ty::Result(_) | Ty::PathBuf);
         // What is inside may be known in another branch only.
         match branches.find_map(|e| Some(self.expr(&e)).filter(settled)) {
             Some(Ty::Option(_)) => Ty::Option(Box::new(Ty::Unknown)),
+            Some(Ty::PathBuf) => Ty::PathBuf,
             Some(_) => Ty::Result(Box::new(Ty::Unknown)),
             None => Ty::Unknown,
         }
+    }
+
+    /// `[a, b]` and `[a; 3]`.
+    fn array(&self, a: &ast::ArrayExpr) -> Ty {
+        let (first, length) = match a.kind() {
+            ast::ArrayExprKind::Repeat { initializer, repeat } => (initializer, self.length(repeat)),
+            ast::ArrayExprKind::ElementList(all) => {
+                let all: Vec<ast::Expr> = all.collect();
+                let length = u128::try_from(all.len()).map_or(Length::Unknown, Length::Is);
+                (all.into_iter().next(), length)
+            }
+        };
+        Ty::Array(Box::new(first.map_or(Ty::Unknown, |e| self.expr(&e))), length)
     }
 
     /// What an index into a value of a known type gives: an element, or a part for a range that is written as one.
     fn index(&self, i: &ast::IndexExpr) -> Ty {
         let (Some(base), Some(index)) = (i.base(), i.index().and_then(super::super::idioms::peel_parens)) else { return Ty::Unknown };
         let mut on = self.expr(&base).peeled();
-        while let Ty::Owner(inner) = on {
+        while let Ty::Owner(inner, _) = on {
             on = inner.peeled();
         }
         // A range that is only named gives a part too.
-        let by_number = || self.expr(&index) == Ty::Prim;
+        let by_number = || self.expr(&index).is_integer();
         match (on, matches!(index, ast::Expr::RangeExpr(_))) {
             (Ty::Slice(of) | Ty::Array(of, _) | Ty::Vec(of), true) => Ty::Slice(of),
             (Ty::Str | Ty::String, true) => Ty::Str,
             (Ty::Slice(of) | Ty::Array(of, _) | Ty::Vec(of), false) if by_number() => *of,
-            (Ty::Keyed(of), false) => *of,
+            (Ty::Keyed(of, _), false) => *of,
             _ => Ty::Unknown,
         }
     }
@@ -220,16 +386,26 @@ impl<'a> Cx<'a> {
             Some(BinaryOp::CmpOp(_) | BinaryOp::LogicOp(LogicOp::And | LogicOp::Or)) => {
                 // `==` on two types of one's own may be anything; of two numbers it is a `bool`.
                 match (b.lhs().map(|l| self.expr(&l)), b.rhs().map(|r| self.expr(&r))) {
-                    (Some(Ty::Prim), Some(Ty::Prim)) => Ty::Prim,
+                    (Some(Ty::Float), Some(Ty::Float)) => Ty::Prim,
+                    (Some(a), Some(b)) if a.is_integer() && b.is_integer() => Ty::Prim,
                     _ => Ty::Unknown,
                 }
             }
             Some(BinaryOp::ArithOp(op)) if !matches!(op, ArithOp::Shl | ArithOp::Shr) => {
                 match (b.lhs().map(|l| self.expr(&l)), b.rhs().map(|r| self.expr(&r))) {
                     (Some(Ty::Prim), Some(Ty::Prim)) => Ty::Prim,
+                    (Some(a), Some(b)) if self.exact.is_some() && (a.has_a_sign() || b.has_a_sign()) => of_both(&a.peeled(), &b.peeled()),
+                    // Only std's own `Add` is on a `String`.
+                    (Some(Ty::String), _) if self.exact.is_some() && op == ArithOp::Add => Ty::String,
+                    (Some(a), Some(b)) if a.clone().peeled() == Ty::Float && b.clone().peeled() == Ty::Float => Ty::Float,
                     _ => Ty::Unknown,
                 }
             }
+            // By any integer.
+            Some(BinaryOp::ArithOp(_)) if self.exact.is_some() => match b.lhs().map(|l| self.expr(&l).peeled()) {
+                Some(number @ Ty::Int(_)) => number,
+                _ => Ty::Unknown,
+            },
             _ => Ty::Unknown,
         }
     }
@@ -245,10 +421,23 @@ impl<'a> Cx<'a> {
         name.is_some_and(|n| matches!(self.local(bare(n.text()), p.syntax()), Local::Is(_)))
     }
 
+    /// The type of the variable `name` at the node that this is about.
+    pub(in crate::syntax) fn variable(&self, name: &str) -> Ty {
+        match self.local(name, &self.at) {
+            Local::Is(ty) => ty,
+            Local::Not => Ty::Unknown,
+        }
+    }
+
     fn path_value(&self, p: &ast::PathExpr) -> Ty {
         let Some(path) = p.path() else { return Ty::Unknown };
         if path.qualifier().is_some() {
-            return Ty::Unknown;
+            return match self.exact {
+                Some(_) if is_float_constant(&path) => Ty::Float,
+                Some(_) if self.is_method(&path, p.syntax()) => Ty::Fn,
+                Some(_) => self.integer_constant(&path),
+                None => Ty::Unknown,
+            };
         }
         let Some(name) = path.segment().and_then(|s| s.name_ref()).map(|n| bare(n.text()).to_string()) else { return Ty::Unknown };
         if name == "None" {
@@ -259,8 +448,43 @@ impl<'a> Cx<'a> {
         }
         match self.local(&name, p.syntax()) {
             Local::Is(ty) => ty,
-            Local::Not => self.constant(&name),
+            Local::Not => match self.constant(&name) {
+                Ty::Unknown if self.exact.is_some() && self.is_function(&name, p.syntax()) => Ty::Fn,
+                found => found,
+            },
         }
+    }
+
+    /// The type of a constant that std has on each integer: `u8::MAX`.
+    fn integer_constant(&self, path: &ast::Path) -> Ty {
+        let names = path_names(path).unwrap_or_default();
+        let (ty, name) = match names.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+            [ty, name] if !self.facts.declares_type(ty) => (*ty, *name),
+            ["std" | "core", ty, name @ ("MAX" | "MIN")] => (*ty, *name),
+            _ => return Ty::Unknown,
+        };
+        match (sign_of(ty), name) {
+            (Some(sign), "MAX" | "MIN") => Ty::Int(sign),
+            (Some(_), "BITS") => Ty::Int(Sign::Unsigned),
+            _ => Ty::Unknown,
+        }
+    }
+
+    /// Is `path` that of a function of a type of the file: `S::f`?
+    fn is_method(&self, path: &ast::Path, at: &SyntaxNode) -> bool {
+        let of = path.qualifier().and_then(|q| self.type_of_path(&q, at));
+        let name = path.segment().and_then(|s| s.name_ref());
+        matches!((of, name), (Some(Ty::Adt(adt)), Some(name)) if !self.methods_of(&adt, bare(name.text())).is_empty())
+    }
+
+    /// Is `name` that of a function of the module or the block around `at`?
+    fn is_function(&self, name: &str, at: &SyntaxNode) -> bool {
+        let is_it = |n: SyntaxNode| ast::Fn::cast(n).and_then(|f| f.name()).is_some_and(|n| bare(n.text()) == name);
+        around(at, self.outside)
+            .iter()
+            .take_while(|n| n.kind() != SyntaxKind::MODULE)
+            .filter(|n| matches!(n.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE))
+            .any(|scope| scope.children().any(is_it))
     }
 
     /// The type of a `const` or `static` of this name that the file has one of.
@@ -275,11 +499,25 @@ impl<'a> Cx<'a> {
     }
 
     fn call(&self, c: &ast::CallExpr) -> Ty {
-        let Some(ast::Expr::PathExpr(callee)) = c.expr().and_then(super::super::idioms::peel_parens) else { return Ty::Unknown };
+        let callee = match c.expr().and_then(super::super::idioms::peel_parens) {
+            Some(ast::Expr::PathExpr(callee)) => callee,
+            Some(ast::Expr::ClosureExpr(closure)) if self.exact.is_some() && closure.async_token().is_none() => {
+                return closure.body().map_or(Ty::Unknown, |body| self.expr(&body));
+            }
+            _ => return Ty::Unknown,
+        };
         let Some(path) = callee.path() else { return Ty::Unknown };
         let node = c.syntax();
         let names = path_names(&path);
         let Some(names) = names else { return Ty::Unknown };
+        // Those of `std::mem`, by any import, or by the prelude since Rust 1.80.
+        if self.exact.is_some()
+            && names.last().is_some_and(|n| {
+                matches!(n.as_str(), "align_of" | "align_of_val" | "size_of" | "size_of_val") && !self.facts.defs.contains_key(n)
+            })
+        {
+            return Ty::Int(Sign::Unsigned);
+        }
         match names.as_slice() {
             [one] => match one.as_str() {
                 "Some" if self.is_prelude("Some") => {
@@ -302,22 +540,27 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// The function `name` of the module around `at` (or of a block around it), when the file has one with a written return type.
+    /// The type that the function `name` of the module around `at` (or of a block around it) returns, when the file has one with a written return type.
     fn free_function(&self, name: &str, at: &SyntaxNode) -> Ty {
+        self.agree(&self.functions(name, at))
+    }
+
+    /// The functions called `name` of the module around `at`, or of a block around it.
+    pub(in crate::syntax) fn functions(&self, name: &str, at: &SyntaxNode) -> Vec<ast::Fn> {
         // A binding of the name hides any function of it.
         if !matches!(self.about(at).local(name, at), Local::Not) {
-            return Ty::Unknown;
+            return Vec::new();
         }
         for scope in around(at, self.outside) {
             if matches!(scope.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE) {
                 let found: Vec<ast::Fn> =
                     scope.children().filter_map(ast::Fn::cast).filter(|f| f.name().is_some_and(|n| bare(n.text()) == name)).collect();
                 if !found.is_empty() {
-                    return self.agree(&found);
+                    return found;
                 }
             }
         }
-        Ty::Unknown
+        Vec::new()
     }
 
     /// The return type that all of `functions` write, or `Unknown`.
@@ -328,11 +571,11 @@ impl<'a> Cx<'a> {
     }
 
     /// What `function` returns, as it writes it.
-    fn returned(&self, function: &ast::Fn) -> Ty {
+    pub(in crate::syntax) fn returned(&self, function: &ast::Fn) -> Ty {
         if function.async_token().is_some() {
             return Ty::Unknown;
         }
-        function.ret_type().and_then(|r| r.ty()).map_or(Ty::Unknown, |t| self.about(function.syntax()).ty(&t))
+        function.ret_type().and_then(|r| r.ty()).map_or(Ty::Unknown, |t| self.about(function.syntax()).ty(&t).of_another_item())
     }
 
     /// The methods of the file named `name` of the type `adt`.
@@ -358,29 +601,169 @@ impl<'a> Cx<'a> {
                 return if found.is_empty() { Ty::Unknown } else { self.agree(&found) };
             }
             // `u32::from_str_radix(..)`.
-            if is_prim_name(&names[0]) && !self.facts.declares(&names[0]) {
+            if is_prim_name(&names[0])
+                && !self.facts.declares(&names[0])
+                && !(self.exact.is_some() && (is_float_name(&names[0]) || sign_of(&names[0]).is_some()))
+            {
                 return if last == "from_str_radix" { Ty::Result(Box::new(Ty::Prim)) } else { Ty::Unknown };
             }
         }
-        let wanted = |p: &[String]| std_function(p).is_some();
+        if self.exact.is_some()
+            && let Some(made) = path.qualifier().and_then(|q| self.type_of_path(&q, at)).and_then(|on| self.made(on, last, at))
+        {
+            return made;
+        }
+        let is_null = |p: &[String]| matches!(p, [_, of, name] if of == "ptr" && matches!(name.as_str(), "null" | "null_mut"));
+        let wanted = |p: &[String]| std_function(p).is_some() || (self.pointers && is_null(p));
         match std_path(path, Ns::Type, at, self.outside, &wanted) {
+            Some(full) if self.pointers && is_null(&full) => Ty::Raw,
             Some(full) => std_function(&full).unwrap_or(Ty::Unknown),
             None => Ty::Unknown,
+        }
+    }
+
+    /// What the function `name` of the type `on` of std's gives in the call `at`, for those that give a value of the type itself.
+    fn made(&self, on: Ty, name: &str, at: &SyntaxNode) -> Option<Ty> {
+        let first = || ast::CallExpr::cast(at.clone()).and_then(|c| c.arg_list()?.args().next()).map_or(Ty::Unknown, |a| self.expr(&a));
+        match (on, name) {
+            (on @ (Ty::Bag(_) | Ty::String | Ty::Vec(_) | Ty::Keyed(..)), "default" | "from" | "from_iter" | "new" | "with_capacity")
+            | (on @ Ty::Int(_), "from" | "from_be_bytes" | "from_le_bytes" | "from_ne_bytes" | "pow")
+            | (on @ Ty::Owner(_, Pointer::Arc | Pointer::Box | Pointer::Rc), "default" | "from") => Some(on),
+            (Ty::Owner(inner, pointer @ (Pointer::Arc | Pointer::Box | Pointer::Rc)), "new") => {
+                Some(Ty::Owner(if *inner == Ty::Unknown { Box::new(first()) } else { inner }, pointer))
+            }
+            // What it is given may be a pointer around the one that is cloned: the guard in `Arc::clone(&a.lock().unwrap())`.
+            (Ty::Owner(inner, pointer @ (Pointer::Arc | Pointer::Rc)), "clone") => match first().peeled() {
+                given @ Ty::Owner(_, of) if of == pointer => Some(given),
+                _ => Some(Ty::Owner(inner, pointer)),
+            },
+            (Ty::Owner(_, Pointer::Arc | Pointer::Rc), "downgrade") | (Ty::Weak, "clone" | "default" | "new") => Some(Ty::Weak),
+            (Ty::Float, "from" | "from_bits") => Some(Ty::Float),
+            (Ty::NonZero, "new") => Some(Ty::Option(Box::new(Ty::NonZero))),
+            (Ty::NonZero, "from" | "new_unchecked") => Some(Ty::NonZero),
+            (on @ Ty::Int(_), "from_str_radix" | "try_from") => Some(Ty::Result(Box::new(on))),
+            _ => None,
+        }
+    }
+
+    /// What `on.name(..)` gives, for the methods that only [`Cx::exact`] knows.
+    fn exact_method(&self, on: &Ty, name: &str, m: &ast::MethodCallExpr) -> Option<Ty> {
+        let count = m.arg_list().map_or(0, |l| l.args().count());
+        let is_own = || self.facts.defs.contains_key(name);
+        match (on, name, count) {
+            // Of a type with a `Display`, or of one with a method of that name, which gives the same.
+            (_, "to_string", 0) if !is_own() => Some(Ty::String),
+            (
+                Ty::Str | Ty::String,
+                "repeat" | "replace" | "replacen" | "to_ascii_lowercase" | "to_ascii_uppercase" | "to_lowercase" | "to_uppercase",
+                _,
+            ) => Some(Ty::String),
+            (Ty::Str | Ty::String, "trim_end_matches" | "trim_matches" | "trim_start_matches", 1) => {
+                Some(Ty::Ref(Box::new(Ty::Str), false))
+            }
+            (Ty::Str | Ty::String, "strip_prefix" | "strip_suffix", 1) => Some(Ty::Option(Box::new(Ty::Ref(Box::new(Ty::Str), false)))),
+            (Ty::Owner(_, Pointer::Arc | Pointer::Box | Pointer::Rc) | Ty::Bag(_) | Ty::Iter(_) | Ty::Weak, "clone", 0) => Some(on.clone()),
+            (Ty::Keyed(of, _), "get" | "get_mut", 1) => Some(Ty::Option(Box::new(Ty::Ref(of.clone(), name == "get_mut")))),
+            (Ty::Slice(of) | Ty::Vec(of) | Ty::Array(of, _), "first" | "last", 0) => Some(Ty::Option(Box::new(Ty::Ref(of.clone(), false)))),
+            (Ty::Float, name, _) if FLOAT_METHODS.contains(&name) => Some(Ty::Float),
+            (Ty::Int(_), name, _) if INTEGER_METHODS.contains(&name) => Some(on.clone()),
+            (
+                Ty::Int(_),
+                "count_ones" | "count_zeros" | "leading_zeros" | "trailing_zeros" | "ilog2" | "ilog10" | "unsigned_abs" | "abs_diff",
+                _,
+            ) => Some(Ty::Int(Sign::Unsigned)),
+            (Ty::Int(_), "checked_add" | "checked_sub" | "checked_mul" | "checked_div" | "checked_rem", 1) => {
+                Some(Ty::Option(Box::new(on.clone())))
+            }
+            // A guess, which `arithmetic::gap` names: that of a type that isn't known may be another.
+            (
+                _,
+                "addr" | "as_micros" | "as_millis" | "as_nanos" | "as_secs" | "capacity" | "len" | "subsec_micros" | "subsec_millis"
+                | "subsec_nanos",
+                0,
+            ) if !is_own() => Some(Ty::Int(Sign::Unsigned)),
+            (_, "as_secs_f32" | "as_secs_f64", 0) if !is_own() => Some(Ty::Float),
+            _ => None,
+        }
+    }
+
+    /// What `on.name(..)` gives where one of the two is an iterator. `is_lent` says that `on` is behind a reference.
+    fn iterated(&self, on: &Ty, is_lent: bool, name: &str, m: &ast::MethodCallExpr) -> Option<Ty> {
+        let is_hashed = matches!(on, Ty::Keyed(_, Keys::HashMap) | Ty::Bag(Bag::HashSet));
+        match (on, name) {
+            (Ty::Iter(_), "by_ref" | "into_iter") => Some(on.clone()),
+            (Ty::Iter(_), name) if ADAPTERS.contains(&name) => Some(Ty::Iter(false)),
+            (Ty::Iter(_), "last" | "max" | "max_by" | "max_by_key" | "min" | "min_by" | "min_by_key" | "reduce") => {
+                Some(Ty::Option(Box::new(Ty::Unknown)))
+            }
+            (Ty::Iter(_), "position" | "rposition") => Some(Ty::Option(Box::new(Ty::Int(Sign::Unsigned)))),
+            // A pointer has no such method of its own.
+            (Ty::Owner(inner, _), "drain" | "iter" | "iter_mut" | "keys" | "values" | "values_mut") if **inner != Ty::Unknown => {
+                self.iterated(&inner.clone().peeled(), true, name, m)
+            }
+            (Ty::Keyed(..) | Ty::Bag(_), "into_iter") => Some(Ty::Iter(is_hashed && is_lent)),
+            (Ty::Keyed(..) | Ty::Bag(_), "drain" | "iter" | "iter_mut") | (Ty::Keyed(..), "keys" | "values" | "values_mut") => {
+                Some(Ty::Iter(is_hashed))
+            }
+            (Ty::Keyed(..), "into_keys" | "into_values")
+            | (Ty::Bag(_), "difference" | "intersection" | "symmetric_difference" | "union")
+            | (
+                Ty::Slice(_) | Ty::Vec(_) | Ty::Array(..),
+                "chunks" | "chunks_exact" | "drain" | "into_iter" | "iter" | "iter_mut" | "rchunks" | "split" | "windows",
+            )
+            | (
+                Ty::Str | Ty::String,
+                "bytes"
+                | "char_indices"
+                | "chars"
+                | "lines"
+                | "match_indices"
+                | "matches"
+                | "rsplit"
+                | "rsplitn"
+                | "split"
+                | "split_ascii_whitespace"
+                | "split_inclusive"
+                | "split_terminator"
+                | "split_whitespace"
+                | "splitn",
+            )
+            | (Ty::Option(_) | Ty::Result(_), "into_iter" | "iter" | "iter_mut") => Some(Ty::Iter(false)),
+            // A guess, which `shortcuts::gap` names: that of a type that isn't known may be no iterator.
+            (Ty::Named | Ty::Param(_) | Ty::Unknown, "char_indices" | "chars" | "into_iter" | "iter" | "iter_mut" | "lines")
+                if m.arg_list().is_none_or(|l| l.args().next().is_none()) && !self.facts.defs.contains_key(name) =>
+            {
+                Some(Ty::Iter(false))
+            }
+            _ => None,
         }
     }
 
     fn method(&self, m: &ast::MethodCallExpr) -> Ty {
         let (Some(receiver), Some(name)) = (m.receiver(), m.name_ref()) else { return Ty::Unknown };
         let name = bare(name.text()).to_string();
-        let mut on = self.expr(&receiver).peeled();
+        let given = self.expr(&receiver);
+        let is_lent = matches!(given, Ty::Ref(..));
+        let mut on = given.peeled();
+        if self.pointers
+            && matches!(on, Ty::Str | Ty::String | Ty::Slice(_) | Ty::Array(..) | Ty::Vec(_))
+            && matches!(name.as_str(), "as_ptr" | "as_mut_ptr")
+        {
+            return Ty::Raw;
+        }
+        if self.exact.is_some()
+            && let Some(found) = self.exact_method(&on, &name, m).or_else(|| self.iterated(&on, is_lent, &name, m))
+        {
+            return found;
+        }
         // Neither a pointer nor a guard has a `get` or a `lock` of its own.
-        while matches!(name.as_str(), "get" | "get_mut" | "first" | "last" | "lock" | "read" | "write")
-            && let Ty::Owner(inner) = on
+        while matches!(name.as_str(), "get" | "get_mut" | "first" | "join" | "last" | "lock" | "read" | "to_path_buf" | "write")
+            && let Ty::Owner(inner, _) = on
         {
             on = inner.peeled();
         }
         match on {
-            Ty::Lock(inner) if matches!(name.as_str(), "lock" | "read" | "write") => Ty::Result(Box::new(Ty::Owner(inner))),
+            Ty::Lock(inner) if matches!(name.as_str(), "lock" | "read" | "write") => Ty::Result(Box::new(Ty::Owner(inner, Pointer::Guard))),
             Ty::Option(inner) => option_method(&name, &inner),
             Ty::Result(inner) => result_method(&name, &inner),
             Ty::Sure(inner) => match result_method(&name, &inner) {
@@ -390,7 +773,7 @@ impl<'a> Cx<'a> {
                 Ty::Result(_) => Ty::Unknown,
                 other => other,
             },
-            on @ (Ty::Str | Ty::String | Ty::Slice(_) | Ty::Array(..) | Ty::Vec(_) | Ty::Keyed(_)) => part_method(&name, on),
+            on @ (Ty::Str | Ty::String | Ty::Slice(_) | Ty::Array(..) | Ty::Vec(_) | Ty::Keyed(..)) => part_method(&name, on),
             Ty::OpenOptions => match name.as_str() {
                 "open" => Ty::Result(Box::new(Ty::File)),
                 "clone" => Ty::OpenOptions,
@@ -403,7 +786,16 @@ impl<'a> Cx<'a> {
                 "try_clone" => Ty::Result(Box::new(Ty::File)),
                 _ => Ty::Unknown,
             },
+            Ty::DirEntry if name == "file_type" => Ty::Result(Box::new(Ty::FileType)),
             Ty::Metadata if name == "permissions" => Ty::Permissions,
+            Ty::Metadata if name == "file_type" => Ty::FileType,
+            // Taken for that of a `DirEntry`. A guess, which `std_values::gap` names: another type's may give something else.
+            Ty::Unknown | Ty::Named if self.guesses_file_types && name == "file_type" && !self.facts.defs.contains_key("file_type") => {
+                Ty::Result(Box::new(Ty::FileType))
+            }
+            on @ (Ty::Path | Ty::PathBuf) => path_method(&name, &on),
+            // A guess, which `pushes::gap` names: camino's `Utf8Path` has one too, which gives a `Utf8PathBuf`.
+            Ty::Unknown if name == "to_path_buf" && !self.facts.defs.contains_key("to_path_buf") => Ty::PathBuf,
             Ty::Adt(adt) => {
                 let found = self.methods_of(&adt, &name);
                 if found.is_empty() { Ty::Unknown } else { self.agree(&found) }
@@ -416,7 +808,7 @@ impl<'a> Cx<'a> {
         let (Some(base), Some(name)) = (f.expr(), f.name_ref()) else { return Ty::Unknown };
         let mut on = self.expr(&base).peeled();
         // The fields of a pointer or a guard are std's own, and private.
-        while let Ty::Owner(inner) = on {
+        while let Ty::Owner(inner, _) = on {
             // The `T` of a `MutexGuard<'_, T>` that a function of the file gives.
             on = if *inner == Ty::Named { Ty::Unknown } else { inner.peeled() };
         }
@@ -435,7 +827,7 @@ impl<'a> Cx<'a> {
             }
             None => None,
         };
-        written.map_or(Ty::Unknown, |t| self.about(def.syntax()).ty(&t))
+        written.map_or(Ty::Unknown, |t| self.about(def.syntax()).ty(&t).of_another_item())
     }
 
     /// What the lock guards that is the one argument of the call `base`, of a function whose result nothing here settles:
@@ -474,6 +866,9 @@ impl<'a> Cx<'a> {
                 Ty::Array(Box::new(a.ty().map_or(Ty::Unknown, |t| self.ty(&t))), self.length(a.const_arg().and_then(|c| c.expr())))
             }
             ast::Type::NeverType(_) => Ty::Never,
+            ast::Type::FnPtrType(_) if self.exact.is_some() => Ty::Fn,
+            ast::Type::PtrType(_) if self.pointers => Ty::Raw,
+            ast::Type::TupleType(t) if self.pointers => Ty::Tuple(t.fields().map(|t| self.ty(&t)).collect()),
             ast::Type::DynTraitType(_) | ast::Type::FnPtrType(_) | ast::Type::ImplTraitType(_) | ast::Type::TupleType(_) => Ty::Named,
             _ => Ty::Unknown,
         }
@@ -511,6 +906,11 @@ impl<'a> Cx<'a> {
         ast::Const::cast(one.clone()).filter(|_| !facts.generics.contains(name) && !facts.foreign.contains(name))
     }
 
+    /// What the constant of the file that `p` names is set to.
+    pub(in crate::syntax) fn constant_value(&self, p: &ast::PathExpr) -> Option<ast::Expr> {
+        self.file_constant(p)?.body()
+    }
+
     /// What is known of a type by a name that isn't settled: only that an alias of an `Option` or a `Result` is called so.
     fn unsettled(&self, path: &ast::Path) -> Ty {
         let last = path.segment().and_then(|s| s.name_ref()).map_or_default(|n| bare(n.text()).to_string());
@@ -521,6 +921,39 @@ impl<'a> Cx<'a> {
         // An alias of the file with parameters, or two under `cfg`s.
         let alias = self.facts.defs.get(&last).is_some_and(|d| d.iter().any(|d| d.kind() == SyntaxKind::TYPE_ALIAS));
         if may_wrap || alias || path.segment().is_none_or(|s| s.type_anchor().is_some()) { Ty::Unknown } else { Ty::Named }
+    }
+
+    /// The type that `path`, of a struct's pattern, names.
+    pub(in crate::syntax) fn named(&self, path: &ast::Path) -> Option<Ty> {
+        self.type_of_path(path, path.syntax())
+    }
+
+    /// Is there an `impl Drop for` the type `adt` of the file? `None` where a `cfg` may leave it out.
+    pub(in crate::syntax) fn has_a_drop(&self, adt: &str) -> Option<bool> {
+        let of_drop = |i: &&ast::Impl| matches!(i.trait_(), Some(ast::Type::PathType(p)) if p.path().and_then(|p| p.segment()?.name_ref()).is_some_and(|n| n.text() == "Drop"));
+        let Some(found) = self.facts.impls.get(adt).and_then(|all| all.iter().find(of_drop)) else { return Some(false) };
+        (!crate::source::own_attrs(found.syntax()).any(|a| a.starts_with("cfg"))).then_some(true)
+    }
+
+    /// Is the type `adt` of the file a `Copy`? `None` where a parameter or a `cfg` decides it.
+    pub(in crate::syntax) fn is_a_copy(&self, adt: &str) -> Option<bool> {
+        self.has_a_trait(adt, "Copy")
+    }
+
+    /// Has the type `adt` of the file the trait of std's called `name`, one that can be derived? `None` where a parameter or a `cfg` decides it.
+    pub(in crate::syntax) fn has_a_trait(&self, adt: &str, name: &str) -> Option<bool> {
+        let item = self.facts.adt(adt)?;
+        let is_it = |i: &&ast::Impl| matches!(i.trait_(), Some(ast::Type::PathType(p)) if p.path().and_then(|p| p.segment()?.name_ref()).is_some_and(|n| n.text() == name));
+        let attributes: Vec<String> = crate::source::own_attrs(item).collect();
+        let names_it = |a: &String| a.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == name);
+        let is_derived = attributes.iter().any(|a| a.starts_with("derive(") && names_it(a));
+        let written = self.facts.impls.get(adt).and_then(|all| all.iter().find(is_it));
+        if !is_derived && written.is_none() {
+            return if attributes.iter().any(names_it) { None } else { Some(false) };
+        }
+        let is_generic = ast::AnyHasGenericParams::cast(item.clone()).is_some_and(|i| i.generic_param_list().is_some());
+        let is_under_a_cfg = written.is_some_and(|i| crate::source::own_attrs(i.syntax()).any(|a| a.starts_with("cfg")));
+        (!is_generic && !is_under_a_cfg).then_some(true)
     }
 
     /// The type that the path `path`, written in a type's place at `at`, names.
@@ -538,12 +971,12 @@ impl<'a> Cx<'a> {
         };
         let has_arguments = segment.generic_arg_list().is_some();
         if self.facts.generics.contains(&names[0]) {
-            return None;
+            return (self.exact.is_some() && names.len() == 1).then_some(Ty::Param(last));
         }
         if names.len() == 1 {
             let name = last.as_str();
-            if is_prim_name(name) && !self.facts.declares(name) {
-                return Some(Ty::Prim);
+            if is_prim_name(name) && !self.facts.declares_type(name) {
+                return Some(self.plain(name));
             }
             if name == "str" && !self.facts.declares(name) {
                 return Some(Ty::Str);
@@ -551,11 +984,16 @@ impl<'a> Cx<'a> {
             match name {
                 "Self" => return self.self_type(at),
                 "Option" | "Result" => return self.wrapper(name, has_arguments, &argument),
-                "File" | "OpenOptions" | "Metadata" | "Permissions" => {
+                "File" | "FileType" | "OpenOptions" | "Metadata" | "Path" | "PathBuf" | "Permissions" => {
                     let wanted = |p: &[String]| std_type(p).is_some();
                     return std_path(path, Ns::Type, at, self.outside, &wanted).and_then(|p| std_type(&p));
                 }
-                "Box" | "String" | "Vec" if !self.facts.declares(name) => return Some(container(name, &argument)),
+                // One of the file's own is an [`Ty::Adt`].
+                "DirEntry" if !self.facts.defs.contains_key(name) => {
+                    let wanted = |p: &[String]| std_type(p).is_some();
+                    return std_path(path, Ns::Type, at, self.outside, &wanted).and_then(|p| std_type(&p));
+                }
+                "Box" | "String" | "Vec" if !self.facts.declares(name) => return container(name, &argument),
                 _ => {}
             }
             if self.facts.adt(name).is_some() {
@@ -589,7 +1027,7 @@ impl<'a> Cx<'a> {
                 }
                 Some(wrapped(&last, &argument))
             }
-            "File" | "OpenOptions" | "Metadata" | "Permissions" => {
+            "DirEntry" | "File" | "FileType" | "OpenOptions" | "Metadata" | "Path" | "PathBuf" | "Permissions" => {
                 let wanted = |p: &[String]| std_type(p).is_some();
                 std_path(path, Ns::Type, at, self.outside, &wanted).and_then(|p| std_type(&p))
             }
@@ -600,12 +1038,31 @@ impl<'a> Cx<'a> {
     /// A type of std's that isn't in its prelude, by its path or an import, or one that is, by its path.
     fn std_container(&self, path: &ast::Path, argument: &dyn Fn(usize) -> Ty, at: &SyntaxNode) -> Option<Ty> {
         let last = path.segment()?.name_ref()?;
-        // Most types are no container, and need no look at the imports; a new name for one isn't followed.
-        CONTAINERS.iter().find(|(_, name)| *name == last.text())?;
+        // Most types are no container, and need no look at the imports; a new name for one isn't followed, but for [`Cx::exact`].
+        if self.exact.is_none() {
+            CONTAINERS.iter().find(|(_, name)| *name == last.text())?;
+        }
+        let is_more = |b: &str, c: &str| {
+            self.exact.is_some()
+                && (matches!(
+                    (b, c),
+                    ("ops", "Range") | ("rc" | "sync", "Weak") | ("collections", "BTreeSet" | "BinaryHeap" | "HashSet" | "LinkedList")
+                ) || (b == "num" && c.starts_with("NonZero")))
+        };
         // `alloc` has the same types under the same names.
-        let is_one = |p: &[String]| matches!(p, [a, b, .., c] if matches!(a.as_str(), "std" | "alloc") && CONTAINERS.contains(&(b, c)));
-        let found = std_path(path, Ns::Type, at, self.outside, &is_one)?;
-        is_one(&found).then(|| container(last.text(), argument))
+        let is_one = |p: &[String]| matches!(p, [a, b, .., c] if matches!(a.as_str(), "std" | "alloc") && (CONTAINERS.contains(&(b, c)) || is_more(b, c)));
+        let found = std_path(path, Ns::Type, at, self.outside, &is_one).filter(|p| is_one(p))?;
+        match found.last()?.as_str() {
+            "BTreeSet" => Some(Ty::Bag(Bag::BTreeSet)),
+            "BinaryHeap" => Some(Ty::Bag(Bag::BinaryHeap)),
+            "HashSet" => Some(Ty::Bag(Bag::HashSet)),
+            "LinkedList" => Some(Ty::Bag(Bag::LinkedList)),
+            // Of the iterators it is the one with fields, `start` and `end`, that are `pub`.
+            "Range" => Some(Ty::Iter(false)),
+            "Weak" => Some(Ty::Weak),
+            name if name.starts_with("NonZero") => Some(Ty::NonZero),
+            name => container(name, argument),
+        }
     }
 
     /// `Option<..>` or `Result<..>`, written bare: those of the prelude unless the file means something else by the name.
@@ -662,7 +1119,7 @@ impl<'a> Cx<'a> {
                         && let Some(list) = closure.param_list()
                         && let Some(found) = list.params().find_map(|p| self.param_binding(&p, name))
                     {
-                        return Local::Is(found);
+                        return Local::Is(if found == Ty::Unknown { self.about(node).given_to(&closure) } else { found });
                     }
                 }
                 SyntaxKind::FN => {
@@ -704,9 +1161,11 @@ impl<'a> Cx<'a> {
                 SyntaxKind::FOR_EXPR => {
                     if let Some(f) = ast::ForExpr::cast(node.clone())
                         && child.is_some_and(|c| c.kind() == SyntaxKind::BLOCK_EXPR)
-                        && f.pat().is_some_and(|p| binds(p.syntax(), name))
+                        && let Some(pattern) = f.pat().filter(|p| binds(p.syntax(), name))
                     {
-                        return Local::Is(Ty::Unknown);
+                        let is_whole = matches!(&pattern, ast::Pat::IdentPat(i) if i.pat().is_none() && i.ref_token().is_none());
+                        let of = f.iterable().filter(|_| is_whole && self.exact.is_some());
+                        return Local::Is(of.map_or(Ty::Unknown, |e| self.about(node).counted_by(e)));
                     }
                 }
                 SyntaxKind::MODULE
@@ -721,6 +1180,44 @@ impl<'a> Cx<'a> {
             }
         }
         Local::Not
+    }
+
+    /// The type of what the range `e` gives, also from the back or by steps: `0..n`, `(0..n).rev()`.
+    fn counted_by(&self, e: ast::Expr) -> Ty {
+        match super::super::idioms::peel_parens(e) {
+            Some(ast::Expr::RangeExpr(range)) => {
+                let [start, end] = [ast::RangeItem::start(&range), ast::RangeItem::end(&range)].map(|e| e.map(|e| self.expr(&e)));
+                match (start, end) {
+                    (Some(a), Some(b)) => of_both(&a, &b),
+                    (Some(a), None) if matches!(a, Ty::Int(_)) => a,
+                    _ => Ty::Unknown,
+                }
+            }
+            Some(ast::Expr::MethodCallExpr(m))
+                if m.name_ref().is_some_and(|n| matches!(n.text(), "filter" | "rev" | "skip" | "step_by" | "take")) =>
+            {
+                m.receiver().map_or(Ty::Unknown, |r| self.counted_by(r))
+            }
+            _ => Ty::Unknown,
+        }
+    }
+
+    /// The type of the one parameter of `closure`, a plain name, where it is called for each number of a range: `(0..n).map(|i| i / 2)`.
+    fn given_to(&self, closure: &ast::ClosureExpr) -> Ty {
+        let mut params = closure.param_list().into_iter().flat_map(|l| l.params());
+        let (Some(one), None) = (params.next(), params.next()) else { return Ty::Unknown };
+        let is_whole = matches!(one.pat(), Some(ast::Pat::IdentPat(i)) if i.pat().is_none() && i.ref_token().is_none());
+        let call = closure.syntax().parent().and_then(ast::ArgList::cast).and_then(|l| ast::MethodCallExpr::cast(l.syntax().parent()?));
+        let Some(call) = call.filter(|_| self.exact.is_some() && is_whole && one.ty().is_none()) else { return Ty::Unknown };
+        let of = || call.receiver().map_or(Ty::Unknown, |r| self.counted_by(r));
+        match call.name_ref().map(|n| bare(n.text()).to_string()).as_deref() {
+            Some("all" | "any" | "filter_map" | "find_map" | "flat_map" | "for_each" | "map" | "map_while" | "position") => of(),
+            Some("filter" | "find" | "inspect" | "partition" | "skip_while" | "take_while") => match of() {
+                Ty::Unknown => Ty::Unknown,
+                number => Ty::Ref(Box::new(number), false),
+            },
+            _ => Ty::Unknown,
+        }
     }
 
     /// What the `let` `stmt` gives the name `name`, when it binds it.
@@ -796,16 +1293,23 @@ const CONTAINERS: &[(&str, &str)] = &[
 ];
 
 /// The type of std's called `name`, one of [`CONTAINERS`], of the types that `argument` gives.
-fn container(name: &str, argument: &dyn Fn(usize) -> Ty) -> Ty {
-    match name {
-        "Arc" | "Box" | "Cow" | "Rc" | "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard" => Ty::Owner(Box::new(argument(0))),
-        "BTreeMap" | "HashMap" => Ty::Keyed(Box::new(argument(1))),
+fn container(name: &str, argument: &dyn Fn(usize) -> Ty) -> Option<Ty> {
+    let pointer = |to| Ty::Owner(Box::new(argument(0)), to);
+    Some(match name {
+        "Arc" => pointer(Pointer::Arc),
+        "Box" => pointer(Pointer::Box),
+        "Cow" => pointer(Pointer::Cow),
+        "Rc" => pointer(Pointer::Rc),
+        "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard" => pointer(Pointer::Guard),
+        "BTreeMap" => Ty::Keyed(Box::new(argument(1)), Keys::BTreeMap),
+        "HashMap" => Ty::Keyed(Box::new(argument(1)), Keys::HashMap),
+        "VecDeque" => Ty::Keyed(Box::new(argument(0)), Keys::VecDeque),
         "Infallible" => Ty::Never,
         "Mutex" | "RwLock" => Ty::Lock(Box::new(argument(0))),
         "String" => Ty::String,
         "Vec" => Ty::Vec(Box::new(argument(0))),
-        _ => Ty::Keyed(Box::new(argument(0))),
-    }
+        _ => return None,
+    })
 }
 
 /// Does `pattern` bind the name `name`?
@@ -833,6 +1337,151 @@ fn is_prim_name(name: &str) -> bool {
     )
 }
 
+/// Can a value of the integer type `name` be negative? `None` for another type.
+fn sign_of(name: &str) -> Option<Sign> {
+    match name {
+        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => Some(Sign::Signed),
+        "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => Some(Sign::Unsigned),
+        _ => None,
+    }
+}
+
+/// The type of two values that have one, where one of them may say more than the other.
+fn of_both(a: &Ty, b: &Ty) -> Ty {
+    match (a, b) {
+        (Ty::Int(Sign::Open) | Ty::Prim, Ty::Int(_)) => b.clone(),
+        (Ty::Int(_), Ty::Int(_) | Ty::Prim) => a.clone(),
+        _ => Ty::Unknown,
+    }
+}
+
+fn is_float_name(name: &str) -> bool {
+    matches!(name, "f32" | "f64")
+}
+
+/// Is `path` that of a constant that is a float: `f64::MAX`, `std::f64::consts::PI`?
+fn is_float_constant(path: &ast::Path) -> bool {
+    const ON_THE_TYPE: &[&str] = &["EPSILON", "INFINITY", "MAX", "MIN", "MIN_POSITIVE", "NAN", "NEG_INFINITY"];
+    let names = path_names(path).unwrap_or_default();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    match names.as_slice() {
+        [ty, name] | ["std" | "core", ty, name] => is_float_name(ty) && ON_THE_TYPE.contains(name),
+        ["std" | "core", ty, "consts", _] => is_float_name(ty),
+        _ => false,
+    }
+}
+
+/// The methods of a float that give one.
+const FLOAT_METHODS: &[&str] = &[
+    "abs",
+    "acos",
+    "asin",
+    "atan",
+    "atan2",
+    "cbrt",
+    "ceil",
+    "clamp",
+    "clone",
+    "copysign",
+    "cos",
+    "cosh",
+    "div_euclid",
+    "exp",
+    "exp2",
+    "floor",
+    "fract",
+    "hypot",
+    "ln",
+    "log",
+    "log10",
+    "log2",
+    "max",
+    "min",
+    "mul_add",
+    "powf",
+    "powi",
+    "recip",
+    "rem_euclid",
+    "round",
+    "signum",
+    "sin",
+    "sinh",
+    "sqrt",
+    "tan",
+    "tanh",
+    "to_degrees",
+    "to_radians",
+    "trunc",
+];
+
+/// The methods of an iterator that give another.
+const ADAPTERS: &[&str] = &[
+    "chain",
+    "cloned",
+    "copied",
+    "cycle",
+    "enumerate",
+    "filter",
+    "filter_map",
+    "flat_map",
+    "flatten",
+    "fuse",
+    "inspect",
+    "map",
+    "map_while",
+    "peekable",
+    "rev",
+    "scan",
+    "skip",
+    "skip_while",
+    "step_by",
+    "take",
+    "take_while",
+    "zip",
+];
+
+/// The methods of an integer that give one of its type.
+const INTEGER_METHODS: &[&str] = &[
+    "abs",
+    "clamp",
+    "clone",
+    "div_ceil",
+    "div_euclid",
+    "isqrt",
+    "max",
+    "min",
+    "next_multiple_of",
+    "next_power_of_two",
+    "pow",
+    "rem_euclid",
+    "reverse_bits",
+    "rotate_left",
+    "rotate_right",
+    "saturating_add",
+    "saturating_mul",
+    "saturating_sub",
+    "signum",
+    "swap_bytes",
+    "wrapping_add",
+    "wrapping_div",
+    "wrapping_mul",
+    "wrapping_neg",
+    "wrapping_rem",
+    "wrapping_sub",
+];
+
+/// The type of the value that the macro `call` writes, where it is one of std's that always writes the same.
+fn written_by(call: &ast::MacroCall, own: &OwnMacros<'_>) -> Ty {
+    let Some(name) = call.path().and_then(|p| p.segment()?.name_ref()) else { return Ty::Unknown };
+    let ty = match bare(name.text()) {
+        "concat" | "env" | "file" | "include_str" | "module_path" | "stringify" => Ty::Ref(Box::new(Ty::Str), false),
+        "format" => Ty::String,
+        "vec" => Ty::Vec(Box::new(Ty::Unknown)),
+        _ => return Ty::Unknown,
+    };
+    if is_std(call, own) { ty } else { Ty::Unknown }
+}
+
 fn is_prim(path: &ast::Path) -> bool {
     path_names(path).is_some_and(|n| n.len() == 1 && is_prim_name(&n[0]))
 }
@@ -840,8 +1489,15 @@ fn is_prim(path: &ast::Path) -> bool {
 /// The `std` types of this module's lints, by their paths.
 fn std_type(path: &[String]) -> Option<Ty> {
     match path {
+        [a, b, c] if a == "std" && b == "path" => match c.as_str() {
+            "Path" => Some(Ty::Path),
+            "PathBuf" => Some(Ty::PathBuf),
+            _ => None,
+        },
         [a, b, c] if a == "std" && b == "fs" => match c.as_str() {
+            "DirEntry" => Some(Ty::DirEntry),
             "File" => Some(Ty::File),
+            "FileType" => Some(Ty::FileType),
             "OpenOptions" => Some(Ty::OpenOptions),
             "Metadata" => Some(Ty::Metadata),
             "Permissions" => Some(Ty::Permissions),
@@ -862,12 +1518,16 @@ fn std_function(path: &[String]) -> Option<Ty> {
         [
             "std",
             "fs",
-            "read_to_string" | "read" | "read_dir" | "read_link" | "canonicalize" | "copy" | "remove_file" | "remove_dir"
-            | "remove_dir_all" | "create_dir" | "create_dir_all" | "rename" | "write" | "set_permissions",
+            "read_to_string" | "read" | "read_dir" | "copy" | "remove_file" | "remove_dir" | "remove_dir_all" | "create_dir"
+            | "create_dir_all" | "rename" | "write" | "set_permissions",
         ]
-        | ["std", "env", "var" | "current_dir" | "current_exe"]
+        | ["std", "env", "var"]
         | ["std", "str", "from_utf8"]
         | ["std", "string", "String", "from_utf8" | "from_utf16"] => result(Ty::Unknown),
+        ["std", "env", "current_dir" | "current_exe"] | ["std", "fs", "canonicalize" | "read_link"] => result(Ty::PathBuf),
+        ["std", "env", "home_dir"] => Some(Ty::Option(Box::new(Ty::PathBuf))),
+        ["std", "env", "temp_dir"] | ["std", "path", "PathBuf", "default" | "from" | "new" | "with_capacity"] => Some(Ty::PathBuf),
+        ["std", "path", "Path", "new"] => Some(Ty::Ref(Box::new(Ty::Path), false)),
         ["std", "env", "var_os"] | ["std", "char", "from_u32" | "from_digit"] => Some(Ty::Option(Box::new(Ty::Unknown))),
         _ => None,
     }
@@ -904,14 +1564,24 @@ fn part_method(name: &str, on: Ty) -> Ty {
     match (name, on) {
         ("len" | "is_empty", _) => Ty::Prim,
         // By a key, or by a number or a range, for which what it gives is a part.
-        ("get" | "get_mut", Ty::Keyed(_) | Ty::Slice(_) | Ty::Vec(_) | Ty::Array(..) | Ty::Str | Ty::String)
+        ("get" | "get_mut", Ty::Keyed(..) | Ty::Slice(_) | Ty::Vec(_) | Ty::Array(..) | Ty::Str | Ty::String)
         | ("first" | "last", Ty::Slice(_) | Ty::Vec(_) | Ty::Array(..)) => Ty::Option(Box::new(Ty::Unknown)),
-        ("clone", on @ (Ty::String | Ty::Vec(_) | Ty::Array(..) | Ty::Keyed(_))) => on,
+        ("clone", on @ (Ty::String | Ty::Vec(_) | Ty::Array(..) | Ty::Keyed(..))) => on,
         ("as_str" | "trim" | "trim_start" | "trim_end", Ty::Str | Ty::String) => part(Ty::Str),
         ("to_owned" | "to_string", Ty::Str | Ty::String) => Ty::String,
         ("as_bytes", Ty::Str | Ty::String) => part(Ty::Slice(Box::new(Ty::Prim))),
         ("as_slice", Ty::Vec(of) | Ty::Array(of, _)) => part(Ty::Slice(of)),
         ("to_vec", Ty::Slice(of) | Ty::Vec(of) | Ty::Array(of, _)) => Ty::Vec(of),
+        _ => Ty::Unknown,
+    }
+}
+
+/// The type of `on.name(..)` for a path, for the methods that make another.
+fn path_method(name: &str, on: &Ty) -> Ty {
+    match name {
+        "join" | "to_owned" | "to_path_buf" | "with_extension" | "with_file_name" => Ty::PathBuf,
+        "canonicalize" | "read_link" => Ty::Result(Box::new(Ty::PathBuf)),
+        "clone" if *on == Ty::PathBuf => Ty::PathBuf,
         _ => Ty::Unknown,
     }
 }

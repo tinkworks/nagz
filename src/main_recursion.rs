@@ -11,7 +11,7 @@ use crate::names::Names;
 use crate::outline::Item;
 use crate::syntax::segments;
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
-use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -117,6 +117,7 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
             via: Via::Entry(names.clone()),
             traits: Vec::new(),
             hides: Vec::new(),
+            asks: None,
             unbuilt: None,
             spare: false,
         });
@@ -151,9 +152,12 @@ fn root_says_no_main(file: &Path, read: &dyn Fn(&Path) -> Option<String>) -> boo
     if !text.contains("no_std") && !text.contains("no_main") {
         return false;
     }
-    SourceFile::parse(&text, Edition::Edition2024).tree().attrs().any(|a| {
-        let text = crate::modtree::attr_text(&a);
-        text.contains("no_std") || text.contains("no_main")
+    // One that nests too deep may say it.
+    crate::nesting::tree(&text).is_none_or(|file| {
+        file.attrs().any(|a| {
+            let text = crate::modtree::attr_text(&a);
+            text.contains("no_std") || text.contains("no_main")
+        })
     })
 }
 
@@ -176,6 +180,10 @@ mod tests {
         assert_eq!(of(&[("examples/x.rs", main)]), ["examples/x.rs:2"]);
         assert_eq!(of(&[("build.rs", main)]), ["build.rs:2"]);
         assert_eq!(of(&[("tests/x.rs", main)]), [""; 0]);
+        // Without the harness, a test and a benchmark start at their own.
+        let no_harness = "[package]\nname = \"a\"\nedition = \"2024\"\n[[test]]\nname = \"x\"\nharness = false\n[[bench]]\nname = \"y\"\nharness = false\n";
+        let files = [("Cargo.toml", no_harness), ("tests/x.rs", main), ("benches/y.rs", main)];
+        assert_eq!(of(&files), ["benches/y.rs:2", "tests/x.rs:2"]);
     }
 
     #[test]

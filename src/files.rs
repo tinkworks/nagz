@@ -158,6 +158,16 @@ fn holds_a_module(files: &dyn Files, dir: &Path, known: &mut HashMap<PathBuf, bo
 /// How many symlinks one path goes through before it is taken for a loop, as Linux has it.
 const MOST_LINKS: usize = 40;
 
+/// How many bytes a path may have that Linux takes.
+pub(crate) const LONGEST: usize = 4096;
+
+/// The path that a manifest in `dir` names with `path`, as [`Files::paths`] names it. A `./` at its start says nothing,
+/// and `dir` is `""` for the root of a tree at a base, where [`lexical`] would keep it.
+pub(crate) fn named_in(dir: &Path, path: impl AsRef<Path>) -> PathBuf {
+    let path = path.as_ref();
+    lexical(&dir.join(path.strip_prefix(".").unwrap_or(path)))
+}
+
 /// `a/b/../c` as `a/c`, by the names alone: for paths that are compared and not opened, where no symlink is asked. A leading `.`
 /// stays: a tree listed from `.` names its files `./src/..`. What climbs out of where the path starts keeps its `..`.
 pub(crate) fn lexical(path: &Path) -> PathBuf {
@@ -187,12 +197,15 @@ pub(crate) fn normalize(path: &Path, files: &dyn Files) -> PathBuf {
     // An absolute path that starts elsewhere may climb into the root.
     let Some(inside) = path.strip_prefix(root).ok().or(path.is_absolute().then_some(path)) else { return path.to_path_buf() };
     let climbs = inside.components().any(|c| c == Component::ParentDir);
-    let mut todo: Vec<PathBuf> = vec![inside.to_path_buf()];
+    if !climbs {
+        return root.join(inside.components().filter(|c| *c != Component::CurDir).collect::<PathBuf>());
+    }
+    // The parts that are left, the next one last.
+    let parts = |path: &Path| path.components().rev().map(|part| part.as_os_str().to_owned()).collect::<Vec<_>>();
+    let mut todo = parts(inside);
     let (mut out, mut links) = (PathBuf::new(), 0);
     while let Some(next) = todo.pop() {
-        let mut parts = next.components();
-        let Some(part) = parts.next() else { continue };
-        let rest = parts.as_path().to_path_buf();
+        let Some(part) = Path::new(&next).components().next() else { continue };
         match part {
             Component::CurDir => {}
             // Nothing is above `/`: `pop` leaves it as it is.
@@ -201,13 +214,10 @@ pub(crate) fn normalize(path: &Path, files: &dyn Files) -> PathBuf {
             }
             _ => out.push(part),
         }
-        if !rest.as_os_str().is_empty() {
-            todo.push(rest);
-        }
-        // Only a climb asks the file system, and not for what the whole path names.
-        if climbs
-            && !todo.is_empty()
+        // Only a climb asks the file system, and not for what the whole path names, nor for a path longer than any that it takes.
+        if !todo.is_empty()
             && links < MOST_LINKS
+            && out.as_os_str().len() <= LONGEST
             && matches!(part, Component::Normal(_))
             && let Some(to) = files.link_to(&root.join(&out))
         {
@@ -218,11 +228,10 @@ pub(crate) fn normalize(path: &Path, files: &dyn Files) -> PathBuf {
             if from_root.is_some() {
                 out = PathBuf::new();
             }
-            todo.push(from_root.unwrap_or(to));
+            todo.extend(parts(&from_root.unwrap_or(to)));
         }
     }
-    let back = if climbs { back_inside(root, &out) } else { None };
-    root.join(back.unwrap_or(out))
+    root.join(back_inside(root, &out).unwrap_or(out))
 }
 
 /// `out`, a path from `root`, without the names by which it leaves the root and comes back into it: `src/b.rs` for

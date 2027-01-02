@@ -1,0 +1,180 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::pathbuf_init_then_push)]
+
+use std::path::{Path, PathBuf};
+
+fn made() -> PathBuf {
+    PathBuf::new()
+}
+
+fn found(x: &Path, y: PathBuf, z: &str) {
+    let mut a = PathBuf::new(); //~ clippy::pathbuf_init_then_push
+    a.push("a");
+
+    let mut b = PathBuf::from("a"); //~ clippy::pathbuf_init_then_push
+    b.push("b");
+    b.push("c");
+
+    let mut c: PathBuf = x.into(); //~ clippy::pathbuf_init_then_push
+    c.push(z);
+
+    let mut d = x.to_path_buf(); //~ clippy::pathbuf_init_then_push
+    // A comment.
+    d.push("d");
+
+    let mut e = x.join("e"); //~ clippy::pathbuf_init_then_push
+    e.push("e");
+
+    let mut f = std::env::temp_dir(); //~ clippy::pathbuf_init_then_push
+    f.push("f");
+
+    let mut g = made(); //~ clippy::pathbuf_init_then_push
+    g.push("g");
+
+    let mut h = y; //~ clippy::pathbuf_init_then_push
+    h.push("h");
+
+    let mut i = std::path::PathBuf::from("i"); i.push("i"); //~ clippy::pathbuf_init_then_push
+
+    let mut j;
+    j = PathBuf::new(); //~ clippy::pathbuf_init_then_push
+    j.push("j");
+
+    j = x.join("k"); //~ clippy::pathbuf_init_then_push
+    j.push("k");
+
+    let mut l = std::env::current_dir().unwrap(); //~ clippy::pathbuf_init_then_push
+    l.push("l");
+
+    let mut m = x.parent().unwrap().to_path_buf(); //~ clippy::pathbuf_init_then_push
+    m.push("m");
+
+    let mut n = x.with_extension("n"); //~ clippy::pathbuf_init_then_push
+    n.push("n");
+
+    #[allow(unused_mut)]
+    let mut o = PathBuf::new(); //~ clippy::pathbuf_init_then_push
+    o.push("o");
+
+    let mut p = PathBuf::with_capacity(1); //~ clippy::pathbuf_init_then_push
+    p.push("p");
+
+    let mut q = PathBuf::default(); //~ clippy::pathbuf_init_then_push
+    q.push("q");
+
+    let mut r = std::env::home_dir().expect("a home"); //~ clippy::pathbuf_init_then_push
+    r.push("r");
+
+    let mut s = Path::new("s").to_owned(); //~ clippy::pathbuf_init_then_push
+    s.push("s");
+}
+
+fn others(x: &Path, z: &mut PathBuf) {
+    let mut a = PathBuf::new();
+    println!("a");
+    a.push("a");
+
+    let mut b = Vec::new();
+    b.push(1);
+
+    let mut c = String::new();
+    c.push('c');
+
+    let mut d = PathBuf::new();
+    d.pop();
+    d.push("d");
+
+    let mut e = if x.exists() { PathBuf::new() } else { x.to_path_buf() };
+    e.push("e");
+
+    let mut f = match x.exists() { //~ clippy::pathbuf_init_then_push
+        true => PathBuf::new(),
+        _ => x.to_path_buf(),
+    };
+    f.push("f");
+
+    let mut g = std::ffi::OsString::new();
+    g.push("g");
+
+    let mut h = PathBuf::new();
+    #[cfg(unix)]
+    h.push("h");
+
+    let mut i = PathBuf::new();
+    a.push("i");
+    i.push("i");
+
+    let mut j = PathBuf::new();
+    let _ = j.push("j");
+
+    let k = PathBuf::new();
+    let mut l = z;
+    l.push("l");
+
+    *l = PathBuf::new();
+    l.push("m");
+
+    let mut n = PathBuf::new();
+    if x.exists() {
+        n.push("n");
+    }
+    let mut o = PathBuf::new();
+    o.push("o")
+}
+
+fn fields() {
+    struct Holds {
+        a: PathBuf,
+    }
+    let mut a = Holds { a: PathBuf::new() };
+    a.a.push("a");
+    a.a = PathBuf::new();
+    a.a.push("b");
+    let b = || {
+        let mut c = PathBuf::new(); //~ clippy::pathbuf_init_then_push
+        c.push("c");
+        c
+    };
+}
+
+async fn made_of(x: &str) {
+    let mut a = PathBuf::from(format!("{x}"));
+    a.push("a");
+    let mut b = PathBuf::from(vec![x, "b"].join("b")); //~ clippy::pathbuf_init_then_push
+    b.push("b");
+    let mut c = PathBuf::from(concat!("a", "b")); //~ clippy::pathbuf_init_then_push
+    c.push({ "c" });
+    let mut d = later().await;
+    d.push("d");
+    let mut e: PathBuf = [x, "e"].iter().collect(); //~ clippy::pathbuf_init_then_push
+    (e).push("e");
+    let mut f = PathBuf::from((|| { "f" })());
+    f.push("f");
+    let ref mut g = PathBuf::new();
+    g.push("g");
+}
+
+async fn later() -> PathBuf {
+    PathBuf::new()
+}
+
+mod own {
+    struct PathBuf;
+    impl PathBuf {
+        fn new() -> PathBuf {
+            PathBuf
+        }
+        fn push(&mut self, a: &str) {}
+    }
+    fn f() {
+        let mut a = PathBuf::new();
+        a.push("a");
+    }
+}
+
+#[allow(clippy::pathbuf_init_then_push)]
+fn allowed() {
+    let mut a = PathBuf::new();
+    a.push("a");
+}

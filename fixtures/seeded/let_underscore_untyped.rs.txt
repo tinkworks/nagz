@@ -1,0 +1,77 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::let_underscore_untyped)]
+
+const ONE: u8 = 1;
+
+fn give() -> u8 {
+    1
+}
+
+async fn later() -> u8 {
+    1
+}
+
+fn hidden() -> impl Fn() {
+    || ()
+}
+
+struct Tuple(u8);
+
+fn values(given: Vec<u8>, closed: impl Fn(), maybe: Option<u8>) {
+    let _ = give(); //~ clippy::let_underscore_untyped
+    let _ = (give()); //~ clippy::let_underscore_untyped
+    let (_) = 1; //~ clippy::let_underscore_untyped
+    let _ = { 1 }; //~ clippy::let_underscore_untyped
+    let _ = &given; //~ clippy::let_underscore_untyped
+    let _ = ONE; //~ clippy::let_underscore_untyped
+    let _ = None::<u8>; //~ clippy::let_underscore_untyped
+    let _ = Tuple(1); //~ clippy::let_underscore_untyped
+    let _ = [1u8, 2]; //~ clippy::let_underscore_untyped
+    let _ = 1 + 1; //~ clippy::let_underscore_untyped
+    let _ = if true { 1 } else { 2 }; //~ clippy::let_underscore_untyped
+    let _ = maybe.map(|one| one + 1); //~ clippy::let_underscore_untyped
+    let _ = given.iter().map(|one| one + 1).count(); //~ clippy::let_underscore_untyped
+    let _ = std::thread::spawn(|| 1); //~ clippy::let_underscore_untyped
+    let _ = 1 else { return }; //~ clippy::let_underscore_untyped
+    let _ = given; //~ clippy::let_underscore_untyped
+}
+
+fn unnamed(given: Vec<u8>, closed: impl Fn(), maybe: Option<u8>) {
+    let closure = || 1;
+    let _ = || 1;
+    let _ = async { 1 };
+    let _ = later();
+    let _ = hidden();
+    let _ = &closed;
+    let _ = closed;
+    let _ = closure;
+    let _ = give;
+    let _ = Tuple;
+    let _ = Some(|| 1);
+    let _ = (1, || 1);
+    let _ = given.iter().map(|one| one + 1);
+    let _ = given.iter().filter(|one| **one > 1).rev();
+}
+
+async fn awaited() -> Option<u8> {
+    let _ = later().await; //~ clippy::let_underscore_untyped
+    let _ = Some(1)?; //~ clippy::let_underscore_untyped
+    None
+}
+
+fn made() {
+    let _ = vec![1];
+    let _ = format!("one");
+    let _ = matches!(1, 1);
+    assert!({ let _ = 1; true }); //~ clippy::let_underscore_untyped
+}
+
+fn others() {
+    let _: u8 = give();
+    let _one = give();
+    _ = give();
+    let (_, _) = (1, 2);
+    #[allow(clippy::let_underscore_untyped)]
+    let _ = give();
+}

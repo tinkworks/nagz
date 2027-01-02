@@ -1,8 +1,8 @@
 //! Lints that clippy checks only where another is allowed: `needless_raw_string_hashes` where `needless_raw_strings` is,
-//! and `unicode_not_nfc` where `non_ascii_literal` is.
+//! `unicode_not_nfc` where `non_ascii_literal` is, and `string_add` where `string_add_assign` is, for the sum of `a = a + "b"`.
 
 use crate::Lint;
-use ra_ap_syntax::TextSize;
+use ra_ap_syntax::{SyntaxNode, TextSize};
 
 /// The lint that clippy looks for before `lint` at the same place, looking for `lint` only where it is allowed.
 fn before(lint: Lint) -> Option<Lint> {
@@ -19,9 +19,12 @@ fn before(lint: Lint) -> Option<Lint> {
 pub(crate) struct Shadow(Option<(Lint, TextSize)>);
 
 impl Shadow {
-    /// The lint that has to be allowed for the finding of `lint` at `start` to be one: the one that found something there too.
+    /// The lint that has to be allowed for the finding of `lint` on `node` at `start` to be one: the one that found something there too.
     /// Asked of every finding, in order.
-    pub(crate) fn over(&mut self, lint: Lint, start: TextSize) -> Option<Lint> {
+    pub(crate) fn over(&mut self, lint: Lint, node: &SyntaxNode, start: TextSize) -> Option<Lint> {
+        if lint == Lint::StringAdd {
+            return super::typed::is_assigned_to_its_first_part(node).then_some(Lint::StringAddAssign);
+        }
         if let Some(shadow) = before(lint) {
             return self.0.filter(|last| *last == (shadow, start)).map(|_| shadow);
         }
