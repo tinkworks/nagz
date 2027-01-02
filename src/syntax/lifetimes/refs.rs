@@ -25,7 +25,7 @@ pub(super) struct Lt {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     /// clippy's `RefVisitor`: what a `Fn(..)` or `fn(..)` has is apart, an `impl Trait` in an argument is a parameter, and a
-    /// `dyn` with a lifetime of its own is the end of it.
+    /// `dyn` with a lifetime of its own, in a `Fn(..)` too, is the end of it.
     Hir,
     /// rustc's resolver, which counts the lifetimes that elision can pick: the ones of a `Fn(..)` are another scope's.
     Ast,
@@ -243,6 +243,8 @@ impl<'a> Refs<'a> {
             Mode::Hir => {
                 let mut sub = self.sub();
                 sub.path(&path);
+                // Of a `fn(..)` clippy forgets this.
+                self.unelided_dyn |= sub.unelided_dyn;
                 self.absorb(sub);
             }
             Mode::Ast => {}

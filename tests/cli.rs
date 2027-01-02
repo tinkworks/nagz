@@ -168,7 +168,7 @@ fn a_workspace_pinned_to_an_older_clippy_is_warned() {
     assert!(!said(&d).contains("toolchain"));
     d.write("rust-toolchain", "1.99.1\n");
     let err = said(&d);
-    assert!(err.contains("is 1.99.1, and nagz matches clippy 1.100.1"), "{err}");
+    assert!(err.contains("is 1.99.1, and nagz matches clippy 1.101.0"), "{err}");
     assert_eq!(d.nagz(&[]).status.code(), Some(0));
 }
 
@@ -179,7 +179,7 @@ fn version_alone_prints_the_version() {
         assert_eq!(out.status.code(), Some(0), "{flag}");
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),
-            format!("nagz {} (matches clippy 1.100.1)\n", env!("CARGO_PKG_VERSION")),
+            format!("nagz {} (matches clippy 1.101.0)\n", env!("CARGO_PKG_VERSION")),
             "{flag}"
         );
     }
@@ -527,7 +527,7 @@ fn a_module_with_no_file_is_an_error_and_one_on_some_targets_a_warning() {
         let error = format!("error: {path} wasn't checked: rustc refuses its crate: there is no file for `mod");
         let warning = |l: &str| {
             l.starts_with(&format!("warning: {path}: on "))
-                && l.contains(" of 332 targets, such as ")
+                && l.contains(" of 336 targets, such as ")
                 && l.contains("there is no file for `mod")
         };
         let said = [stderr.contains(&error), stderr.lines().any(warning)];
@@ -830,7 +830,7 @@ fn a_manifest_that_cargo_refuses_is_an_error_and_one_it_warns_about_a_warning() 
         ("[package]\nname = \"a\"\n[lints.clippy\n", "", "Cargo.toml wasn't checked: line 3: "),
         ("[package]\nname = \"a\"\n[lints.clippy]\ntodo = \"denied\"\n", "", "`lints.clippy.todo` is `denied`"),
         (shared, "", "no `[workspace.lints]`"),
-        (PACKAGE, "too-many-arguments-treshold = 3\n", "clippy.toml wasn't checked: clippy 1.100.1 has no key"),
+        (PACKAGE, "too-many-arguments-treshold = 3\n", "clippy.toml wasn't checked: clippy 1.101.0 has no key"),
         (PACKAGE, "allow-unwrap-in-tests = \"yes\"\n", "`allow-unwrap-in-tests` is not"),
     ] {
         let files = [("Cargo.toml", manifest), ("clippy.toml", clippy), ("src/lib.rs", "")];
@@ -1719,20 +1719,18 @@ fn a_file_of_two_packages_is_judged_by_the_cfgs_of_each() {
     }
 }
 
-/// Found by the property test (seed 3): a derive that a `cfg_attr` doesn't give here writes nothing after the test module.
+/// What a derive writes is no reason to say nothing of items after the test module, since clippy 1.101.0, whether a `cfg_attr`
+/// gives it here or not.
 #[test]
-fn a_derive_that_is_off_here_does_not_hide_an_item_after_the_tests() {
+fn a_derive_does_not_hide_an_item_after_the_tests() {
     let off = if cfg!(windows) { "unix" } else { "windows" };
     let package = format!("{PACKAGE}[lints.rust]\nunexpected_cfgs = \"allow\"\n");
     let lib = |cfg: &str| format!("#[cfg(test)]\nmod t {{}}\n#[cfg_attr({cfg}, derive(Clone))]\npub struct S;\n");
     let want = &["warning items_after_test_module src/lib.rs:2"][..];
-    for cfg in ["feature = \"extra\"", off] {
+    for cfg in ["feature = \"extra\"", off, "test", "debug_assertions"] {
         for args in [&[][..], &["--check-cfg-off"]] {
             same_as_clippy(&[("Cargo.toml", &package), ("src/lib.rs", &lib(cfg))], args, want, false);
         }
-    }
-    for cfg in ["test", "debug_assertions"] {
-        same_as_clippy(&[("Cargo.toml", &package), ("src/lib.rs", &lib(cfg))], &[], &[], false);
     }
 }
 
@@ -2293,19 +2291,19 @@ fn a_directory_that_cannot_be_listed_is_an_error_only_where_a_crate_may_have_fil
 #[test]
 fn a_lint_group_with_the_priority_of_a_lint_is_a_finding_in_the_manifest() {
     let d = Dir::new();
-    d.write("Cargo.toml", "[package]\nname = \"a\"\n[lints.clippy]\npedantic = \"warn\"\ntodo = \"allow\"\n");
+    d.write("Cargo.toml", "[package]\nname = \"a\"\n[lints.rust]\nunused = \"warn\"\ndead_code = \"allow\"\n");
     d.write("src/lib.rs", "pub fn f() {}\n");
     let out = d.nagz(&[]);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("lint group `pedantic` has the same priority (0) as a lint"), "{stdout}");
+    assert!(stdout.contains("lint group `unused` has the same priority (0) as a lint"), "{stdout}");
     assert!(stdout.contains("--> Cargo.toml:4:1"), "{stdout}");
     assert!(stdout.starts_with("error:"), "a correctness lint is deny: {stdout}");
     assert_eq!(out.status.code(), Some(1));
-    d.write("Cargo.toml", "[package]\nname = \"a\"\n[lints.clippy]\npedantic = { level = \"warn\", priority = -1 }\ntodo = \"allow\"\n");
+    d.write("Cargo.toml", "[package]\nname = \"a\"\n[lints.rust]\nunused = { level = \"warn\", priority = -1 }\ndead_code = \"allow\"\n");
     assert_eq!(d.nagz(&[]).status.code(), Some(0));
     d.write(
         "Cargo.toml",
-        "[package]\nname = \"a\"\n[lints.clippy]\npedantic = \"warn\"\ntodo = \"allow\"\nlint_groups_priority = \"allow\"\n",
+        "[package]\nname = \"a\"\n[lints.rust]\nunused = \"warn\"\ndead_code = \"allow\"\n[lints.clippy]\nlint_groups_priority = \"allow\"\n",
     );
     assert_eq!(d.nagz(&[]).status.code(), Some(0));
 }

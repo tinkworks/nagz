@@ -130,14 +130,17 @@ fn the_levels_are_those_of_the_call_and_of_what_it_writes() {
     assert_eq!(zeros(&format!("{rules}#[allow(clippy::zero_prefixed_literal)]\nmod c {{ m!(a); }}\n")), [0; 0]);
 }
 
-/// clippy takes the attribute that a definition and a call write together for a proc macro's.
+/// clippy takes the attribute that a definition and a call write together for a proc macro's, and says nothing of an
+/// `#[allow]` that the definition writes.
 #[test]
 fn an_attribute_with_a_given_name_is_no_allow_attribute() {
     let lints = [Lint::AllowAttributes, Lint::AllowAttributesWithoutReason];
     let given = "macro_rules! m { ($(#[$m:meta])* $n:ident) => { $(#[$m])* fn $n() {} }; }\nm!(#[allow(unused)] a);\n";
     assert_eq!(found(&lints, given), []);
     let own = "macro_rules! m { ($n:ident) => { #[allow(unused)] fn $n() {} }; }\nm!(a);\n";
-    assert_eq!(found(&lints, own), [(lints[1], 1, 34), (lints[0], 1, 36)]);
+    assert_eq!(found(&lints, own), [(lints[1], 1, 34)]);
+    let handed_on = "macro_rules! m { ($($t:tt)*) => { $($t)* }; }\nm!(#[allow(unused)] fn a() {});\n";
+    assert_eq!(found(&lints, handed_on), [(lints[1], 2, 4), (lints[0], 2, 6)]);
 }
 
 /// A macro that calls itself without an end, once or twice each time, and one that writes ever more.
@@ -949,7 +952,9 @@ fn the_items_around_a_call_say_whether_a_test_module_is_last() {
         beside(Lint::ItemsAfterTestModule, &format!("{before}\nall! {{ #[cfg(test)] mod tests {{}} fn a() {{}} }}\n{after}"))
     };
     assert_eq!(of("fn b() {}", "fn c() {}"), 1);
-    for after in ["mod c {}", "all! { fn c() {} }", "#[derive(Debug)] struct C;"] {
+    // What a derive writes doesn't count, since clippy 1.101.0.
+    assert_eq!(of("", "#[derive(Debug)] struct C;"), 1);
+    for after in ["mod c {}", "all! { fn c() {} }", "#[test] fn c() {}"] {
         assert_eq!(of("", after), 0, "{after}");
     }
     assert_eq!(of("#[cfg(test)] mod first {}", ""), 0);

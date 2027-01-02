@@ -36,7 +36,7 @@ std::f64::consts core E:6 EULER_GAMMA:94 FRAC_1_PI:6 FRAC_1_SQRT_2:6 FRAC_2_PI:6
 std::ffi alloc CString:88 FromVecWithNulError:88 IntoStringError:88 NulError:88
 std::ffi core CStr:88 FromBytesUntilNulError:88 FromBytesWithNulError:88 VaList:99 c_char:64 c_double:64 c_float:64 c_int:64 c_long:64 c_longlong:64 c_schar:64 c_short:64 c_uchar:64 c_uint:64 c_ulong:64 c_ulonglong:64 c_ushort:64 c_void:30
 std::ffi::c_str alloc CString:88 FromVecWithNulError:88 IntoStringError:88 NulError:88
-std::ffi::c_str core CStr:88 FromBytesUntilNulError:88 FromBytesWithNulError:88
+std::ffi::c_str core CStr:88 Display:101 FromBytesUntilNulError:88 FromBytesWithNulError:88
 std::fmt alloc format:36
 std::fmt core Alignment:28 Arguments:6 Binary:6 Debug:6 DebugList:6 DebugMap:6 DebugSet:6 DebugStruct:6 DebugTuple:6 Display:6 Error:6 Formatter:6 FromFn:93 LowerExp:6 LowerHex:6 NumBuffer:98 Octal:6 Pointer:6 Result:6 UpperExp:6 UpperHex:6 Write:6 from_fn:93 write:6
 std::future core Future:36 IntoFuture:64 Pending:48 PollFn:64 Ready:48 pending:48 poll_fn:64 ready:48
@@ -75,10 +75,10 @@ std::result core IntoIter:6 Iter:6 IterMut:6 Result:6
 std::slice core ArrayWindows:94 ChunkBy:77 ChunkByMut:77 Chunks:6 ChunksExact:31 ChunksExactMut:31 ChunksMut:6 EscapeAscii:60 GetDisjointMutError:86 Iter:6 IterMut:6 RChunks:31 RChunksExact:31 RChunksExactMut:31 RChunksMut:31 RSplit:27 RSplitMut:27 RSplitN:6 RSplitNMut:6 SliceIndex:28 Split:6 SplitInclusive:51 SplitInclusiveMut:51 SplitMut:6 SplitN:6 SplitNMut:6 Windows:6 from_mut:28 from_raw_parts:6 from_raw_parts_mut:6 from_ref:28
 std::str alloc from_boxed_utf8_unchecked:36
 std::str core Bytes:6 CharIndices:6 Chars:6 EncodeUtf16:8 EscapeDebug:34 EscapeDefault:34 EscapeUnicode:34 FromStr:6 Lines:6 LinesAny:6 MatchIndices:6 Matches:6 ParseBoolError:6 RMatchIndices:6 RMatches:6 RSplit:6 RSplitN:6 RSplitTerminator:6 Split:6 SplitAsciiWhitespace:34 SplitInclusive:51 SplitN:6 SplitTerminator:6 SplitWhitespace:6 Utf8Chunk:79 Utf8Chunks:79 Utf8Error:6 from_utf8:6 from_utf8_mut:20 from_utf8_unchecked:6 from_utf8_unchecked_mut:20
-std::string alloc Drain:36 FromUtf16Error:36 FromUtf8Error:36 ParseError:36 String:36 ToString:36
+std::string alloc Drain:36 FromUtf16Error:36 FromUtf8Error:36 IntoChars:101 ParseError:36 String:36 ToString:36
 std::sync - Condvar LockResult Mutex MutexGuard PoisonError RwLock RwLockReadGuard RwLockWriteGuard TryLockError TryLockResult
 std::sync alloc Arc:36 Weak:36
-std::sync core atomic:6
+std::sync core SyncView:101 atomic:6
 std::sync::atomic core ATOMIC_BOOL_INIT:6 ATOMIC_ISIZE_INIT:6 ATOMIC_USIZE_INIT:6 AtomicBool:6 AtomicI16:34 AtomicI32:34 AtomicI64:34 AtomicI8:34 AtomicIsize:6 AtomicPtr:6 AtomicU16:34 AtomicU32:34 AtomicU64:34 AtomicU8:34 AtomicUsize:6 Ordering:6 compiler_fence:21 fence:6 spin_loop_hint:24
 std::task - ready
 std::task alloc Wake:51

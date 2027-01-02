@@ -242,6 +242,16 @@ mod tests {
         assert!(!needless("fn f<'a>(x: &'a u8, y: Box<dyn Tr + '_>) {}"));
         assert!(!needless("fn f<'a>(x: &'a u8) -> Box<dyn Iterator<Item = &'a u8> + 'a> { todo!() }"));
         assert!(needless("fn f<'a>(x: &'a u8, y: Box<dyn std::any::Any>) {}"));
+        // In a bound, and in the arguments of a `Fn(..)`, but not in those of a `fn(..)`.
+        for object in ["dyn Tr + '_", "dyn Tr + 'static"] {
+            assert!(!needless(&format!("fn f<'a, F>(x: &'a u8, f: F) where F: Fn(Box<{object}>) {{}}")), "{object}");
+            assert!(!needless(&format!("fn f<'a>(x: &'a u8, f: impl Fn(Box<{object}>)) {{}}")), "{object}");
+            assert!(!needless(&format!("fn f<'a>(x: &'a u8, f: &dyn Fn(Box<{object}>)) {{}}")), "{object}");
+            assert!(needless(&format!("fn f<'a>(x: &'a u8, f: fn(Box<{object}>)) {{}}")), "{object}");
+        }
+        assert!(!needless("fn f<'a, F: Into<Box<dyn Tr + 'static>>>(x: &'a u8, f: F) {}"));
+        assert!(!needless("fn f<'a, F>(x: &'a u8, f: F) where Box<dyn Tr + 'static>: Into<F> {}"));
+        assert!(needless("fn f<'a, F: Fn() -> Box<dyn std::any::Any>>(x: &'a u8, f: F) {}"));
     }
 
     #[test]

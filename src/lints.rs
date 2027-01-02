@@ -2133,8 +2133,7 @@ impl Lint {
     #[expect(clippy::too_many_lines, reason = "one line for each lint")]
     pub(crate) fn within(self) -> Within {
         match self {
-            Lint::AllowAttributes
-            | Lint::AllowAttributesWithoutReason
+            Lint::AllowAttributesWithoutReason
             | Lint::CheckedConversions
             | Lint::EnumVariantNames
             | Lint::ExplicitWrite
@@ -2275,6 +2274,8 @@ impl Lint {
             | Lint::ZeroPrefixedLiteral
             | Lint::ZeroPtr => Within::Written,
             Lint::AbsolutePaths
+            // clippy says nothing of an `#[allow]` that a macro writes, and `Given` is what the call gave.
+            | Lint::AllowAttributes
             | Lint::AsConversions
             | Lint::BlocksInConditions
             | Lint::BorrowedBox
@@ -2722,7 +2723,11 @@ impl Lint {
                 "a name with a capital letter in the arm, which is taken for a constant and not a binding"
             }
             Lint::ManualNoopWaker => "a `Wake` that a glob of another crate gives; an `impl` that a macro writes",
-            Lint::ManualRangePatterns | Lint::NeedlessBorrowedReference => "a pattern that a macro writes",
+            Lint::ManualRangePatterns => "a pattern that a macro writes",
+            Lint::NeedlessBorrowedReference => {
+                "a pattern that a macro writes; a `&mut ref mut` in a closure that is called once or in the arguments of a macro, or of a variable whose name, or a string with \
+                 it, comes again after the `match` or `if let` and means something else"
+            }
             Lint::MatchSingleBinding => {
                 "a pattern of a struct that the file doesn't have or that a path names by an import or `crate`, and a name with a capital letter \
                  in one, which clippy resolves to a struct, a constant or a variant to tell whether the pattern can fail; an array's pattern \

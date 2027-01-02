@@ -4,7 +4,7 @@
 use std::path::Path;
 
 /// The release of clippy whose findings nagz gives: the channel of this repository's `rust-toolchain.toml` (a test checks).
-pub const CLIPPY: &str = "1.100.1";
+pub const CLIPPY: &str = "1.101.0";
 
 /// `1.N.P` as `(1, N, Some(P))` and `1.N` as `(1, N, None)`; nothing else (`stable`, `nightly-2026-01-01`,
 /// `1.99.1-x86_64-unknown-linux-gnu`).
@@ -87,21 +87,21 @@ mod tests {
         assert!(at("1.99\n").is_some());
         assert!(at("[toolchain]\nchannel = \"1.99.1\"\n").is_some());
         assert!(at(&format!("{CLIPPY}\n")).is_none());
-        assert!(at("1.101.0\n").is_none());
-        assert!(at("1.101\n").is_none());
+        assert!(at("1.102.0\n").is_none());
+        assert!(at("1.102\n").is_none());
         assert!(at("stable\n").is_none());
         assert!(at("nightly-2026-01-01\n").is_none());
     }
 
-    /// Rustup installs the newest patch of a `1.N`: `1.100` is 1.100.1, the clippy nagz matches. `1.100.0` is that patch.
+    /// Rustup installs the newest patch of a `1.N`: `1.101` is 1.101.0, the clippy nagz matches.
     #[test]
     fn a_pin_without_a_patch_is_its_newest() {
         let at = |text: &str| warning(Path::new("w"), text);
-        assert_eq!(CLIPPY, "1.100.1", "a new minor moves this test's pins too");
-        assert!(at("1.100\n").is_none());
-        assert!(at("[toolchain]\nchannel = \"1.100\"\n").is_none());
-        assert!(at("1.100.0\n").is_some());
-        assert!(at("1.99\n").is_some());
-        assert!(at("0.101\n").is_some());
+        assert_eq!(CLIPPY, "1.101.0", "a new minor moves this test's pins too");
+        assert!(at("1.101\n").is_none());
+        assert!(at("[toolchain]\nchannel = \"1.101\"\n").is_none());
+        assert!(at("1.101.0\n").is_none());
+        assert!(at("1.100\n").is_some());
+        assert!(at("0.102\n").is_some());
     }
 }

@@ -151,6 +151,7 @@ const USE_CLIPPY: &[&str] = &[
     "single_component_path_imports",
     "disallowed_types",
     "unused_trait_names",
+    "allow_attributes",
 ];
 
 /// A line of the file without its indentation.

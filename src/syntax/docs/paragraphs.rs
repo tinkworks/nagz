@@ -130,6 +130,11 @@ mod tests {
         assert_eq!(found("/// A `Vec<`[`u8`](u8)`>`, and [`String`]`s`."), [(1, 7), (1, 32)]);
         assert_eq!(found("/** `a`[`u8`] */"), [(1, 5)]);
         assert_eq!(found("#[doc = \"`a`[`u8`]\"]"), [(1, 10)]);
+        // Since 1.101.0 what another of them says doesn't matter, and what its own says twice still does.
+        let doc = "#[doc = \"`a`[`u8`]\"]";
+        assert_eq!(found(&format!("{doc}\n{doc}")), [(1, 10), (2, 10)]);
+        assert_eq!(found(&format!("/// `a`[`u8`]\n///\n{doc}")), [(1, 5), (3, 10)]);
+        assert_eq!(found(&format!("#[doc = \"`a`[`u8`] `a`[`u8`]\"]\n{doc}")), [(2, 10)]);
         for docs in ["/// `a`[u8]`b`", "/// `a` [`u8`]", "/// [`a`][`b`]", "/// [`a`]", "/// ```text\n/// `a`[`b`]\n/// ```"] {
             assert_eq!(found(docs), [], "{docs}");
         }

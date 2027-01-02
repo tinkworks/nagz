@@ -182,6 +182,7 @@ mod tests {
         assert_eq!(useless("#[allow(\"x\")]"), 0);
         assert_eq!(useless("#[allow(foo = \"x\")]"), 1);
         assert_eq!(useless("#[allow(clippy::unused_trait_names)]"), 0);
+        assert_eq!(useless("#[allow(clippy::allow_attributes)]"), 0);
         assert_eq!(useless("#[allow(clippy::todo)]"), 1);
         let crate_ = |attrs: &str| places(Lint::UselessAttribute, &format!("{attrs}\nextern crate alloc;\n")).len();
         assert_eq!(crate_("#[macro_use]\n#[allow(unused_imports)]"), 0);

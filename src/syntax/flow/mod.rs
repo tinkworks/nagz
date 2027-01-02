@@ -12,7 +12,7 @@ pub(crate) mod loops;
 mod matches;
 mod nesting;
 pub(crate) mod options;
-mod patterns;
+pub(crate) mod patterns;
 mod pure_macros;
 pub(in crate::syntax) mod spanless;
 mod units;
@@ -219,6 +219,44 @@ mod tests {
     }
 
     // Each answer below is real clippy 1.100.1's (2026-12-20), by `scripts/scoreboard.py fixtures` or by hand.
+
+    // Real clippy 1.101.0 (2027-01-02), by hand, on each body, except where silence is said to be ours.
+    #[test]
+    fn a_mutable_reference_is_needless_where_it_may_move() {
+        let found = |body: &str| {
+            let text = format!("fn f(v: Option<&mut u8>, w: (u8, Option<&mut u8>), go: bool) {{ {body} }}\n");
+            places(Lint::NeedlessBorrowedReference, &text).len()
+        };
+        for body in [
+            "if let Some(&mut ref mut x) = v { *x = 1; } else { drop(v); }",
+            "if go && let Some(&mut ref mut x) = (v) { *x = 1; }",
+            "let n = match v { Some(&mut ref mut x) if *x == 1 => *x, _ => 0 };",
+            "for u in [v] { if let Some(&mut ref mut x) = u { *x = 1; } }",
+            "let mut all = vec![v]; while let Some(u) = all.pop() { match u { Some(&mut ref mut x) => *x = 1, None => {} } }",
+            "loop { let u = Some(&mut *Box::new(1)); if let Some(&mut ref mut x) = u { *x = 1; } }",
+        ] {
+            assert_eq!(found(body), 1, "{body}");
+        }
+        for body in [
+            "if let Some(&mut ref mut x) = v { *x = 1; } drop(v);",
+            "if let Some(&mut ref mut x) = v { *x = 1; } println!(\"{v:?}\");",
+            "loop { if let Some(&mut ref mut x) = v { *x = 1; } break; }",
+            "while let Some(&mut ref mut x) = v { *x = 1; }",
+            "if let Some(&mut ref mut x) = w.1 { *x = 1; }",
+            "let Some(&mut ref mut x) = v else { return };",
+            "if let Some(&mut ref mut x @ _) = v { *x = 1; }",
+            "if let Some(&mut ref x) = v {}",
+            "match v { Some(&mut ref mut x) | Some(&mut ref mut x) => {} None => {} }",
+            "let u = &mut { v }; match u { &mut Some(&mut ref mut x) => {} _ => {} }",
+            "let mut g = move || { if let Some(&mut ref mut x) = v { *x = 1; } }; g();",
+            // Ours: another variable, the arguments of a macro, and a closure that is called once.
+            "if let Some(&mut ref mut x) = v { *x = 1; } let v = 1;",
+            "assert!(match v { Some(&mut ref mut x) => *x == 1, None => true });",
+            "std::thread::spawn(move || { if let Some(&mut ref mut x) = v { *x = 1; } });",
+        ] {
+            assert_eq!(found(body), 0, "{body}");
+        }
+    }
 
     #[test]
     fn a_cfg_attr_may_give_the_panic_handler_attribute() {
