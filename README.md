@@ -1281,6 +1281,8 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   does one by an alias, by any crate's `pub use`, or of a method that a trait has; and a path may be one of the crate itself. A package without a list
   has none, and with no list at all nothing is loaded for it. What a macro writes is reported as below, and what a proc macro does at its call,
   which a `macro_rules!` may have.
+  As in clippy, a path is looked up in the crates that a build has: a `no_std` library has no `std::`, unless a dependency brings it, and a dev-dependency does so only
+  for the package's own tests, examples and benches. One that the source never names counts here, and for clippy it doesn't.
 - **`disallowed_types`:** a type, a bound, a `use` of one item and the type in `Vec::new` count by the item that they name, so by an alias
   of a `use` in any file or crate too; a `type` is an item of its own. As in clippy, nothing is said of a `use` in a `{ .. }`, of the trait of an `impl`, of an
   `Enum::Variant`, of `T::Item` (`<T as Iterator>::Item` counts) or of `Self`, and an attribute on a parameter has no say. It infers no types.

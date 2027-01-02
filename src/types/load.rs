@@ -8,11 +8,12 @@ use ra_ap_ide_db::base_db::{self, FileSet, SourceDatabase, SourceRoot};
 use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice, load_workspace};
 use ra_ap_paths::{AbsPathBuf, Utf8PathBuf};
 use ra_ap_project_model::{
-    CargoConfig, CargoFeatures, CfgOverrides, ProjectManifest, ProjectWorkspace, ProjectWorkspaceKind, RustLibSource,
+    CargoConfig, CargoFeatures, CfgOverrides, Package, PackageDependency, ProjectManifest, ProjectWorkspace, ProjectWorkspaceKind,
+    RustLibSource,
 };
 use ra_ap_vfs::Vfs;
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 /// Which build of a workspace to load.
 pub(crate) struct Build<'a> {
@@ -122,6 +123,22 @@ pub(crate) fn workspace(root: &Path, build: &Build<'_>) -> Result<Workspace, Str
 }
 
 impl Workspace {
+    /// The names by which only the tests, examples and benches of a package know a crate, by the package's directory. rust-analyzer gives these
+    /// dependencies to its library and its binaries too, in every build.
+    pub(crate) fn dev_only(&self) -> HashMap<PathBuf, HashSet<String>> {
+        let ProjectWorkspaceKind::Cargo { cargo, .. } = &self.project.kind else { return HashMap::new() };
+        // `DepKind` is public in a private module, so only its name can be compared; `tests/types.rs` fails without a `Dev`.
+        let is = |d: &PackageDependency, kind: &str| format!("{:?}", d.kind) == kind;
+        let of = |package: Package| {
+            let (dev, others): (Vec<_>, Vec<_>) = cargo[package].dependencies.iter().partition(|d| is(d, "Dev"));
+            let is_dev_alone = |name: &String| !others.iter().any(|d| is(d, "Normal") && d.name == *name);
+            let names: HashSet<String> = dev.into_iter().map(|d| d.name.clone()).filter(is_dev_alone).collect();
+            let dir: &Path = cargo[package].manifest.parent().as_ref();
+            (!names.is_empty()).then(|| (dir.to_path_buf(), names))
+        };
+        cargo.packages().filter_map(of).collect()
+    }
+
     /// A new database of it, with the files as they are now.
     pub(crate) fn database(&self) -> Result<(RootDatabase, Vfs), String> {
         let options = LoadCargoConfig {
