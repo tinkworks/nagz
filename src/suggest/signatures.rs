@@ -80,28 +80,39 @@ pub(super) fn acronym(at: &At<'_>) -> Option<Suggestion> {
     maybe("consider making the acronym lowercase, except the initial letter", vec![edit(token.text_range(), new)])
 }
 
-/// `a::{self}` as `a`.
+/// `a::{self}` and `a::self` as `a`, and `a::{self as b}` as `a as b`.
 pub(super) fn self_import(at: &At<'_>) -> Option<Suggestion> {
     let is_self = |t: &ast::UseTree| t.path().is_some_and(|p| p.syntax().text() == "self");
+    let ends_in_self = |t: &ast::UseTree| {
+        t.use_tree_list().is_none()
+            && t.path().is_some_and(|p| p.qualifier().is_some() && p.segment().is_some_and(|s| s.syntax().text() == "self"))
+    };
     let whole = ast::Use::cast(at.node.clone())?.use_tree()?;
     let one = |t: &ast::UseTree| {
         let mut trees = t.use_tree_list()?.use_trees();
         trees.next().filter(|one| is_self(one) && trees.next().is_none())
     };
     // The finding is at the whole `use` when there is nothing else in it.
-    let (tree, this) = if let Some(this) = one(&whole) {
-        (whole, this)
+    let tree = if one(&whole).is_some() || ends_in_self(&whole) {
+        whole
     } else {
         let around = at.token()?.parent_ancestors().filter_map(ast::UseTree::cast);
-        around.take_while(|t| t.syntax().text_range().start() == at.start).find_map(|t| Some((t.clone(), one(&t)?)))?
+        around.take_while(|t| t.syntax().text_range().start() == at.start).find(|t| one(t).is_some() || ends_in_self(t))?
+    };
+    let Some(this) = one(&tree) else {
+        let path = tree.path()?;
+        let range = span(path.qualifier()?.syntax().text_range().end(), path.syntax().text_range().end())?;
+        return maybe("consider omitting `::self`", vec![edit(range, "")]);
     };
     let last = tree.path()?.segment()?.syntax().text_range();
-    let alias = this.rename().map_or_else(String::new, |r| {
-        let name = r.name().map_or_else(|| "_".to_string(), |n| n.text().to_string());
-        format!(" as {name}")
-    });
-    let range = span(last.start(), tree.syntax().text_range().end())?;
-    maybe("consider omitting `::{self}`", vec![edit(range, format!("{}{alias}", at.source(last)))])
+    let edit = match this.rename() {
+        Some(rename) => {
+            let name = rename.name().map_or_else(|| "_".to_string(), |n| n.text().to_string());
+            edit(span(last.start(), tree.syntax().text_range().end())?, format!("{} as {name}", at.source(last)))
+        }
+        None => edit(span(last.end(), tree.syntax().text_range().end())?, ""),
+    };
+    maybe("consider omitting `::{self}`", vec![edit])
 }
 
 /// `async fn f() -> T { a }` as `fn f() -> impl Future<Output = T> { std::future::ready(a) }`.

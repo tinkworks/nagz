@@ -9,6 +9,7 @@
 //! globs can ask for the same.
 
 use super::{Place, Sink, any_token, bare};
+use crate::trail::Trail;
 use crate::work;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
@@ -231,7 +232,7 @@ enum Def {
 struct Import {
     /// Its leaf of the `use`'s tree.
     leaf: SyntaxNode,
-    path: Vec<String>,
+    path: Trail,
     global: bool,
 }
 
@@ -268,12 +269,12 @@ fn parent_of(module: &SyntaxNode) -> Cur {
 }
 
 /// Where `path` goes, from a `use` or other node `at` in a file, when `depth` `use`s may be followed.
-fn resolve(path: &[String], global: bool, at: &SyntaxNode, memo: &Memo, depth: u8) -> Cur {
+fn resolve<S: AsRef<str>>(path: &[S], global: bool, at: &SyntaxNode, memo: &Memo, depth: u8) -> Cur {
     let Some((first, rest)) = path.split_first() else { return Cur::Unknown };
     if depth == 0 {
         return Cur::Unknown;
     }
-    let start = match first.as_str() {
+    let start = match first.as_ref() {
         "crate" => Cur::Crate(Vec::new()),
         "self" => module_of(at).map_or(Cur::Unknown, Cur::Scope),
         "super" => module_of(at).map_or(Cur::Unknown, |m| parent_of(&m)),
@@ -289,7 +290,7 @@ fn resolve(path: &[String], global: bool, at: &SyntaxNode, memo: &Memo, depth: u
             found.unwrap_or_else(|| std_root(name))
         }
     };
-    rest.iter().fold(start, |cur, segment| advance(cur, segment, memo, depth))
+    rest.iter().fold(start, |cur, segment| advance(cur, segment.as_ref(), memo, depth))
 }
 
 fn std_root(name: &str) -> Cur {
@@ -336,7 +337,7 @@ fn look(scope: &SyntaxNode, name: &str, memo: &Memo, depth: u8) -> Option<Cur> {
         Some(Def::Module(Some(body))) => Cur::Scope(body.clone()),
         Some(Def::Module(None)) => Cur::Opaque,
         Some(Def::Enum(node)) => Cur::Enum(node.clone()),
-        Some(Def::Import(i)) => memo.imports.get((i.leaf.clone(), depth), || resolve(&i.path, i.global, scope, memo, depth - 1)),
+        Some(Def::Import(i)) => memo.imports.get((i.leaf.clone(), depth), || resolve(&i.path.names(), i.global, scope, memo, depth - 1)),
         Some(Def::Other) | None => Cur::Unknown,
     })
 }
@@ -369,7 +370,7 @@ fn defs(scope: &SyntaxNode) -> HashMap<String, Option<Def>> {
             ast::Item::Use(u) => {
                 if let Some(tree) = u.use_tree() {
                     let mut leaves = Vec::new();
-                    leaves_of(&tree, &[], is_global(&tree), &mut leaves);
+                    leaves_of(&tree, &Trail::new(), is_global(&tree), &mut leaves);
                     for (name, Import { leaf, path, global }) in leaves {
                         // `use a::{self}` names `a` by an `a` that is not in the module before it: it is the crate's.
                         let own = path.len() == 1 || path.first() == Some(&name);
@@ -525,7 +526,7 @@ fn declared(scope: &SyntaxNode) -> HashSet<String> {
 
 fn imported(tree: &ast::UseTree) -> Vec<String> {
     let mut leaves = Vec::new();
-    leaves_of(tree, &[], false, &mut leaves);
+    leaves_of(tree, &Trail::new(), false, &mut leaves);
     leaves.into_iter().map(|(name, _)| name).collect()
 }
 
@@ -880,22 +881,23 @@ fn names_before(path: &ast::Path) -> (Vec<String>, bool) {
 }
 
 /// The name that each import of a `use` tree gives, with what it is.
-fn leaves_of(tree: &ast::UseTree, above: &[String], global: bool, out: &mut Vec<(String, Import)>) {
-    let mut path = above.to_vec();
-    path.extend(tree.path().iter().flat_map(names));
+fn leaves_of(tree: &ast::UseTree, above: &Trail, global: bool, out: &mut Vec<(String, Import)>) {
+    let mut own: Vec<String> = tree.path().iter().flat_map(names).collect();
     if tree.star_token().is_some() {
         return;
     }
     if let Some(list) = tree.use_tree_list() {
+        let path = above.then(own);
         for inner in list.use_trees() {
             leaves_of(&inner, &path, global, out);
         }
         return;
     }
     // `use self as up;` names the module itself.
-    if path.len() > 1 && path.last().is_some_and(|l| l == "self") {
-        path.pop();
+    if above.len() + own.len() > 1 && own.last().is_some_and(|l| l == "self") {
+        own.pop();
     }
+    let path = above.then(own);
     let name = match tree.rename() {
         Some(rename) => rename.name().map(|n| bare(n.text()).to_string()),
         None => path.last().cloned(),
