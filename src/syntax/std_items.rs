@@ -5,6 +5,7 @@ use super::scope::Name;
 /// An item of std that a lint asks about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Std {
+    Eq,
     PartialEq,
     ToString,
     String,
@@ -62,6 +63,7 @@ pub(crate) enum Std {
 
 /// The paths of each, after the crate's name: the first is where it is defined or the one its prelude gives.
 const TABLE: &[(Std, &[&str], bool)] = &[
+    (Std::Eq, &["cmp::Eq"], true),
     (Std::PartialEq, &["cmp::PartialEq"], true),
     (Std::ToString, &["string::ToString"], true),
     (Std::String, &["string::String"], true),

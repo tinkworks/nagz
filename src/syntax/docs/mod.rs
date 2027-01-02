@@ -13,6 +13,7 @@ mod doctests;
 pub(crate) mod exported;
 mod four_slashes;
 pub(super) mod fragments;
+pub(crate) mod may_panic;
 mod paragraphs;
 
 use super::Sink;
