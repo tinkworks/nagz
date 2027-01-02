@@ -137,4 +137,18 @@ mod imports {
             Ordering::Equal
         }
     }
+
+    #[derive(PartialEq, Eq, Ord)] //~ clippy::derive_ord_xor_partial_ord
+    pub enum F {
+        V,
+    }
+    mod by_self {
+        use super::F::{self, V};
+        use super::Ordering;
+        impl PartialOrd for F {
+            fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+                None
+            }
+        }
+    }
 }

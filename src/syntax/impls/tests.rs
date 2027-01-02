@@ -262,6 +262,28 @@ fn an_import_that_renames_the_type_is_another_name_of_it() {
     assert_eq!(inside("mod i { use super::A; impl PartialEq for A {} }"), [(1, 10)]);
     assert_eq!(inside("fn f() { use self::A as B; impl PartialEq<B> for A {} }"), [(1, 10)]);
     assert_eq!(inside("mod i { pub struct A; use self::A as B; impl PartialEq<B> for A {} }"), []);
+    // `{self}` is the path before it.
+    let of_enum = |within: &str| {
+        let hash = format!("#[derive(Hash)]\npub enum E {{ V }}\n{within}\n");
+        let ord = hash.replace("Hash", "Ord").replace("PartialEq", "PartialOrd");
+        let found = places(Lint::DerivedHashWithManualEq, &hash);
+        assert_eq!(places(Lint::DeriveOrdXorPartialOrd, &ord), found, "{within}");
+        found
+    };
+    for import in ["use super::E;", "use super::E::{self, V};", "use super::{E::{V, self}};", "use super::E::{self as E, V};"] {
+        assert_eq!(of_enum(&format!("mod i {{ {import} impl PartialEq for E {{}} }}")), [(1, 10)], "{import}");
+    }
+    assert_eq!(of_enum("mod i { use super::E::{self as F, V}; impl PartialEq for F {} }"), [(1, 10)]);
+    // The `cfg`s are those of the import, and not those of a glob of what it names. The trait is named by its path, as the glob may have its name.
+    let unknown = "#[cfg(target_feature = \"avx\")]";
+    for glob in ["use super::E::*;", "use super::E::{*};"] {
+        let with = |of_glob: &str, of_import: &str| {
+            of_enum(&format!("mod i {{ {of_glob} {glob} {of_import} use super::E; impl std::cmp::PartialEq for E {{}} }}"))
+        };
+        assert_eq!(with("", ""), [(1, 10)], "{glob}");
+        assert_eq!(with(unknown, ""), [(1, 10)], "{glob}");
+        assert_eq!(with("", unknown), [], "{glob}");
+    }
 }
 
 #[test]
