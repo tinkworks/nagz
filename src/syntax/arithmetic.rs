@@ -261,11 +261,16 @@ impl<'a> At<'a> {
         }
     }
 
-    /// The name of the number that `ty` is, which clippy says for an alias of it.
+    /// The name of the number that `ty` is, which clippy says for an alias of it and for the `Self` of its `impl`.
     fn number(&self, ty: &ast::PathType) -> Option<String> {
         let mut path = ty.path()?;
         for _ in 0..DEEPEST {
-            let Some(of) = alias(&path, self.outside) else { return Some(path.syntax().text().to_string()) };
+            let of = if path_names(&path).is_some_and(|n| n == ["Self"]) {
+                path.syntax().ancestors().find_map(ast::Impl::cast)?.self_ty()
+            } else {
+                alias(&path, self.outside)
+            };
+            let Some(of) = of else { return Some(path.syntax().text().to_string()) };
             path = path_of(&of)?;
         }
         None
@@ -671,6 +676,8 @@ mod tests {
         assert_eq!(found(Lint::FnToNumericCastAny, text), [(3, 10, message("usize")), (3, 20, message("usize"))]);
         let text = "fn f() { type Inner = i64; f as Inner; }";
         assert_eq!(found(Lint::FnToNumericCastAny, text), [(1, 28, message("i64"))]);
+        let text = "type Num = i64;\ntrait T { fn g(); }\nfn f() {}\nimpl T for usize { fn g() { f as Self; } }\nimpl T for Num { fn g() { f as Self; } }";
+        assert_eq!(found(Lint::FnToNumericCastAny, text), [(4, 29, message("usize")), (5, 27, message("i64"))]);
         // Of no number, and what the gap names: an alias by an import or a path, and one with parameters.
         let text = "mod a { pub type Far = u64; }\nuse a::Far;\ntype Ptr = *const ();\ntype Of<T> = T;\nfn f() { f as Ptr; f as Far; f as a::Far; f as Of<u8>; }";
         assert_eq!(places(Lint::FnToNumericCastAny, text), []);
