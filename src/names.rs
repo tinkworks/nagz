@@ -557,7 +557,13 @@ impl<'c, 'a> Names<'c, 'a> {
             let is_a_glob = u.name.is_none() && self.gives(m, i) && !self.globs[m].foreign_items.contains(&i);
             is_a_glob && {
                 let found = self.resolve(m, &u.path.names(), Space::Type, true);
-                found.more || !found.elsewhere.is_empty()
+                // Not in a build that lacks the glob itself.
+                let is_there = |way: &Way| {
+                    let (cfgs, _) = self.conditions(way);
+                    let own = u.cfg.iter().chain(&self.krate.modules[m].attrs.cfg).cloned();
+                    !self.never(&cfgs.into_iter().chain(own).collect::<Vec<String>>())
+                };
+                found.more || found.elsewhere.iter().any(is_there)
             }
         };
         let (mut given, mut todo, mut done) = (BTreeSet::new(), from.to_vec(), BTreeSet::new());
@@ -711,10 +717,15 @@ impl<'c, 'a> Names<'c, 'a> {
 
     /// What `path`, of the glob `i` in `m`, goes through on the way to its module.
     fn path(&self, (m, i): Place, path: &[&str]) -> Path {
-        if self.krate.edition_2015 || self.krate.modules[m].block || self.krate.modules[m].items[i].is_late() {
+        if self.krate.modules[m].block || self.krate.modules[m].items[i].is_late() {
             return Path::Unknown;
         }
-        let (mut at, used) = self.start(m, path).unwrap_or((m, 0));
+        // In edition 2015 the path of a `use` starts at the root, with a `::` before it or none.
+        let elsewhere = || {
+            let is_global = path.first().is_some_and(|name| name.is_empty());
+            if self.krate.edition_2015 { (0, usize::from(is_global)) } else { (m, 0) }
+        };
+        let (mut at, used) = self.start(m, path).unwrap_or_else(elsewhere);
         // Whether each name so far is one module's in every build: else another build may have a path of modules alone.
         let mut one = true;
         for name in &path[used..] {
