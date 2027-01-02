@@ -107,7 +107,7 @@ pub(crate) fn outlines(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, pl
     let none = BTreeSet::new();
     let outline = |file: &Path| {
         let others = others.get(file).unwrap_or(&none);
-        let demand = Demand { config, others, exported, of_calls: writing.contains(file) };
+        let demand = Demand { config, others, exported, of_calls: writing.contains(file), may: &krate.may_be_set };
         texts.read(file).map_or_else(Outline::default, |text| demanded(&text, demand))
     };
     if exported {

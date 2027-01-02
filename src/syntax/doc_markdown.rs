@@ -14,6 +14,7 @@ use super::attributes::meta::Lit;
 use super::docs::fragments::{Fragment, found_in_one};
 use super::empty_lines;
 use super::{Place, Sink};
+use crate::cfg::MaybeSet;
 use crate::outline::{Meta, metas};
 use crate::safety_doc::{Kind, markdown};
 use crate::source::{cfg_attr, own_attrs};
@@ -303,7 +304,7 @@ impl Docs {
     fn read(node: &SyntaxNode) -> Option<Docs> {
         let mut pieces = Vec::new();
         let mut spans = Vec::new();
-        for meta in metas(node) {
+        for meta in metas(node, &MaybeSet::default()) {
             match meta {
                 Meta::Doc(comment) => {
                     // `///!` is `suspicious_doc_comments`'s, and nothing else is checked.

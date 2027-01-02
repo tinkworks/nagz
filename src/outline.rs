@@ -1,8 +1,9 @@
 //! A file's outline: the items whose place in the crate decides a finding, for the lints that no single file
-//! answers ([`crate::krate`]). It depends on the file's bytes alone, so the cache keeps it by their hash.
+//! answers ([`crate::krate`]). It depends on the file's bytes alone, so the cache keeps it by their hash. One of a file that says a
+//! name of another tool's, such as `docsrs`, depends too on whether something in its package may set that ([`MaybeSet`]).
 
 use crate::Config;
-use crate::cfg;
+use crate::cfg::{self, MaybeSet};
 use crate::expansion::Expanded;
 use crate::exported_items;
 use crate::gated::{self, Gate, Implemented, Pending, Via};
@@ -469,22 +470,28 @@ fn given_keys(text: &str) -> impl Iterator<Item = usize> {
     text.match_indices("[$").filter(move |(at, open)| is_key(&text[at + open.len()..])).map(|(at, _)| at)
 }
 
-/// The [`Outline`] of a file's text in the edition `year`: empty when it nests too deep, which [`nesting::watch`] hears of.
+/// [`outline_in`] a package that sets no name of another tool's.
 #[must_use]
 pub(crate) fn outline(text: &str, year: u16) -> Outline {
-    nesting::tree_in(text, year).map_or_default(|file| outline_of(text, &file))
+    outline_in(text, year, &MaybeSet::default())
 }
 
-/// [`outline`] of a text that is parsed already.
-pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
+/// The [`Outline`] of a file's text in the edition `year`, in a package that may set the names of `may`: empty when it nests too deep, which [`nesting::watch`] hears of.
+#[must_use]
+pub(crate) fn outline_in(text: &str, year: u16, may: &MaybeSet) -> Outline {
+    nesting::tree_in(text, year).map_or_default(|file| outline_of(text, &file, may))
+}
+
+/// [`outline_in`] of a text that is parsed already.
+pub(crate) fn outline_of(text: &str, file: &SourceFile, may: &MaybeSet) -> Outline {
     let calls = crate::library_macros::names_called(text).into_iter().map(String::from).collect();
-    let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline { calls, ..Outline::default() } };
-    let writes_findings = writes_findings(text, file, &attrs);
-    Outline { calls, writes_findings, ..outline_with(text, file, attrs, None, &[]) }
+    let Some(attrs) = attrs_of(metas(file.syntax(), may), may) else { return Outline { calls, ..Outline::default() } };
+    let writes_findings = writes_findings(text, file, &attrs, may);
+    Outline { calls, writes_findings, ..outline_with(text, file, attrs, None, &[], may) }
 }
 
 /// [`Outline::writes_findings`] of a file. Few files have a macro that writes items, and the others cost a scan.
-fn writes_findings(text: &str, file: &SourceFile, attrs: &Attrs) -> bool {
+fn writes_findings(text: &str, file: &SourceFile, attrs: &Attrs, may: &MaybeSet) -> bool {
     if !exported_items::may_write_one(text, exported_items::OF_CALLS) {
         return false;
     }
@@ -492,8 +499,8 @@ fn writes_findings(text: &str, file: &SourceFile, attrs: &Attrs) -> bool {
     let (found, too_deep) = nesting::watch(|| {
         let (config, others) = (Config::default(), BTreeSet::new());
         let written = exported_items::written(text, file.syntax(), &config, &others);
-        let demand = Demand { config: &config, others: &others, exported: false, of_calls: true };
-        !written.is_empty() && outline_with(text, file, attrs.clone(), Some(demand), &written).has_findings()
+        let demand = Demand { config: &config, others: &others, exported: false, of_calls: true, may };
+        !written.is_empty() && outline_with(text, file, attrs.clone(), Some(demand), &written, may).has_findings()
     });
     found || too_deep
 }
@@ -508,6 +515,8 @@ pub(crate) struct Demand<'a> {
     pub(crate) exported: bool,
     /// Whether it has those of [`exported_items::OF_CALLS`] on the items that the file's own macros write.
     pub(crate) of_calls: bool,
+    /// The names of other tools that something in its package may set.
+    pub(crate) may: &'a MaybeSet,
 }
 
 /// The [`Outline`] of a file's text with the candidates that `demand` asks for in the place of the others.
@@ -515,13 +524,20 @@ pub(crate) struct Demand<'a> {
 pub(crate) fn demanded(text: &str, demand: Demand<'_>) -> Outline {
     let with = |file: SourceFile| {
         let written = exported_items::written(text, file.syntax(), demand.config, demand.others);
-        Some(outline_with(text, &file, attrs_of(metas(file.syntax()))?, Some(demand), &written))
+        Some(outline_with(text, &file, attrs_of(metas(file.syntax(), demand.may), demand.may)?, Some(demand), &written, demand.may))
     };
     nesting::tree_in(text, demand.config.edition).and_then(with).unwrap_or_default()
 }
 
 /// `written` is what the file's own macros write, for an outline that is `demanded`.
-fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<Demand<'_>>, written: &[Expanded]) -> Outline {
+fn outline_with(
+    text: &str,
+    file: &SourceFile,
+    attrs: Attrs,
+    demanded: Option<Demand<'_>>,
+    written: &[Expanded],
+    may: &MaybeSet,
+) -> Outline {
     // Only an `impl` or a trait in a function's body can be a finding, so other files' bodies aren't read.
     let calls_main = text.contains("main(") || text.contains("main (") || text.contains("main as ");
     let lines = LineIndex::new(text);
@@ -530,13 +546,14 @@ fn outline_with(text: &str, file: &SourceFile, attrs: Attrs, demanded: Option<De
         (Vec::new(), false)
     } else {
         crate::work::metered("unused_imports", || {
-            (unused_imports::unused(text, file.syntax(), &lines), unused_imports::writes_a_glob(text, file.syntax()))
+            (unused_imports::unused(text, file.syntax(), &lines, may), unused_imports::writes_a_glob(text, file.syntax()))
         })
     };
     let names = StdNames::default();
     let macros = demanded.map(|demand| OwnMacros::new(text, file.syntax(), &names, demand.config.edition));
     let reader = Reader {
         text,
+        may,
         lines,
         calls: Rc::new(written.iter().map(|made| (made.of.clone(), made)).collect()),
         made: None,
@@ -579,30 +596,30 @@ pub(crate) enum Meta {
     Doc(ast::AnyComment),
 }
 
-fn flatten(meta: ast::Meta, when: Option<&str>, out: &mut Vec<Meta>) {
+fn flatten(meta: ast::Meta, when: Option<&str>, may: &MaybeSet, out: &mut Vec<Meta>) {
     match meta {
         ast::Meta::CfgAttrMeta(m) => {
             let predicate: String = m.cfg_predicate().map_or_default(|p| squeeze(p.syntax()));
-            let open = match cfg::known(&predicate) {
+            let open = match may.known(&predicate) {
                 Some(false) => return,
                 Some(true) => when.map(str::to_string),
                 None => Some(when.map_or_else(|| predicate.clone(), |w| format!("all({w},{predicate})"))),
             };
             for inner in m.metas() {
-                flatten(inner, open.as_deref(), out);
+                flatten(inner, open.as_deref(), may, out);
             }
         }
         ast::Meta::UnsafeMeta(m) => {
             if let Some(inner) = m.meta() {
-                flatten(inner, when, out);
+                flatten(inner, when, may, out);
             }
         }
         other => out.push(Meta::Attr(when.map(str::to_string), other)),
     }
 }
 
-/// The attributes and doc comments of the item `node`, outer then inner, in source order.
-pub(crate) fn metas(node: &SyntaxNode) -> Vec<Meta> {
+/// The attributes and doc comments of the item `node`, outer then inner, in source order, in a package that may set the names of `may`.
+pub(crate) fn metas(node: &SyntaxNode, may: &MaybeSet) -> Vec<Meta> {
     let mut out = Vec::new();
     let Some(item) = ast::AnyHasAttrs::cast(node.clone()) else { return out };
     let inner = item.inner_attributes_node().filter(|n| n != node);
@@ -612,7 +629,7 @@ pub(crate) fn metas(node: &SyntaxNode) -> Vec<Meta> {
         match attr {
             ast::AnyAttr::Attr(a) => {
                 if let Some(meta) = a.meta() {
-                    flatten(meta, None, &mut out);
+                    flatten(meta, None, may, &mut out);
                 }
             }
             ast::AnyAttr::DocComment(d) => {
@@ -651,12 +668,12 @@ fn may_be_a_macro(meta: &SyntaxNode, first: &SyntaxToken) -> bool {
 const HANDED_DOWN: &[&str] = &["allow", "cfg", "deny", "doc", "expect", "forbid", "test", "warn"];
 
 /// What `metas` hand down; `None` when a `cfg` among them is off in every clippy run.
-pub(crate) fn attrs_of(metas: Vec<Meta>) -> Option<Attrs> {
-    attrs_and_macros(metas).map(|(attrs, _)| attrs)
+pub(crate) fn attrs_of(metas: Vec<Meta>, may: &MaybeSet) -> Option<Attrs> {
+    attrs_and_macros(metas, may).map(|(attrs, _)| attrs)
 }
 
 /// [`attrs_of`], and whether one of `metas` may be a macro ([`may_be_a_macro`]).
-fn attrs_and_macros(metas: Vec<Meta>) -> Option<(Attrs, bool)> {
+fn attrs_and_macros(metas: Vec<Meta>, may: &MaybeSet) -> Option<(Attrs, bool)> {
     let (mut out, mut has_a_macro) = (Attrs::default(), false);
     let (mut levels, mut cfgs) = (Vec::new(), Vec::new());
     for meta in metas {
@@ -674,7 +691,7 @@ fn attrs_and_macros(metas: Vec<Meta>) -> Option<(Attrs, bool)> {
                 Some(w) => given_cfg(&w, predicate),
                 None => predicate.to_string(),
             };
-            match cfg::known(&predicate) {
+            match may.known(&predicate) {
                 Some(false) => return None,
                 Some(true) => {}
                 None => {
@@ -700,11 +717,11 @@ fn attrs_and_macros(metas: Vec<Meta>) -> Option<(Attrs, bool)> {
 
 /// What the attributes of `node` and of what it is in say, up to its file; `None` when one takes it out of every build. `said` keeps what
 /// each node says, as a long body has many children to look for an attribute among.
-pub(crate) fn attrs_between(node: &SyntaxNode, said: &mut HashMap<SyntaxNode, Option<Attrs>>) -> Option<Attrs> {
+pub(crate) fn attrs_between(node: &SyntaxNode, may: &MaybeSet, said: &mut HashMap<SyntaxNode, Option<Attrs>>) -> Option<Attrs> {
     let mut around: Vec<SyntaxNode> = node.ancestors().filter(|a| a.kind() != SyntaxKind::SOURCE_FILE).collect();
     around.reverse();
     around.into_iter().try_fold(Attrs::default(), |all, node| {
-        let own = said.entry(node).or_insert_with_key(|node| attrs_of(metas(node)));
+        let own = said.entry(node).or_insert_with_key(|node| attrs_of(metas(node, may), may));
         Some(all.then(own.as_ref()?))
     })
 }
@@ -728,10 +745,10 @@ fn constructor(s: &ast::Struct, cfg: &Trail) -> Option<Item> {
 }
 
 /// The items of the `extern` block `b`, which has the attributes `attrs`.
-fn foreign(b: &ast::ExternBlock, attrs: &Attrs, out: &mut Vec<Item>) {
+fn foreign(b: &ast::ExternBlock, attrs: &Attrs, may: &MaybeSet, out: &mut Vec<Item>) {
     for item in b.extern_item_list().into_iter().flat_map(|l| l.extern_items()) {
         let before = out.len();
-        let Some((own, is_late)) = attrs_and_macros(metas(item.syntax())) else { continue };
+        let Some((own, is_late)) = attrs_and_macros(metas(item.syntax(), may), may) else { continue };
         let cfg = attrs.then(&own).cfg;
         match &item {
             ast::ExternItem::Fn(f) => out.push(Item::Value { name: name(f), vis: vis(f), cfg, late: false }),
@@ -825,6 +842,8 @@ fn uses(tree: &ast::UseTree, above: &Trail, vis: Vis, cfg: &Trail, out: &mut Vec
 
 struct Reader<'a> {
     text: &'a str,
+    /// The names of other tools that something in its package may set.
+    may: &'a MaybeSet,
     lines: LineIndex,
     /// What the calls of the file's own macros write, by the call, where it is looked for ([`demanded`]).
     calls: Rc<HashMap<SyntaxNode, &'a Expanded>>,
@@ -863,6 +882,11 @@ fn those_in<'a>(places: &'a [TextSize], node: &SyntaxNode) -> &'a [TextSize] {
 }
 
 impl Reader<'_> {
+    /// What the attributes of `node` say, as [`attrs_of`] has it.
+    fn attrs(&self, node: &SyntaxNode) -> Option<Attrs> {
+        attrs_of(metas(node, self.may), self.may)
+    }
+
     fn at(&self, offset: TextSize) -> At {
         let (line, column) = self.lines.position(self.text, offset);
         At { line, column }
@@ -874,15 +898,18 @@ impl Reader<'_> {
         if self.demanded.is_some_and(|demand| self.made.is_none() || !demand.of_calls) {
             return None;
         }
-        let docs = safety_doc::docs(&metas(node))?;
+        let docs = safety_doc::docs(&metas(node, self.may), self.may)?;
         let at = self.place(crate::Lint::MissingSafetyDoc, node, head_start(node))?;
         Some(Undocumented { at, attrs: attrs.clone(), public, docs })
     }
 
     /// A function, if it is unsafe to call: so is a safe one with `#[target_feature]`, to clippy.
     fn function(&self, f: &ast::Fn, attrs: &Attrs) -> Option<Undocumented> {
-        let features =
-            || metas(f.syntax()).iter().any(|m| matches!(m, Meta::Attr(None, m) if squeeze(m.syntax()).starts_with("target_feature(")));
+        let features = || {
+            metas(f.syntax(), self.may)
+                .iter()
+                .any(|m| matches!(m, Meta::Attr(None, m) if squeeze(m.syntax()).starts_with("target_feature(")))
+        };
         (f.unsafe_token().is_some() || features()).then(|| self.undocumented(f.syntax(), attrs, vis(f) == Vis::Public))?
     }
 
@@ -891,7 +918,7 @@ impl Reader<'_> {
         let mut methods = Vec::new();
         let list = list.filter(|_| self.bodies || self.made.is_some());
         for item in list.into_iter().flat_map(|l| l.assoc_items()) {
-            let Some(attrs) = attrs_of(metas(item.syntax())) else { continue };
+            let Some(attrs) = self.attrs(item.syntax()) else { continue };
             if let ast::AssocItem::Fn(f) = &item {
                 methods.extend(self.function(f, &attrs));
             }
@@ -1024,7 +1051,7 @@ impl Reader<'_> {
     /// `item`, under the attributes `above` of the macro's call that writes it.
     fn item_under(&self, item: &ast::Item, above: &Attrs, out: &mut Vec<Item>) {
         let node = item.syntax();
-        let Some((own, has_a_macro)) = attrs_and_macros(metas(node)) else { return };
+        let Some((own, has_a_macro)) = attrs_and_macros(metas(node, self.may), self.may) else { return };
         let attrs = above.then(&own);
         // The file of a module that a macro writes isn't among those that are outlined again.
         if self.made.is_some() && matches!(item, ast::Item::Module(m) if m.item_list().is_none()) {
@@ -1060,7 +1087,7 @@ impl Reader<'_> {
             ast::Item::MacroCall(call) => {
                 let Some(reader) = self.of_call(call.syntax()) else { return };
                 // The call's own `cfg`s are what it writes has too. Its levels are gone with it.
-                let own = attrs_of(metas(call.syntax())).map_or(0, |own| own.levels.len());
+                let own = self.attrs(call.syntax()).map_or(0, |own| own.levels.len());
                 let mut attrs = attrs.clone();
                 attrs.levels = attrs.levels.up_to(attrs.levels.len() - own);
                 let Some((made, ..)) = reader.made else { return };
@@ -1082,7 +1109,7 @@ impl Reader<'_> {
         let mut undocumented = Vec::new();
         for call in list.into_iter().flat_map(|l| counted(l.syntax().children())).filter(|n| n.kind() == SyntaxKind::MACRO_CALL) {
             let Some(reader) = self.of_call(&call) else { continue };
-            let Some(own) = attrs_of(metas(&call)) else { continue };
+            let Some(own) = self.attrs(&call) else { continue };
             let of_call = Attrs { levels: Trail::new(), ..own };
             let attrs = attrs.then(&of_call);
             // The head of the `impl` or the trait is around what the call writes.
@@ -1121,6 +1148,7 @@ impl Reader<'_> {
         let (text, lines) = self.made.map_or((self.text, &self.lines), |(_, text, lines)| (text, lines));
         Some(Reader {
             text: &made.text,
+            may: self.may,
             lines: LineIndex::new(&made.text),
             calls: Rc::clone(&self.calls),
             made: Some((made, text, lines)),
@@ -1169,7 +1197,7 @@ impl Reader<'_> {
             let mut between: Vec<SyntaxNode> = u.ancestors().take_while(|a| a != node).collect();
             between.reverse();
             let own = between.into_iter().try_fold(attrs.clone(), |all, around| {
-                let more = said.entry(around).or_insert_with_key(|around| attrs_of(metas(around)));
+                let more = said.entry(around).or_insert_with_key(|around| self.attrs(around));
                 Some(all.then(more.as_ref()?))
             });
             out.extend(own.map(|attrs| Item::Unused(Unused { attrs, ..unused })));
@@ -1196,7 +1224,7 @@ impl Reader<'_> {
                 if let Some(own) = self.macros.filter(|_| config.on.has(crate::Lint::MissingPanicsDoc)) {
                     may_panic::candidates(node, false, config, own, &mut out);
                 }
-                crate::work::metered("private_items", || private_items::candidates(node, config, &mut out));
+                crate::work::metered("private_items", || private_items::candidates(node, config, self.may, &mut out));
                 if self.made.is_none() {
                     crate::work::metered("absolute_paths", || crate::syntax::absolute_paths::candidates(node, config, &mut out));
                 }
@@ -1255,7 +1283,7 @@ impl Reader<'_> {
             let mut between: Vec<SyntaxNode> = c.node.ancestors().take_while(|a| a != node).collect();
             between.reverse();
             for around in between {
-                let more = said.entry(around).or_insert_with_key(|around| attrs_of(metas(around)));
+                let more = said.entry(around).or_insert_with_key(|around| self.attrs(around));
                 own = own.and_then(|own| more.as_ref().map(|more| own.then(more)));
             }
             let (Some(attrs), Some(at)) = (own, self.place(c.lint, &c.node, c.start)) else { continue };
@@ -1294,7 +1322,7 @@ impl Reader<'_> {
                     list.items().for_each(|i| self.item(&i, &mut items));
                     items
                 });
-                let paths = metas(node).into_iter().filter_map(path_attr).collect();
+                let paths = metas(node, self.may).into_iter().filter_map(path_attr).collect();
                 // A plain comment above it is the node's and not the item's.
                 let comment = |k| matches!(k, SyntaxKind::COMMENT | SyntaxKind::WHITESPACE);
                 let first = node.children_with_tokens().find(|c| !comment(c.kind()));
@@ -1304,7 +1332,7 @@ impl Reader<'_> {
                     Meta::Doc(_) => true,
                     Meta::Attr(_, m) => m.syntax().first_token().is_some_and(|t| t.text() == "doc"),
                 };
-                let docs = metas(node).iter().any(is_doc);
+                let docs = metas(node, self.may).iter().any(is_doc);
                 let name = module_name(m).unwrap_or_default();
                 let is_odd = items.is_none() && !crate::syntax::cases::is_snake_case(&name);
                 let odd_name = m.name().filter(|_| is_odd).map(|n| self.at(n.syntax().text_range().start()));
@@ -1361,7 +1389,7 @@ impl Reader<'_> {
                     late: false,
                 }));
             }
-            ast::Item::ExternBlock(b) => foreign(b, &attrs, out),
+            ast::Item::ExternBlock(b) => foreign(b, &attrs, self.may, out),
             ast::Item::Enum(e) => {
                 out.push(type_item(e, attrs.cfg.clone(), Vec::new()));
             }

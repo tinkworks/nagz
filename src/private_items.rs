@@ -4,6 +4,7 @@
 //!
 //! Nearly every item is a candidate, so they are in the outlines that [`crate::exported_items`] has made where something turns one of them on.
 
+use crate::cfg::MaybeSet;
 use crate::exported_items::spared_under;
 use crate::gated::{self, Candidate, Gate, Pending, Spared, Via, When, builds_of, exportable_method, in_modules, may_export_member};
 use crate::item_names::is_public;
@@ -83,12 +84,12 @@ pub(crate) struct Inherent {
 }
 
 /// The candidates of `item`, an item of a module.
-pub(crate) fn candidates(item: &SyntaxNode, config: &Config, out: &mut Vec<Candidate>) {
+pub(crate) fn candidates(item: &SyntaxNode, config: &Config, may: &MaybeSet, out: &mut Vec<Candidate>) {
     if !LINTS.iter().any(|&lint| config.on.has(lint)) || !in_modules(item) || is_rewritten(item) {
         return;
     }
     if config.on.has(Lint::MissingDocsInPrivateItems) {
-        undocumented(item, config, out);
+        undocumented(item, config, may, out);
     }
     if config.on.has(Lint::RedundantPubCrate) {
         seen_by_the_root(item, out);
@@ -134,13 +135,13 @@ fn candidate(lint: Lint, node: &SyntaxNode, start: TextSize, message: String, vi
 // --- missing_docs_in_private_items ---
 
 /// `missing_docs_in_private_items` on `item` and what is in it. A body has none.
-fn undocumented(item: &SyntaxNode, config: &Config, out: &mut Vec<Candidate>) {
+fn undocumented(item: &SyntaxNode, config: &Config, may: &MaybeSet, out: &mut Vec<Candidate>) {
     // The option asks which modules see an item, by its exports in the crate too, which nothing here knows.
     if config.items.missing_docs_in_crate_items {
         return;
     }
     let mut add = |node: &SyntaxNode, name: Option<ast::Name>, what: &str, via: Via| {
-        if let Some(name) = name.filter(|name| name.text() != "_" && !is_taken_for_written(node, name) && !has_docs(node)) {
+        if let Some(name) = name.filter(|name| name.text() != "_" && !is_taken_for_written(node, name) && !has_docs(node, may)) {
             let start = name.syntax().text_range().start();
             out.push(candidate(Lint::MissingDocsInPrivateItems, node, start, format!("missing documentation for {what}"), via));
         }
@@ -261,8 +262,8 @@ pub(crate) fn is_a_doc(attr: &str) -> bool {
 }
 
 /// Whether `node` has docs in every build: a comment, or an attribute, those inside the braces of a module or a function too.
-fn has_docs(node: &SyntaxNode) -> bool {
-    metas(node).iter().any(is_docs)
+fn has_docs(node: &SyntaxNode, may: &MaybeSet) -> bool {
+    metas(node, may).iter().any(is_docs)
 }
 
 fn is_docs(meta: &Meta) -> bool {
@@ -744,7 +745,11 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, out: 
                 if levels.is_empty() || (of_docs && (around.attrs.hidden || own.hidden)) {
                     continue;
                 }
-                let in_its_file = if in_files.is_empty() { Some(Cow::Borrowed(p)) } else { with_docs_of_file(p, around, texts, config) };
+                let in_its_file = if in_files.is_empty() {
+                    Some(Cow::Borrowed(p))
+                } else {
+                    with_docs_of_file(p, around, texts, config, &krate.may_be_set)
+                };
                 let Some(in_its_file) = in_its_file else { continue };
                 let p = &*in_its_file;
                 if matches!(in_its_file, Cow::Owned(_)) {
@@ -799,16 +804,22 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, out: 
 
 /// The finding `p` of a module in a file, `around`, with the predicates under which that file gives the module docs. `None` where the module
 /// needs no finding: the file has a `cfg` that is off in every build, or, for a finding of docs, has some in each.
-fn with_docs_of_file<'p>(p: &'p Pending, around: &Module<'_>, texts: &Texts<'_>, config: &Config) -> Option<Cow<'p, Pending>> {
+fn with_docs_of_file<'p>(
+    p: &'p Pending,
+    around: &Module<'_>,
+    texts: &Texts<'_>,
+    config: &Config,
+    may: &MaybeSet,
+) -> Option<Cow<'p, Pending>> {
     let of_docs = p.lint == Lint::MissingDocsInPrivateItems;
     let may_say = |text: &str| ["cfg"].iter().chain(["//!", "/*!", "doc"].iter().filter(|_| of_docs)).any(|word| text.contains(word));
     let text = texts.read(around.file).filter(|text| may_say(text));
     let Some(file) = text.and_then(|text| nesting::tree_in(&text, config.edition)) else { return Some(Cow::Borrowed(p)) };
-    let metas = metas(file.syntax());
+    let metas = metas(file.syntax(), may);
     if of_docs && metas.iter().any(is_docs) {
         return None;
     }
-    attrs_of(metas)?;
+    attrs_of(metas, may)?;
     let given = spared_under(p.lint, file.syntax());
     if given.is_empty() {
         return Some(Cow::Borrowed(p));

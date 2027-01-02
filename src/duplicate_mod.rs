@@ -11,6 +11,7 @@
 //! ([`Config::built_here`]), and a load that is known to be off here doesn't count, unless `check-cfg-off` is set.
 
 use crate::builds::may_have;
+use crate::cfg::MaybeSet;
 use crate::krate::{Crate, Load};
 use crate::outline::{At, Attrs};
 use crate::{Config, Finding, Level, Lint, cfg};
@@ -63,13 +64,15 @@ fn check_build(krate: &Crate<'_>, config: &Config, root: &Path, test: bool, out:
             // Loads that no build has together, such as one per platform, are no duplicates.
             let again: Vec<usize> = (i + 1..loads.len())
                 .filter(|&j| !krate.alternatives(first.module, loads[j].module))
-                .filter(|&j| cfg::together(first.attrs.cfg.iter().chain(&loads[j].attrs.cfg).map(String::as_str)) == Some(true))
+                .filter(|&j| {
+                    cfg::together(first.attrs.cfg.iter().chain(&loads[j].attrs.cfg).map(String::as_str), &krate.may_be_set) == Some(true)
+                })
                 .collect();
             if again.is_empty() {
                 continue;
             }
             // Where one may be on without the other, whether there is a duplicate, or which load is the first, isn't known.
-            let sure = again.iter().any(|&j| same_builds(first, loads[j], test, config));
+            let sure = again.iter().any(|&j| same_builds(first, loads[j], test, &krate.may_be_set, config));
             for j in again {
                 counted[j] = true;
             }
@@ -86,7 +89,7 @@ fn check_build(krate: &Crate<'_>, config: &Config, root: &Path, test: bool, out:
 }
 
 /// Whether each build with `cfg(test)`, or without it, as `test` says, has both loads or neither.
-fn same_builds(a: &Load, b: &Load, test: bool, config: &Config) -> bool {
+fn same_builds(a: &Load, b: &Load, test: bool, may: &MaybeSet, config: &Config) -> bool {
     // What is on in this build leaves nothing out of it.
     let open =
         |load: &Load| -> Vec<String> { load.attrs.cfg.iter().filter(|cfg| config.built_here(cfg, test) != Some(true)).cloned().collect() };
@@ -94,7 +97,7 @@ fn same_builds(a: &Load, b: &Load, test: bool, config: &Config) -> bool {
     let build = if test { "test" } else { "not(test)" };
     let implies = |one: &[String], other: &[String]| {
         let premise: Vec<&str> = one.iter().map(String::as_str).chain([build]).collect();
-        cfg::implies(&premise, &other.iter().map(String::as_str).collect::<Vec<_>>(), &Cell::new(usize::MAX))
+        cfg::implies(&premise, &other.iter().map(String::as_str).collect::<Vec<_>>(), may, &Cell::new(usize::MAX))
     };
     a == b || (implies(&a, &b) && implies(&b, &a))
 }

@@ -14,6 +14,7 @@
 mod locals;
 
 use self::locals::Local;
+use crate::cfg::MaybeSet;
 use crate::gated::{levels_in, levels_of, macros_of};
 use crate::hidden::Tree;
 use crate::krate::Crate;
@@ -422,6 +423,8 @@ impl Named {
 
 /// A parsed file.
 struct Code {
+    /// The names of other tools that something in its package may set.
+    may: MaybeSet,
     tree: SyntaxNode,
     /// Its `use`s, those in bodies too, in order.
     uses: Vec<ast::Use>,
@@ -903,7 +906,7 @@ fn end_of_use(text: &str, at: usize) -> usize {
 }
 
 impl Code {
-    fn new(text: &str, tree: SyntaxNode) -> Code {
+    fn new(text: &str, tree: SyntaxNode, may: &MaybeSet) -> Code {
         // By the text, as most of a tree has none.
         let tokens = |places: &mut dyn Iterator<Item = usize>| -> Vec<SyntaxToken> {
             places.filter_map(|at| token_at(&tree, at, "use")).filter(|t| t.kind() == SyntaxKind::USE_KW).collect()
@@ -927,6 +930,7 @@ impl Code {
         let place = |at: usize| u32::try_from(at).ok().map(TextSize::from);
         let is_other = |at: &usize| !text[*at..].starts_with("cfg(test)");
         Code {
+            may: may.clone(),
             uses,
             globs,
             glob_lists,
@@ -995,7 +999,7 @@ impl Code {
                 // Only what begins with an attribute, or may have one inside, is asked.
                 let is_attribute = |c: SyntaxNode| matches!(c.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT);
                 let may_say = matches!(a.kind(), SyntaxKind::MODULE | SyntaxKind::SOURCE_FILE) || a.first_child().is_some_and(is_attribute);
-                may_say && *known.entry(a).or_insert_with_key(|a| attrs_of(metas(a)).is_some_and(|attrs| attrs.test))
+                may_say && *known.entry(a).or_insert_with_key(|a| attrs_of(metas(a, &self.may), &self.may).is_some_and(|attrs| attrs.test))
             })
     }
 
@@ -1062,7 +1066,8 @@ impl Code {
     fn names_of(&self, list: &SyntaxNode) -> Rc<HashMap<String, Own>> {
         let read = |list: &SyntaxNode| {
             let mut names: HashMap<String, Own> = HashMap::new();
-            for item in list.children().filter(|item| attrs_of(metas(item)).is_some_and(|attrs| attrs.cfg.is_empty())) {
+            for item in list.children().filter(|item| attrs_of(metas(item, &self.may), &self.may).is_some_and(|attrs| attrs.cfg.is_empty()))
+            {
                 if let Some(tree) = ast::Use::cast(item.clone()).and_then(|u| u.use_tree()) {
                     for (_, path, name) in leaves(&tree) {
                         let Some(name) = name else { continue };
@@ -1705,11 +1710,11 @@ struct PubGlob {
 }
 
 /// The `use`s and the items of a file with names that nothing in it asks for, the last first. The outline adds the attributes around each.
-pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex) -> Vec<(SyntaxNode, Unused)> {
+pub(crate) fn unused(text: &str, tree: &SyntaxNode, lines: &LineIndex, may: &MaybeSet) -> Vec<(SyntaxNode, Unused)> {
     if includes(text) {
         return Vec::new();
     }
-    let code = Code::new(text, tree.clone());
+    let code = Code::new(text, tree.clone(), may);
     let mut found = candidates(text, tree, &code);
     let sought = Sought::new(found.iter().filter_map(|c| c.name.clone()));
     // The candidates of each name that have no use yet.
@@ -2706,7 +2711,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
     fn code<'n>(&self, file: &Path, known: &'n Known) -> Option<&'n Code> {
         let parse = || {
             let text = self.texts.read(file)?;
-            Some(Code::new(&text, nesting::tree_in(&text, self.config.edition)?.syntax().clone()))
+            Some(Code::new(&text, nesting::tree_in(&text, self.config.edition)?.syntax().clone(), &self.krate.may_be_set))
         };
         known.code.get_or_init(parse).as_ref()
     }
@@ -3866,7 +3871,7 @@ mod tests {
             let text = std::fs::read_to_string(dir.join(name)).expect(name);
             let covered = Covered::new(&text, ra_ap_syntax::Edition::LATEST);
             let tree = crate::nesting::tree_in(&text, 2024).expect(name);
-            let code = Code::new(&text, ra_ap_syntax::AstNode::syntax(&tree).clone());
+            let code = Code::new(&text, ra_ap_syntax::AstNode::syntax(&tree).clone(), &crate::cfg::MaybeSet::default());
             let tokens = code.tree.descendants_with_tokens().filter_map(ra_ap_syntax::NodeOrToken::into_token);
             for token in tokens.filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT) {
                 all += 1;

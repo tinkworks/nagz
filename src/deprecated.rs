@@ -8,6 +8,7 @@
 //!
 //! An item in a deprecated one is deprecated too, but not for what is in the same one.
 
+use crate::cfg::MaybeSet;
 use crate::expansion::rules::{BEFORE, body, expressions};
 use crate::gated::{in_modules, levels_of};
 use crate::krate::Crate;
@@ -106,8 +107,8 @@ fn note(meta: &ast::Meta) -> Option<String> {
 }
 
 /// What the attributes of `node` itself say.
-fn said_by(node: &SyntaxNode) -> Said {
-    for meta in metas(node) {
+fn said_by(node: &SyntaxNode, may: &MaybeSet) -> Said {
+    for meta in metas(node, may) {
         let Meta::Attr(when, meta) = meta else { continue };
         if meta.syntax().first_token().is_some_and(|t| t.text() == "deprecated") {
             return if when.is_some() { Said::Unsure } else { Said::Deprecated(node.clone(), note(&meta)) };
@@ -361,7 +362,8 @@ impl<'c, 'k> Reader<'c, 'k> {
         };
         let is_inherent = ast::Impl::cast(imp.clone()).is_some_and(|i| i.trait_().is_none());
         let Some(module) = self.module_of(&imp, root).filter(|_| is_inherent) else { return };
-        let is_sure = |node: &SyntaxNode| attrs_of(metas(node)).is_some_and(|attrs| attrs.cfg.is_empty());
+        let may = &self.krate.may_be_set;
+        let is_sure = |node: &SyntaxNode| attrs_of(metas(node, may), may).is_some_and(|attrs| attrs.cfg.is_empty());
         for member in members.into_iter().filter(|m| is_sure(m) && is_sure(&imp)) {
             let Some(name) = name_of(&member) else { continue };
             let same = self.members.entry(name).or_default();
@@ -470,7 +472,7 @@ impl<'c, 'k> Reader<'c, 'k> {
         if let Some(known) = self.said.borrow().get(node) {
             return known.clone();
         }
-        let said = said_by(node);
+        let said = said_by(node, &self.krate.may_be_set);
         self.said.borrow_mut().insert(node.clone(), said.clone());
         said
     }
@@ -514,7 +516,8 @@ impl<'c, 'k> Reader<'c, 'k> {
         };
         let container = self.container(m)?;
         let found = container.items.get(name)?.iter().filter(|n| kinds.contains(&n.kind()));
-        let node = one(found.filter(|n| attrs_of(metas(n)).is_some()))?.clone();
+        let may = &self.krate.may_be_set;
+        let node = one(found.filter(|n| attrs_of(metas(n, may), may).is_some()))?.clone();
         Some(Definition { node, module: m })
     }
 
@@ -930,7 +933,7 @@ impl<'c, 'k> Reader<'c, 'k> {
         if node.kind() == SyntaxKind::RECORD_EXPR && of.node.kind() == SyntaxKind::VARIANT {
             return;
         }
-        let Some((fields, by_name)) = fields_of(&of.node) else { return };
+        let Some((fields, by_name)) = fields_of(&of.node, &self.krate.may_be_set) else { return };
         if !patterns.is_empty() && !by_name {
             // Those after a `..` are counted from the end.
             let rest = patterns.iter().position(|p| matches!(p, ast::Pat::RestPat(_)));
@@ -1068,10 +1071,9 @@ impl<'c, 'k> Reader<'c, 'k> {
             pieces.push((outer, call));
         }
         let mut said = HashMap::new();
-        let attrs = pieces
-            .iter()
-            .rev()
-            .try_fold(crate::outline::Attrs::default(), |all, (_, node)| Some(all.then(&attrs_between(node, &mut said)?)));
+        let attrs = pieces.iter().rev().try_fold(crate::outline::Attrs::default(), |all, (_, node)| {
+            Some(all.then(&attrs_between(node, &self.krate.may_be_set, &mut said)?))
+        });
         let Some(attrs) = attrs else { return };
         crate::work::found(Lint::Deprecated);
         let module = &self.krate.modules[code.root];
@@ -1268,12 +1270,12 @@ fn shape(node: &SyntaxNode) -> Shape {
 }
 
 /// The fields of a struct, a union or a variant, and whether they have names. `None` when a `cfg` may leave one out.
-fn fields_of(node: &SyntaxNode) -> Option<(Vec<SyntaxNode>, bool)> {
+fn fields_of(node: &SyntaxNode, may: &MaybeSet) -> Option<(Vec<SyntaxNode>, bool)> {
     let (fields, by_name): (Vec<SyntaxNode>, bool) = match field_list(node)? {
         ast::FieldList::RecordFieldList(l) => (l.fields().map(|f| f.syntax().clone()).collect(), true),
         ast::FieldList::TupleFieldList(l) => (l.fields().map(|f| f.syntax().clone()).collect(), false),
     };
-    let is_sure = |f: &SyntaxNode| attrs_of(metas(f)).is_some_and(|attrs| attrs.cfg.is_empty());
+    let is_sure = |f: &SyntaxNode| attrs_of(metas(f, may), may).is_some_and(|attrs| attrs.cfg.is_empty());
     (by_name || fields.iter().all(is_sure)).then_some((fields, by_name))
 }
 

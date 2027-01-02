@@ -1,6 +1,7 @@
 //! A directory of Rust files: find them, lint the ones the cache doesn't know, on every core.
 
 use crate::builds::{Features, enabled, names_a_target};
+use crate::cfg::MaybeSet;
 use crate::check_cfg::CheckCfg;
 use crate::conf::Place;
 use crate::config::Loaded;
@@ -2413,7 +2414,7 @@ fn lint_one(work: &Work<'_>, keys: &HashMap<usize, String>, libraries: &LibraryM
         // outline by the file's bytes alone, as edition 2024 reads them, so one of another edition's tree is kept only
         // when the two trees are the same.
         let fresh = known.outline(bytes_key).is_none() && nesting::parses_as_2024(text, year);
-        let outline = fresh.then(|| metered("crate_lints", || outline_of(text, &file)));
+        let outline = fresh.then(|| metered("crate_lints", || outline_of(text, &file, &MaybeSet::default())));
         let found = had.map_or_else(|| lint_syntax(text, &file, &work.crates, &work.macros, &work.handed), <[Finding]>::to_vec);
         let shared = by_shared.map(|key| {
             let lent = work.library.as_ref().map_or_default(|calls| libraries.lent(calls, text, &work.given));

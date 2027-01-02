@@ -2889,28 +2889,8 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
         let only = |a: &BTreeSet<Found>, b: &BTreeSet<Found>| a.difference(b).map(|f| f.2.clone()).collect::<BTreeSet<_>>();
         assert_eq!(only(&more, &less), BTreeSet::new(), "{cfg} with a build script");
         let new: Vec<String> = only(&less, &more).into_iter().filter(|lint| !NEED_A_BUILD.contains(&lint.as_str())).collect();
-        // These wait for the whole crate, so they take another tool's name for off all the same (README, `any(test, has_x)`; #197).
-        let silent: &[&str] = if cfg == "docsrs" {
-            &[
-                "clippy::exhaustive_enums",
-                "clippy::exhaustive_structs",
-                "clippy::macro_metavars_in_unsafe",
-                "clippy::missing_docs_in_private_items",
-                "clippy::missing_errors_doc",
-                "clippy::missing_inline_in_public_items",
-                "clippy::module_name_repetitions",
-                "clippy::multiple_inherent_impl",
-                "clippy::redundant_pub_crate",
-                "deprecated",
-                "unused_imports",
-                "unused_macros",
-            ]
-        } else {
-            &[]
-        };
-        assert_eq!(new, silent, "{cfg} with a build script");
-        // Another tool's name takes what waits for the crate with it (`silent`), and what needs a build: the rest is counted, so that a new
-        // lint that needs one doesn't change the share.
+        assert_eq!(new, [""; 0], "{cfg} with a build script");
+        // What needs a build isn't counted, so that a new lint that needs one doesn't change the share.
         let count = |found: &BTreeSet<Found>| found.iter().filter(|(.., lint)| !NEED_A_BUILD.contains(&lint.as_str())).count();
         let (some, every) = (count(&of_lib(&found)), count(&all));
         assert!(some * 2 > every, "{cfg}: {some} of {every}");
