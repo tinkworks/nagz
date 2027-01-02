@@ -19,7 +19,7 @@ use crate::outline::{Outline, outline, outline_of};
 use crate::preview::{Asked, Checked, LintSet, Switches};
 use crate::reexports::{Exports, MayHandOn, Suspects, Unsure};
 use crate::shared_macros::Defined;
-use crate::source::{ByShared, Crates, LineIndex, lint_shared, lint_syntax};
+use crate::source::{ByShared, Crates, LineIndex, is_on_in, lint_shared, lint_syntax};
 use crate::std_names::std_names;
 use crate::syntax::arguments::{OwnMacros, StdNames, may_rename_a_lint_s_macro};
 use crate::targets::{Builds, Found, built, look, places};
@@ -362,20 +362,6 @@ impl<'f> Packages<'f> {
         config.take_clippy_toml(doc, *loaded);
     }
 
-    /// Refuse the `clippy.toml` of the package in `dir` when it sorts a group of items that there isn't: clippy takes that where the lint
-    /// is off. An attribute on an item alone, which turns the lint on for clippy too, isn't seen here.
-    fn refuse_unknown_group(&mut self, dir: &Path, config: &Config) {
-        let Some(why) = config.items.order.unknown_group() else { return };
-        let lint = Lint::ArbitrarySourceItemOrdering;
-        let is_on = [false, true].iter().any(|&test| !config.allows_lint(lint, test, &[], std::iter::empty()));
-        if config.on.has(lint)
-            && is_on
-            && let Some(Place { path, .. }) = self.files.clippy_toml(dir)
-        {
-            self.refuse(&path, why, true);
-        }
-    }
-
     fn resolve(&mut self, dir: &Path) -> Option<usize> {
         if self.files.members.excludes(dir) {
             return None;
@@ -468,7 +454,6 @@ impl<'f> Packages<'f> {
             if dir != self.root && doc.get("package").and_then(|p| p.get("metadata")).is_some_and(|m| m.get("nagz").is_some()) {
                 self.warnings.insert((manifest.clone(), "nagz reads `metadata.nagz` in the root's `Cargo.toml` alone, not here".into()));
             }
-            self.refuse_unknown_group(dir, &config);
             let (from, taken) =
                 if lints.inherits { (self.root.join("Cargo.toml"), self.shared.as_ref()) } else { (manifest, Some(&lints)) };
             for config in [Some(&config), config.host.as_deref()].into_iter().flatten() {
@@ -1489,7 +1474,8 @@ pub(crate) fn lint_scoped(
     let root = source.root();
     let in_scope = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p) || s.read.iter().any(|d| p.starts_with(d)));
     let asked = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p));
-    let Walked { packages, files, read, mut summaries, tree, by_macros, written } = walk_crates(source, base, cache, threads, &in_scope);
+    let Walked { mut packages, files, read, mut summaries, tree, by_macros, written } =
+        walk_crates(source, base, cache, threads, &in_scope);
     let forgotten = |path: &Path| source.is_optional(path) && tree.views(path).is_empty() && !tree.by_macros().contains_key(path);
     let (idle, guessed) = unseen_in(&packages, (&tree, &summaries), &texts(&files, &read), threads);
     summaries.retain(|path, _| !forgotten(path) && !idle.contains(path));
@@ -1500,6 +1486,7 @@ pub(crate) fn lint_scoped(
     let linted = |p: &PathBuf| counts(p) && !set_aside.contains(p) && !not_built.contains(p);
     // A file that the module tree knows has its own root's attributes, and not those of the package's other crates.
     let in_tree: Vec<Config> = packages.configs.iter().map(Config::without_crate_root).collect();
+    refuse_unknown_groups(&mut packages, &in_tree, (&files, &read), (&tree, &summaries), &counts_anywhere, threads);
     let names = std_names(&files, &summaries, (&packages.dirs, source), &tree);
     let mut shared = metered("expansions", || Shared::of(&files, &read, &tree.roots, &summaries, source, None));
     let mut elsewhere = Elsewhere::default();
@@ -1529,14 +1516,7 @@ pub(crate) fn lint_scoped(
     let mut done = lint_all(&work, &libraries, cache, threads);
     let outlines = take_outlines(&mut done, &read);
     let package_levels = levels_of(&packages);
-    let sources: Vec<crate_lints::Source<'_>> = files
-        .iter()
-        .zip(&read)
-        .filter_map(|((path, _), r)| {
-            let Read { bytes, key, summary, .. } = r.as_ref()?;
-            Some(crate_lints::Source { path, bytes, key, mods: &summary.mods, elsewhere: tree.elsewhere.contains(path) })
-        })
-        .collect();
+    let sources = sources_of(&files, &read, &tree);
     // The module tree says which of its files are in a `pub` module; one it doesn't have may still be loaded, such as by a
     // `#[path]` in a `cfg_attr`.
     let alone = files.iter().zip(&done).zip(&in_crates).filter(|(_, known)| !**known);
@@ -2024,6 +2004,61 @@ fn crate_levels(lint: Lint, source: &dyn Files, packages: &[crate_lints::Package
             roots.iter().flat_map(|(text, builds, host)| config.for_crate(*host).of_crate(lint, text, builds.all())).collect()
         })
         .collect()
+}
+
+/// Refuse the `clippy.toml` of each package that sorts a group of items that there isn't: clippy takes that only where the lint is off in all of a
+/// crate, and an attribute on one item turns it on ([`is_on_in`]). Nothing is asked of a file while no `clippy.toml` has such a group.
+fn refuse_unknown_groups(
+    packages: &mut Packages<'_>,
+    configs: &[Config],
+    (files, read): (&[(PathBuf, usize)], &[Option<Read>]),
+    (tree, summaries): (&ModTree, &HashMap<PathBuf, Summary>),
+    counts: &dyn Fn(&PathBuf) -> bool,
+    threads: usize,
+) {
+    let lint = Lint::ArbitrarySourceItemOrdering;
+    let unknown = |dir: &PathBuf| {
+        let at = packages.by_dir.get(dir).copied().flatten()?;
+        let why = configs[at].items.order.unknown_group().filter(|_| configs[at].on.has(lint) && packages.files.members.has(dir))?;
+        Some((packages.files.clippy_toml(dir)?.path, why))
+    };
+    let unknown: Vec<Option<(PathBuf, String)>> = packages.dirs.iter().map(unknown).collect();
+    if unknown.iter().all(Option::is_none) {
+        return;
+    }
+    let leveled = leveled(summaries);
+    let those: Vec<(&PathBuf, &Read)> =
+        files.iter().zip(read).filter_map(|((path, _), r)| Some((path, r.as_ref()?))).filter(|(path, _)| counts(path)).collect();
+    let refused = on_threads(&those, threads, |&(path, r)| {
+        let views = tree.views(path).iter().filter(|(package, _)| unknown[*package].is_some());
+        let of_package = views.clone().map(|(package, _)| *package).collect::<BTreeSet<_>>();
+        let asked = |package: &usize| {
+            let text = std::str::from_utf8(&r.bytes).ok()?;
+            let views: Vec<(usize, View)> = views.clone().filter(|(of, _)| of == package).cloned().collect();
+            // Most files are no crate's root and don't name the lint.
+            if views.iter().all(|(_, view)| view.of_mod.is_some()) && !crate::config::may_name(lint, text) {
+                return None;
+            }
+            let mut crates = crates_of(&views, packages, configs);
+            look_below(&mut crates, path, (summaries, &leveled), packages.files);
+            let year = crates.first()?.config.edition;
+            let file = nesting::watch(|| nesting::tree_in(text, year)).0?;
+            is_on_in(lint, text, &file, &crates).then(|| unknown[*package].clone()).flatten()
+        };
+        of_package.iter().filter_map(asked).collect::<Vec<_>>()
+    });
+    for (path, why) in refused.into_iter().flatten() {
+        packages.refuse(&path, why, true);
+    }
+}
+
+/// The files that could be read, as the lints that need a whole crate take them.
+fn sources_of<'a>(files: &'a [(PathBuf, usize)], read: &'a [Option<Read>], tree: &ModTree) -> Vec<crate_lints::Source<'a>> {
+    let known = files.iter().zip(read).filter_map(|((path, _), r)| {
+        let Read { bytes, key, summary, .. } = r.as_ref()?;
+        Some(crate_lints::Source { path, bytes, key, mods: &summary.mods, elsewhere: tree.elsewhere.contains(path) })
+    });
+    known.collect()
 }
 
 /// The crates that have a file in one of `views`, by their package's configuration among `configs`.

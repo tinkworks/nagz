@@ -1801,6 +1801,50 @@ fn only_cfgs(attr: &str) -> Option<String> {
     (!given.is_empty()).then(|| format!("cfg_attr({when},{})", given.join(",")))
 }
 
+/// Whether clippy runs the pass of `lint` in a build of one of `crates`, by what the file says: it does where the lint isn't at allow in the crate's
+/// root, or at anything with an attribute that names it. An `expect` turns it on too. What the file's own macros write counts, and not what
+/// those of other files do.
+pub(crate) fn is_on_in(lint: Lint, text: &str, file: &SourceFile, crates: &[Crates<'_>]) -> bool {
+    let attrs = AttrsAbove::default();
+    let owners = |root: &SyntaxNode| -> Vec<SyntaxNode> {
+        let named = walk::nodes(root, |kind| kind == SyntaxKind::ATTR).filter_map(ast::Attr::cast);
+        named.filter(|a| crate::config::may_name(lint, &attr_text(a))).filter_map(|a| a.syntax().parent()).collect()
+    };
+    // `node` is in the file, and `within` what is around the place in what a macro's call there writes.
+    let is_on = |of: &Crates<'_>, node: &SyntaxNode, within: &[String]| {
+        let own = attrs.of(node);
+        of.views.iter().zip(of.lacks()).any(|(view, lacks)| {
+            let here = || own.attrs.iter().chain(within).map(String::as_str);
+            let only_tests = view.above.test || here().any(needs_test);
+            let all =
+                || view.above.attrs.iter().map(String::as_str).chain(here()).chain(view.levels_below(node).iter().map(String::as_str));
+            let cfgs: Vec<&str> = all().filter_map(predicate).collect();
+            view.builds.all().iter().any(|&test| {
+                let is_there = !lacks[usize::from(test)] && (test || !only_tests) && !of.config.leaves_out(test, here());
+                is_there && !of.config.allows_lint(lint, test, &cfgs, all())
+            })
+        })
+    };
+    let is_root = |of: &&Crates<'_>| of.views.iter().any(|view| view.of_mod.is_none());
+    if crates.iter().filter(is_root).any(|of| is_on(of, file.syntax(), &[])) {
+        return true;
+    }
+    if !crate::config::may_name(lint, text) {
+        return false;
+    }
+    if owners(file.syntax()).iter().any(|node| crates.iter().any(|of| is_on(of, node, &[]))) {
+        return true;
+    }
+    let (macros, year) = (StdNames::default(), crates.first().map_or(2024, |c| c.config.edition));
+    let own = OwnMacros::new(text, file.syntax(), &macros, year);
+    metered("expansions", || crate::expansion::of_file(text, file.syntax(), &own, &[])).iter().any(|made| {
+        owners(&made.root).iter().any(|node| {
+            let within: Vec<String> = made.attrs.iter().cloned().chain(attrs_within(node).0).collect();
+            crates.iter().any(|of| is_on(of, &made.call, &within))
+        })
+    })
+}
+
 /// What is above a node in its file.
 struct Above {
     /// The attributes on it and on what is around it, outermost first and in source order within an item, as
