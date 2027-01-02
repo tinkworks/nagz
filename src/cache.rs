@@ -12,7 +12,7 @@
 use crate::expansion::{Given, HandedOn};
 use crate::modtree::{Summary, plain};
 use crate::outline::Outline;
-use crate::source::ByShared;
+use crate::source::AllByShared;
 use crate::syntax::uses::mentions::Scan;
 use crate::{Config, Finding, nesting};
 use ra_ap_syntax::{AstNode, GreenNode, SourceFile, SyntaxNode};
@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 /// Bumped when a lint's answer changes without its name or the configuration changing.
-const ALGORITHM: u32 = 180;
+const ALGORITHM: u32 = 181;
 
 /// SHA-256 of `head` then `bytes`, in hex.
 fn hex(head: &[u8], bytes: &[u8]) -> String {
@@ -212,7 +212,7 @@ impl Eq for Module {}
 pub struct Cache {
     entries: BTreeMap<String, Kept<Vec<Finding>>>,
     /// What files have by the macros of others, by their keys with those macros.
-    shared: BTreeMap<String, Kept<Vec<ByShared>>>,
+    shared: BTreeMap<String, Kept<AllByShared>>,
     /// Module-tree summaries, by the hash of the file's bytes alone.
     modules: BTreeMap<String, Kept<Module>>,
     /// File outlines, by the hash of the file's bytes alone.
@@ -254,7 +254,7 @@ struct Other {
 #[serde(default, deny_unknown_fields)]
 struct Set {
     entries: BTreeMap<String, Vec<Finding>>,
-    shared: BTreeMap<String, Vec<ByShared>>,
+    shared: BTreeMap<String, AllByShared>,
     modules: BTreeMap<String, Summary>,
     outlines: BTreeMap<String, Outline>,
     scans: BTreeMap<String, BTreeMap<String, Scan>>,
@@ -266,7 +266,7 @@ struct SetOf<'a> {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     entries: BTreeMap<&'a str, &'a Vec<Finding>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    shared: BTreeMap<&'a str, &'a Vec<ByShared>>,
+    shared: BTreeMap<&'a str, &'a AllByShared>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     modules: BTreeMap<&'a str, &'a Summary>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -389,12 +389,12 @@ impl Cache {
     }
 
     /// What the file under `key` has by the macros of others, which the key names too.
-    pub(crate) fn shared(&self, key: &str) -> Option<&[ByShared]> {
-        self.shared.get(key).map(|kept| kept.touch().as_slice())
+    pub(crate) fn shared(&self, key: &str) -> Option<&AllByShared> {
+        self.shared.get(key).map(Kept::touch)
     }
 
     /// Keep what [`Cache::shared`] gives.
-    pub(crate) fn insert_shared(&mut self, key: String, found: Vec<ByShared>) {
+    pub(crate) fn insert_shared(&mut self, key: String, found: AllByShared) {
         self.added = true;
         self.shared.insert(key, Kept::new(found));
     }
@@ -689,7 +689,7 @@ mod tests {
         let text =
             "#![cfg(unix)]\n#[cfg_attr(unix, path = \"v\")]\nmod a {\n    #[cfg(test)]\n    mod b;\n}\n#[path = \"c.rs\"]\npub mod c;\n";
         let summary = serde_json::to_string(&summarize(text)).expect("a summary serializes");
-        assert_eq!((ALGORITHM, summary.as_str()), (180, PINNED), "raise ALGORITHM, then pin the new summary");
+        assert_eq!((ALGORITHM, summary.as_str()), (181, PINNED), "raise ALGORITHM, then pin the new summary");
     }
 
     /// As [`a_summary_of_another_shape_has_another_algorithm`], for what the crate's pass reads: #254 added the place of a module's odd name
@@ -697,7 +697,7 @@ mod tests {
     #[test]
     fn an_outline_of_another_shape_has_another_algorithm() {
         let outline = serde_json::to_string(&outline("mod oddName;\n", 2024)).expect("an outline serializes");
-        assert_eq!((ALGORITHM, outline.as_str()), (180, PINNED_OUTLINE), "raise ALGORITHM, then pin the new outline");
+        assert_eq!((ALGORITHM, outline.as_str()), (181, PINNED_OUTLINE), "raise ALGORITHM, then pin the new outline");
     }
 
     /// The day `n` of the tests' clock.

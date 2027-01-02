@@ -364,6 +364,26 @@ impl Expanded {
         value
     }
 
+    /// Whether `node` is a module that a definition gives its name.
+    pub(crate) fn names_the_module(&self, node: &SyntaxNode) -> bool {
+        let name = ast::Module::cast(node.clone()).and_then(|module| module.name());
+        name.is_some_and(|name| self.piece(name.syntax().text_range().start().into()).is_some_and(|p| p.by != 0))
+    }
+
+    /// Whether the name of the item `node` is in another file than its start: rustc has no span from the one to the other.
+    pub(crate) fn is_named_in_another_file(&self, node: &SyntaxNode) -> bool {
+        let name = match ast::Use::cast(node.clone()) {
+            // That of an import is its last one.
+            Some(import) => {
+                let tokens = import.syntax().descendants_with_tokens().filter_map(ra_ap_syntax::NodeOrToken::into_token);
+                tokens.filter(|t| t.kind() == SyntaxKind::IDENT).last()
+            }
+            None => node.children().find_map(ast::Name::cast).and_then(|name| name.ident_token()),
+        };
+        let text_at = |at: TextSize| self.piece(at.into()).map(|p| p.text);
+        name.is_some_and(|name| text_at(name.text_range().start()) != text_at(head_start(node)))
+    }
+
     /// Where the file has what is at `at`, when that is of an argument.
     pub(crate) fn in_file(&self, at: TextSize) -> Option<TextSize> {
         let at = usize::from(at);
@@ -508,9 +528,19 @@ impl Expanded {
         let starts = |n: &SyntaxNode| start == n.text_range().start() || start == head_start(n);
         let whole = of_node.chain([node.clone()]).filter(starts).last();
         let is_visibility = |n: &SyntaxNode| n.children().any(|c| c.kind() == SyntaxKind::VISIBILITY && c.text_range().start() == start);
-        // A field without a visibility starts with its name or its type, and rustc has it at the `$name` when that is of an argument.
-        let is_field = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::RECORD_FIELD | SyntaxKind::TUPLE_FIELD) && !is_visibility(n);
+        // A field without a visibility starts with its name or its type, and a variant with its name: rustc has it at the `$name` when that is of an argument.
+        let is_field = |n: &SyntaxNode| {
+            matches!(n.kind(), SyntaxKind::RECORD_FIELD | SyntaxKind::TUPLE_FIELD | SyntaxKind::VARIANT) && !is_visibility(n)
+        };
         if self.unseen.contains(&at) || first.is_name && whole.as_ref().is_some_and(is_field) {
+            return None;
+        }
+        // An item that a `$v:vis` begins is in the definition at that too, whoever gives the rest.
+        let begins_with_a_name = |n: &SyntaxNode| {
+            let of = n.children().find(|c| c.kind() == SyntaxKind::VISIBILITY && c.text_range().start() == start);
+            first.is_name && of.is_some_and(|vis| first.at.end <= usize::from(vis.text_range().end()))
+        };
+        if !ON_VISIBILITIES.contains(&lint) && first.by == 0 && whole.as_ref().is_some_and(begins_with_a_name) {
             return None;
         }
         // Such as the `a == b || a < b` of `$e && x`, but not the `$e == x || $e < x` that starts with a `p || q`.
@@ -699,6 +729,8 @@ enum Asked {
     Libraries,
     /// The calls that stand where the items of a module do and may write a `mod` ([`of_items`]).
     Items,
+    /// Every call that stands where a module, a trait or an `impl` has its items, whoever has its macro ([`of_every`]).
+    Every,
 }
 
 /// What a file's crates want of the calls of libraries' macros ([`of_libraries`]).
@@ -708,10 +740,12 @@ pub(crate) struct Wanted<'a> {
     pub(crate) values: bool,
     /// The names that `clippy.toml` disallows.
     pub(crate) names: &'a [&'a str],
+    /// Those of the file that are asked for, where not all are.
+    pub(crate) only: Option<&'a HashSet<SyntaxNode>>,
 }
 
 /// Each call.
-const EVERY: Wanted<'_> = Wanted { values: true, names: &[] };
+const EVERY: Wanted<'_> = Wanted { values: true, names: &[], only: None };
 
 struct Expander<'a> {
     known: Rc<Vec<Known<'a>>>,
@@ -831,7 +865,7 @@ impl<'a> Expander<'a> {
     fn definition<'k>(&self, known: &'k [Known<'a>], made: &ast::MacroCall, call: &Call<'_>) -> Option<&'k Known<'a>> {
         let path = crate::outline::segments(&made.path()?)?;
         // Most calls are of std's macros, and no library has one by such a name.
-        if self.asked == Asked::Libraries
+        if matches!(self.asked, Asked::Libraries | Asked::Every)
             && path
                 .last()
                 .is_some_and(|last| crate::library_macros::OF_STD.contains(&last.as_str()) && !known.iter().any(|k| k.name == *last))
@@ -880,7 +914,7 @@ impl<'a> Expander<'a> {
     fn is_asked(&self, of: &Known<'_>, call: &Call<'_>) -> bool {
         let text = || &call.text[call.node.text_range()];
         match self.asked {
-            Asked::Own | Asked::Others => true,
+            Asked::Own | Asked::Others | Asked::Every => true,
             Asked::Items => self.leading.contains(&of.name) || may_have_a_module(text()),
             Asked::Libraries => {
                 let leads = |text: &str| crate::shared_macros::called(text).any(|name| self.leading.contains(name));
@@ -953,7 +987,7 @@ impl<'a> Expander<'a> {
         let mut passed: Vec<Range<usize>> = Vec::new();
         if call.depth < if self.asked == Asked::Items { DEEPEST_FOR_ITEMS } else { DEEPEST } {
             for node in walk::nodes(&made.root, |kind| kind == SyntaxKind::MACRO_CALL) {
-                if self.asked == Asked::Items && !is_among_items(&node) {
+                if self.asked == Asked::Items && !is_among_items(&node) || self.asked == Asked::Every && !is_in_a_list(&node) {
                     continue;
                 }
                 let (within, is_in_tests) = attrs_within(&node);
@@ -975,7 +1009,7 @@ impl<'a> Expander<'a> {
             }
         }
         let is_asked = match self.asked {
-            Asked::Own | Asked::Items => true,
+            Asked::Own | Asked::Items | Asked::Every => true,
             Asked::Others => of_others,
             // A macro that takes one token after another hands on all that it is given, once for each.
             Asked::Libraries => {
@@ -1018,6 +1052,17 @@ pub(crate) fn of_libraries(
     }
 }
 
+/// What the calls in the place of an item in `file`, of its own macros and of `others`, write, all in one: what one writes may be a call of another's. With `only`, what those calls do. `others` are as for [`of_libraries`].
+pub(crate) fn of_every(
+    text: &str,
+    file: &SyntaxNode,
+    own: &OwnMacros<'_>,
+    others: (&[Given<'_>], &[HandedOn]),
+    only: Option<&HashSet<SyntaxNode>>,
+) -> Vec<Expanded> {
+    written(text, file, own, others, (Asked::Every, Wanted { only, ..EVERY }))
+}
+
 /// Whether the call `node` stands where a module, a trait or an `impl` has its items.
 fn is_in_a_list(node: &SyntaxNode) -> bool {
     is_among_items(node) || node.parent().is_some_and(|p| p.kind() == SyntaxKind::ASSOC_ITEM_LIST)
@@ -1038,6 +1083,12 @@ fn may_have_a_module(text: &str) -> bool {
 /// The names of those of `known` that may write a `mod` whatever they are given: they have the word, or call one that does.
 fn writing_modules(known: &[Known<'_>]) -> HashSet<String> {
     leading_to(known, HashSet::new(), &may_have_a_module)
+}
+
+/// The names of those of `known` that are a library's, or that may call one.
+fn calling_libraries(known: &[Known<'_>]) -> HashSet<String> {
+    let of_libraries = known.iter().filter(|k| k.library.is_some()).map(|k| k.name.clone()).collect();
+    leading_to(known, of_libraries, &|_| false)
 }
 
 /// `out`, and the names of those of `known` whose rules `has` something, or that call one that is in it.
@@ -1128,19 +1179,18 @@ fn written(
     known.extend(given.iter().enumerate().map(|(at, given)| Known::given(at, given, own.year)));
     // The last one that is before a call is its macro. What another file hands on is there from the end of the `mod`.
     known.sort_by_key(|k| k.scope.start);
+    let has_libraries = given.iter().any(|g| g.library.is_some());
     let (for_a_file, for_each_byte) = match asked {
-        Asked::Own | Asked::Others => (FOR_A_FILE, FOR_EACH_BYTE),
+        Asked::Every if has_libraries => (FOR_A_FILE_OF_LIBRARIES, FOR_EACH_BYTE_OF_LIBRARIES),
+        Asked::Own | Asked::Others | Asked::Every => (FOR_A_FILE, FOR_EACH_BYTE),
         Asked::Items => (FOR_A_FILE, FOR_EACH_BYTE_OF_ITEMS),
         Asked::Libraries => (FOR_A_FILE_OF_LIBRARIES, FOR_EACH_BYTE_OF_LIBRARIES),
     };
     let most = MOST_WRITTEN.min(for_a_file + for_each_byte * text.len());
     let leading = match asked {
-        Asked::Own | Asked::Others => HashSet::new(),
+        Asked::Own | Asked::Others | Asked::Every => HashSet::new(),
         Asked::Items => writing_modules(&known),
-        Asked::Libraries => {
-            let of_libraries = known.iter().filter(|k| k.library.is_some()).map(|k| k.name.clone()).collect();
-            leading_to(&known, of_libraries, &|_| false)
-        }
+        Asked::Libraries => calling_libraries(&known),
     };
     let mut names: HashMap<String, bool> = HashMap::new();
     for one in &known {
@@ -1162,7 +1212,7 @@ fn written(
         leading,
         // One of the calls that differ in types alone is enough for a finding, and not for the modules. To know whether a library's macros tell
         // types apart, all of them would be read.
-        tells_types: if matches!(asked, Asked::Items | Asked::Libraries) { OnceCell::from(true) } else { OnceCell::new() },
+        tells_types: if has_libraries || matches!(asked, Asked::Items | Asked::Libraries) { OnceCell::from(true) } else { OnceCell::new() },
         year: own.year,
         written: 0,
         most,
@@ -1172,8 +1222,8 @@ fn written(
     };
     // One that nests too deep is no reason to refuse the file.
     nesting::watch(|| {
-        for node in calls {
-            if of_items && !is_among_items(&node) {
+        for node in calls.into_iter().filter(|node| wanted.only.is_none_or(|only| only.contains(node))) {
+            if of_items && !is_among_items(&node) || asked == Asked::Every && !is_in_a_list(&node) {
                 continue;
             }
             let constant = crate::tokens::in_const_context(&node);

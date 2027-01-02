@@ -4,6 +4,7 @@
 //! finds something to look at. A file that no target of its package loads isn't compiled, so it has no finding here.
 
 use crate::builds::NEVER;
+use crate::exported_items::Lending;
 use crate::files::{Files, Memory, normalize};
 use crate::gated::ByMacro;
 use crate::hidden::Tree;
@@ -68,7 +69,9 @@ impl Root {
 /// The findings in every crate of `packages`, each once, by file. `sources` are the packages' files; one that a
 /// `#[path]` loads from elsewhere is read. `made` has the outlines that this run made already, by the files' keys:
 /// the cache gets the ones that are used, and `too_deep` the files that nest too deep for one. With the findings,
-/// the places of the files' own `unused_async` and `single_element_loop` findings that a macro of their crates takes back.
+/// the places of the files' own `unused_async` and `single_element_loop` findings that a macro of their crates takes back. `lending` has the macros that
+/// the files call and don't define.
+#[expect(clippy::too_many_arguments, reason = "what a run knows of its files, and what it is told")]
 pub(crate) fn lint_packages(
     packages: &[Package<'_>],
     sources: &[Source<'_>],
@@ -77,6 +80,7 @@ pub(crate) fn lint_packages(
     cache: &mut Cache,
     threads: usize,
     too_deep: &mut BTreeSet<PathBuf>,
+    lending: &Lending<'_, '_>,
 ) -> (Vec<(PathBuf, Finding)>, HashSet<Place>) {
     let scans = on_threads(sources, threads, |s| {
         std::str::from_utf8(s.bytes).map_or((false, false), |text| (may_need_safety_docs(text), may_have_path(text)))
@@ -149,7 +153,7 @@ pub(crate) fn lint_packages(
         lint_crate(
             krate,
             &root.config,
-            &Start { root: &root.target.root, above: &above, files, cut: &files.cut, outlines: &outlines },
+            &Start { root: &root.target.root, above: &above, files, cut: &files.cut, outlines: &outlines, lending: Some(lending) },
             &texts,
             &tree,
             &wanted,
@@ -254,7 +258,7 @@ pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &C
     let krate = Crate::walk(&root, &above, &outlines, &files, &cut);
     let (texts, wanted) = (Texts::new(&files, None), OnceLock::new());
     let wanted = || wanted.get_or_init(|| Wanted::new(gated::unnamed(&krate, config)));
-    let start = Start { root: &root, above: &above, files: &files, cut: &cut, outlines: &outlines };
+    let start = Start { root: &root, above: &above, files: &files, cut: &cut, outlines: &outlines, lending: None };
     let (sites, duplicates, _) = lint_crate(&krate, config, &start, &texts, &Tree::new(&files, &texts), &wanted);
     cut.files().is_empty().then(|| safety_doc::settle(sites).into_iter().chain(duplicates).map(|(_, f)| f).collect())
 }
@@ -270,7 +274,7 @@ fn waits_for_the_crate(items: &[Item]) -> bool {
 }
 
 /// How a crate is walked.
-struct Start<'a> {
+struct Start<'a, 'f> {
     root: &'a Path,
     /// What its root inherits.
     above: &'a Attrs,
@@ -278,13 +282,15 @@ struct Start<'a> {
     cut: &'a Cut,
     /// The outlines that it was walked by.
     outlines: &'a HashMap<PathBuf, Outline>,
+    /// The macros that its files may call and that they don't define themselves. `None` for a file by itself.
+    lending: Option<&'a Lending<'a, 'f>>,
 }
 
 /// The places that may lack safety docs, and the modules that are loaded twice.
 fn lint_crate<'w>(
     krate: &Crate<'_>,
     config: &Config,
-    start: &Start<'_>,
+    start: &Start<'_, '_>,
     texts: &Texts<'_>,
     tree: &Tree<'_>,
     wanted: &dyn Fn() -> &'w Wanted,
@@ -297,7 +303,7 @@ fn lint_crate<'w>(
         item_names::module_inception(krate, config, &mut duplicates);
     });
     crate::work::metered("exported_items", || {
-        let Some(made) = exported_items::outlines(krate, config, texts, start.outlines) else { return };
+        let Some(made) = exported_items::outlines(krate, config, texts, start.outlines, start.lending) else { return };
         let mut again = Crate::walk(start.root, start.above, &made.outlines, start.files, start.cut);
         again.edition_2015 = krate.edition_2015;
         again.builds = krate.builds;

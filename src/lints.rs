@@ -2480,7 +2480,6 @@ impl Lint {
     /// Where this says that what a macro writes or is given is missed, and [`Lint::within`] names the lint, that is of a macro that
     /// [`crate::expansion`] doesn't expand: a proc macro, one of a library whose source isn't there, and a call where it isn't sure which
     /// `macro_rules!` of the file, of the crate's other files or of a library it is of, or that isn't matched or written out as code.
-    /// Of an item that the crate may export, and that one of [`crate::exported_items::OF_CALLS`] is about, it is of a macro of another file or a library too.
     ///
     /// For every lint: a crate of another workspace that loads a file by a `#[path]` isn't seen, and with `--base` neither is
     /// one of a package that the change doesn't reach. A file that a crate has in more than 256 ways, or below more than
@@ -2507,7 +2506,7 @@ impl Lint {
                  which are left alone (`mod a;` and `#[cfg(target_feature = \"avx\")] mod b;`); two in a module under a `cfg` that nagz can't tell to be off here, which are reported; two whose `cfg`s have more than 12 names, which aren't compared"
             }
             Lint::MissingSafetyDoc => {
-                "an item a macro of another file or crate writes, or one in a body that a macro writes; an `impl` of a type such a macro writes; docs under a `cfg_attr` or from another macro than \
+                "an item that a proc macro writes, or a `macro_rules!` whose call isn't expanded, or one in a body that a macro writes; an `impl` of a type such a macro writes; docs under a `cfg_attr` or from another macro than \
                  `include_str!` and `concat!` count as having the section; an item under a `cfg` that nagz can't tell to be off here; an item is reported unless it is proven hidden in every build that has it, so a name that \
                  two globs of a module give, which clippy takes from the one that rustc resolves first, costs a finding too many \
                  unless the globs name modules and the first one is seen to give the name in each build that has the other; a name \

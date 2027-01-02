@@ -21,14 +21,14 @@ pub(crate) fn of_exported(lint: Lint) -> &'static str {
     match lint {
         Lint::ExhaustiveEnums | Lint::ExhaustiveStructs => {
             concat!(
-                "an item that a macro of another file or crate writes, or one that starts with a `$vis` or a `$name` that the call gives (`$v fn f()`), or one with an argument in it that a call in another macro writes; one that an attribute may rewrite; a private field under a `cfg` that is off, which counts here; a `non_exhaustive` that a `cfg_attr` gives under a predicate that isn't known here (`target_feature`, a name that a build script may set) counts; a `pub` item in a file that no `mod` \
+                "an item that a proc macro writes, or a `macro_rules!` whose call isn't expanded, or one that starts with a `$vis` or a `$name` that the call gives (`$v fn f()`), or one with an argument in it that a call in another macro writes; one that an attribute may rewrite; a private field under a `cfg` that is off, which counts here; a `non_exhaustive` that a `cfg_attr` gives under a predicate that isn't known here (`target_feature`, a name that a build script may set) counts; a `pub` item in a file that no `mod` \
              reaches has no finding",
                 exports!()
             )
         }
         Lint::MissingErrorsDoc => {
             concat!(
-                "a function that a macro of another file or crate writes, or whose docs an attribute macro may give or change; an alias of `Result` that has another name, and a function that returns a future of one \
+                "a function that a proc macro writes, or a `macro_rules!` whose call isn't expanded, or whose docs an attribute macro may give or change; an alias of `Result` that has another name, and a function that returns a future of one \
              without being an `async fn`; a type `Result` of another crate, or one that a macro writes, is taken for std's or an alias of it; with `check-private-items`, a function that nothing can export and that returns a \
              `Result` which its file alone doesn't show to be std's; a `pub` item in a file that no `mod` reaches has no finding",
                 exports!()
@@ -36,7 +36,7 @@ pub(crate) fn of_exported(lint: Lint) -> &'static str {
         }
         Lint::MissingInlineInPublicItems => {
             concat!(
-                "a function that a macro of another file or crate writes, or one that starts with a `$vis` or a `$name` that the call gives (`$v fn f()`), or one with an argument in it that a call in another macro writes; one that an attribute may rewrite, and one in an `impl` in a function's body; an `inline` that a `cfg_attr` gives under a predicate that isn't known here (`target_feature`, a name that a build script may set) counts; an `impl` of a trait for a type that such a macro \
+                "a function that a proc macro writes, or a `macro_rules!` whose call isn't expanded, or one that starts with a `$vis` or a `$name` that the call gives (`$v fn f()`), or one with an argument in it that a call in another macro writes; one that an attribute may rewrite, and one in an `impl` in a function's body; an `inline` that a `cfg_attr` gives under a predicate that isn't known here (`target_feature`, a name that a build script may set) counts; an `impl` of a trait for a type that such a macro \
              writes; a `pub` item in a file that no `mod` reaches has no finding",
                 exports!()
             )
@@ -74,7 +74,7 @@ pub(crate) fn of(lint: Lint) -> &'static str {
         }
         Lint::EnumVariantNames | Lint::UpperCaseAcronyms => {
             concat!(
-                "a `pub` item that a macro of another file or crate writes, or one in a module that a definition writes, and one in a `macro_rules!`, which clippy reports where it is written; a `pub` item in a file \
+                "a `pub` item that a proc macro writes, or a `macro_rules!` whose call isn't expanded, or one in a module that a definition writes, and one in a `macro_rules!`, which clippy reports where it is written; a `pub` item in a file \
              that no `mod` reaches (one a macro declares) is taken for one the crate exports, and has no finding; a file that `include!` loads in another crate, a build script, where its `pub` items aren't exported",
                 exports!()
             )
@@ -117,7 +117,7 @@ pub(crate) fn of(lint: Lint) -> &'static str {
             )
         }
         Lint::ModuleInception => {
-            "a module that a call gives a macro of another file or crate, but for two that it gives in a body, and one that it gives a macro of the file and that has a file of its own; a `mod` in a function's \
+            "a module that a call gives a macro and that has a file of its own, or that it gives a proc macro or a `macro_rules!` whose call isn't expanded; a `mod` in a function's \
              body that loads a file"
         }
         Lint::MutFromRef => {

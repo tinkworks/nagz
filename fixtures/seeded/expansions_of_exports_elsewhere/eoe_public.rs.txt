@@ -1,0 +1,7 @@
+// A module that is exported, and that takes back a level.
+eoe_given! {
+    pub struct EoeInPublic; //~ clippy::exhaustive_structs
+    #[allow(clippy::exhaustive_structs)]
+    pub struct EoeInPublicAllowed;
+    pub(crate) struct EoeInPublicCrate;
+}
