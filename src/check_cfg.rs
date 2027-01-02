@@ -20,7 +20,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use toml::Table;
 
-/// What `rustc --print check-cfg` 1.100.1 says, made by `scripts/check-cfg.sh`.
+/// What `rustc --print check-cfg` 1.101.0 says, made by `scripts/check-cfg.sh`.
 const OF_RUSTC: &str = include_str!("check-cfg-of-rustc.txt");
 
 /// In a package's features, begins what a `--check-cfg` of rustc's declares.

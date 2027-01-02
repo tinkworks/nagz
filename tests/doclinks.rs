@@ -120,7 +120,7 @@ fn findings_are_rustdocs() {
     dir.write("links/src/lib.rs", &format!("\u{feff}{root}"));
     dir.write("links/src/written.rs", &written.replace('\n', "\r\n"));
     dir.write("OUTSIDE.md", &format!("\u{feff}{}", outside.replace('\n', "\r\n")));
-    for (args, at_least) in [(&[][..], 422), (&["--document-private-items"][..], 467)] {
+    for (args, at_least) in [(&[][..], 422), (&["--document-private-items"][..], 456)] {
         let out = dir.nagz(args);
         let (ours, theirs) = (nagz(&out), rustdoc(&dir, args));
         let only = |a: &Findings, b: &Findings| a.difference(b).cloned().collect::<Vec<_>>().join("\n  ");
@@ -321,7 +321,7 @@ fn what_rustdoc_crashes_on_is_not_a_pass() {
             assert_eq!(String::from_utf8_lossy(&doc.stderr).contains("panicked at"), crashes, "{name} {args:?}");
             let out = dir.nagz(args);
             assert_eq!((out.status.code(), out.stdout.len()), (Some(if crashes { 5 } else { 0 }), 0), "{}", stderr(&out));
-            assert_eq!(stderr(&out).contains("src/lib.rs: [Good]: rustdoc 1.100.1 crashes"), crashes, "{}", stderr(&out));
+            assert_eq!(stderr(&out).contains("src/lib.rs: [Good]: rustdoc 1.101.0 crashes"), crashes, "{}", stderr(&out));
         }
     }
 }

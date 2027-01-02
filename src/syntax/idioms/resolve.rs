@@ -6,6 +6,7 @@
 
 use super::super::{Place, bare};
 use crate::syntax::walk::nodes;
+use crate::trail::Trail;
 use ra_ap_syntax::ast::{self, AstNode, HasGenericParams, HasName};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
@@ -23,10 +24,10 @@ pub(in crate::syntax) enum Ns {
 /// What names a scope gives, by namespace: the std path it imports, or `None` for anything else.
 #[derive(Default)]
 struct Bindings {
-    types: HashMap<String, Option<Vec<String>>>,
-    values: HashMap<String, Option<Vec<String>>>,
+    types: HashMap<String, Option<Trail>>,
+    values: HashMap<String, Option<Trail>>,
     /// The std paths that globs import from, and whether there is a glob from anywhere else.
-    globs: Vec<Vec<String>>,
+    globs: Vec<Trail>,
     other_glob: bool,
     /// There is a `use super::*`: the names of the parent module, which `std_path` reads where the parent is in the file.
     super_glob: bool,
@@ -39,7 +40,7 @@ impl Bindings {
             match item.kind() {
                 SyntaxKind::USE => {
                     if let Some(tree) = ast::Use::cast(item).and_then(|u| u.use_tree()) {
-                        out.imports(&tree, &[]);
+                        out.imports(&tree, (&Trail::new(), false));
                     }
                 }
                 SyntaxKind::MODULE | SyntaxKind::ENUM | SyntaxKind::UNION | SyntaxKind::TRAIT | SyntaxKind::TYPE_ALIAS => {
@@ -66,7 +67,7 @@ impl Bindings {
         }
     }
 
-    fn put(&mut self, name: &str, types: bool, values: bool, path: Option<Vec<String>>) {
+    fn put(&mut self, name: &str, types: bool, values: bool, path: Option<Trail>) {
         for (on, map) in [(types, &mut self.types), (values, &mut self.values)] {
             if on {
                 // Two things of one name: whichever it is, it isn't known.
@@ -79,9 +80,9 @@ impl Bindings {
         }
     }
 
-    /// The names that `tree` imports, under `prefix`.
-    fn imports(&mut self, tree: &ast::UseTree, prefix: &[String]) {
-        let mut path = prefix.to_vec();
+    /// The names that `tree` imports, under `prefix`, in which `core` is `std`: `from_core` says that it is written so.
+    fn imports(&mut self, tree: &ast::UseTree, (prefix, mut from_core): (&Trail, bool)) {
+        let mut own_path = Vec::new();
         if let Some(own) = tree.path() {
             // `use ::std::io` and `use std::io` are the same here: `std` is a crate and not a name in scope.
             let mut segments = Vec::new();
@@ -89,33 +90,39 @@ impl Bindings {
                 let text = segment.segment().map_or_default(|s| s.syntax().text().to_string());
                 segments.push(text.replace(char::is_whitespace, ""));
             }
-            path.extend(segments);
+            if prefix.is_empty() && segments.first().is_some_and(|first| first == "core") {
+                segments[0] = "std".to_string();
+                from_core = true;
+            }
+            own_path = segments;
         }
         if let Some(list) = tree.use_tree_list() {
+            let path = prefix.then(own_path);
             for inner in list.use_trees() {
-                self.imports(&inner, &path);
+                self.imports(&inner, (&path, from_core));
             }
             return;
         }
         if tree.star_token().is_some() {
-            match canonical(&path) {
-                Some(std) => self.globs.push(std),
-                None if path == ["super"] => self.super_glob = true,
-                None => self.other_glob = true,
+            let path = prefix.then(own_path);
+            match path.first().map(String::as_str) {
+                Some("std" | "alloc") => self.globs.push(path),
+                Some("super") if path.len() == 1 => self.super_glob = true,
+                _ => self.other_glob = true,
             }
             return;
         }
         let rename = tree.rename().map(|r| r.name().map_or_else(|| "_".to_string(), |n| bare(n.text()).to_string()));
-        if path.last().is_some_and(|l| l == "self") {
-            path.pop();
-        }
-        let Some(last) = path.last().cloned() else { return };
+        let path = prefix.then(own_path);
+        let path = if path.last().is_some_and(|l| l == "self") { path.up_to(path.len() - 1) } else { path };
+        let last = if from_core && path.len() == 1 { Some("core") } else { path.last().map(String::as_str) };
+        let Some(last) = last.map(ToString::to_string) else { return };
         let name = rename.unwrap_or(last);
         if name == "_" {
             return;
         }
         // A path that starts in another crate is kept as written, for the lints that ask for one.
-        self.put(bare(&name), true, true, Some(canonical(&path).unwrap_or(path)));
+        self.put(bare(&name), true, true, Some(path));
     }
 }
 
@@ -191,7 +198,10 @@ pub(in crate::syntax) fn scopes(node: &SyntaxNode, outside: Option<&Place<'_>>) 
 pub(in crate::syntax) fn hides_a_crate(node: &SyntaxNode, outside: Option<&Place<'_>>, name: &str) -> bool {
     scopes(node, outside).iter().any(|(scope, of_file)| {
         let found = bindings(scope, *of_file);
-        found.types.get(name).is_some_and(|path| path.as_deref() != Some(&[name.to_string()]))
+        found
+            .types
+            .get(name)
+            .is_some_and(|path| path.as_ref().is_none_or(|path| path.len() != 1 || path.first().is_none_or(|one| one != name)))
     })
 }
 
@@ -294,7 +304,7 @@ pub(in crate::syntax) fn resolve(
                 if names.len() == 1 && bound_in_function(node, outside, first) {
                     return None;
                 }
-                let mut out = binding.clone()?;
+                let mut out: Vec<String> = binding.as_ref()?.iter().cloned().collect();
                 out.extend(names[1..].iter().cloned());
                 return Some(out);
             }

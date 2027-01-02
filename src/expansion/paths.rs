@@ -2,8 +2,9 @@
 
 use super::{Call, Known};
 use crate::modtree::{Import, imports};
-use crate::shared_macros::paths::{above, below, start};
+use crate::shared_macros::paths::{above, along, below, start};
 use crate::source::own_attrs;
+use crate::trail::Trail;
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
@@ -52,7 +53,7 @@ enum Said {
     /// It has it, and what that is isn't known.
     Unknown,
     /// The path, and the module that it is written in.
-    Path(Vec<String>, String),
+    Path(Trail, String),
 }
 
 impl Scopes {
@@ -90,24 +91,24 @@ impl Scopes {
     }
 
     /// The module that `path`, written at `node` in the module `module`, names. `depth` is how many `use`s led here.
-    fn module(&self, node: &SyntaxNode, module: &str, path: &[String], depth: usize) -> Option<String> {
-        let path = path.strip_suffix(&["self".to_string()]).filter(|p| !p.is_empty()).unwrap_or(path);
+    fn module<S: AsRef<str>>(&self, node: &SyntaxNode, module: &str, path: &[S], depth: usize) -> Option<String> {
+        let path = path.split_last().filter(|(last, p)| last.as_ref() == "self" && !p.is_empty()).map_or(path, |(_, p)| p);
         if let Some((from, rest)) = start(module, path) {
-            return Some(rest.iter().fold(from, |at, name| below(&at, name)));
+            return Some(along(from, rest));
         }
         let (first, rest) = path.split_first()?;
         if depth >= DEEPEST {
             return None;
         }
         for scope in node.ancestors().filter(is_scope) {
-            match self.said(&scope, module, first) {
+            match self.said(&scope, module, first.as_ref()) {
                 Said::Nothing => {}
                 Said::Unknown => return None,
                 // `use log::log;` isn't what its own path starts with.
-                Said::Path(of, _) if of.first() == Some(first) => break,
+                Said::Path(of, _) if of.first().is_some_and(|of| of == first.as_ref()) => break,
                 Said::Path(of, module) => {
-                    let of = self.module(&scope, &module, &of, depth + 1)?;
-                    return Some(rest.iter().fold(of, |at, name| below(&at, name)));
+                    let of = self.module(&scope, &module, &of.names(), depth + 1)?;
+                    return Some(along(of, rest));
                 }
             }
             if scope.kind() != SyntaxKind::STMT_LIST {
@@ -115,12 +116,17 @@ impl Scopes {
             }
         }
         // A module beside it, or a crate, which has no macro here.
-        Some(path.iter().fold(module.to_string(), |at, name| below(&at, name)))
+        Some(along(module.to_string(), path))
     }
 }
 
+/// Whether `path` is `super` alone.
+fn is_super(path: &Trail) -> bool {
+    path.len() == 1 && path.first().is_some_and(|first| first == "super")
+}
+
 /// Whether a `*` after `path` may bring in a macro that isn't known: std's modules and an enum have none.
-fn may_have_macros(path: &[String]) -> bool {
+fn may_have_macros(path: &Trail) -> bool {
     let of_std = path.first().is_some_and(|first| matches!(first.as_str(), "std" | "core" | "alloc"));
     !of_std && !path.last().is_some_and(|last| last.starts_with(char::is_uppercase))
 }
@@ -131,7 +137,7 @@ pub(super) fn named<'k, 'a>(known: &'k [Known<'a>], scopes: &Scopes, call: &Call
     let (name, of) = path.split_last()?;
     let at = |module: &str| known.iter().find(|k| k.name == *name && k.by.as_ref().is_some_and(|by| by.module == module));
     if of.first().is_some_and(|first| first == "crate") {
-        return at(&start("", of).map(|(from, rest)| rest.iter().fold(from, |at, name| below(&at, name)))?);
+        return at(&start("", of).map(|(from, rest)| along(from, rest))?);
     }
     // Of what a macro writes, the scopes in it would come first.
     let is_plain = |scope: SyntaxNode| scope.kind() != SyntaxKind::ITEM_LIST && scopes.uses(&scope).is_empty();
@@ -146,6 +152,7 @@ pub(super) fn named<'k, 'a>(known: &'k [Known<'a>], scopes: &Scopes, call: &Call
         match scopes.said(&scope, &module, name) {
             Said::Unknown => return None,
             Said::Path(path, module) => {
+                let path = path.names();
                 let (name, of) = path.split_last().filter(|(_, of)| !of.is_empty())?;
                 let of = scopes.module(&scope, &module, of, 0)?;
                 return known.iter().find(|k| k.name == *name && k.by.as_ref().is_some_and(|by| by.module == of));
@@ -158,10 +165,10 @@ pub(super) fn named<'k, 'a>(known: &'k [Known<'a>], scopes: &Scopes, call: &Call
         }
         let mut goes_on = !of_module;
         for (import, sure) in scopes.uses(&scope).iter().filter(|(import, _)| import.name.is_none()) {
-            if let Some(found) = scopes.module(&scope, &module, &import.path, 0).and_then(|of| at(&of)).filter(|_| *sure) {
+            if let Some(found) = scopes.module(&scope, &module, &import.path.names(), 0).and_then(|of| at(&of)).filter(|_| *sure) {
                 return Some(found);
             }
-            if of_module && *sure && import.path == ["super"] {
+            if of_module && *sure && is_super(&import.path) {
                 goes_on = true;
             } else if may_have_macros(&import.path) {
                 return None;
@@ -200,8 +207,8 @@ fn is_library(scopes: &Scopes, node: &SyntaxNode, library: &str) -> bool {
 /// macro may have the name.
 pub(super) fn of_library<'k, 'a>(known: &'k [Known<'a>], scopes: &Scopes, call: &Call<'_>, path: &[String]) -> Option<&'k Known<'a>> {
     let has = |library: &str, name: &str| known.iter().find(|k| k.name == name && k.library.is_some_and(|l| l.name == library));
-    let at = |node: &SyntaxNode, path: &[String]| match path {
-        [root, library, name] if root.is_empty() => has(library, name),
+    let at = |node: &SyntaxNode, path: &[&str]| match path {
+        ["", library, name] => has(library, name),
         [library, name] => has(library, name).filter(|_| is_library(scopes, node, library)),
         _ => None,
     };
@@ -213,21 +220,23 @@ pub(super) fn of_library<'k, 'a>(known: &'k [Known<'a>], scopes: &Scopes, call: 
     if call.depth > 0 && !call.node.ancestors().filter(is_scope).all(is_plain) {
         return None;
     }
-    let [name] = path else { return at(call.root, path) };
+    let path: Vec<&str> = path.iter().map(String::as_str).collect();
+    let [name] = path[..] else { return at(call.root, &path) };
     for scope in call.root.ancestors().filter(is_scope) {
         match scopes.said(&scope, "", name) {
             Said::Unknown => return None,
-            Said::Path(path, _) => return at(&scope, &path),
+            Said::Path(path, _) => return at(&scope, &path.names()),
             Said::Nothing => {}
         }
         let is_block = scope.kind() == SyntaxKind::STMT_LIST;
         let mut goes_on = is_block;
         for (import, sure) in scopes.uses(&scope).iter().filter(|(import, _)| import.name.is_none()) {
-            let brought = [&import.path[..], std::slice::from_ref(name)].concat();
+            let mut brought = import.path.names();
+            brought.push(name);
             if let Some(found) = at(&scope, &brought).filter(|_| *sure) {
                 return Some(found);
             }
-            if !is_block && *sure && import.path == ["super"] {
+            if !is_block && *sure && is_super(&import.path) {
                 goes_on = true;
             } else if may_have_macros(&import.path) {
                 return None;

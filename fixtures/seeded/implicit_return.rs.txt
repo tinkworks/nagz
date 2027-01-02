@@ -349,3 +349,12 @@ fn closures_of_macros(o: Option<Option<u8>>, r: Result<u8, u8>) {
     let _ = r.map_err(|_| ());
     let _ = || std::ptr::null::<u8>(); //~ clippy::implicit_return
 }
+
+mod of_std_through_the_modules_of_the_file {
+    use std::process;
+    mod own { pub fn abort() -> u8 { return 1; } }
+    mod inner {
+        fn ends() -> u8 { use super::process::abort as quit; quit() }
+        fn of_the_crate() -> u8 { use super::own::abort as quit; quit() } //~ clippy::implicit_return
+    }
+}

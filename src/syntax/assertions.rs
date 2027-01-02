@@ -275,7 +275,7 @@ fn takes_mut_self(method: &str) -> bool {
 /// What the lint gets wrong ([`Lint::gap`]).
 pub(crate) const GAP: &str = "a variable that is borrowed as mutable without a `&mut` is known by a method of the file, by the name of one of std's that is called on a `mut` variable or a \
      `&mut` (a type of another file may have one of that name that takes `&self`, and is reported), and as the argument of a function of the file; any other is missed, and so is what comes \
-     after the call of another macro in what is asserted, or is in its arguments; an assertion that a macro writes; code under a `cfg` that nagz can't tell to be on here";
+     after the call of another macro in what is asserted, or is in its arguments; an assertion that a macro that nagz can't expand writes or gets; code under a `cfg` that nagz can't tell to be on here";
 
 #[cfg(test)]
 mod tests {

@@ -88,7 +88,7 @@ fn long(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>) -> Opti
         let of_an_attribute = matches!(kind, K::KEY_VALUE_META | K::PATH_META | K::TOKEN_TREE_META);
         of_an_attribute || matches!(kind, K::MACRO_CALL | K::PATH | K::VISIBILITY | K::VISIBILITY_INNER)
     };
-    let parent = node.parent().filter(|p| !is_none(p.kind()) && (p.kind() != K::USE_TREE || is_in_a_group(p)))?;
+    let parent = node.parent().filter(|p| !is_none(p.kind()) && p.kind() != K::USE_TREE)?;
     let around = parent.kind();
     let most = usize::try_from(config.items.absolute_paths_max_segments).unwrap_or(usize::MAX);
     // Most paths are short, and the green tree says so without a node made.
@@ -137,13 +137,6 @@ fn long(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>) -> Opti
         return Some(Long::WithoutALifetime(named.to_vec()));
     }
     (STD.contains(&krate) && !hides_a_lifetime(named)).then_some(Long::Always)
-}
-
-/// Is `tree` in the braces of a `use { .. }`, with nothing before them? Clippy looks at the paths there, and at no other `use`.
-fn is_in_a_group(tree: &SyntaxNode) -> bool {
-    let list = tree.parent().filter(|list| list.kind() == SyntaxKind::USE_TREE_LIST);
-    let group = list.and_then(|list| list.parent()).and_then(ast::UseTree::cast);
-    group.is_some_and(|group| group.path().is_none() && group.syntax().parent().is_some_and(|item| item.kind() == SyntaxKind::USE))
 }
 
 /// Is the type `ty` the trait of an `impl` or of a bound, where rustc refuses one whose lifetime isn't written? It takes that in `dyn A`.
@@ -366,9 +359,9 @@ mod tests {
     }
 
     #[test]
-    fn a_group_that_nothing_is_before_has_paths_and_other_uses_have_none() {
-        assert_eq!(found("use {std::collections::HashMap, std::fmt};\nuse std::{collections::hash_map::{Entry, Keys}, io};"), [(1, 6)]);
-        assert_eq!(found("use {std::collections::hash_map::{Entry, Keys}, a::b};"), [(1, 6)]);
+    fn a_use_has_no_paths() {
+        assert_eq!(found("use {std::collections::HashMap, std::fmt};\nuse std::{collections::hash_map::{Entry, Keys}, io};"), []);
+        assert_eq!(found("use {std::collections::hash_map::{Entry, Keys}, a::b};"), []);
     }
 
     #[test]

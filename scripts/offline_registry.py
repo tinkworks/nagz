@@ -12,7 +12,10 @@ writes the findings both give, those only nagz gives and those only clippy gives
 `table` prints, by lint, what both give, what only nagz gives by what explains it (a `cfg` that is off, code that only a test
 build has, a file that no build read, or nothing of those, which is a false positive) and what only clippy gives.
 """
-import argparse, collections, glob, json, os, re, shutil, subprocess, sys, time, tomllib
+import argparse, collections, glob, json, os, pathlib, re, shutil, subprocess, sys, time, tomllib
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+TOOLCHAIN = tomllib.loads((REPO / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
 
 
 def dependency(name, spec):
@@ -265,7 +268,7 @@ if __name__ == "__main__":
     runner.add_argument("--lints", nargs="+", required=True)
     runner.add_argument("--work", default="registry-work")
     runner.add_argument("--target", default="registry-target")
-    runner.add_argument("--toolchain", default="1.100.1")
+    runner.add_argument("--toolchain", default=TOOLCHAIN)
     runner.add_argument("crates", nargs="*")
     options = parser.parse_args()
     if options.command == "run":

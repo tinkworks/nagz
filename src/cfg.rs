@@ -506,7 +506,7 @@ fn atoms<'a>(cfg: &Cfg<'a>, out: &mut BTreeSet<&'a str>) {
 }
 
 /// Some `target_os` values whose targets are all Unix, and some whose targets are neither Unix nor Windows, as
-/// `rustc --print cfg --target ..` says of each target in `rustc --print target-list` (1.100.1).
+/// `rustc --print cfg --target ..` says of each target in `rustc --print target-list` (1.101.0).
 const UNIX: &[&str] = &[
     "aix",
     "android",
@@ -618,7 +618,7 @@ pub(crate) fn implies(premise: &[&str], conclusion: &[&str], fuel: &Cell<usize>)
     })
 }
 
-/// What `rustc --print cfg --target <t>` 1.100.1 says of every target it knows, made by `scripts/target-cfgs.sh`.
+/// What `rustc --print cfg --target <t>` 1.101.0 says of every target it knows, made by `scripts/target-cfgs.sh`.
 const TARGETS: &str = include_str!("cfg-of-targets.txt");
 
 /// The line of each target in [`TARGETS`].
@@ -958,7 +958,7 @@ mod tests {
     #[test]
     fn the_targets_of_a_build_are_those_of_rustc_s_table() {
         let some = |texts: &[&str]| matches!(targets_with(texts.iter().copied()), Targets::Some(..));
-        assert_eq!(target_count(), 332);
+        assert_eq!(target_count(), 336);
         for texts in [
             &[][..],
             &["feature=\"x\""],
