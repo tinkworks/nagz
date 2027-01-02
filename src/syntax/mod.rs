@@ -81,7 +81,7 @@ pub(crate) mod std_crates;
 mod std_items;
 pub(crate) mod std_values;
 pub(crate) mod tails;
-mod test_module;
+pub(crate) mod test_module;
 mod trait_impls;
 pub(crate) mod trait_names;
 pub(crate) mod tuple_arrays;

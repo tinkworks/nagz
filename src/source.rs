@@ -9,7 +9,7 @@ use crate::modtree::plain::Inherited;
 use crate::modtree::{View, attr_text};
 use crate::preview::LintSet;
 use crate::syntax::arguments::{OwnMacros, StdNames};
-use crate::syntax::walk;
+use crate::syntax::{test_module, walk};
 use crate::targets::Builds;
 use crate::trail::{NOTHING, Trail};
 #[cfg(feature = "types")]
@@ -1028,18 +1028,46 @@ fn after(node: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> + use<> {
     crate::work::counted(node.siblings(Direction::Next).skip(1))
 }
 
-/// Has a definition a part in one of the nodes that `beside` has for a call which `made` is in and another call writes? `written` is what the calls of
+/// Which of `written`, what the calls of the file write, has `call`.
+fn what_has<'a>(call: &SyntaxNode, written: &'a [crate::expansion::Expanded]) -> Option<&'a crate::expansion::Expanded> {
+    let root = call.ancestors().last();
+    written.iter().find(|outer| root.as_ref() == Some(&outer.root))
+}
+
+/// The calls that `made` is in and another call writes, outermost first.
+fn written_calls(made: &crate::expansion::Expanded) -> &[SyntaxNode] {
+    made.calls.get(1..).unwrap_or_default()
+}
+
+/// Has a definition a part in one of the nodes that `beside` has for one of `calls`, which other calls write? `written` is what the calls of
 /// the file write. One that isn't among them may be a definition's.
-fn a_definition_has<I: Iterator<Item = SyntaxNode>>(
-    made: &crate::expansion::Expanded,
+fn a_definition_has<'a, I: Iterator<Item = SyntaxNode>>(
+    mut calls: impl Iterator<Item = &'a SyntaxNode>,
     written: &[crate::expansion::Expanded],
     beside: impl Fn(&SyntaxNode) -> I,
 ) -> bool {
-    made.calls.iter().skip(1).any(|call| {
-        let root = call.ancestors().last();
-        let outer = LazyCell::new(|| written.iter().find(|outer| root.as_ref() == Some(&outer.root)));
+    calls.any(|call| {
+        let outer = LazyCell::new(|| what_has(call, written));
         beside(call).any(|node| outer.is_none_or(|outer| !outer.has(&node, Within::Given)))
     })
+}
+
+/// Where clippy has its finding on the test module `node` of `made`, which the file has at `start`: at the first in the file of that and the items after
+/// it. A definition may put them in another order than the call gives them.
+fn first_of_its_items(
+    node: &SyntaxNode,
+    start: TextSize,
+    made: &crate::expansion::Expanded,
+    written: &[crate::expansion::Expanded],
+    config: &Config,
+) -> TextSize {
+    // rustc has an import at what it names.
+    let named = |item: &SyntaxNode| ast::Use::cast(item.clone())?.use_tree();
+    let starts = |item: &SyntaxNode| named(item).map_or_else(|| head_start(item), |tree| tree.syntax().text_range().start());
+    let here = test_module::items_after(node, config).filter_map(|item| made.in_file(starts(&item)));
+    let around = test_module::calls_in_its_module(node, written_calls(made)).filter_map(|call| Some((call, what_has(call, written)?)));
+    let around = around.flat_map(|(call, outer)| after(call).filter_map(|item| outer.in_file(starts(&item))));
+    here.chain(around).fold(start, TextSize::min)
 }
 
 /// Does what a definition writes around `node`, in `made` or in what the calls around that write, take the finding of `lint` away?
@@ -1052,10 +1080,12 @@ fn is_beside_a_definition_s(
     let is_given = |node: SyntaxNode| made.has(&node, Within::Given);
     match lint {
         // Clippy doesn't look in a module of the definition's for it.
-        Lint::SingleComponentPathImports => !modules_around(node).all(is_given) || a_definition_has(made, written, modules_around),
-        // An item of the definition's after the test module makes clippy say nothing. In a module that the call writes too there are no others.
+        Lint::SingleComponentPathImports => {
+            !modules_around(node).all(is_given) || a_definition_has(written_calls(made).iter(), written, modules_around)
+        }
+        // An item of the definition's after the test module makes clippy say nothing.
         Lint::ItemsAfterTestModule => {
-            !after(node).all(is_given) || modules_around(node).next().is_none() && a_definition_has(made, written, after)
+            !after(node).all(is_given) || a_definition_has(test_module::calls_in_its_module(node, written_calls(made)), written, after)
         }
         Lint::InfiniteLoop => made.ends_in_a_block_put_there(node),
         _ => false,
@@ -1151,7 +1181,7 @@ fn lint_expansions(
                 return;
             }
             let inside = start;
-            let Some(start) = place_in(file, made, node, (start, inner.end), lint) else { return };
+            let Some(start) = place_in(file, (made, written), node, (start, inner.end), lint, config) else { return };
             if lint == Lint::UndocumentedUnsafeBlocks && is_explained(start) {
                 return;
             }
@@ -1226,17 +1256,21 @@ fn has_comment_before_else(file: &SourceFile, made: &crate::expansion::Expanded,
 }
 
 /// [`Expanded::place`](crate::expansion::Expanded::place) in `file`, for `unused_unit` too: that starts with the space before the arrow, which an
-/// expansion has in its own way.
+/// expansion has in its own way. For `items_after_test_module` it is that of [`first_of_its_items`], which `written`, what the file's calls write, has.
 fn place_in(
     file: &SourceFile,
-    made: &crate::expansion::Expanded,
+    (made, written): (&crate::expansion::Expanded, &[crate::expansion::Expanded]),
     node: &SyntaxNode,
     (start, end): (TextSize, Option<TextSize>),
     lint: Lint,
+    config: &Config,
 ) -> Option<(crate::expansion::Source, TextSize)> {
     let text = &made.text[usize::from(start)..];
     let space = if lint == Lint::UnusedUnit { text.len() - text.trim_start().len() } else { 0 };
     let (of, at) = made.place(node, start + TextSize::try_from(space).ok()?, end, lint)?;
+    if lint == Lint::ItemsAfterTestModule && of == 0 {
+        return Some((of, first_of_its_items(node, at, made, written, config)));
+    }
     if space == 0 || of != 0 {
         return Some((of, at));
     }
