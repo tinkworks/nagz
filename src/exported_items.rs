@@ -5,11 +5,12 @@
 //! turns one of the lints on has its files outlined again, with them ([`crate::outline::demanded`]).
 
 use crate::expansion::{self, Expanded, HandedOn, defined};
-use crate::gated::{Candidate, Via, When, exportable_method, levels_of};
-use crate::krate::Crate;
+use crate::gated::{Candidate, Via, When, above, exportable_method, reports_one};
+use crate::krate::{Crate, Module};
 use crate::nesting;
-use crate::outline::{Attrs, Outline, demanded, type_path};
-use crate::source::{cfg_attr, head_start, own_attrs};
+use crate::outline::{Demand, Outline, demanded, may_need_safety_docs, type_path};
+use crate::private_items;
+use crate::source::{cfg_attr, head_start, inner_attrs, own_attrs};
 use crate::syntax::arguments::{OwnMacros, StdNames};
 use crate::syntax::is_rewritten;
 use crate::syntax::walk::nodes;
@@ -18,32 +19,105 @@ use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// The lints that such an outline is for: those of this file, and `absolute_paths`, which asks of the crate's types ([`crate::syntax::absolute_paths`]).
 pub(crate) const LINTS: &[Lint] = &[Lint::AbsolutePaths, Lint::ExhaustiveEnums, Lint::ExhaustiveStructs, Lint::MissingInlineInPublicItems];
 
-/// The outlines of the files of `krate` with the candidates of this file, where something may turn one of the lints on.
-pub(crate) fn outlines(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>) -> Option<HashMap<PathBuf, Outline>> {
-    let on: Vec<Lint> = LINTS.iter().copied().filter(|&lint| config.on.has(lint)).collect();
-    if on.is_empty() {
-        return None;
-    }
-    let own = Attrs::default();
-    let reported = |lint: &Lint| krate.modules.iter().any(|m| !levels_of(krate, config, *lint, m, &own).is_empty());
+/// Those, and the ones of [`crate::private_items`].
+pub(crate) fn every() -> impl Iterator<Item = Lint> {
+    LINTS.iter().chain(private_items::LINTS).copied()
+}
+
+/// The lints of every run that wait for what the crate exports and that clippy has on what a macro writes too. The outlines of every run have
+/// those on the items that a file writes itself, and the ones of [`outlines`] those on what its own macros write.
+pub(crate) const OF_CALLS: &[Lint] = &[
+    Lint::EnumVariantNames,
+    Lint::ManualNonExhaustive,
+    Lint::MissingErrorsDoc,
+    Lint::MissingSafetyDoc,
+    Lint::TooLongFirstDocParagraph,
+    Lint::UnnecessarySafetyDoc,
+    Lint::UnusedAsync,
+    Lint::UpperCaseAcronyms,
+];
+
+/// May a macro that `text` defines write something there that one of the lints `on`, of [`OF_CALLS`], is about? A scan, which may say yes for nothing.
+pub(crate) fn may_write_one(text: &str, on: &[Lint]) -> bool {
+    text.contains("macro_rules")
+        && on.iter().any(|lint| match lint {
+            Lint::EnumVariantNames => text.contains("enum"),
+            Lint::ManualNonExhaustive => text.contains("()") || text.contains("hidden"),
+            Lint::MissingErrorsDoc => text.contains("Result"),
+            Lint::MissingSafetyDoc => may_need_safety_docs(text),
+            Lint::TooLongFirstDocParagraph => text.contains("//") || text.contains("doc"),
+            Lint::UnnecessarySafetyDoc => crate::safety_doc::names_safety(text),
+            Lint::UnusedAsync => text.contains("async"),
+            _ => true,
+        })
+}
+
+/// Outlines that are made for some lints ([`outlines`]).
+pub(crate) struct Made {
+    pub(crate) outlines: HashMap<PathBuf, Outline>,
+    /// Whether they have the candidates of this file.
+    pub(crate) exported: bool,
+    /// Whether they have those of [`OF_CALLS`].
+    pub(crate) of_calls: bool,
+}
+
+/// The outlines of the files of `krate` with the candidates of this file, where something may turn one of the lints on, and with what the files' own
+/// macros write that [`OF_CALLS`] are about. Where nothing turns the first on, a file without the second has what `plain` has for it.
+pub(crate) fn outlines(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, plain: &HashMap<PathBuf, Outline>) -> Option<Made> {
+    let is_on = |lint: &Lint| config.on.has(*lint);
+    let on: Vec<Lint> = every().filter(is_on).collect();
     let files: BTreeSet<&Path> = krate.modules.iter().map(|m| m.file).collect();
+    // Modules with the same above them have one answer.
+    let mut asked = HashSet::new();
+    let mut is_new = |m: &Module<'_>| asked.insert(above(krate, m));
+    let mut is_reported = |on: &[Lint]| !on.is_empty() && krate.modules.iter().any(|m| is_new(m) && reports_one(krate, config, on, m));
     let is_named = || files.iter().any(|file| texts.read(file).is_some_and(|text| names_one(&text, config)));
-    if !on.iter().any(reported) && !is_named() {
+    let exported = !on.is_empty() && (is_reported(&on) || is_named());
+    let on: Vec<Lint> = OF_CALLS.iter().copied().filter(is_on).collect();
+    // Few files have such a macro, and the levels are asked only then: an item may have its own. What `plain` says of a file is of edition
+    // 2024, and 2021 reads a macro's rules as that does where it reads the text so. What other files hand on only keeps a call from being read.
+    let writes = |file: &Path| {
+        let has_none = plain.get(file).is_some_and(|outline| !outline.writes_findings);
+        // Most files end here, without a look at their text.
+        if has_none && config.edition >= 2024 {
+            return false;
+        }
+        let is_known = |text: &str| has_none && config.edition >= 2021 && nesting::parses_as_2024(text, config.edition);
+        texts.read(file).is_some_and(|text| may_write_one(&text, &on) && !is_known(&text))
+    };
+    let writing: BTreeSet<&Path> =
+        if on.is_empty() { BTreeSet::new() } else { files.iter().copied().filter(|file| writes(file)).collect() };
+    if !exported && writing.is_empty() {
         return None;
     }
     let others = handed_on(&files, texts);
     let none = BTreeSet::new();
     let outline = |file: &Path| {
-        let of_others = others.get(file).unwrap_or(&none);
-        texts.read(file).map_or_else(Outline::default, |text| demanded(&text, config, of_others))
+        let others = others.get(file).unwrap_or(&none);
+        let demand = Demand { config, others, exported, of_calls: writing.contains(file) };
+        texts.read(file).map_or_else(Outline::default, |text| demanded(&text, demand))
     };
-    Some(files.into_iter().map(|file| (file.to_path_buf(), outline(file))).collect())
+    if exported {
+        let outlines: HashMap<PathBuf, Outline> = files.into_iter().map(|file| (file.to_path_buf(), outline(file))).collect();
+        let of_calls = writing.iter().any(|file| outlines[*file].has_findings());
+        return Some(Made { outlines, exported, of_calls });
+    }
+    let mut outlines: HashMap<PathBuf, Outline> = writing.iter().map(|file| (file.to_path_buf(), outline(file))).collect();
+    if !outlines.values().any(Outline::has_findings) {
+        return None;
+    }
+    for file in files {
+        if !outlines.contains_key(file) {
+            outlines.insert(file.to_path_buf(), plain.get(file).map_or_default(Outline::of_items));
+        }
+    }
+    Some(Made { outlines, exported, of_calls: true })
 }
 
 /// For each of the crate's `files`, the macros that any `mod` of it may give the name of to one of another file, where some file has a
@@ -68,16 +142,18 @@ fn handed_on<'a>(files: &BTreeSet<&'a Path>, texts: &Texts<'_>) -> HashMap<&'a P
 
 /// Whether an attribute of `text` may set the level of one of the lints: it names one, or their group, and not in a string or a comment of that line.
 pub(crate) fn may_name_one(text: &str) -> bool {
-    text.match_indices("clippy::").any(|(at, tool)| {
-        let name = &text[at + tool.len()..];
-        let end = name.find(|c: char| c != '_' && !c.is_ascii_alphanumeric()).unwrap_or(name.len());
-        let line = text[..at].rsplit('\n').next().unwrap_or("");
-        let is_quoted =
-            line.ends_with('`') || line.trim_start().starts_with("//") || line.replace("\\\"", "").matches('"').count() % 2 == 1;
-        !is_quoted
-            && ["absolute_paths", "exhaustive_enums", "exhaustive_structs", "missing_inline_in_public_items", "restriction"]
-                .contains(&&name[..end])
-    })
+    // Most files have none, and that is quicker to ask than where one is.
+    text.contains("clippy::")
+        && text.match_indices("clippy::").any(|(at, tool)| {
+            let name = &text[at + tool.len()..];
+            let end = name.find(|c: char| c != '_' && !c.is_ascii_alphanumeric()).unwrap_or(name.len());
+            let line = text[..at].rsplit('\n').next().unwrap_or("");
+            let is_quoted =
+                line.ends_with('`') || line.trim_start().starts_with("//") || line.replace("\\\"", "").matches('"').count() % 2 == 1;
+            !is_quoted
+                && (["nursery", "restriction"].contains(&&name[..end])
+                    || every().any(|lint| lint.name().strip_prefix("clippy::") == Some(&name[..end])))
+        })
 }
 
 /// [`may_name_one`], for sure: a string or a comment may have what looks like one, and the file is parsed only then.
@@ -100,7 +176,7 @@ pub(crate) fn written(text: &str, file: &SyntaxNode, config: &Config, others: &B
     }
     let names = StdNames::default();
     let handing = nodes(file, |kind| kind == SyntaxKind::MODULE).filter(|m| !others.is_empty() && expansion::is_in_a_file(m));
-    let scopes = handing.filter_map(|m| Some(m.text_range().end().into()..m.parent()?.text_range().end().into()));
+    let scopes = handing.filter_map(|m| expansion::scope_after(&m)).map(|scope| scope.start.into()..scope.end.into());
     let handed: Vec<HandedOn> =
         scopes.flat_map(|scope| others.iter().map(move |name| HandedOn { name: name.clone(), scope: scope.clone() })).collect();
     crate::work::metered("exported_items", || expansion::of_file(text, file, &OwnMacros::new(text, file, &names, config.edition), &handed))
@@ -203,12 +279,18 @@ const NON_EXHAUSTIVE: &[&str] = &["non_exhaustive"];
 /// Those of which a function needs one: what is linked by its name is never inlined.
 const INLINE: &[&str] = &["export_name", "inline", "linkage", "no_mangle"];
 
+/// What gives an item docs: `doc = ".."`, and no other `doc`.
+const DOCS: &[&str] = &["doc"];
+
 /// Has `node` an attribute named as one of `names`, in an `unsafe(..)` or not, whatever the build?
 fn says(node: &SyntaxNode, names: &[&str]) -> bool {
     own_attrs(node).any(|a| is_one(&a, names))
 }
 
 fn is_one(attr: &str, names: &[&str]) -> bool {
+    if names == DOCS {
+        return private_items::is_a_doc(attr);
+    }
     let attr = attr.strip_prefix("unsafe(").unwrap_or(attr);
     names.contains(&attr.split(['(', '=', ')']).next().unwrap_or(attr))
 }
@@ -228,10 +310,15 @@ pub(crate) fn spared_under(lint: Lint, node: &SyntaxNode) -> Vec<String> {
     let names = match lint {
         Lint::ExhaustiveEnums | Lint::ExhaustiveStructs => NON_EXHAUSTIVE,
         Lint::MissingInlineInPublicItems => INLINE,
+        Lint::MissingDocsInPrivateItems => DOCS,
         _ => return Vec::new(),
     };
     let mut out = Vec::new();
     own_attrs(node).for_each(|a| add(&a, names, None, &mut out));
+    // Docs may be inside the braces of a module or a function too.
+    if names == DOCS {
+        inner_attrs(node).for_each(|a| add(&a, names, None, &mut out));
+    }
     out
 }
 
@@ -271,6 +358,147 @@ mod tests {
         assert_eq!(lines(text, Lint::ExhaustiveEnums), at(&[1, 5]));
         let text = "pub struct A;\npub struct B(pub u8);\npub struct C { pub a: u8, b: u8 }\npub struct D { pub(crate) a: u8 }\nstruct E;\n#[cfg_attr(a, non_exhaustive)]\npub struct F;\n";
         assert_eq!(lines(text, Lint::ExhaustiveStructs), at(&[1, 2, 7]));
+    }
+
+    #[test]
+    fn what_a_macro_of_the_file_writes_is_exported_like_any_item() {
+        let safety = |text: &str| lines(text, Lint::MissingSafetyDoc);
+        let rule = "macro_rules! m { ($($t:tt)*) => { $($t)* } }\n";
+        assert_eq!(safety(&format!("{rule}m! {{\n pub unsafe fn a() {{}}\n unsafe fn b() {{}}\n}}\n")), at(&[3]));
+        // In a module of the call's, which is as private as it says.
+        let in_a_module = |vis: &str| format!("{rule}m! {{ {vis} mod a {{\n pub unsafe fn a() {{}}\n}} }}\n");
+        assert_eq!(safety(&in_a_module("pub")), at(&[3]));
+        assert_eq!(safety(&in_a_module("")), at(&[]));
+        // The definition has its own, once for all calls.
+        let twice = "macro_rules! m { ($a:ident) => {\n pub unsafe fn $a() {}\n} }\nm!(a);\nm!(b);\n";
+        assert_eq!(safety(twice), at(&[2]));
+        // The docs count, whoever wrote them.
+        let docs = "macro_rules! m { ($(#[$m:meta])* $a:ident) => { $(#[$m])*\n pub unsafe fn $a() {} } }\n";
+        assert_eq!(safety(&format!("{docs}m! {{\n/// # Safety\na }}\n")), at(&[]));
+        assert_eq!(safety(&format!("{docs}m! {{\n/// Text.\na }}\n")), at(&[2]));
+    }
+
+    #[test]
+    fn a_method_that_a_macro_writes_is_exported_with_its_type() {
+        let of = |ty: &str| {
+            let text = format!("macro_rules! m {{ () => {{\n pub unsafe fn a() {{}}\n}} }}\n{ty} A;\nimpl A {{ m!(); }}\n");
+            lines(&text, Lint::MissingSafetyDoc)
+        };
+        assert_eq!(of("pub struct"), at(&[2]));
+        assert_eq!(of("struct"), at(&[]));
+        assert_eq!(of("#[doc(hidden)] pub struct"), at(&[2]));
+        let hidden = "macro_rules! m { () => {\n pub unsafe fn a() {}\n} }\npub struct A;\n#[doc(hidden)]\nimpl A { m!(); }\n";
+        assert_eq!(lines(hidden, Lint::MissingSafetyDoc), at(&[]));
+        let in_a_trait = "macro_rules! m { () => {\n unsafe fn a();\n} }\npub trait A { m!(); }\ntrait B { m!(); }\n";
+        assert_eq!(lines(in_a_trait, Lint::MissingSafetyDoc), at(&[2]));
+    }
+
+    #[test]
+    fn an_item_that_a_call_gives_is_private_where_nothing_exports_it() {
+        let text = |vis: &str| {
+            format!("macro_rules! m {{ ($($t:tt)*) => {{ $($t)* }} }}\nm! {{ {vis} mod a {{\n pub enum Bar {{ C, D, BarOne }}\n}} }}\n")
+        };
+        assert_eq!(lines(&text(""), Lint::EnumVariantNames), at(&[3]));
+        assert_eq!(lines(&text("pub"), Lint::EnumVariantNames), at(&[]));
+    }
+
+    #[test]
+    fn a_long_paragraph_is_found_where_one_wrote_both_ends_of_the_item() {
+        let docs = format!("/// {}\n/// b\n", "a".repeat(201));
+        let of = |rule: &str, call: &str| lines(&format!("macro_rules! m {{ {rule} }}\nm! {{ {call} }}\n"), Lint::TooLongFirstDocParagraph);
+        assert_eq!(of(&format!("($a:ident) => {{\n{docs}pub struct $a; }}"), "A"), at(&[2]));
+        assert_eq!(of(&format!("($v:vis) => {{\n{docs}$v struct A; }}"), "pub"), at(&[]));
+        assert_eq!(of("($($t:tt)*) => { $($t)* }", &format!("\n{docs}pub struct A;")), at(&[3]));
+    }
+
+    #[test]
+    fn a_file_by_itself_has_what_its_macros_write() {
+        let text = "#![warn(clippy::missing_errors_doc)]\nmacro_rules! m { () => {\n pub fn a() -> Result<u8, u8> { Ok(1) }\n} }\nm!();\n";
+        let all = crate::lint_source(text, &crate::Config::default());
+        assert_eq!(all.iter().filter(|f| f.lint == Lint::MissingErrorsDoc).map(|f| f.line).collect::<Vec<_>>(), [3]);
+    }
+
+    #[test]
+    fn an_outline_says_whether_the_macros_of_its_file_write_findings() {
+        let of = |text: &str| crate::outline::outline(text, 2024).writes_findings;
+        let rule = "macro_rules! m { ($a:ident) => { pub unsafe fn $a() {} } }\n";
+        assert!(of(&format!("{rule}m!(a);\n")));
+        assert!(of(&format!("{rule}pub struct A;\nimpl A {{ m!(a); }}\n")));
+        assert!(of(&format!("{rule}mod b {{ m!(a); }}\n")));
+        // Nothing calls it in the place of an item, what it writes has no finding, or the file writes that itself.
+        assert!(!of(rule));
+        assert!(!of(&format!("{rule}fn b() {{ m!(a); }}\n")));
+        assert!(!of("macro_rules! m { ($a:ident) => { fn $a() {} } }\nm!(a);\n"));
+        assert!(!of("macro_rules! m { ($a:ident) => { fn $a() {} } }\nm!(a);\npub unsafe fn b() {}\n"));
+    }
+
+    #[test]
+    fn a_file_with_findings_by_its_macros_has_them_beside_one_without_in_every_edition() {
+        let writes = "macro_rules! m { ($a:pat) => { pub unsafe fn a() {} } }\nm!(1 | 2);\n";
+        let none = "macro_rules! m { () => { fn a() {} } }\nm!();\n";
+        let of = |edition: &str| {
+            let manifest = format!("[package]\nname = \"a\"\nedition = \"{edition}\"\n");
+            let files =
+                [("Cargo.toml", manifest.as_str()), ("src/lib.rs", "pub mod a;\npub mod b;\n"), ("src/a.rs", writes), ("src/b.rs", none)];
+            crate::crate_lints::tests::found(&files, Lint::MissingSafetyDoc)
+        };
+        assert_eq!(of("2021"), ["src/a.rs:1"]);
+        assert_eq!(of("2024"), ["src/a.rs:1"]);
+        // `1 | 2` is no `pat` there, so the call writes nothing.
+        assert_eq!(of("2018"), [""; 0]);
+    }
+
+    #[test]
+    fn an_async_function_that_a_call_gives_may_be_named_beside_it() {
+        let rule = "macro_rules! m { ($($t:tt)*) => { $($t)* } }\nm! {\n async fn a() {}\n}\n";
+        let with = |more: &str| lines(&format!("{rule}{more}"), Lint::UnusedAsync);
+        assert_eq!(with("fn b() { a(); }\n"), at(&[3]));
+        assert_eq!(with("fn b() { let _ = a; }\n"), at(&[]));
+        // The file of the module may.
+        assert_eq!(with("mod c;\n"), at(&[]));
+        let method =
+            "macro_rules! m { ($($t:tt)*) => { $($t)* } }\nstruct A;\nimpl A { m! {\n async fn a() {}\n} }\nfn b() { let _ = A::a; }\n";
+        assert_eq!(lines(method, Lint::UnusedAsync), at(&[4]));
+    }
+
+    #[test]
+    fn a_macro_of_another_file_may_name_an_async_function_that_a_call_gives() {
+        // As real clippy 1.100.1 has it (2027-01-02).
+        let wraps = "macro_rules! w { ($($t:tt)*) => { $($t)* } }\n";
+        let of = |b: &str, a: &str| {
+            let lib = "#![warn(clippy::unused_async)]\n#[macro_use]\nmod b;\nmod a;\n";
+            found(&[("src/lib.rs", lib), ("src/b.rs", b), ("src/a.rs", &format!("{wraps}{a}"))], Lint::UnusedAsync)
+        };
+        let macros = "macro_rules! names { () => { let _ = f; } }\nmacro_rules! calls { () => { let _ = f(); } }\n";
+        let with = |call: &str| of(macros, &format!("w! {{\n async fn f() {{}}\n}}\nfn g() {{ {call} }}\n"));
+        assert_eq!(with("names!();"), [""; 0]);
+        assert_eq!(with("calls!();"), ["src/a.rs:3"]);
+        assert_eq!(with("f();"), ["src/a.rs:3"]);
+        // One that the file writes itself and one that a call gives are asked for together.
+        let both = of(macros, "w! {\n async fn f() {}\n}\nasync fn h() {}\nfn g() { names!(); }\n");
+        assert_eq!(both, ["src/a.rs:5"]);
+    }
+
+    #[test]
+    fn a_result_of_the_file_s_own_is_no_std_s_in_what_a_macro_writes() {
+        let mut config = crate::Config::default();
+        config.check_private_items = true;
+        let returning = |ty: &str, own: &str| {
+            let rule = format!("macro_rules! m {{ () => {{\n fn a() -> {ty} {{ b() }}\n}} }}\nm!();\n");
+            let all = crate::lint_source(&format!("#![warn(clippy::missing_errors_doc)] {rule}{own}"), &config);
+            all.iter().filter(|f| f.lint == Lint::MissingErrorsDoc).map(|f| f.line).collect::<Vec<_>>()
+        };
+        let of = |own: &str| returning("Result<u8, u8>", own);
+        assert_eq!(of(""), [2]);
+        // As real clippy 1.100.1 has it (2027-01-02).
+        assert_eq!(of("enum Result<T, E> { A(T), B(E) }\n"), [0; 0]);
+        assert_eq!(of("use other::Result;\n"), [0; 0]);
+        assert_eq!(of("mod c { type Result<T> = std::result::Result<T, u8>; }\n"), [2]);
+        // A path says by itself that it is std's.
+        for own in ["enum Result<T, E> { A(T), B(E) }\n", "use other::Result;\n"] {
+            assert_eq!(returning("std::result::Result<u8, u8>", own), [2]);
+            assert_eq!(returning("(std::io::Result<()>)", own), [2]);
+        }
     }
 
     #[test]

@@ -343,7 +343,8 @@ pub(super) fn borrowed_reference(at: &At<'_>) -> Option<Suggestion> {
     let fields: Vec<ast::Pat> = match &inner {
         ast::Pat::IdentPat(pat) => {
             let range = span(at.start, pat.name()?.syntax().text_range().start())?;
-            return sure("try removing the `&ref` part", vec![edit(range, "")]);
+            let message = if outer.mut_token().is_some() { "try removing the `&mut ref mut` part" } else { "try removing the `&ref` part" };
+            return sure(message, vec![edit(range, "")]);
         }
         ast::Pat::SlicePat(pat) => pat.pats().collect(),
         ast::Pat::TuplePat(pat) => pat.fields().collect(),

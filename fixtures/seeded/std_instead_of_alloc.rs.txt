@@ -1,0 +1,103 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, deprecated, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::std_instead_of_alloc)]
+
+extern crate alloc;
+
+use std::vec::Vec as V; //~ clippy::std_instead_of_alloc
+use ::std::rc::Rc; //~ clippy::std_instead_of_alloc
+use alloc::string::ToString;
+
+mod imports_of_one_item {
+    use std::borrow; //~ clippy::std_instead_of_alloc
+    use std::borrow::Borrow;
+    use std::borrow::Cow; //~ clippy::std_instead_of_alloc
+    use std::boxed::*; //~ clippy::std_instead_of_alloc
+    use std::collections;
+    use std::collections::BTreeMap; //~ clippy::std_instead_of_alloc
+    use std::collections::HashMap;
+    use std::collections::btree_map::Entry; //~ clippy::std_instead_of_alloc
+    use std::ffi::CString; //~ clippy::std_instead_of_alloc
+    use std::fmt; //~ clippy::std_instead_of_alloc
+    use std::fmt::Debug;
+    use std::format;
+    use std::string; //~ clippy::std_instead_of_alloc
+    use std::sync::Arc; //~ clippy::std_instead_of_alloc
+    use std::task::Wake; //~ clippy::std_instead_of_alloc
+    use std::vec; //~ clippy::std_instead_of_alloc
+}
+
+mod imports_of_several {
+    use std::collections::{BTreeSet, VecDeque}; //~ clippy::std_instead_of_alloc
+    use std::collections::{BinaryHeap, HashSet}; //~ clippy::std_instead_of_alloc
+    use std::sync::{Arc, Mutex}; //~ clippy::std_instead_of_alloc
+    use std::sync::{Arc as A, Barrier, Weak}; //~ clippy::std_instead_of_alloc
+    use std::{fmt, io, mem}; //~ clippy::std_instead_of_alloc
+    use std::{fmt as f, io::Read, rc}; //~ clippy::std_instead_of_alloc
+    use std::{
+        cell::Cell,
+        string::String as S, //~ clippy::std_instead_of_alloc
+        vec::{self, IntoIter}, //~ clippy::std_instead_of_alloc
+    };
+}
+
+fn calls() {
+    let _ = std::string::String::new(); //~ clippy::std_instead_of_alloc
+    let _ = ::std::vec::Vec::<u8>::new(); //~ clippy::std_instead_of_alloc
+    let _ = std::boxed::Box::new(1); //~ clippy::std_instead_of_alloc
+    let _ = std::borrow::Cow::Borrowed("a"); //~ clippy::std_instead_of_alloc
+    let _ = std::string::ToString::to_string("a"); //~ clippy::std_instead_of_alloc
+    let _ = <str as std::borrow::ToOwned>::to_owned("a"); //~ clippy::std_instead_of_alloc
+    let _ = std::collections::HashMap::<u8, u8>::new();
+    let _ = std::collections::btree_map::BTreeMap::<u8, u8>::new(); //~ clippy::std_instead_of_alloc
+    let _ = std::fmt::format(format_args!("a")); //~ clippy::std_instead_of_alloc
+    let _ = std::mem::size_of::<u8>();
+    let _ = alloc::vec::Vec::<u8>::new();
+    let _ = std::alloc::Layout::new::<u8>();
+    let _ = std::alloc::handle_alloc_error; //~ clippy::std_instead_of_alloc
+}
+
+struct Fields<'a> {
+    a: std::sync::Arc<u8>, //~ clippy::std_instead_of_alloc
+    b: std::vec::Vec<std::string::String>, //~ clippy::std_instead_of_alloc
+    c: std::borrow::Cow<'a, str>, //~ clippy::std_instead_of_alloc
+    d: std::sync::Mutex<u8>,
+    e: std::slice::Iter<'a, u8>,
+}
+
+impl std::string::ToString for Fields<'_> { //~ clippy::std_instead_of_alloc
+    fn to_string(&self) -> std::string::String { //~ clippy::std_instead_of_alloc
+        alloc::string::String::new()
+    }
+}
+
+thread_local! {
+    static LOCAL: core::cell::RefCell<std::vec::Vec<u8>> = //~ clippy::std_instead_of_alloc
+        core::cell::RefCell::new(alloc::vec::Vec::new());
+    #[allow(clippy::std_instead_of_alloc)]
+    static ALLOWED: core::cell::RefCell<std::vec::Vec<u8>> =
+        const { core::cell::RefCell::new(std::vec::Vec::new()) };
+    #[cfg(windows)]
+    static ELSEWHERE: core::cell::RefCell<std::vec::Vec<u8>> =
+        const { core::cell::RefCell::new(std::vec::Vec::new()) };
+}
+
+macro_rules! writes {
+    ($($e:expr),*) => {{
+        let mut all = ::std::vec::Vec::new(); //~ clippy::std_instead_of_alloc
+        $(all.push($e);)*
+        all
+    }};
+}
+
+fn macros() {
+    writes!(1, 2);
+    println!("{}", std::string::String::new()); //~ clippy::std_instead_of_alloc
+    let _ = std::vec![1];
+    let _ = std::format!("a");
+}
+
+#[allow(clippy::std_instead_of_alloc)]
+fn allowed() {
+    std::string::String::new();
+}

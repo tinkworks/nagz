@@ -78,7 +78,16 @@ fn pieces() -> Vec<String> {
 /// The six on how a value is handled (#112), of 650 lines, left it 49 cuts: 1.1% more.
 /// The five on the order of items, on `let`s and on strings (#112), of 790 lines, left it 49 cuts: 1.4% more.
 /// The five on comments, reads, pointers, names and enums (#112), of 1,628 lines, left it 48 cuts: 3.3% more.
-const BUDGET: u64 = 38_100_000;
+/// The five on assertions, floats, indices, traits and tuples (#112), of 1,400 lines of short functions, left it 48 cuts: 2.4% more.
+/// Their fixtures beside those of the third one of what macros write (#109) left it 49 cuts: 1% more.
+/// The fourth one of what macros write (#109), of 190 lines, left it 49 cuts: 1.3% more.
+/// The four on where an item is among the crate's modules (#112), of 890 lines of short items, left it 49 cuts: 1.3% more.
+/// The fifth one of what macros write (#109), of 180 lines, left it 49 cuts: 1% more.
+/// The sixth one of what macros write (#109), of 200 lines, is on top: 1% more.
+/// The seventh one of what macros write (#109) and the three on the crate that a path names (#112), together, left it 49 cuts: 0.5% more.
+/// The three of `use_self` and of a struct's pattern with a `..` (#112), of 620 lines, left it 49 cuts: 1.2% more.
+/// The cases of a body's import through the file's modules (#423), beside those of `unused_imports` (#421), left it 49 cuts: 0.5% more.
+const BUDGET: u64 = 41_600_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a

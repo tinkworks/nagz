@@ -6,7 +6,7 @@
 
 use super::restrictions::is_built;
 use super::scan::wanted;
-use super::scope::{Own, in_scope, own};
+use super::scope::{Own, import_of, in_scope, own};
 use super::walk::nodes;
 use super::{Name, Place, Sink, any_token, segments};
 use crate::gated::{Asks, Candidate, Via, When, in_modules};
@@ -253,9 +253,15 @@ fn is_a_type_s(name: &str) -> bool {
     name.starts_with(char::is_uppercase)
 }
 
+/// Would the path `node`, which a macro writes, start at a crate where the macro's call `call` is?
+pub(super) fn starts_at_a_crate(node: &SyntaxNode, call: &SyntaxNode, config: &Config) -> bool {
+    let names = ast::Path::cast(node.clone()).and_then(|path| segments(&path).or_else(|| of_a_trait(&path)));
+    names.is_some_and(|names| starts_at(&names, call, config).is_some())
+}
+
 /// The name of the crate that `names`, as [`segments`] has them, starts at: `None` for a path that starts at something else, or where
 /// the file doesn't say. `super` and `self` may be the crate's root, which it doesn't.
-fn starts_at<'n>(names: &'n [String], at: &SyntaxNode, config: &Config) -> Option<&'n str> {
+pub(super) fn starts_at<'n>(names: &'n [String], at: &SyntaxNode, config: &Config) -> Option<&'n str> {
     let first = names.first()?.as_str();
     if first.is_empty() {
         // Before edition 2018 it is the crate's own root, which has the crates too.
@@ -275,7 +281,11 @@ fn starts_at<'n>(names: &'n [String], at: &SyntaxNode, config: &Config) -> Optio
         // No macro is taken to write a module that is named as one of std's crates.
         Own::InAMacro => STD.contains(&first),
         // `use a::b;` leads to a longer path than its name, and `extern crate a as b;` to one as long.
-        Own::Unclear => matches!(in_scope(names, at), Name::Foreign(path) if path.len() == names.len()),
+        // `use a::{self, b};` gives `a` the name that it has.
+        Own::Unclear => {
+            matches!(in_scope(names, at), Name::Foreign(path) if path.len() == names.len())
+                || import_of(first, at).is_some_and(|(_, path)| path == [first])
+        }
     };
     is_a_crate.then_some(first)
 }
@@ -304,7 +314,7 @@ pub(super) fn is_on() -> bool {
 }
 
 /// What the lint gets wrong, which [`Lint::gap`] says.
-pub(crate) const GAP: &str = "a path that a macro writes or gets as its arguments, but for std's; one that starts at `super` or `self` where that is the crate's \
+pub(crate) const GAP: &str = "a path that a definition writes, or a macro that nagz can't expand writes or gets, but for std's; one that starts at `super` or `self` where that is the crate's \
      root, and one that starts at a crate that a glob or a macro of the file may give another meaning, or that a `use a as b` renames; a module whose name is written as a type's, which this takes for one, and a type \
      whose name is written as a module's, which counts as one more; a path to a type of another crate than std's without its parameters, as clippy says nothing where the type \
      has a lifetime, and one to a type of the crate's in a macro's arguments; code under a `cfg` that isn't known to be on here";

@@ -830,7 +830,7 @@ fn a_manifest_that_cargo_refuses_is_an_error_and_one_it_warns_about_a_warning() 
         ("[package]\nname = \"a\"\n[lints.clippy\n", "", "Cargo.toml wasn't checked: line 3: "),
         ("[package]\nname = \"a\"\n[lints.clippy]\ntodo = \"denied\"\n", "", "`lints.clippy.todo` is `denied`"),
         (shared, "", "no `[workspace.lints]`"),
-        (PACKAGE, "too-many-arguments-treshold = 3\n", "clippy.toml wasn't checked: clippy 1.100.1 has no key"),
+        (PACKAGE, "too-many-arguments-treshold = 3\n", "clippy.toml wasn't checked: clippy 1.101.0 has no key"),
         (PACKAGE, "allow-unwrap-in-tests = \"yes\"\n", "`allow-unwrap-in-tests` is not"),
     ] {
         let files = [("Cargo.toml", manifest), ("clippy.toml", clippy), ("src/lib.rs", "")];
@@ -874,6 +874,87 @@ fn an_order_of_items_that_clippy_refuses_is_an_error() {
         );
         assert!(why.is_none_or(|why| errors[0].contains("clippy.toml wasn't checked: ") && errors[0].contains(why)), "{errors:?}");
     }
+}
+
+/// As `cargo clippy --all-targets` 1.100.1 answers them (2027-01-02): a group that there isn't is refused where anything in a build has an attribute
+/// that leaves the lint on.
+#[test]
+fn an_attribute_on_an_item_has_an_unknown_group_refused() {
+    let lint = "clippy::arbitrary_source_item_ordering";
+    let manifest = format!("{PACKAGE}[features]\nx = []\n");
+    let case = |lib: &str, more: &[(&str, &str)], args: &[&str]| {
+        let lib = lib.replace("LINT", lint);
+        let more: Vec<(&str, String)> = more.iter().map(|(path, text)| (*path, text.replace("LINT", lint))).collect();
+        let mut files = vec![
+            ("Cargo.toml", manifest.as_str()),
+            ("clippy.toml", "module-items-ordered-within-groupings = [\"nope\"]\n"),
+            ("src/lib.rs", &lib),
+        ];
+        files.extend(more.iter().map(|(path, text)| (*path, text.as_str())));
+        let (_, code, errors) = run(&files, args);
+        let refused = errors.iter().filter(|e| e.starts_with("clippy.toml wasn't checked: `nope` in ")).count();
+        assert_eq!((refused, errors.len()), (usize::from(code == Some(4)), refused), "{lib}{more:?} {code:?} {errors:?}");
+        refused == 1
+    };
+    let on = ["-W", lint];
+    for lib in [
+        "pub mod a {\n    #[warn(LINT)]\n    pub fn b() {}\n}\n",
+        "#[deny(LINT)]\npub mod a {}\n",
+        "pub mod a {\n    #![warn(LINT)]\n}\n",
+        "#[expect(LINT)]\npub fn b() {}\n",
+        "#[warn(clippy::restriction)]\npub fn b() {}\n",
+        "pub fn b() {\n    #[warn(LINT)]\n    let _x = 1;\n}\n",
+        "pub struct S {\n    #[warn(LINT)]\n    pub a: u8,\n}\n",
+        "#![allow(LINT)]\n#[warn(LINT)]\npub fn b() {}\n",
+        "#[cfg(test)]\nmod a {\n    #[warn(LINT)]\n    fn b() {}\n}\n",
+        "#[cfg_attr(not(feature = \"x\"), warn(LINT))]\npub fn b() {}\n",
+        "macro_rules! m {\n    () => {\n        #[warn(LINT)]\n        pub fn b() {}\n    };\n}\nm!();\n",
+    ] {
+        assert!(case(lib, &[], &[]), "{lib}");
+    }
+    for lib in [
+        "#[allow(LINT)]\npub fn b() {}\n",
+        "#[warn(LINT)]\n#[allow(LINT)]\npub fn b() {}\n",
+        "// #[warn(LINT)]\npub fn b() {}\n",
+        "#[cfg_attr(feature = \"x\", warn(LINT))]\npub fn b() {}\n",
+        "#[cfg(feature = \"x\")]\n#[warn(LINT)]\npub fn b() {}\n",
+        "macro_rules! m {\n    () => {\n        #[warn(LINT)]\n        pub fn b() {}\n    };\n}\n",
+    ] {
+        assert!(!case(lib, &[], &[]), "{lib}");
+    }
+    let warned = "#[warn(LINT)]\npub fn b() {}\n";
+    for (lib, more, args, refused) in [
+        ("pub mod m;\n", ("src/m.rs", warned), &[][..], true),
+        ("#[warn(LINT)]\npub mod m;\n", ("src/m.rs", ""), &[], true),
+        // The module's own attribute is on it after that of its `mod`.
+        ("#[warn(LINT)]\npub mod m;\n", ("src/m.rs", "#![allow(LINT)]\n"), &[], false),
+        ("#[cfg(feature = \"x\")]\npub mod m;\n", ("src/m.rs", warned), &[], false),
+        // No crate has it.
+        ("", ("src/m.rs", warned), &[], false),
+        // Each crate by itself.
+        ("", ("src/main.rs", "#![warn(LINT)]\nfn main() {}\n"), &[], true),
+        ("", ("tests/t.rs", warned), &[], true),
+        ("#![allow(LINT)]\n", ("tests/t.rs", ""), &on, true),
+        ("#![allow(LINT)]\n", ("tests/t.rs", "#![allow(LINT)]\n"), &on, false),
+    ] {
+        assert_eq!(case(lib, &[more], args), refused, "{lib}{more:?}");
+    }
+}
+
+/// What a run on a change reads says it too, also where the attribute is in a file that didn't change.
+#[test]
+fn base_refuses_an_unknown_group_that_an_attribute_asks_for() {
+    let d = Dir::new();
+    d.write("Cargo.toml", PACKAGE);
+    d.write("src/lib.rs", "pub mod m;\n");
+    d.write("src/m.rs", "#[warn(clippy::arbitrary_source_item_ordering)]\npub fn b() {}\n");
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["add", "-A"]);
+    d.git(&["commit", "-q", "-m", "base"]);
+    assert_eq!(read(&d.nagz(&["--base", "main"])).1, Some(0));
+    d.write("clippy.toml", "module-items-ordered-within-groupings = [\"nope\"]\n");
+    let (_, code, errors) = read(&d.nagz(&["--base", "main"]));
+    assert_eq!((code, errors.len()), (Some(4), 1), "{errors:?}");
 }
 
 /// A test's data, or another tool's: cargo never reads it.
@@ -933,7 +1014,7 @@ fn deny_warnings_fails_on_a_finding_at_warn() {
     assert_eq!(d.nagz(&["-D", "warnings", "--base", "main"]).status.code(), Some(0));
     // A lint or a group by name, as rustc takes it, and no name at all.
     // A name that is no ported lint and no group is refused, as `--force-warn` does: a typo, a lint nagz doesn't port.
-    for name in ["clippy::unread_literal", "clippy::use_self", "clippy::cargo"] {
+    for name in ["clippy::unread_literal", "clippy::or_fun_call", "clippy::groups"] {
         for args in [&["-D", name][..], &["-W", name], &["-A", name], &["-F", name]] {
             assert_eq!(d.nagz(args).status.code(), Some(2), "{args:?}");
         }
@@ -943,6 +1024,7 @@ fn deny_warnings_fails_on_a_finding_at_warn() {
     // `unused_rounding` is in `nursery`, and `box_collection` in `perf`.
     assert_eq!(d.nagz(&["-D", "clippy::nursery"]).status.code(), Some(0));
     assert_eq!(d.nagz(&["-D", "clippy::perf"]).status.code(), Some(0));
+    assert_eq!(d.nagz(&["-D", "clippy::cargo"]).status.code(), Some(0));
     assert_eq!(d.nagz(&["-Wclippy::restriction"]).status.code(), Some(0));
     assert_eq!(d.nagz(&["-Aclippy::all"]).status.code(), Some(0));
     // `-é` has a character across its second byte.
@@ -2586,7 +2668,7 @@ fn restriction_on_the_command_line_is_a_finding_that_a_later_allow_keeps() {
     // clippy 1.100.1 (2026-12-21): `-W clippy::restriction` warns of itself, and a later `-A clippy::restriction` doesn't
     // take that back.
     let manifest = format!("{PACKAGE}[lints.rust]\ndead_code = \"allow\"\n");
-    let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", "fn named() {}\n")];
+    let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", "/// Docs.\nfn named() {}\n")];
     let want = ["warning blanket_clippy_restriction_lints src/lib.rs:1"];
     same_as_clippy(&files, &["-W", "clippy::restriction"], &want, false);
     same_as_clippy(&files, &["-Wclippy::restriction", "-A", "clippy::restriction"], &want, false);

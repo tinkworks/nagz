@@ -99,8 +99,44 @@ thread_local! {
     static T: u8 = 1;
 }
 
+#[cfg_attr(unix, cfg(not(test)))] //~ clippy::cfg_not_test
+fn given() {}
+
+#[cfg_attr(all(), inline, cfg_attr(unix, cfg(not(test))))] //~ clippy::cfg_not_test
+fn given_by_two() {}
+
+// Each build that has the function lacks the attribute.
+#[cfg_attr(test, cfg(not(test)))]
+fn never_given() {}
+
+struct Given {
+    #[cfg_attr(not(test), cfg(not(test)))] //~ clippy::cfg_not_test
+    a: u8,
+}
+
+#[cfg_attr(unix, cfg(not(windows)))]
+mod given_a_cfg {
+    #[cfg(not(test))] //~ clippy::cfg_not_test
+    fn inner() {}
+}
+
+mod derived {
+    #[cfg(not(test))] //~ clippy::cfg_not_test
+    #[cfg_attr(feature = "off", derive(Clone))]
+    struct DerivedByAFeature;
+
+    #[cfg_attr(unix, derive(Clone), must_use)]
+    #[cfg(not(test))] //~ clippy::cfg_not_test
+    struct DerivedHere;
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(not(test))]
     fn never() {}
 }
+
+#[path = "cfg_not_test/whole.rs"]
+mod whole;
+#[path = "cfg_not_test/allowed.rs"]
+mod allowed_in_its_file;

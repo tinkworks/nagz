@@ -1,0 +1,206 @@
+// What the macros of this file write, for the lints that ask what the crate exports (#109). Checked against clippy 1.100.1.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::restriction)]
+#![warn(clippy::enum_variant_names, clippy::manual_non_exhaustive, clippy::missing_errors_doc, clippy::missing_safety_doc, clippy::too_long_first_doc_paragraph, clippy::unnecessary_safety_doc, clippy::unused_async)]
+
+macro_rules! written {
+    () => {
+        pub unsafe fn written_without_a_section() {} //~ clippy::missing_safety_doc
+        /// Written.
+        ///
+        /// # Safety
+        ///
+        /// None.
+        pub unsafe fn written_with_a_section() {}
+        pub fn written_result() -> Result<u8, u8> { //~ clippy::missing_errors_doc
+            Ok(1)
+        }
+        /// Written.
+        ///
+        /// # Safety
+        ///
+        /// None.
+        pub fn written_safe() {} //~ clippy::unnecessary_safety_doc
+        unsafe fn written_private() {}
+        pub struct WrittenByHand { //~ clippy::manual_non_exhaustive
+            pub a: u8,
+            _b: (),
+        }
+        /// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+        /// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+        /// all of what there is to say.
+        //~^^^ clippy::too_long_first_doc_paragraph
+        pub struct WrittenLong;
+        pub async fn written_async() {}
+    };
+}
+written!();
+
+macro_rules! given {
+    ($($t:tt)*) => { $($t)* };
+}
+given! {
+    pub unsafe fn given_without_a_section() {} //~ clippy::missing_safety_doc
+
+    /// Given.
+    ///
+    /// # Safety
+    ///
+    /// None.
+    pub unsafe fn given_with_a_section() {}
+
+    pub fn given_result() -> Result<u8, u8> { //~ clippy::missing_errors_doc
+        Ok(1)
+    }
+
+    pub unsafe trait GivenTrait { //~ clippy::missing_safety_doc
+        unsafe fn given_method(); //~ clippy::missing_safety_doc
+    }
+
+    mod in_a_private_module {
+        pub unsafe fn not_exported() {}
+        pub fn not_exported_result() -> Result<u8, u8> {
+            Ok(1)
+        }
+        pub enum Hidden { //~ clippy::enum_variant_names
+            HiddenOne, //~ clippy::enum_variant_names
+            HiddenTwo, //~ clippy::enum_variant_names
+            HiddenThree, //~ clippy::enum_variant_names
+        }
+    }
+
+    pub enum Shown {
+        ShownOne,
+        ShownTwo,
+        ShownThree,
+    }
+}
+
+mod of_async_functions {
+    given! {
+        async fn given_async() {} //~ clippy::unused_async
+        async fn given_as_a_value() {}
+        async fn given_as_a_value_beside() {}
+        fn uses() {
+            let _f = given_as_a_value;
+        }
+    }
+    // Something beside the call names it.
+    fn beside() {
+        let _f = given_as_a_value_beside;
+    }
+}
+
+// Who writes the ends of an item.
+macro_rules! with_a_name {
+    ($name:ident) => {
+        pub unsafe fn $name() {} //~ clippy::missing_safety_doc
+    };
+}
+with_a_name!(named_by_the_call);
+
+macro_rules! with_docs {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        pub unsafe fn $name() {} //~ clippy::missing_safety_doc
+    };
+}
+with_docs! {
+    /// Nothing of it.
+    documented_by_the_call
+}
+
+macro_rules! with_a_section {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        pub unsafe fn $name() {}
+    };
+}
+with_a_section! {
+    /// Given.
+    ///
+    /// # Safety
+    ///
+    /// None.
+    with_a_section_by_the_call
+}
+
+macro_rules! with_a_visibility {
+    ($vis:vis struct $name:ident;) => {
+        /// A first paragraph that goes on and on, with more in it than fits on the page of a module, where the first
+        /// paragraph of each item is shown and nothing else, so that a reader looks at one line for each, and not at
+        /// all of what there is to say.
+        $vis struct $name;
+    };
+}
+with_a_visibility! { pub struct LongByTwo; }
+
+// A call in an `impl` or a trait.
+pub struct Exported;
+struct Private;
+macro_rules! method {
+    ($name:ident) => {
+        pub unsafe fn $name(&self) {} //~ clippy::missing_safety_doc
+    };
+}
+impl Exported {
+    method!(of_an_exported_type);
+}
+macro_rules! method_of_private {
+    ($name:ident) => {
+        pub unsafe fn $name(&self) {}
+    };
+}
+impl Private {
+    method_of_private!(of_a_private_type);
+}
+#[doc(hidden)]
+pub struct NotShown;
+#[doc(hidden)]
+impl NotShown {
+    method_of_private!(of_a_hidden_impl);
+}
+macro_rules! trait_method {
+    () => {
+        unsafe fn in_a_trait(&self); //~ clippy::missing_safety_doc
+    };
+}
+pub trait WithACall {
+    trait_method!();
+}
+macro_rules! trait_impl {
+    () => {
+        unsafe fn in_a_trait(&self) {}
+    };
+}
+impl WithACall for Exported {
+    trait_impl!();
+}
+
+// A macro that another one calls.
+macro_rules! outer {
+    ($name:ident) => {
+        with_a_name!($name);
+        pub mod around {
+            pub unsafe fn inside() {} //~ clippy::missing_safety_doc
+        }
+    };
+}
+outer!(through_another);
+
+// The level of the module is that of the item, and one on the call is none.
+#[allow(clippy::missing_safety_doc)]
+pub mod allowed {
+    macro_rules! here {
+        () => {
+            pub unsafe fn allowed() {}
+        };
+    }
+    here!();
+}
+macro_rules! with_a_level {
+    () => {
+        #[allow(clippy::missing_safety_doc)]
+        pub unsafe fn with_a_level_of_its_own() {}
+    };
+}
+with_a_level!();

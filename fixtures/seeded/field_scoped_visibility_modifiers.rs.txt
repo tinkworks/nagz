@@ -60,3 +60,12 @@ pub struct WithCfg {
 
 #[cfg(any())]
 pub struct Gone(pub(crate) u8);
+
+pub struct InOneBuild {
+    #[cfg(test)]
+    pub(crate) a: u8, //~ clippy::field_scoped_visibility_modifiers
+    #[cfg(not(test))]
+    pub(crate) b: u8, //~ clippy::field_scoped_visibility_modifiers
+    #[cfg(all(test, not(test)))]
+    pub(crate) c: u8,
+}

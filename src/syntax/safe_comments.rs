@@ -4,11 +4,12 @@
 //! comment above something is the same for both ([`super::blocks::unsafe_comments`]).
 
 use super::arguments::{OwnMacros, is_known_std};
-use super::blocks::unsafe_comments::{Floor, Text, is_attribute, previous_item};
+use super::blocks::unsafe_comments::{Floor, Text, after_previous_item, floor_in_a_file, is_attribute};
 use super::constructs::is_checked;
 use super::idioms::peel_parens;
 use super::scan::{file_number, is_the_root, wanted};
 use super::{Place, Sink, bare};
+use crate::config::Loaded;
 use crate::source::head_start;
 use crate::work::{counted, step};
 use crate::{Config, Lint};
@@ -25,7 +26,8 @@ const LINT: Lint = Lint::UnnecessarySafetyComment;
 
 /// The kinds of node that [`check`] is for.
 pub(super) fn wants(kind: SyntaxKind) -> bool {
-    matches!(kind, SyntaxKind::EXPR_STMT | SyntaxKind::LET_STMT | SyntaxKind::STMT_LIST) || described(kind).is_some()
+    use SyntaxKind as K;
+    matches!(kind, K::EXPR_STMT | K::LET_STMT | K::STMT_LIST | K::AWAIT_EXPR | K::FOR_EXPR | K::WHILE_EXPR) || described(kind).is_some()
 }
 
 /// What clippy calls an item of the kind `kind`.
@@ -60,40 +62,90 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, out
     if lines.0.is_empty() {
         return;
     }
-    let (at, what) = match node.kind() {
-        SyntaxKind::EXPR_STMT | SyntaxKind::LET_STMT => (node.clone(), "statement"),
-        SyntaxKind::STMT_LIST => {
-            let Some(tail) = ast::StmtList::cast(node.clone()).and_then(|l| l.tail_expr()).filter(is_seen_as_a_tail) else { return };
-            (tail.syntax().clone(), "expression")
-        }
-        kind => {
-            let Some(what) = described(kind) else { return };
-            (node.clone(), what)
-        }
+    let found = match node.kind() {
+        SyntaxKind::AWAIT_EXPR | SyntaxKind::FOR_EXPR | SyntaxKind::WHILE_EXPR => written_anew(node, config, own, &lines),
+        _ => above(node, config, own, &lines),
     };
-    let start = head_start(&at);
-    let Some(line) = lines.line_of(start) else { return };
-    let is_item = ast::Item::can_cast(at.kind());
-    let floor = if is_item { floor_of(&at) } else { block_floor(&at) };
-    let (Some(floor), Some(root)) = (floor, at.ancestors().last()) else { return };
-    let text = Text { root, accept_attributes: config.accept_comment_above_attributes };
-    if !text.has_comment_above(line, &floor) {
-        return;
-    }
-    let is_safe = if is_item { is_a_safe_item(&at, own) } else { !is_in_an_unsafe_block(&at) && is_safe_code(&at, own) };
-    if is_safe && is_checked(&at, config, outside) {
+    if let Some((at, start, what)) = found
+        && is_checked(&at, config, outside)
+    {
         sink(LINT, &at, start, format!("{what} has unnecessary safety comment").into());
     }
 }
 
+/// The statement, the expression that ends a block, or the item that `node` is or has, where it starts and what clippy calls it, if it is under a safety
+/// comment that it has no need of.
+fn above(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, lines: &Lines) -> Option<(SyntaxNode, TextSize, &'static str)> {
+    let (at, what) = match node.kind() {
+        SyntaxKind::EXPR_STMT | SyntaxKind::LET_STMT => (node.clone(), "statement"),
+        SyntaxKind::STMT_LIST => {
+            let tail = ast::StmtList::cast(node.clone())?.tail_expr().filter(|t| is_seen_as_a_tail(t, config))?;
+            (tail.syntax().clone(), "expression")
+        }
+        kind => (node.clone(), described(kind)?),
+    };
+    let start = head_start(&at);
+    let line = lines.line_of(start)?;
+    let is_item = ast::Item::can_cast(at.kind());
+    let floor = match what {
+        _ if is_item => floor_of(&at, config),
+        "expression" if is_a_for(&at) => Some(FIRST_LINE),
+        _ => block_floor(&at),
+    }?;
+    if !has_comment_above(&at, config, line, &floor) {
+        return None;
+    }
+    let is_safe = if is_item { is_a_safe_item(&at, own) } else { !is_in_an_unsafe_block(&at) && is_safe_code(&at, own) };
+    is_safe.then_some((at, start, what))
+}
+
+/// [`above`] for the `for`, the `while` or the `.await` that `node` is. The compiler writes each as blocks with statements of their own, all at the place of the
+/// keyword, in which clippy finds nothing `unsafe`, whatever the code has. It looks above them as far as the first line of the first file that it has loaded
+/// ([`is_first`]).
+fn written_anew(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, lines: &Lines) -> Option<(SyntaxNode, TextSize, &'static str)> {
+    if !is_first(config) {
+        return None;
+    }
+    let start = match ast::AwaitExpr::cast(node.clone()) {
+        Some(this) => this.await_token()?.text_range().start(),
+        None => head_start(node),
+    };
+    let line = lines.line_of(start)?;
+    if is_in_an_unsafe_block(node) || !has_comment_above(node, config, line, &FIRST_LINE) {
+        return None;
+    }
+    // What it is the whole of may have a finding there.
+    let has_one = node.parent().and_then(|p| above(&p, config, own, lines)).is_some_and(|(_, at, _)| at == start);
+    (!has_one).then(|| (node.clone(), start, "statement"))
+}
+
+/// What is above is looked for from the second line of the file.
+const FIRST_LINE: Floor = Floor::At(TextSize::new(0));
+
+/// Is the file the first that clippy has loaded: the root of a crate, with no `clippy.toml`?
+fn is_first(config: &Config) -> bool {
+    is_the_root() && config.loaded == Loaded::Nothing
+}
+
+/// Is there a safety comment right above the line that starts at `line`, below `floor`? `node` is in the file.
+fn has_comment_above(node: &SyntaxNode, config: &Config, line: TextSize, floor: &Floor) -> bool {
+    let Some(root) = node.ancestors().last() else { return false };
+    Text { root, accept_attributes: config.accept_comment_above_attributes }.has_comment_above(line, floor)
+}
+
 /// Does clippy look above `tail`, the last expression of a block? The compiler writes a `for` and a range anew, with no place that clippy can find the text of: it
-/// takes the first file of the crate for that of a `for`, and so finds one there alone.
-fn is_seen_as_a_tail(tail: &ast::Expr) -> bool {
+/// takes the first file that it has loaded for that of a `for`, and so finds one there alone ([`is_first`]).
+fn is_seen_as_a_tail(tail: &ast::Expr, config: &Config) -> bool {
     match peel_parens(tail.clone()) {
         Some(ast::Expr::RangeExpr(_)) | None => false,
-        Some(ast::Expr::ForExpr(_)) => is_the_root(),
+        Some(ast::Expr::ForExpr(_)) => is_first(config),
         Some(_) => true,
     }
+}
+
+/// Is the expression `node` a `for`, in parentheses or not?
+fn is_a_for(node: &SyntaxNode) -> bool {
+    ast::Expr::cast(node.clone()).and_then(peel_parens).is_some_and(|e| matches!(e, ast::Expr::ForExpr(_)))
 }
 
 /// The lines of a file that a safety comment may be right above, in their order: where each starts and ends.
@@ -181,21 +233,13 @@ fn lines_below_one(node: &SyntaxNode) -> Rc<Lines> {
     })
 }
 
-/// Where the text starts that a comment above the item `item` is in. `None` for one of a trait or an `impl`, which clippy doesn't look at, and for the first of a
-/// file that a `mod` loads.
-fn floor_of(item: &SyntaxNode) -> Option<Floor> {
+/// Where the text starts that a comment above the item `item` is in. `None` for one of a trait or an `impl`, which clippy doesn't look at, and where
+/// [`floor_in_a_file`] has none.
+fn floor_of(item: &SyntaxNode, config: &Config) -> Option<Floor> {
     let parent = item.parent()?;
     match parent.kind() {
-        SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST => {
-            if let Some(before) = previous_item(item) {
-                return Some(Floor::At(before.text_range().end()));
-            }
-            if parent.kind() == SyntaxKind::ITEM_LIST {
-                return Some(Floor::At(head_start(&parent.parent()?)));
-            }
-            // Before the first item of a crate rustc puts one of its own, with no place in the file.
-            is_the_root().then_some(Floor::Start)
-        }
+        SyntaxKind::SOURCE_FILE => floor_in_a_file(item, config),
+        SyntaxKind::ITEM_LIST => Some(after_previous_item(item, &parent, config)),
         SyntaxKind::STMT_LIST => block_floor(item),
         _ => None,
     }
@@ -292,9 +336,10 @@ fn writes_nothing_unsafe(call: &ast::MacroCall, own: &OwnMacros<'_>) -> bool {
 }
 
 /// What the lint gets wrong ([`Lint::gap`]).
-pub(crate) const GAP: &str = "the first item of a file that a `mod` loads has no finding, as clippy gives it none, and neither has one of a file that nagz doesn't see loaded; a statement \
+pub(crate) const GAP: &str = "the first item of a file that a `mod` loads has no finding, as clippy gives it none, and neither has one of a file that nagz doesn't see loaded; the body of an `async` function, whose `{` clippy has \
+     a finding on in the root of a crate without a `clippy.toml`, is no statement here; a statement \
      with the call of a macro in it that isn't std's, or that has `unsafe` or another macro's call in its arguments, is left alone, as the macro may write an `unsafe` block; so is code that a macro writes or that is in a macro's \
-     arguments, and code under a `cfg` that nagz can't tell to be on here; an item that a `cfg` removes or a macro's call that writes none is taken for the one before the next";
+     arguments, and code under a `cfg` that nagz can't tell to be on here; a macro's call that writes no item is taken for the one before the next, and so is an item that one build alone has";
 
 #[cfg(test)]
 mod tests {
@@ -307,9 +352,13 @@ mod tests {
 
     // The answers in these tests are clippy 1.100.1's (2026-12-31).
 
-    /// Is there a finding on the statement `text`, with a safety comment above it?
+    /// Is there a finding on the statement `text`, with a safety comment above it and a `clippy.toml`?
     fn is_found(text: &str) -> bool {
-        !places(LINT, &format!("fn f() {{\n    // SAFETY: a\n    {text}\n    g();\n}}\n")).is_empty()
+        let mut config = Config::default();
+        config.set(LINT, Level::Warn);
+        // Without one the root of a crate has findings on what rustc writes anew.
+        config.apply_clippy_toml("\n").expect("a valid file");
+        lint_source(&format!("fn f() {{\n    // SAFETY: a\n    {text}\n    g();\n}}\n"), &config).iter().any(|f| f.lint == LINT)
     }
 
     #[test]
@@ -427,12 +476,63 @@ mod tests {
         assert_eq!((of("lib.rs"), of("m.rs")), (vec![3, 5, 9], vec![8]));
     }
 
+    // The answers in the next two are clippy 1.100.1's (2027-01-01).
+
+    #[test]
+    fn what_rustc_writes_anew_is_found_in_a_root_without_a_clippy_toml() {
+        for text in [
+            "while unsafe { a() } {}",
+            "while let Some(_) = unsafe { a() } {}",
+            "for _ in unsafe { a() } {}",
+            "let b = 'a: while false {};",
+            "let b = unsafe { a() }.await;",
+            "unsafe { a() }.await;",
+        ] {
+            let text = format!("async fn f() {{\n    // SAFETY: a\n    {text}\n    g();\n}}\n");
+            // A `let` has one as a whole too.
+            let plain = usize::from(text.contains("'a: while"));
+            assert_eq!(places(LINT, &text).len(), 1 + plain, "{text}");
+            for toml in ["", "# a\n"] {
+                let mut config = Config::default();
+                config.set(LINT, Level::Warn);
+                config.apply_clippy_toml(toml).expect("a valid file");
+                assert_eq!(lint_source(&text, &config).iter().filter(|f| f.lint == LINT).count(), plain, "{toml}{text}");
+            }
+        }
+        let of = |body: &str| places(LINT, &format!("fn f() {{\n{body}\n}}\n"));
+        // At the keyword, and once.
+        assert_eq!(of("    let b = g()\n        // SAFETY: a\n        .await;"), [(4, 10)]);
+        assert_eq!(of("    // SAFETY: a\n    while a {}\n    g();"), [(3, 5)]);
+        assert_eq!(of("    // SAFETY: a\n    for _ in a {}"), [(3, 5)]);
+        // Not in an `unsafe` block, and a `loop` is one that the code has.
+        assert_eq!(of("    unsafe {\n        // SAFETY: a\n        while a() {}\n    }"), []);
+        assert_eq!(of("    // SAFETY: a\n    loop { unsafe { g() }; }"), []);
+        // From the second line of the file, past the block that it is in.
+        assert_eq!(places(LINT, "fn f() { // SAFETY: a\n    for _ in 0..1 {}\n}\n"), []);
+        assert_eq!(places(LINT, "\nfn f() { // SAFETY: a\n    for _ in 0..1 {}\n}\n"), [(3, 5)]);
+    }
+
+    #[test]
+    fn an_empty_clippy_toml_hides_the_first_item_and_any_a_for_that_ends_a_block() {
+        let text = "\n// SAFETY: a\nfn f() {\n    // SAFETY: a\n    for _ in 0..1 {}\n}\n// SAFETY: a\nfn g() {}\n";
+        for (toml, want) in [(None, vec![3, 5, 8]), (Some(""), vec![8]), (Some("# a\n"), vec![3, 8])] {
+            let mut config = Config::default();
+            config.set(LINT, Level::Warn);
+            if let Some(toml) = toml {
+                config.apply_clippy_toml(toml).expect("a valid file");
+            }
+            let found = lint_source(text, &config).into_iter().filter(|f| f.lint == LINT).map(|f| f.line);
+            assert_eq!(found.collect::<Vec<_>>(), want, "{toml:?}");
+        }
+    }
+
     #[test]
     fn the_steps_grow_with_the_size() {
         type Input = fn(usize) -> String;
         let mut config = Config::default();
         config.set(LINT, Level::Warn);
-        let inputs: [(&str, Input); 4] = [
+        let inputs: [(&str, Input); 5] = [
+            ("loops with a comment", |n| format!("fn f() {{\n{}}}\n", "    // SAFETY: a\n    while unsafe { g() } {}\n".repeat(n))),
             ("statements with a comment", |n| format!("fn f() {{\n{}}}\n", "    // SAFETY: a\n    g();\n".repeat(n))),
             ("statements without one", |n| format!("fn f() {{\n{}}}\n", "    g();\n".repeat(n))),
             ("statements on one line", |n| format!("fn f() {{\n    // SAFETY: a\n    {}\n}}\n", "g(); ".repeat(n))),

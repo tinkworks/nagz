@@ -1,0 +1,124 @@
+// What a file's own macros write, for the lints on functions, paths, types and texts that `Lint::within` got after `expansions_of_values.rs.txt`.
+#![allow(dead_code, unused, clippy::all, clippy::nursery, clippy::pedantic, clippy::restriction)]
+#![warn(clippy::absolute_paths, clippy::box_collection, clippy::exit, clippy::infinite_loop, clippy::needless_raw_string_hashes, clippy::only_used_in_recursion, clippy::rc_buffer, clippy::rc_mutex, clippy::self_only_used_in_recursion, clippy::shadow_reuse, clippy::shadow_same, clippy::shadow_unrelated, clippy::string_add, clippy::unicode_not_nfc, clippy::unused_async_trait_impl, clippy::unused_self, clippy::upper_case_acronyms, clippy::use_debug)]
+
+use std::process::abort as stop;
+
+macro_rules! plain { ($($t:tt)*) => { $($t)* } }
+macro_rules! value { ($e:expr) => { $e } }
+
+// In the definition, once for its calls.
+macro_rules! defined {
+    ($name:ident) => {
+        fn $name(s: String) {
+            let text = r#"plain"#; //~ clippy::needless_raw_string_hashes
+            let sum = s + "b"; //~ clippy::string_add
+            if sum.is_empty() {
+                std::process::exit(1); //~ clippy::exit
+            }
+            // Clippy has these only in what a call gives.
+            let sum = 1;
+            println!("{sum:?}");
+            loop {}
+        }
+    };
+}
+defined!(first);
+defined!(second);
+
+macro_rules! named {
+    () => { enum Named { WWW, Plain } }; //~ clippy::upper_case_acronyms
+}
+named!();
+
+fn never() -> ! { panic!() }
+fn ends() {}
+struct Unit;
+const LIMIT: u8 = 1;
+mod outer { pub mod inner { pub fn call() {} } }
+enum Never {}
+trait Runs { async fn run(&self) -> u8; async fn never(&self, a: Never) -> u8; }
+
+// What the call gives.
+plain! {
+    fn paths() {
+        std::mem::drop(1); //~ clippy::absolute_paths
+        // It starts at a module of the file.
+        outer::inner::call();
+    }
+    fn types(a: Box<Vec<u8>>, b: std::rc::Rc<String>, c: std::rc::Rc<std::sync::Mutex<u8>>) {} //~ clippy::box_collection
+    //~^ clippy::rc_buffer
+    //~^^ clippy::rc_mutex
+    //~^^^ clippy::absolute_paths
+}
+plain! {
+    fn endless() { loop { ends(); } } //~ clippy::infinite_loop
+}
+plain! {
+    // What they call never returns.
+    fn ended() { loop { never(); } }
+    fn stopped() { loop { stop(); } }
+}
+plain! {
+    fn handed_on(a: u8, b: u8) -> u8 { if a == 0 { 1 } else { handed_on(a - 1, b) } } //~ clippy::only_used_in_recursion
+}
+plain! {
+    fn shadows(a: u8, b: u8) {
+        let a = a; //~ clippy::shadow_same
+        let b = b + 1; //~ clippy::shadow_reuse
+        let a = 2; //~ clippy::shadow_unrelated
+        println!("{a:?}"); //~ clippy::use_debug
+    }
+}
+plain! {
+    // Neither binds a name.
+    fn constants(a: u8, b: Unit) {
+        match a { LIMIT => {} _ => {} }
+        match a { LIMIT => {} _ => {} }
+        let Unit = b;
+        let Unit = Unit;
+    }
+}
+plain! {
+    impl Unit {
+        fn unused(&self) {} //~ clippy::unused_self
+        fn deeper(&self, a: u8) { if a > 0 { self.deeper(a - 1) } } //~ clippy::self_only_used_in_recursion
+        // Clippy looks at functions alone.
+        fn quits() { std::process::exit(1) } //~ clippy::absolute_paths
+    }
+}
+plain! {
+    impl Runs for Unit {
+        async fn run(&self) -> u8 { 1 } //~ clippy::unused_async_trait_impl
+        // Nobody can call it.
+        async fn never(&self, a: Never) -> u8 { 1 }
+    }
+}
+
+fn given(n: u8) {
+    value!(String::new() + "b"); //~ clippy::string_add
+    value!("e\u{301}".len());
+    value!("é".len()); //~ clippy::unicode_not_nfc
+    value!(r#"plain"#); //~ clippy::needless_raw_string_hashes
+    plain! { println!("{n:?}"); } //~ clippy::use_debug
+}
+
+// What is around the call.
+struct Shown;
+impl std::fmt::Debug for Shown { //~ clippy::absolute_paths
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { //~ clippy::absolute_paths
+        plain! { println!("{:?}", 1); }
+        Ok(())
+    }
+}
+impl Shown {
+    plain! { fn quits() { std::process::exit(1) } } //~ clippy::absolute_paths
+}
+#[allow(clippy::box_collection)]
+trait Takes { fn take(a: Box<Vec<u8>>); }
+impl Takes for Shown {
+    plain! { fn take(a: Box<Vec<u8>>) {} }
+}
+fn main() {
+    plain! { std::process::exit(1) } //~ clippy::absolute_paths
+}

@@ -482,6 +482,26 @@ fn lint_groups_priority_is_a_finding_of_each_crate_with_the_attributes_of_its_ow
 }
 
 #[test]
+fn what_is_said_of_a_package_is_in_its_own_manifest_and_wildcards_are_of_the_first_member() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[workspace]\nmembers = [\"z\", \"a\"]\n[workspace.dependencies]\nx = \"*\"\n");
+    for name in ["a", "z"] {
+        let manifest = format!("[package]\nname = \"{name}\"\n[features]\nno-{name} = []\n[dependencies]\nx.workspace = true\n");
+        d.write(&format!("{name}/Cargo.toml"), &manifest);
+        d.write(&format!("{name}/src/lib.rs"), "");
+    }
+    assert!(found(&d).is_empty(), "off by default: {:?}", found(&d));
+    d.write("a/src/lib.rs", "#![warn(clippy::cargo)]\n");
+    let at = |path: &str, lint| (path.to_string(), lint);
+    let want = [
+        at("a/Cargo.toml", Lint::NegativeFeatureNames),
+        at("z/Cargo.toml", Lint::NegativeFeatureNames),
+        at("z/Cargo.toml", Lint::WildcardDependencies),
+    ];
+    assert_eq!(found(&d), want);
+}
+
+#[test]
 fn a_target_that_needs_a_feature_that_is_off_is_not_a_crate_for_lint_groups_priority() {
     let d = Dir::new();
     let manifest = |default: &str| {

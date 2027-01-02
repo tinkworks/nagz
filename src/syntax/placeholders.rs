@@ -3,7 +3,7 @@
 //! Ported from clippy's file of its name (rust-clippy at `rust-1.100.0`), with what it does by accident: where it looks for the end of a name before
 //! a `:` it counts from another place than for its start, so that in the first characters of a string any name will do, or a shorter one is looked up.
 
-use super::arguments::{OwnMacros, is_format_string};
+use super::arguments::is_format_string;
 use super::constructs::is_checked;
 use super::idioms::around;
 use super::idioms::format_string::holes;
@@ -26,8 +26,8 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
 }
 
 /// Run the lint on `node`.
-pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    if !wants(node.kind()) || !wanted(LINT) || own.is_within() {
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    if !wants(node.kind()) || !wanted(LINT) {
         return;
     }
     // Its green tree first: most strings have no brace.
@@ -213,7 +213,7 @@ fn is_const(node: &SyntaxNode) -> bool {
 
 /// What the lint gets wrong ([`Lint::gap`]).
 pub(crate) const GAP: &str = "a string that rustc's reader of format strings refuses has a finding for what is before the error, and none if more braces follow; a variable that a closure uses in a macro's \
-     arguments alone, or one field at a time, or that a macro writes, is missed, and so is a string that a macro writes or that is in the arguments of one that isn't std's, and one in code under a `cfg` \
+     arguments alone, or one field at a time, or that a macro writes, is missed, and so is a string that a macro's definition writes or that is in the arguments of one that isn't std's, but for a function that is all in them, and one in code under a `cfg` \
      that nagz can't tell to be on here";
 
 #[cfg(test)]

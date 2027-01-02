@@ -218,9 +218,9 @@ fn an_old_name_is_the_lint_s_everywhere() {
     let not_checked = checked("preview = [\"clippy::todo\"]", &Config::default());
     assert!(reasons(&not_checked).contains("`clippy::unwrap_used` (preview)"), "{}", reasons(&not_checked));
     // So is one that nagz doesn't port.
-    let manifest = "[lints.clippy]\nstutter = \"deny\"\n[package.metadata.nagz]\npreview = [\"clippy::todo\"]\n";
+    let manifest = "[lints.clippy]\nidentity_conversion = \"deny\"\n[package.metadata.nagz]\npreview = [\"clippy::todo\"]\n";
     let not_ported = run(manifest, LIB, &Config::default());
-    assert!(reasons(&not_ported).contains("`clippy::module_name_repetitions` (not ported)"), "{}", reasons(&not_ported));
+    assert!(reasons(&not_ported).contains("`clippy::useless_conversion` (not ported)"), "{}", reasons(&not_ported));
 
     // `off` takes it, and it is off by its new name.
     for off in ["clippy::option_unwrap_used", "clippy::unwrap_used", "clippy::result_unwrap_used"] {

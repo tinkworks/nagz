@@ -291,3 +291,183 @@ pub mod exported {
     pub use self::items::sixth_item;
     pub use self::items::*;
 }
+
+pub mod primitives {
+    pub mod holders {
+        pub fn f32() {}
+        pub const i128: u8 = 1;
+        pub mod i8 {}
+    }
+    pub mod of_a_function {
+        use super::holders::f32; //~ unused_imports
+        pub fn f(x: f32) -> bool {
+            x < f32::MAX
+        }
+    }
+    pub mod of_a_constant {
+        use super::holders::i128; //~ unused_imports
+        pub fn f(x: Vec<i128>) {}
+    }
+    pub mod of_a_call {
+        use super::holders::f32;
+        pub fn f(x: f32) {
+            f32()
+        }
+    }
+    pub mod of_a_module {
+        use super::holders::i8;
+        pub fn f(x: i8) {}
+    }
+}
+
+pub mod globs_in_bodies {
+    pub enum Kind {
+        A,
+    }
+    pub mod holders {
+        pub fn eighth_item() -> u8 {
+            8
+        }
+        pub fn ninth_item() -> u8 {
+            9
+        }
+    }
+    pub mod beside_it {
+        use super::holders::eighth_item; //~ unused_imports
+        pub mod inner {
+            pub fn kind() -> super::super::Kind {
+                use super::super::Kind::*;
+                A
+            }
+            pub fn f() -> u8 {
+                let eighth_item = 1;
+                eighth_item
+            }
+        }
+    }
+    pub mod around_it {
+        use super::holders::ninth_item;
+        pub mod inner {
+            pub fn f() -> u8 {
+                use super::*;
+                ninth_item()
+            }
+        }
+    }
+}
+
+pub mod locals {
+    pub mod holders {
+        pub fn tenth_item() -> u8 {
+            10
+        }
+        pub fn eleventh_item() -> u8 {
+            11
+        }
+    }
+    pub mod of_a_variable {
+        use super::holders::tenth_item; //~ unused_imports
+        pub fn f() -> u8 {
+            let tenth_item = 1;
+            tenth_item
+        }
+    }
+    pub mod of_a_parameter {
+        use std::fs::read; //~ unused_imports
+        pub fn f(read: u8) -> u8 {
+            println!("{read} {}", read);
+            read
+        }
+    }
+    pub mod of_a_pattern {
+        use std::fs::write; //~ unused_imports
+        pub fn f(a: Option<u8>) -> u8 {
+            match a {
+                Some(write) if write > 1 => write,
+                _ => 0,
+            }
+        }
+    }
+    pub mod of_an_item {
+        use super::holders::tenth_item; //~ unused_imports
+        pub fn f() -> u8 {
+            fn tenth_item() -> u8 {
+                1
+            }
+            tenth_item()
+        }
+    }
+    pub mod before_it {
+        use super::holders::eleventh_item;
+        pub fn f() -> u8 {
+            let eleventh_item = eleventh_item();
+            eleventh_item
+        }
+    }
+}
+
+pub mod by_another_name {
+    pub mod used {
+        mod a {
+            mod parser {
+                pub struct Parser;
+            }
+            pub use parser::Parser;
+        }
+        use a as parser;
+        pub fn f() {
+            drop(parser::Parser);
+        }
+    }
+    pub mod used_in_a_body {
+        mod b {
+            mod reader {
+                pub struct Reader;
+            }
+            pub(crate) use reader::Reader;
+        }
+        pub fn f() {
+            use b as reader;
+            drop(reader::Reader);
+        }
+    }
+    pub mod of_another_module {
+        mod c {
+            mod writer {
+                pub struct Writer;
+            }
+            pub use writer::Writer; //~ unused_imports
+        }
+        mod d {
+            pub struct Writer;
+        }
+        use d as writer;
+        pub fn f() {
+            drop(writer::Writer);
+        }
+    }
+    macro_rules! given {
+        ($($t:tt)*) => { $($t)* };
+    }
+    pub mod used_first_in_a_macros_arguments {
+        mod e {
+            mod lexer {
+                pub struct Lexer;
+            }
+            pub(crate) use lexer::Lexer;
+        }
+        given!(use e as lexer; pub fn f() { drop(lexer::Lexer); });
+    }
+    pub mod of_another_module_in_a_macros_arguments {
+        mod g {
+            mod lexer {
+                pub struct Lexer;
+            }
+            pub(crate) use lexer::Lexer; //~ unused_imports
+        }
+        mod h {
+            pub struct Lexer;
+        }
+        given!(use h as lexer; pub fn f() { drop(lexer::Lexer); });
+    }
+}

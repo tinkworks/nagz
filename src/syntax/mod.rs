@@ -8,9 +8,11 @@
 pub(crate) mod absolute_paths;
 pub(crate) mod arguments;
 pub(crate) mod arithmetic;
+pub(crate) mod around_calls;
 pub(crate) mod asm;
 pub(crate) mod assertions;
 mod attributes;
+mod binders;
 mod bindings;
 mod bit_masks;
 pub(crate) mod blocks;
@@ -22,11 +24,13 @@ pub(crate) mod cases;
 pub(crate) mod cognitive;
 pub(crate) mod constructs;
 pub(crate) mod declarations;
+mod definitions;
 pub(crate) mod doc_breaks;
 pub(crate) mod doc_markdown;
 mod docs;
 mod empty_lines;
 mod expressions;
+pub(crate) mod float_consts;
 pub(crate) mod flops;
 pub(crate) mod flow;
 mod formatting;
@@ -55,25 +59,32 @@ mod patterns;
 mod pedantic_attrs;
 pub(crate) mod placeholders;
 pub(crate) mod pointers;
+pub(crate) mod provided_methods;
 pub(crate) mod pushes;
 pub(crate) mod raw_strings;
+pub(crate) mod rest_patterns;
 pub(crate) mod restrictions;
+pub(crate) mod result_states;
 pub(crate) mod safe_comments;
 pub(crate) mod same_names;
 pub(crate) mod scan;
 pub(crate) mod scope;
 pub(crate) use scope::{Name, resolve, segments};
 pub(crate) use std_items::{Std, which};
+pub(crate) mod self_names;
 pub(crate) mod shadowing;
 pub(crate) mod shadows;
 pub(crate) mod shortcuts;
 pub(crate) mod single_imports;
+pub(crate) mod slice_asserts;
+pub(crate) mod std_crates;
 mod std_items;
 pub(crate) mod std_values;
 pub(crate) mod tails;
-mod test_module;
+pub(crate) mod test_module;
 mod trait_impls;
 pub(crate) mod trait_names;
+pub(crate) mod tuple_arrays;
 pub(crate) mod typed;
 mod underscores;
 pub(crate) mod unexpected_cfgs;
@@ -169,6 +180,11 @@ impl Place<'_> {
     }
 }
 
+/// The scope of a finding that one build alone has, as a [`BuildSink`] is told.
+pub(crate) fn in_build(build: Option<bool>) -> Scope {
+    under(build.map(|test| if test { "cfg(test)" } else { "cfg(not(test))" }))
+}
+
 /// The scope of a finding on an attribute that a `cfg_attr` gives in the builds with `cfg` alone, if it says one.
 fn under(cfg: Option<&str>) -> Scope {
     // A `cfg(test)` here says that it is test code, as one above an item does.
@@ -220,8 +236,7 @@ pub(crate) fn lint(
     if node.kind() != SyntaxKind::MACRO_CALL {
         check(node, config, own, None, &mut |lint, at, start, message, build| {
             let sure = lint == Lint::ItemsAfterTestModule && test_module::passes_over_a_module(at, config);
-            let of_build = under(build.map(|test| if test { "cfg(test)" } else { "cfg(not(test))" }));
-            report(lint, at, start, message.into_owned(), &Scope { sure, ..of_build });
+            report(lint, at, start, message.into_owned(), &Scope { sure, ..in_build(build) });
         });
         return;
     }
@@ -236,8 +251,11 @@ pub(crate) fn lint(
             metered("inline_asm", || asm::check(node, &name, &tree, config, own, &mut sink));
         }
         metered("nonstandard_macro_braces", || macro_calls::braces(node, &name, &tree, config, &mut sink));
-        arguments::check(node, &name, &tree, config, own, None, &mut |lint, start, message, attrs| {
-            let scope = Scope { attrs: Rc::new(attrs), ..Scope::default() };
+        arguments::check(node, &name, &tree, config, own, None, &mut |lint, start, message, above| {
+            let Scope { attrs: of_build, given, .. } = in_build(above.build);
+            let mut attrs = above.attrs;
+            attrs.extend(of_build.iter().cloned());
+            let scope = Scope { attrs: Rc::new(attrs), given, end: above.end, in_tests: above.in_tests, ..Scope::default() };
             report(lint, node, start, message.into_owned(), &scope);
         });
     }
@@ -402,7 +420,8 @@ static FAMILIES: &[Family] = {
         ]),
         metering(cognitive::wants, |node, at, sink| cognitive::check(node, at.config, at.own, at.outside, sink))
             .of(&[Lint::CognitiveComplexity, Lint::TooManyLines]),
-        metering(uses::wants, |node, at, sink| uses::check(node, at.config, at.outside, sink)),
+        metering(uses::wants_functions, |node, at, sink| uses::functions(node, at.config, at.outside, sink)).of(uses::OF_FUNCTIONS),
+        metering(uses::wants, |node, at, sink| uses::check(node, at.config, at.outside, sink)).of(uses::OF_LISTS),
         metering(declarations::wants, |node, at, sink| declarations::check(node, at.config, at.outside, sink)).of(&[
             Lint::FnParamsExcessiveBools,
             Lint::OptionOption,
@@ -451,8 +470,10 @@ static FAMILIES: &[Family] = {
             Lint::NewRetNoSelf,
             Lint::SelfNamedConstructors,
         ]),
-        declared("restrictions", restrictions::wants, |node, at, sink| restrictions::check(node, at.config, at.outside, sink))
-            .of(restrictions::LINTS),
+        declared("restrictions", restrictions::wants, |node, at, sink| {
+            restrictions::check(node, at.config, at.outside, &at.one_build, sink);
+        })
+        .of(restrictions::LINTS),
         declared("usages", usages::wants, |node, at, sink| usages::check(node, at.config, at.outside, &at.one_build, sink))
             .of(usages::LINTS),
         declared("constructs", constructs::wants, |node, at, sink| constructs::check(node, at.config, at.outside, sink))
@@ -475,20 +496,30 @@ static FAMILIES: &[Family] = {
         declared("handling", handling::wants, |node, at, sink| handling::check(node, at.config, at.own, at.outside, sink))
             .of(handling::LINTS),
         declared("locals", locals::wants, |node, at, sink| locals::check(node, at.config, at.own, at.outside, sink)).of(locals::LINTS),
-        declared("ordering", ordering::wants, |node, at, sink| ordering::check(node, at.config, at.own, at.outside, sink))
+        declared("ordering", ordering::wants, |node, at, sink| ordering::check(node, at.config, at.own, at.outside, &at.one_build, sink))
             .of(ordering::LINTS),
-        declared("placeholders", placeholders::wants, |node, at, sink| placeholders::check(node, at.config, at.own, at.outside, sink))
+        declared("placeholders", placeholders::wants, |node, at, sink| placeholders::check(node, at.config, at.outside, sink))
             .of(placeholders::LINTS),
-        declared("mixed_reads", mixed_reads::wants, |node, at, sink| mixed_reads::check(node, at.config, at.own, at.outside, sink))
+        declared("mixed_reads", mixed_reads::wants, |node, at, sink| mixed_reads::check(node, at.config, at.outside, sink))
             .of(mixed_reads::LINTS),
         declared("safe_comments", safe_comments::wants, |node, at, sink| {
             safe_comments::check(node, at.config, at.own, at.outside, sink);
         })
         .of(safe_comments::LINTS),
-        declared("same_names", same_names::wants, |node, at, sink| same_names::check(node, at.config, at.own, at.outside, sink))
+        declared("same_names", same_names::wants, |node, at, sink| same_names::check(node, at.config, at.outside, sink))
             .of(same_names::LINTS),
         declared("wild_enums", wild_enums::wants, |node, at, sink| wild_enums::check(node, at.config, at.own, at.outside, sink))
             .of(wild_enums::LINTS),
+        declared("float_consts", float_consts::wants, |node, at, sink| float_consts::check(node, at.config, at.own, at.outside, sink))
+            .of(float_consts::LINTS),
+        declared("provided_methods", provided_methods::wants, |node, at, sink| {
+            provided_methods::check(node, at.config, at.outside, sink);
+        })
+        .of(provided_methods::LINTS),
+        declared("slice_asserts", slice_asserts::wants, |node, at, sink| slice_asserts::check(node, at.config, at.own, at.outside, sink))
+            .of(slice_asserts::LINTS),
+        declared("tuple_arrays", tuple_arrays::wants, |node, at, sink| tuple_arrays::check(node, at.config, at.own, at.outside, sink))
+            .of(tuple_arrays::LINTS),
         declared("implicit_return", tails::wants, |node, at, sink| tails::check(node, at.config, at.own, at.outside, sink))
             .of(tails::LINTS),
         declared("shadowing", shadowing::wants, |node, at, sink| shadowing::check(node, at.config, at.own, at.outside, sink))
@@ -496,6 +527,12 @@ static FAMILIES: &[Family] = {
         declared("naming", naming::wants, |node, at, sink| naming::check(node, at.config, at.outside, sink)).of(naming::LINTS),
         declared("absolute_paths", absolute_paths::wants, |node, at, sink| absolute_paths::check(node, at.config, at.outside, sink))
             .of(absolute_paths::LINTS),
+        declared("std_crates", std_crates::wants, |node, at, sink| std_crates::check(node, at.config, at.own, at.outside, sink))
+            .of(std_crates::LINTS),
+        declared("self_names", self_names::wants, |node, at, sink| self_names::check(node, at.config, at.outside, sink))
+            .of(self_names::LINTS),
+        declared("rest_patterns", rest_patterns::wants, |node, at, sink| rest_patterns::check(node, at.config, at.outside, sink))
+            .of(rest_patterns::LINTS),
         declared("groupings", groupings::wants, |node, at, sink| groupings::check(node, at.config, at.outside, sink)).of(groupings::LINTS),
         declared("cases", cases::wants, |node, at, sink| cases::check(node, at.config, at.own, at.outside, sink)).of(cases::LINTS),
         declared("leftovers", leftovers::wants, |node, at, sink| leftovers::check(node, at.config, sink)).of(leftovers::LINTS),
@@ -505,7 +542,8 @@ static FAMILIES: &[Family] = {
                 crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));
                 impls::to_string(node, at.config, &at.one_build, sink);
             }
-        }),
+        })
+        .of(crate::gated::OF_ONE_FILE),
         Family {
             meter: None,
             kinds: Kinds::Given(|kind| kind == K::SOURCE_FILE),
@@ -586,7 +624,7 @@ static FAMILIES: &[Family] = {
         given(
             "patterns",
             |kind| matches!(kind, K::IDENT_PAT | K::RECORD_PAT | K::SLICE_PAT | K::TUPLE_PAT | K::TUPLE_STRUCT_PAT),
-            |node, _, sink| patterns::check(node, sink),
+            |node, at, sink| patterns::check(node, at.config, at.outside, sink),
         )
         .of(&[Lint::RedundantAtRestPattern, Lint::RedundantPattern, Lint::UnneededWildcardPattern]),
         given("let_with_type_underscore", |kind| kind == K::LET_STMT, |node, _, sink| items::underscore_type(node, sink))
@@ -641,10 +679,10 @@ fn by_kind() -> Vec<Vec<&'static Family>> {
     kinds.map(|kind| FAMILIES.iter().filter(|f| f.kinds.has(kind, false)).collect()).collect()
 }
 
-/// The meters of the families that say their lints, without those that a call in [`lint`] counts for too.
+/// The meters of the families that say their lints, without those that a call in [`lint`] or a file's outline counts for too.
 #[cfg(test)]
 pub(crate) fn listed_meters() -> Vec<&'static str> {
-    let shared = ["invisible_characters", "pedantic_attributes", "unicode"];
+    let shared = ["exports", "invisible_characters", "pedantic_attributes", "unicode"];
     FAMILIES.iter().filter(|f| f.lints.is_some()).filter_map(|f| f.meter).filter(|m| !shared.contains(m)).collect()
 }
 
@@ -702,6 +740,11 @@ fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, out
 pub(crate) fn declared_in(root: &SyntaxNode) -> impl Fn(&str) -> bool + use<> {
     let facts = options::facts::facts(root, None);
     move |name| facts.declares(name)
+}
+
+/// Does the file `root` give the name `Result` to something else than std's, or an alias of it? An expansion doesn't show that.
+pub(crate) fn has_another_result(root: &SyntaxNode) -> bool {
+    panics::result_fn::is_another_s("Result", &options::facts::facts(root, None))
 }
 
 /// Is `node` where a constant is computed, a `const fn` too?

@@ -10,6 +10,7 @@
 pub(crate) mod paths;
 
 use crate::files::Files;
+use crate::krate::Cut;
 use crate::modtree::{Scoped, Scopes, Summary, may_load};
 use crate::work::step;
 use paths::Paths;
@@ -50,6 +51,7 @@ pub(crate) fn shared<'a>(
     roots: &[PathBuf],
     summaries: &'a HashMap<PathBuf, Summary>,
     source: &dyn Files,
+    cut: &Cut,
 ) -> (HashMap<&'a Path, Vec<Shared<'a>>>, Paths<'a>) {
     let has_rules = |s: &Summary| s.scopes.items.iter().any(|item| matches!(item, Scoped::Rules { .. }));
     if !summaries.values().any(has_rules) {
@@ -89,16 +91,23 @@ pub(crate) fn shared<'a>(
         if !had.insert(node.0) && out.get(node.0).map_or(&[][..], Vec::as_slice) != found {
             // The two ways that its modules are looked for give it other macros.
             let known = out.remove(node.0).unwrap_or_default();
+            let places = |of: &[Shared<'a>]| of.iter().map(|one| (one.name, one.scope.clone())).collect::<HashSet<_>>();
+            let (in_found, in_known) = (places(&found), places(&known));
             found.extend(known);
             for one in &mut found {
-                (one.scope, one.of) = (0..u32::MAX, None);
+                one.of = None;
+                // What both hand on from the same place is another macro than the file's own there, whichever it is.
+                let place = (one.name, one.scope.clone());
+                if !(in_found.contains(&place) && in_known.contains(&place)) {
+                    one.scope = 0..u32::MAX;
+                }
             }
         }
         if !found.is_empty() {
             out.insert(node.0, found);
         }
     }
-    let paths = Paths::of(&roots, &paths::Read { files: &walk.files, summaries, below: &walk.below, named: &walk.named });
+    let paths = Paths::of(&roots, &paths::Read { files: &walk.files, summaries, below: &walk.below, named: &walk.named }, cut);
     (out, paths)
 }
 
@@ -242,7 +251,7 @@ impl<'a> Walk<'a, '_> {
                     Rc::make_mut(&mut names).insert(name, of);
                 }
                 Scoped::Use { path, name, .. } => {
-                    if let ([own], Some(_)) = (path.as_slice(), name) {
+                    if let ([own], Some(_)) = (path.names().as_slice(), name) {
                         each(Passed::Use(place, own), &names);
                     }
                 }
@@ -402,6 +411,11 @@ mod tests {
         let twice = [("src/lib.rs", "mod a;\n"), ("src/main.rs", "#[path = \"a.rs\"]\nmod a;\nfn main() {}\n"), ("src/b.rs", &inner)];
         let of_a = format!("{ONE}mod b;\nm!();\n");
         assert_eq!(zeros(&[&twice[..], &[("src/a.rs", &of_a), ("src/a/b.rs", "")]].concat()), ["src/a.rs:1"]);
+        // Both places have another one (#322).
+        let none = format!("#![macro_use]\n{}", other.replace("pub const A: u8 = 2;", ""));
+        assert_eq!(zeros(&[&twice[..], &[("src/a.rs", &of_a), ("src/a/b.rs", &none)]].concat()), [""; 0]);
+        let before = format!("{ONE}m!();\nmod b;\n");
+        assert_eq!(zeros(&[&twice[..], &[("src/a.rs", &before), ("src/a/b.rs", &none)]].concat()), ["src/a.rs:1"]);
     }
 
     /// #302: no text has `m!`, as the macro that gets the name writes the `!`.
@@ -448,6 +462,17 @@ mod tests {
         let enums = |b: &str| found(&[manifest, ("src/lib.rs", &lib("pub enum E { A }")), ("src/b.rs", b)], Lint::ExhaustiveEnums);
         assert_eq!(enums(&m("")), ["src/lib.rs:1"]);
         assert_eq!(enums(&format!("#![macro_use]\n{}", m(""))), [""; 0]);
+        // Past the end of each module around the `mod` that has the attribute, and of no other (#322).
+        let around = |open: &str, up: &str, close: &str| {
+            let lib = format!("{}{open} #[path = \"{up}b.rs\"] pub mod b; {close}\nm!();\n", m("pub enum E { A }"));
+            let b = format!("#![macro_use]\n{}", m(""));
+            found(&[manifest, ("src/lib.rs", &lib), ("src/b.rs", &b)], Lint::ExhaustiveEnums)
+        };
+        assert_eq!(around("#[macro_use] pub mod i {", "../", "}"), [""; 0]);
+        assert_eq!(around("pub mod i { #![macro_use]", "../", "}"), [""; 0]);
+        assert_eq!(around("pub mod i {", "../", "}"), ["src/lib.rs:1"]);
+        let two = |outer: &str| around(&format!("{outer} pub mod j {{ #[macro_use] pub mod i {{"), "../../", "} }").len();
+        assert_eq!(["#[macro_use]", ""].map(two), [0, 1]);
         // `src/c.rs` is a module only by the first definition: its `allow` is handed down then.
         let files = |b: String| [("src/lib.rs", lib("#[allow(clippy::zero_prefixed_literal)] mod c;")), ("src/b.rs", b)];
         let zeros_of = |b: String| {

@@ -16,9 +16,11 @@ mod written;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use constructors::{Told, Types};
 pub(crate) use names::{HERE, raw, type_name};
 pub(crate) use written::{Renamed, Written, names_of};
 
+use super::restrictions::may_leave_out;
 use super::scope;
 use super::{OneBuild, Place, Sink, bare};
 use crate::gated::{self, Candidate, Implemented};
@@ -77,6 +79,11 @@ pub(super) fn to_string(item: &SyntaxNode, config: &Config, one_build: &OneBuild
     if let Some(imp) = ast::Impl::cast(item.clone()).filter(|i| i.trait_().is_none()) {
         constructors::to_string_here(&imp, config, one_build, sink);
     }
+}
+
+/// The name of the type that `imp`, which is for no trait, is for: that of the type itself where it is written as an alias.
+pub(crate) fn implementing(imp: &ast::Impl) -> Option<String> {
+    type_name(&types::aliased_adts(imp, types::unparen(imp.self_ty()?)).1)
 }
 
 /// Is `lint` one that [`candidates`] gives?
@@ -223,25 +230,44 @@ pub(crate) fn may_be_there(cfgs: &[String], test: bool, config: &Config) -> bool
 /// Is `node` known to be in a build here? What is under a `cfg` that is off, or that isn't known, may be code that clippy doesn't
 /// see.
 pub(crate) fn is_built(node: &SyntaxNode, config: &Config) -> bool {
-    let cfgs = cfgs_around(node);
-    config.surely_built(cfgs.iter())
+    built_in(node, config).contains(&Some(true))
 }
 
 /// Is `node` in the build here without `cfg(test)`, and in the one with it, as far as its file says? `None` where that isn't known.
 pub(super) fn built_in(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
-    let cfgs = cfgs_around(node);
+    built_under(std::iter::once(node), config)
+}
+
+/// [`built_in`], of what is in all of `nodes`, which may be of more than one tree.
+pub(super) fn built_under<'a>(nodes: impl Iterator<Item = &'a SyntaxNode>, config: &Config) -> [Option<bool>; 2] {
+    let attrs = nodes.flat_map(SyntaxNode::ancestors).flat_map(|n| own_attrs(&n));
+    kept_by(&attrs.filter(|a| may_leave_out(a)).collect::<Vec<_>>(), config)
+}
+
+/// Do the attributes of `nodes` themselves leave what is under all of them in those builds?
+pub(super) fn kept_by_its_own<'a>(nodes: impl Iterator<Item = &'a SyntaxNode>, config: &Config) -> [Option<bool>; 2] {
+    kept_by(&nodes.flat_map(own_attrs).filter(|a| may_leave_out(a)).collect::<Vec<_>>(), config)
+}
+
+/// Do the attributes `cfgs` leave what is under all of them in the build here without `cfg(test)`, and in the one with it?
+fn kept_by(cfgs: &[String], config: &Config) -> [Option<bool>; 2] {
     [false, true].map(|test| {
-        let is = |c: &String, on: bool| config.built_here(c, test) == Some(on);
-        if cfgs.iter().any(|c| is(c, false)) { Some(false) } else { cfgs.iter().all(|c| is(c, true)).then_some(true) }
+        let mut is_known = true;
+        for kept in cfgs.iter().map(|a| config.keeps(a, test)) {
+            if kept == Some(false) {
+                return kept;
+            }
+            is_known &= kept.is_some();
+        }
+        is_known.then_some(true)
     })
 }
 
-/// Is what `other` is always there when `node` is? Its own `cfg`s, and those of what holds it and not `node`, are on.
-pub(super) fn is_there_with(other: &SyntaxNode, node: &SyntaxNode, config: &Config) -> bool {
+/// Has the build here without `cfg(test)` `other` where it has `node`, and has the one with it? `None` where that isn't known.
+pub(super) fn there_with_in(other: &SyntaxNode, node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
     let shared = other.ancestors().find(|a| a.text_range().contains_range(node.text_range()));
     let apart = other.ancestors().take_while(|a| Some(a) != shared.as_ref());
-    let on = |c: &String| [false, true].iter().all(|t| config.built_here(c, *t) == Some(true));
-    apart.flat_map(|n| cfgs(&n)).all(|c| on(&c))
+    kept_by(&apart.flat_map(|n| own_attrs(&n)).filter(|a| may_leave_out(a)).collect::<Vec<_>>(), config)
 }
 
 /// Can an attribute on `node` or around it be a macro that writes other code than the file has? One of a file's own is no
@@ -256,7 +282,7 @@ pub(crate) fn has_a_macro(node: &SyntaxNode) -> bool {
 }
 
 /// Is `attribute` one of the compiler's or a tool's, or what a derive of serde's reads? `#[unsafe(..)]` holds only the compiler's.
-fn is_no_macro(attribute: &str) -> bool {
+pub(crate) fn is_no_macro(attribute: &str) -> bool {
     let name = attribute.split(['(', '=']).next().unwrap_or_default();
     matches!(name, "derive" | "repr" | "serde" | "macro_use" | "path" | "unsafe")
         || ["clippy::", "rustfmt::", "diagnostic::"].iter().any(|tool| name.starts_with(tool))
@@ -267,8 +293,8 @@ fn is_no_macro(attribute: &str) -> bool {
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::DerivedHashWithManualEq | Lint::DeriveOrdXorPartialOrd => {
-            "a type that another file has, or an alias of one; a derive in a `cfg_attr`; a type or an `impl` under a `cfg` \
-             that isn't known to be on or off here; a type whose name an import has in another build; a type with the name of the derive (`struct Hash`); an \
+            "a type that another file has, or an alias of one, or one with parameters by an alias; a type or the trait's argument by a path (`self::A`), or by an import that leads through a module (`use m::A as B`), has no `self`, `super` or `crate` in front, or shares its name with another item under a `cfg`; a derive in a `cfg_attr`; a type or an `impl` under a `cfg` \
+             that isn't known to be on or off here; a type with the name of the derive (`struct Hash`); an \
              `impl` whose generic parameters aren't named as the type's are; an `impl` that a macro writes; either under an attribute that may be a macro"
         }
         Lint::ImplHashBorrowWithStrAndBytes => {
@@ -285,9 +311,9 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              with such a field, a tuple; an `impl` under a `cfg` that isn't known to be on here; an `impl` that a macro writes"
         }
         Lint::InherentToString | Lint::InherentToStringShadowDisplay => {
-            "a type that another file has, or an alias of `String`; a `String` where a glob of another file of the crate may give the name \
-             (`use super::*`); a type with a derive that isn't std's or serde's, or an attribute that may \
-             be a macro, which may give it a `Display`; a type whose `Display` is in a body of another module, is for an alias of it, or is written by a macro; one that has generic \
+            "a type of another module that has parameters, that a macro writes, or of whose name its file has an alias too; an alias of `String`; a \
+             `String` where a glob may give the name: one of another crate, or of a module that has one or calls a macro in the place of an item, but for a `macro_rules!` of its file that is seen to write no type and no `use`; a type with a derive that isn't std's or serde's, or an attribute that may \
+             be a macro, which may give it a `Display`; a type whose `Display` is in a body of another module, or is written by a macro; a method in an `impl` for an alias that has parameters; an `impl` in a body for a type outside of it; one in a body where a glob may give the name `String`, whatever it gives; a type with parameters beside such a glob, where it or an alias that leads to it is under a `cfg` that the `impl` isn't under; a type under a `cfg` whose name an import has too, with the `Display` beside it; one that has generic \
              parameters and a `Display`; a type or a `Display` under a `cfg` that isn't known to be on or off here; a type with the last name of one that has a `Display` elsewhere in the crate, or that a call of a macro names; a crate with a \
              file that isn't found, or whose macros may load one from anywhere"
         }

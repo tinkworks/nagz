@@ -3,6 +3,7 @@
 use super::built_in;
 use crate::Config;
 use crate::source::own_attr_nodes;
+use crate::syntax::definitions::from_its_module;
 use crate::syntax::scope::{self, Name, Own};
 use crate::syntax::std_items::{Std, which};
 use ra_ap_syntax::ast::{self, HasGenericArgs, HasGenericParams};
@@ -73,24 +74,133 @@ pub(super) fn own_adt(ty: &ast::Type) -> Option<SyntaxNode> {
     }
 }
 
-/// The types of the file that `ty` may name by itself: more than one where `cfg`s pick one of them.
-pub(super) fn own_adts(ty: &ast::Type) -> Vec<SyntaxNode> {
-    let Some((name, path)) = path_of(ty).and_then(|p| Some((single(&p)?, p))) else { return Vec::new() };
-    let all = match scope::own(&name, path.syntax()) {
-        Own::Item(item) => vec![item],
-        Own::Unclear => scope::picked_by_cfg(&name, path.syntax()),
-        _ => Vec::new(),
-    };
+/// The types of the file that `ty`, the one that `imp` is for, may name by itself: more than one where `cfg`s pick one of them.
+pub(super) fn own_adts(imp: &ast::Impl, ty: &ast::Type) -> Vec<SyntaxNode> {
+    let all = named(imp, ty);
     if all.iter().all(is_adt) { all } else { Vec::new() }
 }
 
-/// As [`own_adt`], for each build here: the one without `cfg(test)` and the one with it. A `cfg` may pick one of several with the name.
-/// `None` for a build that isn't known to have the one that is meant.
-pub(super) fn own_adt_in(ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>; 2] {
-    let Some((name, path)) = path_of(ty).and_then(|p| Some((single(&p)?, p))) else { return [None, None] };
-    let all = match scope::own(&name, path.syntax()) {
+/// As [`own_adts`], where `ty` may also be an alias with no parameters, with the type that the last alias is of. An alias that a `cfg` picks isn't
+/// followed.
+pub(super) fn aliased_adts(imp: &ast::Impl, ty: ast::Type) -> (Vec<SyntaxNode>, ast::Type) {
+    let mut ty = ty;
+    for _ in 0..MOST_ALIASES {
+        let all = named(imp, &ty);
+        let [one] = all.as_slice() else { break };
+        let Some(of) = aliased(one) else { break };
+        ty = of;
+    }
+    (own_adts(imp, &ty), ty)
+}
+
+/// Is `item`, which is beside `imp`, there whenever `imp` is, as far as the `cfg`s are written alike?
+fn is_with(imp: &ast::Impl, item: &SyntaxNode) -> bool {
+    let around = super::cfgs_around(imp.syntax());
+    super::cfgs(item).iter().all(|cfg| around.contains(cfg))
+}
+
+/// Whether what [`aliased_adts`] gives for `ty` is one type that is there whenever `imp` is, by aliases that are there too: no build has
+/// another of the name, such as a glob's.
+pub(super) fn is_one_with(imp: &ast::Impl, ty: &ast::Type) -> bool {
+    let mut ty = ty.clone();
+    for _ in 0..=MOST_ALIASES {
+        let all = named(imp, &ty);
+        let Some(one) = all.first().filter(|one| all.len() == 1 && is_with(imp, one)) else { return false };
+        let Some(of) = aliased(one) else { return is_adt(one) };
+        ty = of;
+    }
+    false
+}
+
+/// What `item` is an alias of, if it is one with no parameters.
+fn aliased(item: &SyntaxNode) -> Option<ast::Type> {
+    let alias = ast::TypeAlias::cast(item.clone())?;
+    alias.ty().filter(|_| parameters(item).is_empty()).map(unparen)
+}
+
+/// The items of the file that `ty`, the type that `imp` is for, may name by itself.
+fn named(imp: &ast::Impl, ty: &ast::Type) -> Vec<SyntaxNode> {
+    let Some((name, path)) = path_of(ty).and_then(|p| Some((single(&p)?, p))) else { return Vec::new() };
+    match scope::own(&name, path.syntax()) {
         Own::Item(item) => vec![item],
-        Own::Unclear => scope::picked_by_cfg(&name, path.syntax()),
+        Own::Unclear => {
+            // One that is there whenever the `impl` is leaves none for an import or an alias of another build.
+            let sure = scope::items_of(&name, path.syntax()).into_iter().find(|item| is_with(imp, item));
+            sure.map_or_else(|| scope::picked_by_cfg(&name, path.syntax()), |item| vec![item])
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// As [`own_adt`], for each build here: the one without `cfg(test)` and the one with it. A `cfg` may pick one of several with the name.
+/// `None` for a build that isn't known to have the one that is meant. An import with the name isn't asked about: rustc takes no two types with one
+/// name in one build, so where the item is there the import is not, or is of something else. `ty` may also be an alias of the type, with no parameters.
+pub(super) fn aliased_adt_in(ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>; 2] {
+    aliased_in(ty, config).map(|found| found.map(|(adt, _)| adt))
+}
+
+/// [`aliased_adt_in`], with the type that the last alias is of.
+pub(super) fn aliased_in(ty: &ast::Type, config: &Config) -> [Option<(SyntaxNode, ast::Type)>; 2] {
+    through_aliases(ty, config, own_items_in)
+}
+
+/// [`aliased_adt_in`], where `ty` and each alias may also name the type by an import: `use self::A as B`.
+pub(super) fn imported_adt_in(ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>; 2] {
+    through_aliases(ty, config, imported_items_in).map(|found| found.map(|(adt, _)| adt))
+}
+
+/// The item that a type names, in each build here.
+type ItemsIn = fn(&ast::Type, &Config) -> [Option<SyntaxNode>; 2];
+
+/// The type that `ty` is, and the type that the last alias on the way to it is of, where `items_in` says what each name is.
+fn through_aliases(ty: &ast::Type, config: &Config, items_in: ItemsIn) -> [Option<(SyntaxNode, ast::Type)>; 2] {
+    let items = items_in(ty, config);
+    [0, 1].map(|build| {
+        let (mut item, mut ty) = (items[build].clone()?, ty.clone());
+        // An alias of itself is an error to rustc, and longer chains are rare.
+        for _ in 0..MOST_ALIASES {
+            let Some(of) = aliased(&item) else { break };
+            item = items_in(&of, config)[build].take()?;
+            ty = of;
+        }
+        is_adt(&item).then_some((item, ty))
+    })
+}
+
+/// How many aliases a type is followed through, and how many imports each name.
+const MOST_ALIASES: usize = 8;
+
+/// The item of the file that `ty` names by itself, in each build here.
+fn own_items_in(ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>; 2] {
+    path_of(ty).and_then(|p| Some(items_at(&single(&p)?, p.syntax(), config))).unwrap_or_default()
+}
+
+/// As [`own_items_in`], by an import too.
+fn imported_items_in(ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>; 2] {
+    path_of(ty).and_then(|p| Some(imported_at(&single(&p)?, p.syntax(), config, MOST_ALIASES))).unwrap_or_default()
+}
+
+/// The item of the file that `name` is at `at`, in each build here, through at most `most` imports. One is followed that is the only thing
+/// with its name in its scope, and whose path is a name in a module around it: `self::A`, `super::A`.
+fn imported_at(name: &str, at: &SyntaxNode, config: &Config, most: usize) -> [Option<SyntaxNode>; 2] {
+    let items = items_at(name, at, config);
+    if most == 0 || items != [None, None] || !matches!(scope::own(name, at), Own::Unclear) {
+        return items;
+    }
+    let Some((by, path)) = scope::import_of(name, at) else { return items };
+    let Some((module, [of])) = from_its_module(&path, &by) else { return items };
+    // In a build without the import, a glob may give the name to another type.
+    let Some(import) = scope::use_of(name, &by) else { return items };
+    let is_there = built_in(&import, config).map(|has| has == Some(true));
+    let [without, with] = imported_at(of, &module, config, most - 1);
+    [without.filter(|_| is_there[0]), with.filter(|_| is_there[1])]
+}
+
+/// The item that `name` is at `at` by itself, in each build here.
+fn items_at(name: &str, at: &SyntaxNode, config: &Config) -> [Option<SyntaxNode>; 2] {
+    let all = match scope::own(name, at) {
+        Own::Item(item) => vec![item],
+        Own::Unclear => scope::items_of(name, at),
         _ => return [None, None],
     };
     let has: Vec<[Option<bool>; 2]> = all.iter().map(|item| built_in(item, config)).collect();
@@ -100,7 +210,7 @@ pub(super) fn own_adt_in(ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>
             return None;
         }
         let mut there = all.iter().zip(&has).filter(|(_, h)| h[build] == Some(true)).map(|(item, _)| item);
-        there.next().filter(|item| is_adt(item)).cloned().filter(|_| there.next().is_none())
+        there.next().cloned().filter(|_| there.next().is_none())
     })
 }
 

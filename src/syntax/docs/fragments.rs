@@ -13,12 +13,16 @@ pub(super) struct Fragment {
     pub(super) span: Range<usize>,
     /// The length of its text, as it goes in the docs before the indent is taken off.
     pub(super) len: usize,
+    /// How many lines of the markdown it has.
+    lines: usize,
 }
 
 impl Fragment {
     pub(super) fn new(kind: Kind, span: Range<usize>, text: &str) -> Fragment {
-        let len = beautify(text, kind == Kind::Block).map_or(text.len(), |t| t.len());
-        Fragment { kind, span, len }
+        let clean = beautify(text, kind == Kind::Block);
+        let text = clean.as_deref().unwrap_or(text);
+        let lines = if text.is_empty() { 1 } else { text.lines().count() };
+        Fragment { kind, span, len: text.len(), lines }
     }
 }
 
@@ -82,26 +86,25 @@ impl<'a> Mapper<'a> {
         Some(rows.from + range.start + before + offset)
     }
 
-    /// Some fragments are `#[doc = ".."]`: what is there to find is a piece of the text of exactly one of them.
+    /// Some fragments are `#[doc = ".."]`: what is there to find is once in the text of the one that the whole range is in.
     fn found_in_one(&self, range: &Range<usize>) -> Option<usize> {
         let pattern = self.markdown.get(range.clone())?;
         if pattern.is_empty() {
             return None;
         }
-        let mut found = None;
-        for (i, snippet) in self.snippets().iter().enumerate() {
+        // The last line that the range has a part of: the end of a line is that line's.
+        let line = |at: usize| self.markdown.get(..at).map(|before| before.matches('\n').count());
+        let (first, last) = (line(range.start)?, line(range.end - 1)?);
+        let mut from = 0;
+        let (fragment, snippet) = self.fragments.iter().zip(self.snippets()).find(|(fragment, _)| {
             step(1);
-            if let Some(at) = snippet.find(pattern) {
-                let again =
-                    snippet.as_bytes().get(at + 1..).is_some_and(|rest| rest.windows(pattern.len()).any(|w| w == pattern.as_bytes()));
-                if found.is_none() && !again {
-                    found = Some((i, at));
-                } else {
-                    return None;
-                }
-            }
-        }
-        found.map(|(i, at)| self.fragments[i].span.start + at)
+            let lines = from..from + fragment.lines;
+            from = lines.end;
+            lines.contains(&first) && lines.contains(&last)
+        })?;
+        let at = snippet.find(pattern)?;
+        let again = snippet.as_bytes().get(at + 1..).is_some_and(|rest| rest.windows(pattern.len()).any(|w| w == pattern.as_bytes()));
+        (!again).then_some(fragment.span.start + at)
     }
 }
 

@@ -98,6 +98,23 @@ impl ImportRename {
     }
 }
 
+/// The `clippy.toml` that is the first file clippy has loaded, before the root of the crate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Loaded {
+    /// There is none: the root is the first.
+    Nothing,
+    /// One with no text, which has no first line.
+    Empty,
+    Lines,
+}
+
+impl Loaded {
+    /// What the `clippy.toml` with the text `text` is. rustc takes a byte order mark away.
+    pub(crate) fn of(text: &str) -> Loaded {
+        if text.strip_prefix('\u{feff}').unwrap_or(text).is_empty() { Loaded::Empty } else { Loaded::Lines }
+    }
+}
+
 /// Which lints run, at what level, and the `clippy.toml` options the ported lints read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -167,6 +184,8 @@ pub struct Config {
     pub max_trait_bounds: u64,
     /// `struct-field-name-threshold` in clippy.toml.
     pub struct_field_name_threshold: u64,
+    /// Which `clippy.toml` clippy loads before the crate: it looks for some comments in the first file that it has loaded.
+    pub(crate) loaded: Loaded,
     /// `accept-comment-above-attributes` in clippy.toml: `undocumented_unsafe_blocks` takes a comment above the attributes.
     pub accept_comment_above_attributes: bool,
     /// `accept-comment-above-statement` in clippy.toml: `undocumented_unsafe_blocks` takes a comment above the statement.
@@ -329,6 +348,7 @@ impl Default for Config {
             max_fn_params_bools: 3,
             max_trait_bounds: 3,
             struct_field_name_threshold: 3,
+            loaded: Loaded::Nothing,
             accept_comment_above_attributes: true,
             accept_comment_above_statement: true,
             await_holding_invalid_types: Vec::new(),
@@ -410,6 +430,14 @@ fn year_of(edition: &toml::Value) -> Option<u16> {
     edition.as_str()?.parse().ok()
 }
 
+/// May `text` name `lint`, by itself, by an old name or by one of its groups? It may say yes for nothing.
+pub(crate) fn may_name(lint: Lint, text: &str) -> bool {
+    let bare = lint.name().trim_start_matches("clippy::");
+    text.contains(bare)
+        || crate::old_names::old_names(lint.name()).any(|old| text.contains(old))
+        || lint.groups().iter().any(|g| text.contains(g.trim_start_matches("clippy::")))
+}
+
 /// Whether `name` names `lint`: by itself (false) or by one of its groups (true). A lint's old name is its own.
 fn names(lint: Lint, name: &str) -> Option<bool> {
     let name = crate::old_names::current(name);
@@ -446,17 +474,11 @@ impl Config {
     /// May `lint`, which is off by default, be reported under this and under `attrs`, the attributes above a file as
     /// [`crate::modtree::attr_text`] gives them? It may say yes for nothing.
     pub(crate) fn may_report<'a>(&'a self, lint: Lint, attrs: impl Iterator<Item = &'a String>) -> bool {
-        let named = |text: &str| {
-            let bare = lint.name().trim_start_matches("clippy::");
-            text.contains(bare)
-                || crate::old_names::old_names(lint.name()).any(|old| text.contains(old))
-                || lint.groups().iter().any(|g| text.contains(g.trim_start_matches("clippy::")))
-        };
         self.on.has(lint)
             && (self.level(lint) > Level::Allow
                 || self.force_warn.contains(&lint)
                 || self.command_line.iter().any(|(name, level)| *level > Level::Allow && names(lint, name).is_some())
-                || self.crate_levels.iter().chain(attrs).any(|text| named(text)))
+                || self.crate_levels.iter().chain(attrs).any(|text| may_name(lint, text)))
     }
 
     /// These with only the lints on that are in `lints` too.
@@ -729,6 +751,12 @@ impl Config {
         [false, true].iter().any(|&test| predicates.clone().all(|p| self.built_here(p, test) == Some(true)))
     }
 
+    /// Whether the attribute `attr`, as [`crate::modtree::attr_text`] gives it, leaves what it is on in the build here with `cfg(test)` or without
+    /// it, by [`Config::built_here`]: only a `cfg` may leave it out, also one that a `cfg_attr` gives. `None` where that isn't known.
+    pub(crate) fn keeps(&self, attr: &str, test: bool) -> Option<bool> {
+        crate::source::keeps(attr, &|when| self.built_here(when, test))
+    }
+
     /// Whether that build is known to have what is under all of `attrs`. Where [`Config::leaves_out`] says no too, that isn't known.
     pub(crate) fn surely_has<'a>(&self, test: bool, mut attrs: impl Iterator<Item = &'a str>) -> bool {
         let known = |when: &str| self.surely_here(when, test);
@@ -837,12 +865,13 @@ impl Config {
     /// Clippy refuses the file: it isn't TOML, or a key is unknown or has a value of the wrong type.
     pub fn apply_clippy_toml(&mut self, text: &str) -> Result<(), String> {
         let (doc, _) = manifest::clippy_toml(text).map_err(|e| format!("clippy.toml: {e}"))?;
-        self.take_clippy_toml(&doc);
+        self.take_clippy_toml(&doc, Loaded::of(text));
         Ok(())
     }
 
-    /// [`Config::apply_clippy_toml`] from what [`manifest::clippy_toml`] read.
-    pub(crate) fn take_clippy_toml(&mut self, doc: &toml::Table) {
+    /// [`Config::apply_clippy_toml`] from what [`manifest::clippy_toml`] read, and what the text is to clippy.
+    pub(crate) fn take_clippy_toml(&mut self, doc: &toml::Table, loaded: Loaded) {
+        self.loaded = loaded;
         let count = |key: &str| doc.get(key).and_then(toml::Value::as_integer).and_then(|n| u64::try_from(n).ok());
         if let Some(n) = count("too-many-arguments-threshold") {
             self.too_many_arguments_threshold = usize::try_from(n).unwrap_or(usize::MAX);

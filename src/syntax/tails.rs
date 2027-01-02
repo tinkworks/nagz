@@ -22,6 +22,7 @@ use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasLoopBody};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use std::collections::HashMap;
 
 /// The lint of this module.
 pub(super) const LINTS: &[Lint] = &[Lint::ImplicitReturn];
@@ -127,13 +128,45 @@ fn of_a_body<'a, 'o>(
     Some((tails, is_known))
 }
 
+/// What the values that the file itself writes in a body say of its type.
+#[derive(Clone, Copy)]
+struct Body {
+    /// Whether it is known to give something, whatever those are.
+    is_known: bool,
+    /// Whether one of them is a `()`, which is asked only when that isn't known.
+    has_nothing: bool,
+    /// Whether one of them is something else, which is asked only then too.
+    has_value: bool,
+}
+
+/// The bodies of a file that calls give the value of, each read once however many calls do. `None` is for one that clippy leaves alone. Each goes with
+/// `is_given` of [`of_a_body`].
+#[derive(Default)]
+pub(crate) struct Bodies(HashMap<(SyntaxNode, bool), Option<Body>>);
+
+impl Bodies {
+    fn get(&mut self, body: &SyntaxNode, config: &Config, of_file: &OwnMacros<'_>, is_given: bool) -> Option<Body> {
+        let read = || {
+            let (tails, is_known) = of_a_body(body, config, of_file, None, is_given)?;
+            if is_rewritten_by_a_macro(body) {
+                return None;
+            }
+            let kinds: Vec<Kind> = if is_known { Vec::new() } else { tails.found.iter().filter_map(|t| tails.kind(&t.value)).collect() };
+            Some(Body { is_known, has_nothing: kinds.contains(&Kind::Nothing), has_value: kinds.contains(&Kind::Value) })
+        };
+        *self.0.entry((body.clone(), is_given)).or_insert_with(read)
+    }
+}
+
 /// Run the lint on `made`, what a call of a `macro_rules!` of the crate writes, where that gives the value of a body in the file. `all` is what the calls
-/// of the file write, and `own` the macros as the code there has them. `sink` gets the node that the finding is on, and where the file has it.
+/// of the file write, `own` the macros as the code there has them, and `bodies` what the calls before it have read.
+/// `sink` gets the node that the finding is on, and where the file has it.
 pub(crate) fn in_a_call(
     made: &Expanded,
     all: &[Expanded],
     config: &Config,
     own: &OwnMacros<'_>,
+    bodies: &mut Bodies,
     sink: &mut dyn FnMut(&SyntaxNode, TextSize),
 ) {
     if !wanted(Lint::ImplicitReturn) {
@@ -150,15 +183,10 @@ pub(crate) fn in_a_call(
         return;
     }
     // The body in the file is asked as if no macro were around it.
-    let of_file = own.of_the_file();
-    let Some((others, is_known)) = of_a_body(&body, config, of_file, None, is_given) else { return };
-    if is_rewritten_by_a_macro(&body) {
-        return;
-    }
-    if !is_known {
-        let of_these = tails.found.iter().map(|tail| tails.kind(&tail.value));
-        let kinds: Vec<Kind> = of_these.chain(others.found.iter().map(|tail| others.kind(&tail.value))).flatten().collect();
-        if kinds.contains(&Kind::Nothing) || !kinds.contains(&Kind::Value) {
+    let Some(of_body) = bodies.get(&body, config, own.of_the_file(), is_given) else { return };
+    if !of_body.is_known {
+        let kinds: Vec<Kind> = tails.found.iter().filter_map(|tail| tails.kind(&tail.value)).collect();
+        if of_body.has_nothing || kinds.contains(&Kind::Nothing) || !(of_body.has_value || kinds.contains(&Kind::Value)) {
             return;
         }
     }
@@ -781,6 +809,25 @@ mod tests {
             // The definition is on a line before it.
             let found = places(Lint::ImplicitReturn, &format!("macro_rules! m {{ {rule} }}\n{text}"));
             assert_eq!(found, want.iter().map(|&column| (2, column)).collect::<Vec<_>>(), "{rule}: {body}");
+        }
+    }
+
+    /// #324: the body was read again for each call that gives its value.
+    #[test]
+    fn a_body_is_read_once_for_all_the_calls_that_end_it() {
+        let mut config = Config::default();
+        config.set(Lint::ImplicitReturn, crate::Level::Warn);
+        for (before, after) in [
+            ("fn f(x: u32) -> u32 { match x {", "} }"),
+            ("fn f(x: u32) { let c = || match x {", "}; }"),
+            ("fn f(x: u32) { let c = async { match x {", "} }; }"),
+            ("fn f(x: u32) { let c = a.map(|x| match x {", "}); }"),
+        ] {
+            let text = |n: usize| format!("macro_rules! m {{ ($e:expr) => {{ $e }} }}\n{before} {} {after}\n", "1 => m!(1), ".repeat(n));
+            assert_eq!(places(Lint::ImplicitReturn, &text(3)).len(), 3, "{before}");
+            let steps = |n: usize| crate::work::steps(|| drop(crate::lint_source(&text(n), &config)));
+            let [small, large] = [100, 400].map(steps);
+            assert!(large < 5 * small, "{before}: {small} steps, then {large}");
         }
     }
 

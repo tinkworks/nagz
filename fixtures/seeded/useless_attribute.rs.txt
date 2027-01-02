@@ -144,3 +144,6 @@ macro_rules! m {
     };
 }
 m!();
+
+#[allow(clippy::allow_attributes)]
+use std::mem::take;

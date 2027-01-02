@@ -111,11 +111,13 @@ fn every_lint_is_in_the_fixture() {
 /// `src/syntax/restrictions.rs`, `src/syntax/usages.rs`, `src/syntax/constructs.rs`, `src/syntax/calls.rs`, `src/syntax/shadowing.rs` and `src/syntax/naming.rs`, and those of rustc's in `src/syntax/cases.rs` and `src/syntax/leftovers.rs`, each with its seeded fixture, whose marks real clippy agrees with.
 const SEEDED: &[(Lint, &str)] = &[
     (Lint::AbsolutePaths, include_str!("../fixtures/seeded/absolute_paths.rs.txt")),
+    (Lint::AllocInsteadOfCore, include_str!("../fixtures/seeded/alloc_instead_of_core.rs.txt")),
     (Lint::ArbitrarySourceItemOrdering, include_str!("../fixtures/seeded/arbitrary_source_item_ordering.rs.txt")),
     (Lint::AsConversions, include_str!("../fixtures/seeded/as_conversions.rs.txt")),
     (Lint::AsPointerUnderscore, include_str!("../fixtures/seeded/as_pointer_underscore.rs.txt")),
     (Lint::AsPtrCastMut, include_str!("../fixtures/seeded/as_ptr_cast_mut.rs.txt")),
     (Lint::AsUnderscore, include_str!("../fixtures/seeded/as_underscore.rs.txt")),
+    (Lint::AssertionsOnResultStates, include_str!("../fixtures/seeded/assertions_on_result_states.rs.txt")),
     (Lint::BigEndianBytes, include_str!("../fixtures/seeded/big_endian_bytes.rs.txt")),
     (Lint::BlanketClippyRestrictionLints, include_str!("../fixtures/seeded/blanket_clippy_restriction_lints.rs.txt")),
     (Lint::CfgNotTest, include_str!("../fixtures/seeded/cfg_not_test.rs.txt")),
@@ -150,6 +152,7 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::FieldScopedVisibilityModifiers, include_str!("../fixtures/seeded/field_scoped_visibility_modifiers.rs.txt")),
     (Lint::FiletypeIsFile, include_str!("../fixtures/seeded/filetype_is_file.rs.txt")),
     (Lint::FloatArithmetic, include_str!("../fixtures/seeded/float_arithmetic.rs.txt")),
+    (Lint::FloatCmpConst, include_str!("../fixtures/seeded/float_cmp_const.rs.txt")),
     (Lint::FnToNumericCastAny, include_str!("../fixtures/seeded/fn_to_numeric_cast_any.rs.txt")),
     (Lint::FormatPushString, include_str!("../fixtures/seeded/format_push_string.rs.txt")),
     (Lint::FourForwardSlashes, include_str!("../fixtures/seeded/four_forward_slashes.rs.txt")),
@@ -182,11 +185,16 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::MemForget, include_str!("../fixtures/seeded/mem_forget.rs.txt")),
     (Lint::MinIdentChars, include_str!("../fixtures/seeded/min_ident_chars.rs.txt")),
     (Lint::MissingAssertMessage, include_str!("../fixtures/seeded/missing_assert_message.rs.txt")),
+    (Lint::MissingAssertsForIndexing, include_str!("../fixtures/seeded/missing_asserts_for_indexing.rs.txt")),
+    (Lint::MissingDocsInPrivateItems, include_str!("../fixtures/seeded/missing_docs_in_private_items.rs.txt")),
     (Lint::MissingErrorsDoc, include_str!("../fixtures/seeded/missing_errors_doc.rs.txt")),
     (Lint::MissingInlineInPublicItems, include_str!("../fixtures/seeded/missing_inline_in_public_items.rs.txt")),
+    (Lint::MissingTraitMethods, include_str!("../fixtures/seeded/missing_trait_methods.rs.txt")),
     (Lint::MixedAttributesStyle, include_str!("../fixtures/seeded/mixed_attributes_style.rs.txt")),
     (Lint::MixedReadWriteInExpression, include_str!("../fixtures/seeded/mixed_read_write_in_expression.rs.txt")),
+    (Lint::ModuleNameRepetitions, include_str!("../fixtures/seeded/module_name_repetitions.rs.txt")),
     (Lint::ModuloArithmetic, include_str!("../fixtures/seeded/modulo_arithmetic.rs.txt")),
+    (Lint::MultipleInherentImpl, include_str!("../fixtures/seeded/multiple_inherent_impl.rs.txt")),
     (Lint::MutexAtomic, include_str!("../fixtures/seeded/mutex_atomic.rs.txt")),
     (Lint::MutexInteger, include_str!("../fixtures/seeded/mutex_integer.rs.txt")),
     (Lint::NeedlessDoctestMain, include_str!("../fixtures/seeded/needless_doctest_main.rs.txt")),
@@ -207,12 +215,14 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::RcBuffer, include_str!("../fixtures/seeded/rc_buffer.rs.txt")),
     (Lint::RcMutex, include_str!("../fixtures/seeded/rc_mutex.rs.txt")),
     (Lint::ReadZeroByteVec, include_str!("../fixtures/seeded/read_zero_byte_vec.rs.txt")),
+    (Lint::RedundantPubCrate, include_str!("../fixtures/seeded/redundant_pub_crate.rs.txt")),
     (Lint::RedundantTestPrefix, include_str!("../fixtures/seeded/redundant_test_prefix.rs.txt")),
     (Lint::RedundantTypeAnnotations, include_str!("../fixtures/seeded/redundant_type_annotations.rs.txt")),
     (Lint::RefPatterns, include_str!("../fixtures/seeded/ref_patterns.rs.txt")),
     (Lint::RenamedFunctionParams, include_str!("../fixtures/seeded/renamed_function_params.rs.txt")),
     (Lint::ReprPackedWithoutAbi, include_str!("../fixtures/seeded/repr_packed_without_abi.rs.txt")),
     (Lint::RestPatInFullyBoundStructs, include_str!("../fixtures/seeded/rest_pat_in_fully_bound_structs.rs.txt")),
+    (Lint::RestPatternAccessibleField, include_str!("../fixtures/seeded/rest_pattern_accessible_field.rs.txt")),
     (Lint::ReturnAndThen, include_str!("../fixtures/seeded/return_and_then.rs.txt")),
     (Lint::SameNameMethod, include_str!("../fixtures/seeded/same_name_method.rs.txt")),
     (Lint::SearchIsSome, include_str!("../fixtures/seeded/search_is_some.rs.txt")),
@@ -226,6 +236,8 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::SingleCharLifetimeNames, include_str!("../fixtures/seeded/single_char_lifetime_names.rs.txt")),
     (Lint::SingleOptionMap, include_str!("../fixtures/seeded/single_option_map.rs.txt")),
     (Lint::StrToString, include_str!("../fixtures/seeded/str_to_string.rs.txt")),
+    (Lint::StdInsteadOfAlloc, include_str!("../fixtures/seeded/std_instead_of_alloc.rs.txt")),
+    (Lint::StdInsteadOfCore, include_str!("../fixtures/seeded/std_instead_of_core.rs.txt")),
     (Lint::StringAdd, include_str!("../fixtures/seeded/string_add.rs.txt")),
     (Lint::StringAddAssign, include_str!("../fixtures/seeded/string_add_assign.rs.txt")),
     (Lint::StringLitAsBytes, include_str!("../fixtures/seeded/string_lit_as_bytes.rs.txt")),
@@ -241,10 +253,14 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::TrailingEmptyArray, include_str!("../fixtures/seeded/trailing_empty_array.rs.txt")),
     (Lint::TraitDuplicationInBounds, include_str!("../fixtures/seeded/trait_duplication_in_bounds.rs.txt")),
     (Lint::TryErr, include_str!("../fixtures/seeded/try_err.rs.txt")),
+    (Lint::TupleArrayConversions, include_str!("../fixtures/seeded/tuple_array_conversions.rs.txt")),
     (Lint::TypeRepetitionInBounds, include_str!("../fixtures/seeded/type_repetition_in_bounds.rs.txt")),
     (Lint::Unimplemented, include_str!("../fixtures/seeded/unimplemented.rs.txt")),
     (Lint::UnnecessaryClippyCfg, include_str!("../fixtures/seeded/unnecessary_clippy_cfg.rs.txt")),
+    (Lint::UnnecessaryRestPattern, include_str!("../fixtures/seeded/unnecessary_rest_pattern.rs.txt")),
     (Lint::UnnecessarySafetyComment, include_str!("../fixtures/seeded/unnecessary_safety_comment.rs.txt")),
+    (Lint::UndocumentedUnsafeBlocks, include_str!("../fixtures/seeded/safety_comments_of_a_root.rs.txt")),
+    (Lint::UnnecessarySafetyComment, include_str!("../fixtures/seeded/safety_comments_of_a_root.rs.txt")),
     (Lint::UnnecessarySafetyDoc, include_str!("../fixtures/seeded/unnecessary_safety_doc.rs.txt")),
     (Lint::UnnecessarySelfImports, include_str!("../fixtures/seeded/unnecessary_self_imports.rs.txt")),
     (Lint::UnnecessaryStructInitialization, include_str!("../fixtures/seeded/unnecessary_struct_initialization.rs.txt")),
@@ -256,6 +272,7 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::UnusedRounding, include_str!("../fixtures/seeded/unused_rounding.rs.txt")),
     (Lint::UnwrapInResult, include_str!("../fixtures/seeded/unwrap_in_result.rs.txt")),
     (Lint::UseDebug, include_str!("../fixtures/seeded/use_debug.rs.txt")),
+    (Lint::UseSelf, include_str!("../fixtures/seeded/use_self.rs.txt")),
     (Lint::UselessAttribute, include_str!("../fixtures/seeded/useless_attribute.rs.txt")),
     (Lint::DeadCode, include_str!("../fixtures/seeded/dead_code.rs.txt")),
     (Lint::Deprecated, include_str!("../fixtures/seeded/deprecated.rs.txt")),
@@ -286,6 +303,10 @@ fn a_seeded_fixture_is_what_nagz_finds() {
         // As in the crate that the scoreboard puts them in, for the names that a `cfg` may have.
         config.apply_manifest("[package]\nname = \"fixture\"\n", false).expect("a valid manifest");
         config.set(*lint, Level::Warn);
+        if !text.starts_with("// bin") {
+            // A module there, and alone here the root of a crate, where clippy finds some safety comments when it has loaded no file before it.
+            config.apply_clippy_toml("\n").expect("a valid file");
+        }
         let found: BTreeSet<_> =
             lint_source(text, &config).into_iter().filter(|f| f.lint == *lint).map(|f| (f.line, f.lint.name().to_string())).collect();
         let marked: BTreeSet<_> = marks_in(text, "//~").into_iter().filter(|(_, name)| name == lint.name()).collect();

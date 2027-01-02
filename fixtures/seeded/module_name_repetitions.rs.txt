@@ -1,0 +1,179 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::module_name_repetitions)]
+
+pub mod foo {
+    pub fn foo() {}
+    pub fn foo_bar() {} //~ clippy::module_name_repetitions
+    pub fn bar_foo() {} //~ clippy::module_name_repetitions
+    pub struct Foo;
+    pub struct FooBar; //~ clippy::module_name_repetitions
+    pub struct BarFoo; //~ clippy::module_name_repetitions
+    pub struct Foo7; //~ clippy::module_name_repetitions
+    pub struct Foobar;
+    pub struct FooBarFoo; //~ clippy::module_name_repetitions
+    pub struct BarFooBar;
+    pub enum FooEnum {} //~ clippy::module_name_repetitions
+    pub union FooUnion { //~ clippy::module_name_repetitions
+        a: u8,
+    }
+    pub trait FooTrait {} //~ clippy::module_name_repetitions
+    pub type FooType = u8; //~ clippy::module_name_repetitions
+    pub const FOO_CONST: u8 = 0;
+    pub const FOO: u8 = 0;
+    pub static foo_static: u8 = 0; //~ clippy::module_name_repetitions
+    pub mod foo_mod { //~ clippy::module_name_repetitions
+        pub fn foo() {}
+        pub fn foo_mod_a() {} //~ clippy::module_name_repetitions
+    }
+    fn foo_private() {}
+    pub(crate) fn foo_of_the_crate() {}
+    pub(super) struct FooOfTheParent;
+    pub fn bar() {}
+    pub fn foo_() {}
+    pub fn _foo() {}
+    pub fn foo2() {} //~ clippy::module_name_repetitions
+    pub fn food() {}
+    pub fn seafoo() {}
+    pub fn a_foo_b() {}
+
+    pub struct ToFoo;
+    pub struct AsFoo;
+    pub struct IntoFoo;
+    pub struct FromFoo;
+    pub struct TryIntoFoo;
+    pub struct TryFromFoo;
+    pub struct WithFoo; //~ clippy::module_name_repetitions
+    pub fn to_foo() {}
+    pub fn try_into_foo() {}
+    pub fn into_foo() {}
+
+    #[allow(clippy::module_name_repetitions)]
+    pub fn foo_allowed() {}
+
+    /// Docs.
+    #[inline]
+    pub fn foo_with_attributes() {} //~ clippy::module_name_repetitions
+
+    impl Foo {
+        pub fn foo_method() {}
+    }
+
+    unsafe extern "C" {
+        pub fn foo_foreign();
+    }
+
+    #[cfg(test)]
+    pub fn foo_of_tests() {} //~ clippy::module_name_repetitions
+
+    pub fn body() {
+        pub fn foo_in_a_body() {}
+    }
+
+    pub use std::mem::swap as foo_swap; //~ clippy::module_name_repetitions
+    pub use std::mem::take;
+    pub use super::other::FooUsed; //~ clippy::module_name_repetitions
+    pub use super::other::{FooListed, Listed as FooRenamed}; //~ clippy::module_name_repetitions
+    pub use super::other::Unused as _;
+    pub extern crate core as foo_core; //~ clippy::module_name_repetitions
+
+    #[macro_export]
+    macro_rules! foo_macro {
+        () => {};
+    }
+
+    macro_rules! writes {
+        ($name:ident) => {
+            pub fn foo_written() {}
+            pub fn $name() {}
+        };
+    }
+    writes!(foo_named);
+
+    macro_rules! passes {
+        ($($t:tt)*) => { $($t)* };
+    }
+    passes! {
+        pub fn foo_passed() {} //~ clippy::module_name_repetitions
+    }
+}
+
+pub mod other {
+    pub struct FooUsed;
+    pub struct FooListed;
+    pub struct Listed;
+    pub trait Unused {}
+    pub struct Other;
+}
+
+mod private {
+    pub fn private_a() {}
+    pub struct Private;
+    pub mod inner {
+        pub fn inner_a() {} //~ clippy::module_name_repetitions
+    }
+}
+
+pub(crate) mod of_the_crate {
+    pub fn of_the_crate_a() {}
+}
+
+pub mod two_words {
+    pub struct TwoWords;
+    pub struct TwoWordsMore; //~ clippy::module_name_repetitions
+    pub struct MoreTwoWords; //~ clippy::module_name_repetitions
+    pub struct Two;
+    pub struct Words;
+    pub fn two_words_more() {} //~ clippy::module_name_repetitions
+    pub fn twowords() {}
+}
+
+pub mod CamelCase {
+    pub struct CamelCaseMore; //~ clippy::module_name_repetitions
+    pub fn camel_case_more() {} //~ clippy::module_name_repetitions
+}
+
+pub mod _under {
+    pub fn under_a() {} //~ clippy::module_name_repetitions
+    pub fn a_under() {} //~ clippy::module_name_repetitions
+}
+
+pub mod r#type {
+    pub struct TypeMore; //~ clippy::module_name_repetitions
+    pub fn r#type() {}
+}
+
+pub fn foo_at_the_root() {}
+
+#[allow(clippy::module_name_repetitions)]
+pub mod quiet {
+    pub fn quiet_a() {}
+    #[warn(clippy::module_name_repetitions)]
+    pub fn quiet_b() {} //~ clippy::module_name_repetitions
+}
+
+fn body() {
+    pub mod inside {
+        pub fn inside_a() {}
+    }
+}
+
+pub mod sources {
+    pub struct NestA;
+    pub struct BNest;
+    pub struct Nest;
+    pub mod nest_c {}
+}
+
+// Each name in the braces of a `use` is one.
+pub mod nest {
+    pub use super::sources::{
+        NestA, //~ clippy::module_name_repetitions
+        BNest as Other,
+        BNest, //~ clippy::module_name_repetitions
+        Nest,
+    };
+    pub use super::sources::nest_c::{self};
+    pub use super::{sources::{nest_c as nest_d, *}}; //~ clippy::module_name_repetitions
+    pub(crate) use super::sources::{NestA as NestE};
+}

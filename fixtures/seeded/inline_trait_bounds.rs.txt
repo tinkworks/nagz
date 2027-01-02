@@ -63,3 +63,6 @@ fn allowed<T: Debug>() {}
 
 #[cfg(any())]
 fn gone<T: Debug>() {}
+
+fn in_one_build<#[cfg(test)] T: Debug>() {} //~ clippy::inline_trait_bounds
+fn in_the_other<#[cfg(not(test))] T: Debug, U>(u: U) {} //~ clippy::inline_trait_bounds

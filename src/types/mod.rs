@@ -170,7 +170,7 @@ pub fn lint_tree_typed(root: &Path, base: &Config, cache: &mut Cache, with: &Res
     let base = &base;
     let mut report = lint_files(&source, base, cache, threads);
     let whole = Whole::of_run(&source, base);
-    let work = with_crates(&whole, base, threads, |files| {
+    let work = with_crates(&whole, base, threads, |files, skip| {
         let lints = wanted(files);
         if lints.is_empty() {
             return Ok(None);
@@ -181,7 +181,7 @@ pub fn lint_tree_typed(root: &Path, base: &Config, cache: &mut Cache, with: &Res
         }
         refuse_too_deep(&report)?;
         let (tier, work) = Tier::read(root, files, &lints, with)?;
-        tier.answer(files, &lints, threads, &mut report);
+        tier.answer((files, skip), &lints, threads, &mut report);
         Ok(Some(work))
     })?;
     Ok((report, work))
@@ -207,7 +207,7 @@ pub fn lint_builds_typed(
     let threads = with.threads;
     let mut tiers = Tiers { root: canonical(root)?, with: *with, workspaces: Vec::new(), last: None, work: None };
     let found = lint_builds_then(&Dir::new(root), &base, configurations, cache, threads, &mut |whole, base, build, report| {
-        with_crates(whole, base, threads, |files| tiers.answer(whole, build, files, report))
+        with_crates(whole, base, threads, |files, skip| tiers.answer(whole, build, (files, skip), report))
     })?;
     Ok((found, tiers.work))
 }
@@ -277,7 +277,13 @@ struct Asked {
 impl Tiers {
     /// Puts the answers for the build `build` of the tree `whole`, whose crates are its units, in `report`. A finding that is there in one way
     /// that a part may be and not in the other isn't in the report: what decides may be a `cfg` in another crate, far from the finding.
-    fn answer(&mut self, whole: &Whole<'_>, build: &Build, files: &[InCrates<'_>], report: &mut Report) -> Result<Open, Error> {
+    fn answer(
+        &mut self,
+        whole: &Whole<'_>,
+        build: &Build,
+        (files, skip): (&[InCrates<'_>], &[PathBuf]),
+        report: &mut Report,
+    ) -> Result<Open, Error> {
         let lints = wanted(files);
         let Some(units) = whole.units.as_ref().filter(|_| !lints.is_empty()) else { return Ok(Open::default()) };
         refuse_too_deep(report)?;
@@ -290,7 +296,7 @@ impl Tiers {
             let mut found: Vec<BTreeMap<Spot, Finding>> = Vec::new();
             for tier in ways {
                 report.findings.clone_from(&before);
-                tier.answer(files, &asked.lints, self.with.threads, report);
+                tier.answer((files, skip), &asked.lints, self.with.threads, report);
                 found.push(std::mem::take(&mut report.findings).into_iter().map(|found| (place_of(&found), found.1)).collect());
                 untyped.extend(std::mem::take(&mut report.untyped));
             }
@@ -636,8 +642,9 @@ impl Tier {
         out
     }
 
-    /// Puts the answers of the types in `report`, in place of the syntax tier's.
-    fn answer(&self, files: &[InCrates<'_>], lints: &Wanted, threads: usize, report: &mut Report) {
+    /// Puts the answers of the types in `report`, in place of the syntax tier's. Nothing is said of a file in `skip`
+    /// that isn't one of `files`: rust-analyzer has it all the same when a member depends on its package.
+    fn answer(&self, (files, skip): (&[InCrates<'_>], &[PathBuf]), lints: &Wanted, threads: usize, report: &mut Report) {
         let mut findings = std::mem::take(&mut report.findings);
         findings.retain(|(_, f)| !(lints.contains(&f.lint) && TYPED.contains(&f.lint)));
         if lints.contains(&Lint::DisallowedMethods) {
@@ -715,9 +722,10 @@ impl Tier {
         let mut paths: HashMap<FileId, &Path> = self.files.iter().map(|(path, id)| (*id, path.as_path())).collect();
         paths.extend(written.iter().map(|(path, (id, _))| (*id, *path)));
         findings.extend(self.in_macros(made, &paths, &findings));
+        let is_left_out = |path: &Path| skip.iter().any(|s| path.starts_with(s)) && !files.iter().any(|f| f.path == path);
         for (file, range, why) in &self.answers.gaps {
             // One in a file outside of the root is for that file's own workspace.
-            if let Some(path) = paths.get(file) {
+            if let Some(path) = paths.get(file).filter(|path| !is_left_out(path)) {
                 let text = self.texts.get(file);
                 let line = text.and_then(|text| text.get(..range.start().into())).map_or(1, |before| before.matches('\n').count() + 1);
                 untyped.insert((path.to_string_lossy().into_owned(), u32::try_from(line).unwrap_or(u32::MAX), why.clone()));

@@ -4,6 +4,7 @@
 use super::super::bare;
 use super::mentions::Indirect;
 use super::unused_async::is_value_use;
+use crate::trail::Trail;
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, TextRange, TextSize};
 use std::cell::{OnceCell, RefCell};
@@ -14,7 +15,7 @@ use std::rc::Rc;
 pub(super) struct Import {
     /// What the `use` is an item of: the file, a module's items or a body.
     pub(super) scope: SyntaxNode,
-    pub(super) path: Vec<String>,
+    pub(super) path: Trail,
     /// The `use` itself.
     pub(super) item: SyntaxNode,
 }
@@ -26,6 +27,8 @@ pub(super) struct Facts {
     /// The ranges of the modules' items (and the file) that have a module of a file of their own inside, or a macro call that
     /// may write one.
     pub(super) out_of_line_scopes: HashSet<TextRange>,
+    /// Where each of those modules and calls is.
+    pub(super) out_of_line: Vec<TextRange>,
     /// Is there a module of a file of its own anywhere?
     pub(super) any_out_of_line: bool,
     /// The `enum`s with no variants.
@@ -96,34 +99,67 @@ impl Facts {
     }
 }
 
-/// The facts of one file, by its root, and those of the macros' arguments in it, by theirs: they are parsed apart.
-struct Last {
+/// The facts of the trees that are asked about in turn, each by its root.
+#[derive(Default)]
+struct Kept {
+    /// Those of the last tree that [`of`] read.
+    last: Option<(SyntaxNode, Rc<Facts>)>,
+    /// Those of a file that something in another tree is asked with.
+    file: Option<File>,
+}
+
+/// The facts of a file, and those of the trees that are parsed apart from it: the arguments of its macros, and what its macros write.
+struct File {
     root: SyntaxNode,
     facts: Rc<Facts>,
-    arguments: HashMap<SyntaxNode, Rc<Facts>>,
+    apart: HashMap<SyntaxNode, Rc<Facts>>,
 }
 
 thread_local! {
-    static LAST: RefCell<Option<Last>> = const { RefCell::new(None) };
+    static KEPT: RefCell<Kept> = RefCell::default();
+}
+
+fn root_of(node: &SyntaxNode) -> SyntaxNode {
+    node.ancestors().last().unwrap_or_else(|| node.clone())
 }
 
 /// The facts of the file that `node` is in.
 pub(super) fn of(node: &SyntaxNode) -> Rc<Facts> {
-    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
-    if let Some(found) = LAST.with(|l| l.borrow().as_ref().filter(|l| l.root == root).map(|l| l.facts.clone())) {
-        return found;
-    }
-    let facts = Rc::new(read(&root));
-    LAST.with(|l| *l.borrow_mut() = Some(Last { root, facts: facts.clone(), arguments: HashMap::new() }));
+    let root = root_of(node);
+    KEPT.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if let Some(file) = kept.file.as_ref().filter(|file| file.root == root) {
+            return Rc::clone(&file.facts);
+        }
+        if let Some((_, facts)) = kept.last.as_ref().filter(|(known, _)| *known == root) {
+            return Rc::clone(facts);
+        }
+        let facts = Rc::new(read(&root));
+        kept.last = Some((root, Rc::clone(&facts)));
+        facts
+    })
+}
+
+/// [`of`] the file that `node` is in, whose facts stay while other trees are asked about, until another file's are asked for here.
+pub(super) fn of_file(node: &SyntaxNode) -> Rc<Facts> {
+    let facts = of(node);
+    KEPT.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        let root = root_of(node);
+        if kept.file.as_ref().is_none_or(|file| file.root != root) {
+            kept.file = Some(File { root, facts: Rc::clone(&facts), apart: HashMap::new() });
+        }
+    });
     facts
 }
 
-/// The facts of the tree of a macro's arguments that `node` is in. `file` is a node of the file's own tree.
-pub(super) fn of_arguments(node: &SyntaxNode, file: &SyntaxNode) -> Rc<Facts> {
-    of(file);
-    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
-    LAST.with(|l| match &mut *l.borrow_mut() {
-        Some(last) => last.arguments.entry(root).or_insert_with_key(|root| Rc::new(read(root))).clone(),
+/// The facts of the tree that `node` is in, which is parsed apart from the file: a macro's arguments, or what a call writes. `file` is a node of the
+/// file's own tree.
+pub(super) fn of_apart(node: &SyntaxNode, file: &SyntaxNode) -> Rc<Facts> {
+    of_file(file);
+    let root = root_of(node);
+    KEPT.with(|kept| match &mut kept.borrow_mut().file {
+        Some(file) => Rc::clone(file.apart.entry(root).or_insert_with_key(|root| Rc::new(read(root)))),
         None => Rc::new(read(&root)),
     })
 }
@@ -153,6 +189,7 @@ fn read(root: &SyntaxNode) -> Facts {
     let mut plain: HashSet<String> = HashSet::new();
     let out_of_line = |facts: &mut Facts, n: &SyntaxNode| {
         facts.any_out_of_line = true;
+        facts.out_of_line.push(n.text_range());
         facts.out_of_line_scopes.extend(n.ancestors().skip(1).map(|a| a.text_range()));
     };
     for element in crate::work::counted(root.descendants_with_tokens()) {
@@ -171,6 +208,7 @@ fn read(root: &SyntaxNode) -> Facts {
                 // Another macro in the place of an item may be one of another file that writes a `mod $name;`.
                 SyntaxKind::MACRO_CALL if may_write_a_mod(&n, &plain) => {
                     facts.out_of_line_scopes.extend(n.ancestors().skip(1).map(|a| a.text_range()));
+                    facts.out_of_line.push(n.text_range());
                 }
                 SyntaxKind::MACRO_RULES => {
                     rules_write_mods |= !crate::outline::out_of_line_mods(&n).is_empty();

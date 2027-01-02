@@ -104,3 +104,12 @@ fn gone() {
     { g(); }
     g()
 }
+
+fn ends_by_a_cfg() {
+    { g(); #[cfg(any())] g(); } //~ clippy::semicolon_outside_block
+    { g(); #[cfg(test)] let a = 1; } //~ clippy::semicolon_outside_block
+    { let a = 1; #[cfg(test)] g(); } //~ clippy::semicolon_outside_block
+    { let a = 1; #[cfg(any())] g(); }
+    println!("{:?}", { { g(); #[cfg(test)] let a = 1; } 1 }); //~ clippy::semicolon_outside_block
+    g()
+}

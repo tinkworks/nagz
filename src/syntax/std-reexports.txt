@@ -1,0 +1,94 @@
+alloc - format
+alloc::alloc core AllocError:100 Allocator:100 GlobalAlloc:28 Layout:28 LayoutErr:28 LayoutError:50
+alloc::borrow core Borrow:6 BorrowMut:6
+alloc::fmt core Alignment:28 Arguments:6 Binary:6 Debug:6 DebugList:6 DebugMap:6 DebugSet:6 DebugStruct:6 DebugTuple:6 Display:6 Error:6 Formatter:6 FromFn:93 LowerExp:6 LowerHex:6 NumBuffer:98 Octal:6 Pointer:6 Result:6 UpperExp:6 UpperHex:6 Write:6 from_fn:93 write:6
+alloc::slice core ArrayWindows:94 ChunkBy:77 ChunkByMut:77 Chunks:6 ChunksExact:31 ChunksExactMut:31 ChunksMut:6 EscapeAscii:60 GetDisjointMutError:86 Iter:6 IterMut:6 RChunks:31 RChunksExact:31 RChunksExactMut:31 RChunksMut:31 RSplit:27 RSplitMut:27 RSplitN:6 RSplitNMut:6 SliceIndex:28 Split:6 SplitInclusive:51 SplitInclusiveMut:51 SplitMut:6 SplitN:6 SplitNMut:6 Windows:6 from_mut:28 from_raw_parts:6 from_raw_parts_mut:6 from_ref:28
+alloc::str core Bytes:6 CharIndices:6 Chars:6 EncodeUtf16:8 EscapeDebug:34 EscapeDefault:34 EscapeUnicode:34 FromStr:6 Lines:6 LinesAny:6 MatchIndices:6 Matches:6 ParseBoolError:6 RMatchIndices:6 RMatches:6 RSplit:6 RSplitN:6 RSplitTerminator:6 Split:6 SplitAsciiWhitespace:34 SplitInclusive:51 SplitN:6 SplitTerminator:6 SplitWhitespace:6 Utf8Chunk:79 Utf8Chunks:79 Utf8Error:6 from_utf8:6 from_utf8_mut:20 from_utf8_unchecked:6 from_utf8_unchecked_mut:20
+std - assert assert_eq assert_matches assert_ne cfg cfg_select column compile_error concat dbg debug_assert debug_assert_eq debug_assert_matches debug_assert_ne derive eprint eprintln file format format_args include include_bytes include_str is_x86_feature_detected line matches module_path option_env print println stringify thread_local todo unimplemented unreachable write writeln
+std alloc borrow:36 boxed:36 fmt:36 rc:36 slice:36 str:36 string:36 vec:36
+std core any:6 array:35 cell:6 char:6 clone:6 cmp:6 convert:6 default:6 future:36 hint:27 i128:26 i16:6 i32:6 i64:6 i8:6 isize:6 iter:6 marker:6 mem:6 ops:6 option:6 pin:33 primitive:43 ptr:6 range:95 result:6 u128:26 u16:6 u32:6 u64:6 u8:6 usize:6
+std::alloc alloc Global:100 alloc:36 alloc_zeroed:36 dealloc:36 handle_alloc_error:36 realloc:36
+std::alloc core AllocError:100 Allocator:100 GlobalAlloc:28 Layout:28 LayoutErr:28 LayoutError:50
+std::any core Any:6 TypeId:6 type_name:38 type_name_of_val:76
+std::arch - is_aarch64_feature_detected is_loongarch_feature_detected is_riscv_feature_detected is_s390x_feature_detected is_x86_feature_detected
+std::array core IntoIter:51 TryFromSliceError:35 from_fn:63 from_mut:53 from_ref:53 repeat:91
+std::ascii core EscapeDefault:26 escape_default:26
+std::borrow alloc Cow:36 ToOwned:36
+std::borrow core Borrow:6 BorrowMut:6
+std::boxed alloc Box:36 BoxedArrayIntoIter:99
+std::cell core BorrowError:13 BorrowMutError:13 Cell:6 LazyCell:80 OnceCell:70 Ref:6 RefCell:6 RefMut:6 UnsafeCell:6
+std::char core CharTryFromError:34 DecodeUtf16:9 DecodeUtf16Error:9 EscapeDebug:20 EscapeDefault:6 EscapeUnicode:6 MAX:6 ParseCharError:20 REPLACEMENT_CHARACTER:9 ToLowercase:6 ToUppercase:6 TryFromCharError:59 UNICODE_VERSION:45 decode_utf16:9 from_digit:6 from_u32:6 from_u32_unchecked:6
+std::clone core Clone:6
+std::cmp core Eq:6 Ord:6 Ordering:6 PartialEq:6 PartialOrd:6 Reverse:19 max:6 max_by:53 max_by_key:53 min:6 min_by:53 min_by_key:53
+std::collections alloc BTreeMap:36 BTreeSet:36 BinaryHeap:36 LinkedList:36 TryReserveError:57 VecDeque:36 binary_heap:36 btree_map:36 btree_set:36 linked_list:36 vec_deque:36
+std::collections::binary_heap alloc BinaryHeap:36 Drain:36 IntoIter:36 Iter:36 PeekMut:36
+std::collections::btree_map alloc BTreeMap:36 Entry:36 ExtractIf:91 IntoIter:36 IntoKeys:54 IntoValues:54 Iter:36 IterMut:36 Keys:36 OccupiedEntry:36 Range:36 RangeMut:36 VacantEntry:36 Values:36 ValuesMut:36
+std::collections::btree_set alloc BTreeSet:36 Difference:36 ExtractIf:91 Intersection:36 IntoIter:36 Iter:36 Range:36 SymmetricDifference:36 Union:36
+std::collections::linked_list alloc ExtractIf:87 IntoIter:36 Iter:36 IterMut:36 LinkedList:36
+std::collections::vec_deque alloc Drain:36 IntoIter:36 Iter:36 IterMut:36 VecDeque:36
+std::convert core AsMut:6 AsRef:6 From:6 Infallible:34 Into:6 TryFrom:34 TryInto:34 identity:33
+std::default core Default:6
+std::error core Error:81
+std::f32 core DIGITS:6 EPSILON:6 INFINITY:6 MANTISSA_DIGITS:6 MAX:6 MAX_10_EXP:6 MAX_EXP:6 MIN:6 MIN_10_EXP:6 MIN_EXP:6 MIN_POSITIVE:6 NAN:6 NEG_INFINITY:6 RADIX:6 consts:6
+std::f32::consts core E:6 EULER_GAMMA:94 FRAC_1_PI:6 FRAC_1_SQRT_2:6 FRAC_2_PI:6 FRAC_2_SQRT_PI:6 FRAC_PI_2:6 FRAC_PI_3:6 FRAC_PI_4:6 FRAC_PI_6:6 FRAC_PI_8:6 GOLDEN_RATIO:94 LN_10:6 LN_2:6 LOG10_2:43 LOG10_E:6 LOG2_10:43 LOG2_E:6 PI:6 SQRT_2:6 TAU:47
+std::f64 core DIGITS:6 EPSILON:6 INFINITY:6 MANTISSA_DIGITS:6 MAX:6 MAX_10_EXP:6 MAX_EXP:6 MIN:6 MIN_10_EXP:6 MIN_EXP:6 MIN_POSITIVE:6 NAN:6 NEG_INFINITY:6 RADIX:6 consts:6
+std::f64::consts core E:6 EULER_GAMMA:94 FRAC_1_PI:6 FRAC_1_SQRT_2:6 FRAC_2_PI:6 FRAC_2_SQRT_PI:6 FRAC_PI_2:6 FRAC_PI_3:6 FRAC_PI_4:6 FRAC_PI_6:6 FRAC_PI_8:6 GOLDEN_RATIO:94 LN_10:6 LN_2:6 LOG10_2:43 LOG10_E:6 LOG2_10:43 LOG2_E:6 PI:6 SQRT_2:6 TAU:47
+std::ffi alloc CString:88 FromVecWithNulError:88 IntoStringError:88 NulError:88
+std::ffi core CStr:88 FromBytesUntilNulError:88 FromBytesWithNulError:88 VaList:99 c_char:64 c_double:64 c_float:64 c_int:64 c_long:64 c_longlong:64 c_schar:64 c_short:64 c_uchar:64 c_uint:64 c_ulong:64 c_ulonglong:64 c_ushort:64 c_void:30
+std::ffi::c_str alloc CString:88 FromVecWithNulError:88 IntoStringError:88 NulError:88
+std::ffi::c_str core CStr:88 Display:101 FromBytesUntilNulError:88 FromBytesWithNulError:88
+std::fmt alloc format:36
+std::fmt core Alignment:28 Arguments:6 Binary:6 Debug:6 DebugList:6 DebugMap:6 DebugSet:6 DebugStruct:6 DebugTuple:6 Display:6 Error:6 Formatter:6 FromFn:93 LowerExp:6 LowerHex:6 NumBuffer:98 Octal:6 Pointer:6 Result:6 UpperExp:6 UpperHex:6 Write:6 from_fn:93 write:6
+std::future core Future:36 IntoFuture:64 Pending:48 PollFn:64 Ready:48 pending:48 poll_fn:64 ready:48
+std::hash core BuildHasher:7 BuildHasherDefault:7 Hash:6 Hasher:6 SipHasher:6
+std::hint core assert_unchecked:81 black_box:66 cold_path:95 select_unpredictable:88 spin_loop:49 unreachable_unchecked:27
+std::i128 core MAX:26 MIN:26
+std::i16 core MAX:6 MIN:6
+std::i32 core MAX:6 MIN:6
+std::i64 core MAX:6 MIN:6
+std::i8 core MAX:6 MIN:6
+std::intrinsics core copy:0 copy_nonoverlapping:0 transmute:0 write_bytes:0
+std::io - BufRead BufReader BufWriter Bytes Chain Cursor Empty Error ErrorKind IntoInnerError IoSlice IoSliceMut LineWriter Lines Read Repeat Result Seek SeekFrom Sink Split Take Write WriterPanicked copy empty read_to_string repeat sink
+std::io::prelude - BufRead Read Seek Write
+std::isize core MAX:6 MIN:6
+std::iter core Chain:6 Cloned:6 Copied:36 Cycle:6 DoubleEndedIterator:6 Empty:6 Enumerate:6 ExactSizeIterator:6 Extend:6 Filter:6 FilterMap:6 FlatMap:6 Flatten:29 FromFn:34 FromIterator:6 Fuse:6 FusedIterator:26 Inspect:6 IntoIterator:6 Iterator:6 Map:6 MapWhile:57 Once:6 OnceWith:43 Peekable:6 Product:12 Repeat:6 RepeatN:82 RepeatWith:28 Rev:6 Scan:6 Skip:6 SkipWhile:6 StepBy:28 Successors:34 Sum:12 Take:6 TakeWhile:6 Zip:6 chain:91 empty:6 from_fn:34 once:6 once_with:43 repeat:6 repeat_n:82 repeat_with:28 successors:34 zip:59
+std::marker core Copy:6 PhantomData:6 PhantomPinned:33 Send:6 Sized:6 Sync:6 Unpin:33
+std::mem - offset_of
+std::mem core Discriminant:21 DropGuard:100 ManuallyDrop:20 MaybeUninit:36 align_of:6 align_of_val:6 align_of_val_raw:99 conjure_zst:100 discriminant:21 drop:6 forget:6 min_align_of:6 min_align_of_val:6 needs_drop:21 replace:6 size_of:6 size_of_val:6 size_of_val_raw:99 swap:6 take:40 transmute:0 transmute_copy:6 uninitialized:6 zeroed:6
+std::net core AddrParseError:77 IpAddr:77 Ipv4Addr:77 Ipv6Addr:77 SocketAddr:77 SocketAddrV4:77 SocketAddrV6:77
+std::num core FpCategory:6 IntErrorKind:55 NonZero:79 NonZeroI128:34 NonZeroI16:34 NonZeroI32:34 NonZeroI64:34 NonZeroI8:34 NonZeroIsize:34 NonZeroU128:28 NonZeroU16:28 NonZeroU32:28 NonZeroU64:28 NonZeroU8:28 NonZeroUsize:28 ParseFloatError:6 ParseIntError:6 Saturating:74 TryFromIntError:34 Wrapping:6
+std::ops core Add:6 AddAssign:8 AsyncFn:85 AsyncFnMut:85 AsyncFnOnce:85 BitAnd:6 BitAndAssign:8 BitOr:6 BitOrAssign:8 BitXor:6 BitXorAssign:8 Bound:17 ControlFlow:55 Deref:6 DerefMut:6 Div:6 DivAssign:8 Drop:6 Fn:6 FnMut:6 FnOnce:6 Index:6 IndexMut:6 Mul:6 MulAssign:8 Neg:6 Not:6 Range:6 RangeBounds:28 RangeFrom:6 RangeFull:6 RangeInclusive:26 RangeTo:6 RangeToInclusive:26 Rem:6 RemAssign:8 Shl:6 ShlAssign:8 Shr:6 ShrAssign:8 Sub:6 SubAssign:8
+std::option core IntoIter:6 Iter:6 IterMut:6 Option:6
+std::panic core AssertUnwindSafe:41 Location:41 RefUnwindSafe:41 UnwindSafe:41
+std::pin - pin
+std::pin core Pin:33
+std::prelude::rust_2021 - panic
+std::prelude::rust_2024 - panic
+std::prelude::v1 - Debug Hash assert assert_eq assert_ne cfg cfg_select column compile_error concat dbg debug_assert debug_assert_eq debug_assert_ne derive env eprint eprintln file format format_args global_allocator include include_bytes include_str is_x86_feature_detected line matches module_path option_env panic print println stringify test thread_local todo unimplemented unreachable vec write writeln
+std::prelude::v1 core AsMut:6 AsRef:6 AsyncFn:85 AsyncFnMut:85 AsyncFnOnce:85 Clone:6 Copy:6 Default:6 DoubleEndedIterator:6 Drop:6 Eq:6 Err:6 ExactSizeIterator:6 Extend:6 Fn:6 FnMut:6 FnOnce:6 From:6 Into:6 IntoIterator:6 Iterator:6 None:6 Ok:6 Option:6 Ord:6 PartialEq:6 PartialOrd:6 Result:6 Send:6 Sized:6 Some:6 Sync:6 Unpin:33 align_of:6 align_of_val:6 drop:6 size_of:6 size_of_val:6
+std::ptr - addr_of addr_of_mut
+std::ptr core NonNull:25 addr_eq:76 copy:6 copy_nonoverlapping:6 dangling:84 dangling_mut:84 drop_in_place:8 eq:17 fn_addr_eq:85 from_mut:76 from_ref:76 hash:35 null:6 null_mut:6 read:6 read_unaligned:17 read_volatile:9 replace:6 slice_from_raw_parts:42 slice_from_raw_parts_mut:42 swap:6 swap_nonoverlapping:27 with_exposed_provenance:84 with_exposed_provenance_mut:84 without_provenance:84 without_provenance_mut:84 write:6 write_bytes:6 write_unaligned:17 write_volatile:9
+std::range core Range:96 RangeFrom:96 RangeFromIter:96 RangeFull:6 RangeInclusive:95 RangeInclusiveIter:95 RangeIter:96 RangeTo:6 RangeToInclusive:96 legacy:98
+std::range::legacy core Range:6 RangeFrom:6 RangeInclusive:26 RangeToInclusive:26
+std::rc alloc Rc:36 Weak:36
+std::result core IntoIter:6 Iter:6 IterMut:6 Result:6
+std::slice core ArrayWindows:94 ChunkBy:77 ChunkByMut:77 Chunks:6 ChunksExact:31 ChunksExactMut:31 ChunksMut:6 EscapeAscii:60 GetDisjointMutError:86 Iter:6 IterMut:6 RChunks:31 RChunksExact:31 RChunksExactMut:31 RChunksMut:31 RSplit:27 RSplitMut:27 RSplitN:6 RSplitNMut:6 SliceIndex:28 Split:6 SplitInclusive:51 SplitInclusiveMut:51 SplitMut:6 SplitN:6 SplitNMut:6 Windows:6 from_mut:28 from_raw_parts:6 from_raw_parts_mut:6 from_ref:28
+std::str alloc from_boxed_utf8_unchecked:36
+std::str core Bytes:6 CharIndices:6 Chars:6 EncodeUtf16:8 EscapeDebug:34 EscapeDefault:34 EscapeUnicode:34 FromStr:6 Lines:6 LinesAny:6 MatchIndices:6 Matches:6 ParseBoolError:6 RMatchIndices:6 RMatches:6 RSplit:6 RSplitN:6 RSplitTerminator:6 Split:6 SplitAsciiWhitespace:34 SplitInclusive:51 SplitN:6 SplitTerminator:6 SplitWhitespace:6 Utf8Chunk:79 Utf8Chunks:79 Utf8Error:6 from_utf8:6 from_utf8_mut:20 from_utf8_unchecked:6 from_utf8_unchecked_mut:20
+std::string alloc Drain:36 FromUtf16Error:36 FromUtf8Error:36 IntoChars:101 ParseError:36 String:36 ToString:36
+std::sync - Condvar LockResult Mutex MutexGuard PoisonError RwLock RwLockReadGuard RwLockWriteGuard TryLockError TryLockResult
+std::sync alloc Arc:36 Weak:36
+std::sync core SyncView:101 atomic:6
+std::sync::atomic core ATOMIC_BOOL_INIT:6 ATOMIC_ISIZE_INIT:6 ATOMIC_USIZE_INIT:6 AtomicBool:6 AtomicI16:34 AtomicI32:34 AtomicI64:34 AtomicI8:34 AtomicIsize:6 AtomicPtr:6 AtomicU16:34 AtomicU32:34 AtomicU64:34 AtomicU8:34 AtomicUsize:6 Ordering:6 compiler_fence:21 fence:6 spin_loop_hint:24
+std::task - ready
+std::task alloc Wake:51
+std::task core Context:36 Poll:36 RawWaker:36 RawWakerVTable:36 Waker:36
+std::thread - AccessError LocalKey
+std::time core Duration:25 TryFromFloatSecsError:66
+std::u128 core MAX:26 MIN:26
+std::u16 core MAX:6 MIN:6
+std::u32 core MAX:6 MIN:6
+std::u64 core MAX:6 MIN:6
+std::u8 core MAX:6 MIN:6
+std::usize core MAX:6 MIN:6
+std::vec alloc Drain:36 ExtractIf:87 IntoIter:36 Splice:36 Vec:36

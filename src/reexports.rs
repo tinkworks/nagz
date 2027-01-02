@@ -9,12 +9,13 @@
 use crate::builds::Features;
 use crate::cfg;
 use crate::files::{Files, named_in};
-use crate::krate::Crate;
+use crate::krate::{Crate, Cut};
 use crate::manifest::{self, dependency_tables};
 use crate::modtree::inside;
 use crate::outline::{Attrs, Item, Mod, Outline, Use, Vis};
 use crate::syntax::scan::places;
 use crate::targets::targets;
+use crate::trail::Trail;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -399,7 +400,7 @@ pub(crate) fn library_name(doc: &Table) -> Option<String> {
 /// `suspects` says which of its own items are asked for.
 pub(crate) fn exports<T: AsRef<str>>(
     dir: &Path,
-    files: &dyn Files,
+    (files, cut): (&dyn Files, &Cut),
     on: &Features,
     text: &dyn Fn(&Path) -> Option<T>,
     outline: &dyn Fn(&Path, &str) -> Outline,
@@ -411,7 +412,7 @@ pub(crate) fn exports<T: AsRef<str>>(
     // The files that hand nothing on: what they have of a name is their own, and they aren't parsed.
     let mut own: HashSet<PathBuf> = HashSet::new();
     let krate = loop {
-        let krate = Crate::walk(&lib.root, &Attrs::default(), &outlines, files);
+        let krate = Crate::walk(&lib.root, &Attrs::default(), &outlines, files, cut);
         let missing: Vec<PathBuf> = krate.missing.iter().filter(|p| !outlines.contains_key(*p)).cloned().collect();
         if missing.is_empty() {
             break krate;
@@ -518,9 +519,9 @@ impl Names<'_, '_> {
     }
 
     /// `None` too when no work is left.
-    fn holds(&self, cfgs: &[String]) -> Option<bool> {
+    fn holds(&self, cfgs: &Trail) -> Option<bool> {
         // A predicate is read for each host.
-        if !self.spend(1 + cfgs.iter().map(String::len).sum::<usize>() / 16) {
+        if !self.spend(1 + cfgs.weight() / 16) {
             return None;
         }
         cfg::on_hosts(cfgs.iter().map(String::as_str), self.on)
@@ -563,7 +564,7 @@ impl Names<'_, '_> {
                     Some(true) => {}
                     None => return Some(Meaning::Other),
                 }
-                match self.resolve(m, &glob.path, depth + 1) {
+                match self.resolve(m, &glob.path.names(), depth + 1) {
                     Meaning::Module(t) => found.extend(self.lookup(t, name, true, depth + 1)),
                     // Whether std has the name isn't known here, only when it is asked for ([`Exports::globs`]).
                     Meaning::Std(_) if is_sure => {}
@@ -586,9 +587,9 @@ impl Names<'_, '_> {
     fn meanings<'s>(&'s self, m: usize, i: usize, depth: usize) -> (Vis, Vec<(Option<bool>, Box<dyn Fn() -> Meaning + 's>)>) {
         let module = &self.krate.modules[m];
         let other =
-            |cfg: &[String]| -> Vec<(Option<bool>, Box<dyn Fn() -> Meaning + 's>)> { vec![(self.holds(cfg), Box::new(|| Meaning::Other))] };
+            |cfg: &Trail| -> Vec<(Option<bool>, Box<dyn Fn() -> Meaning + 's>)> { vec![(self.holds(cfg), Box::new(|| Meaning::Other))] };
         let own =
-            |cfg: &[String]| -> Vec<(Option<bool>, Box<dyn Fn() -> Meaning + 's>)> { vec![(self.holds(cfg), Box::new(|| Meaning::Own))] };
+            |cfg: &Trail| -> Vec<(Option<bool>, Box<dyn Fn() -> Meaning + 's>)> { vec![(self.holds(cfg), Box::new(|| Meaning::Own))] };
         match &module.items[i] {
             Item::Mod(found) => {
                 let children = module.children.get(&i).map_or(&[][..], Vec::as_slice);
@@ -600,25 +601,25 @@ impl Names<'_, '_> {
                 };
                 (found.vis, children.iter().map(one).collect())
             }
-            Item::Use(u) => (u.vis, vec![(self.holds(&u.cfg), Box::new(move || self.resolve(m, &u.path, depth + 1)))]),
+            Item::Use(u) => (u.vis, vec![(self.holds(&u.cfg), Box::new(move || self.resolve(m, &u.path.names(), depth + 1)))]),
             // Another name for something.
             Item::Type { vis, cfg, alias, .. } if !alias.is_empty() => (*vis, other(cfg)),
             Item::Fn { vis, cfg, .. } | Item::Type { vis, cfg, .. } | Item::Value { vis, cfg, .. } => (*vis, own(cfg)),
             Item::Trait { vis, attrs, .. } => (*vis, own(&attrs.cfg)),
-            _ => (Vis::Private, other(&[])),
+            _ => (Vis::Private, other(&Trail::new())),
         }
     }
 
     /// What the path of a `use` in the module `m` leads to.
-    fn resolve(&self, m: usize, path: &[String], depth: usize) -> Meaning {
-        if !self.spend_on(path) {
+    fn resolve(&self, m: usize, path: &[&str], depth: usize) -> Meaning {
+        if !self.spend(path.iter().map(|name| name.len()).sum::<usize>() / 64) {
             return Meaning::Other;
         }
         let mut at = m;
         let mut rest = path;
         let mut from_here = false;
         while let Some((first, more)) = rest.split_first() {
-            at = match first.as_str() {
+            at = match *first {
                 "crate" => 0,
                 "self" => at,
                 "super" => match self.krate.modules[at].parent {
@@ -636,16 +637,16 @@ impl Names<'_, '_> {
             _ => (first, more, false),
         };
         // A glob or a macro that gave the name of a crate would make it ambiguous, which rustc refuses.
-        let is_the_crate = is_std(first) && !from_here && (external || !self.tables[at].items.contains_key(first.as_str()));
+        let is_the_crate = is_std(first) && !from_here && (external || !self.tables[at].items.contains_key(first));
         let mut meaning = match () {
-            () if is_the_crate => Meaning::Std(vec![first.clone()]),
+            () if is_the_crate => Meaning::Std(vec![(*first).to_string()]),
             () if external => return Meaning::Other,
             () => self.lookup(at, first, false, depth).unwrap_or(Meaning::Other),
         };
         for name in more {
             meaning = match meaning {
                 Meaning::Std(mut path) => {
-                    path.push(name.clone());
+                    path.push((*name).to_string());
                     Meaning::Std(path)
                 }
                 Meaning::Module(t) => self.lookup(t, name, false, depth + 1).unwrap_or(Meaning::Other),
@@ -673,7 +674,7 @@ impl Names<'_, '_> {
         for glob in &table.globs {
             all &= match (self.holds(&glob.cfg), glob.vis == Vis::Public) {
                 (Some(false), _) => true,
-                (Some(true), public) => match self.resolve(m, &glob.path, 1) {
+                (Some(true), public) => match self.resolve(m, &glob.path.names(), 1) {
                     Meaning::Module(t) if public => self.given(t, seen, names, globs),
                     Meaning::Std(path) if public => {
                         globs.insert(path);
@@ -727,7 +728,14 @@ mod tests {
         let files = Memory::new(all);
         let on: BTreeSet<String> = features.iter().map(ToString::to_string).collect();
         let text = |path: &Path| files.text(path);
-        exports(Path::new(""), &files, &on, &text, &|_, text| outline(text, 2024), &super::Suspects::default())
+        exports(
+            Path::new(""),
+            (&files, &crate::krate::Cut::default()),
+            &on,
+            &text,
+            &|_, text| outline(text, 2024),
+            &super::Suspects::default(),
+        )
     }
 
     /// What a library of `files` hands on of `Instant` and `sleep`, as `path = item`.

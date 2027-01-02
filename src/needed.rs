@@ -18,6 +18,7 @@ use crate::Config;
 use crate::builds::Features;
 use crate::conf::{self, Outside, Place};
 use crate::files::{Files, Listing, SKIPPED, named, named_in, skipped};
+use crate::krate::Cut;
 use crate::manifest::{self, path_dependencies};
 use crate::modtree::inside;
 use crate::units::Units;
@@ -175,6 +176,21 @@ impl Members {
         self.any || self.dirs.contains(dir)
     }
 
+    /// The directories of the packages that are known, and the root's.
+    pub(crate) fn dirs(&self) -> &BTreeSet<PathBuf> {
+        &self.dirs
+    }
+
+    /// The directory of the package that `cargo metadata` has first: that of the first entry of `members` with one, or the root's.
+    pub(crate) fn first(&self, files: &dyn Files) -> Option<PathBuf> {
+        let root = files.root();
+        let named = self.patterns.iter().find_map(|pattern| {
+            let dirs = if pattern.components().any(is_pattern) { expand(pattern, root, files) } else { vec![pattern.clone()] };
+            dirs.into_iter().find(|dir| self.dirs.contains(dir))
+        });
+        named.or_else(|| self.dirs.contains(root).then(|| root.to_path_buf()))
+    }
+
     /// Whether `dir`, which couldn't be listed, may be a member or hold one.
     pub(crate) fn may_be_in(&self, dir: &Path) -> bool {
         let fits = |pattern: &Path| {
@@ -222,6 +238,8 @@ pub(crate) struct Whole<'f> {
     pub(crate) units: Option<Units>,
     /// The clippy configuration outside of the tree, once a package asked for it.
     conf_outside: OnceLock<Option<Outside>>,
+    /// What the run leaves out of its crates.
+    pub(crate) cut: Cut,
 }
 
 /// The packages of `source` that `cargo vendor` wrote and that aren't members.
@@ -256,6 +274,7 @@ impl<'f> Whole<'f> {
             environment: Features::new(),
             units: None,
             conf_outside: OnceLock::new(),
+            cut: Cut::default(),
         };
         let mut links: HashSet<PathBuf> = HashSet::new();
         whole.link(&own_links, &mut links);

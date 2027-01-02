@@ -7,7 +7,7 @@
 
 use super::{Place, bare};
 use crate::nesting;
-use crate::source::{head_start, own_attrs};
+use crate::source::{head_start, in_tests_within, own_attrs};
 use crate::work::{counted, metered, step};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, AstToken, HasArgList, HasName};
@@ -19,7 +19,26 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Deref;
 
 /// What takes a finding in arguments: the lint, where, the message and the attributes above it in the arguments.
-pub(super) type Inner<'a> = dyn FnMut(Lint, TextSize, Cow<'static, str>, Vec<String>) + 'a;
+pub(super) type Inner<'a> = dyn FnMut(Lint, TextSize, Cow<'static, str>, Above) + 'a;
+
+/// What is around a finding within a macro's arguments.
+#[derive(Default)]
+pub(super) struct Above {
+    /// The attributes, outermost first.
+    pub(super) attrs: Vec<String>,
+    /// The one build that has the finding, as a [`super::BuildSink`] is told.
+    pub(super) build: Option<bool>,
+    /// Where the node that the finding is on ends, when a lint gave one.
+    pub(super) end: Option<TextSize>,
+    /// As [`crate::tokens::Scope::in_tests`].
+    pub(super) in_tests: Option<bool>,
+}
+
+impl From<Vec<String>> for Above {
+    fn from(attrs: Vec<String>) -> Above {
+        Above { attrs, ..Above::default() }
+    }
+}
 
 /// What a macro makes of its arguments.
 #[derive(Clone, Copy)]
@@ -661,28 +680,10 @@ pub(super) fn check(
 ) {
     let depth = outside.map_or(0, |p| p.depth + 1);
     metered("useless_concat", || {
-        super::idioms::macro_call(call, name, own, &mut |lint, start, message| sink(lint, start, message, Vec::new()));
+        super::idioms::macro_call(call, name, own, &mut |lint, start, message| sink(lint, start, message, Above::default()));
     });
     super::uses::macro_call(call, name, tree, config, own, outside, sink);
-    metered("missing_assert_message", || {
-        if super::constructs::assertion(call, name, tree, config, own, outside) {
-            sink(Lint::MissingAssertMessage, head_start(call), super::constructs::NO_MESSAGE.into(), Vec::new());
-        }
-    });
-    if config.on.has(Lint::FiletypeIsFile) {
-        metered("std_values", || {
-            if super::std_values::assertion(call, name, tree, config, own, outside) {
-                sink(Lint::FiletypeIsFile, head_start(call), super::std_values::DENIES.into(), Vec::new());
-            }
-        });
-    }
-    if config.on.has(Lint::DebugAssertWithMutCall) {
-        metered("debug_assert_with_mut_call", || {
-            for (start, message) in super::assertions::check(call, name, tree, config, own, outside) {
-                sink(Lint::DebugAssertWithMutCall, start, message.into(), Vec::new());
-            }
-        });
-    }
+    assertions(call, name, tree, config, own, outside, sink);
     let Some(takes) = takes(bare(name.text())) else { return };
     let printing = super::idioms::print::format_index(bare(name.text())).is_some();
     let (points, points_within) =
@@ -690,6 +691,8 @@ pub(super) fn check(
     let walk = points_within
         || may_find(tree, takes, config)
         || has_a_placeholder(tree, takes)
+        || super::self_names::may_find(tree, outside)
+        || super::rest_patterns::may_find(tree)
         || super::flow::may_find(name.text(), tree, config)
         || super::uses::may_find(tree, config, own, outside.is_none());
     if depth >= DEEPEST || !(walk || printing || points) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
@@ -708,14 +711,14 @@ pub(super) fn check(
             super::idioms::print::check(call, name, wrapper, &place, &in_file, &mut |lint, start, message| {
                 // The attributes around the call, inside these arguments, are those of the print lints.
                 let above = if matches!(lint, Lint::PrintStdout | Lint::PrintStderr) { attrs(call) } else { Vec::new() };
-                sink(lint, start, message, above);
+                sink(lint, start, message, above.into());
             });
         });
     }
     if let (Some(format), Some(wrapper)) = (format, &printed_by) {
         formatted(wrapper, &place, format, config, own, [points, printing], &mut |lint, start, message| {
             if let Some(start) = in_file(start) {
-                sink(lint, start, message.into(), Vec::new());
+                sink(lint, start, message.into(), Above::default());
             }
         });
     }
@@ -724,17 +727,18 @@ pub(super) fn check(
     }
     let unexpected = config.on.has(Lint::UnexpectedCfgs);
     for node in super::walk::nodes(&root, super::wants_in_arguments) {
-        // A finding that one build alone has is none in a macro's arguments: the lints that give one leave it alone there.
-        super::check(&node, config, own, Some(&place), &mut |lint, at, start, message, _| {
+        super::check(&node, config, own, Some(&place), &mut |lint, at, start, message, build| {
             if let Some(start) = in_file(start) {
-                sink(lint, start, message, attrs(at));
+                let attrs = attrs(at);
+                let in_tests = in_tests_within(lint, at);
+                sink(lint, start, message, Above { attrs, build, end: in_file(at.text_range().end()), in_tests });
             }
         });
         if unexpected && matches!(node.kind(), SyntaxKind::ATTR | SyntaxKind::MACRO_CALL) {
             metered("unexpected_cfgs", || {
                 super::unexpected_cfgs::check(&node, config, own, &mut |at, start, message, under| {
                     if let Some(start) = in_file(start) {
-                        sink(Lint::UnexpectedCfgs, start, message, attrs(at).into_iter().chain(under).collect());
+                        sink(Lint::UnexpectedCfgs, start, message, attrs(at).into_iter().chain(under).collect::<Vec<_>>().into());
                     }
                 });
             });
@@ -745,18 +749,64 @@ pub(super) fn check(
             if name.text() == "dbg" {
                 super::dbg_call(&node, own, &mut |lint, at, start, message| {
                     if let Some(start) = in_file(start) {
-                        sink(lint, start, message, attrs(at));
+                        sink(lint, start, message, attrs(at).into());
                     }
                 });
             }
             check(&node, &name, &tree, config, own, Some(&place), &mut |lint, start, message, inner| {
                 if let Some(start) = in_file(start) {
-                    let mut above = attrs(&node);
-                    above.extend(inner);
-                    sink(lint, start, message, above);
+                    let mut attrs = attrs(&node);
+                    let in_tests = inner.in_tests.map(|is| is || in_tests_within(lint, &node) == Some(true));
+                    attrs.extend(inner.attrs);
+                    sink(lint, start, message, Above { attrs, build: inner.build, end: inner.end.and_then(in_file), in_tests });
                 }
             });
         }
+    }
+}
+
+/// Run the lints on `assert!` and its kin, on the call as a whole.
+fn assertions(
+    call: &SyntaxNode,
+    name: &SyntaxToken,
+    tree: &SyntaxNode,
+    config: &Config,
+    own: &OwnMacros<'_>,
+    outside: Option<&Place<'_>>,
+    sink: &mut Inner<'_>,
+) {
+    metered("missing_assert_message", || {
+        if super::constructs::assertion(call, name, tree, config, own, outside) {
+            sink(Lint::MissingAssertMessage, head_start(call), super::constructs::NO_MESSAGE.into(), Above::default());
+        }
+    });
+    if config.on.has(Lint::FiletypeIsFile) {
+        metered("std_values", || {
+            if super::std_values::assertion(call, name, tree, config, own, outside) {
+                sink(Lint::FiletypeIsFile, head_start(call), super::std_values::DENIES.into(), Above::default());
+            }
+        });
+    }
+    if config.on.has(Lint::DebugAssertWithMutCall) {
+        metered("debug_assert_with_mut_call", || {
+            for (start, message) in super::assertions::check(call, name, tree, config, own, outside) {
+                sink(Lint::DebugAssertWithMutCall, start, message.into(), Above::default());
+            }
+        });
+    }
+    if config.on.has(Lint::AssertionsOnResultStates) {
+        metered("assertions_on_result_states", || {
+            if let Some(message) = super::result_states::check(call, name, tree, config, own, outside) {
+                sink(Lint::AssertionsOnResultStates, head_start(call), message.into(), Above::default());
+            }
+        });
+    }
+    if config.on.has(Lint::FloatCmpConst) {
+        metered("float_consts", || {
+            if super::float_consts::assertion(call, name, tree, config, own, outside) {
+                sink(Lint::FloatCmpConst, head_start(call), super::float_consts::MESSAGE.into(), Above::default());
+            }
+        });
     }
 }
 
@@ -938,6 +988,7 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
     let names = super::naming::is_on();
     let sequences = super::groupings::is_on();
     let paths = super::absolute_paths::is_on();
+    let crates = super::std_crates::is_on();
     let (mut operations, mut colons) = (0, 0);
     // A name that is too short, and what may bind it.
     let (mut short, mut pattern) = (false, matches!(takes, Takes::Pattern));
@@ -1009,7 +1060,8 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
             || of_a_family(families, &token, last, solid, config)
             || (names && super::naming::may_matter(kind, solid))
             || (sequences && operations >= super::groupings::FEWEST)
-            || (paths && super::absolute_paths::may_matter(colons, config));
+            || (paths && super::absolute_paths::may_matter(colons, config))
+            || (crates && kind == K::IDENT && super::std_crates::may_matter(text));
         if found
             || (short && pattern)
             || ((shift || bits > 0) && arithmetic)
@@ -1074,7 +1126,7 @@ fn any_placeholder(part: &<GreenNode as Deref>::Target, start: TextSize, format:
 }
 
 /// Which of the families that [`of_a_family`] asks are on, in its order.
-fn families_on(config: &Config) -> [bool; 19] {
+fn families_on(config: &Config) -> [bool; 22] {
     let any_on = |lints: &[Lint]| lints.iter().any(|lint| config.on.has(*lint));
     [
         super::restrictions::is_on(),
@@ -1092,6 +1144,9 @@ fn families_on(config: &Config) -> [bool; 19] {
         super::handling::is_on(),
         super::locals::is_on(),
         super::wild_enums::is_on(),
+        super::float_consts::is_on(),
+        super::slice_asserts::is_on(),
+        super::tuple_arrays::is_on(),
         any_on(super::cases::LINTS),
         any_on(super::leftovers::LINTS),
         any_on(super::unused::LINTS),
@@ -1100,7 +1155,7 @@ fn families_on(config: &Config) -> [bool; 19] {
 }
 
 /// May `token` matter to a family that is `on`? `last` is the token before it, and `solid` the one before that is no space.
-fn of_a_family(on: [bool; 19], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
+fn of_a_family(on: [bool; 22], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
     let (kind, text) = (token.kind(), token.text());
     let [
         restricted,
@@ -1118,6 +1173,9 @@ fn of_a_family(on: [bool; 19], token: &SyntaxToken, last: SyntaxKind, solid: Syn
         handling,
         locals,
         enums,
+        compared,
+        slices,
+        pairs,
         cases,
         leftovers,
         unused,
@@ -1138,6 +1196,9 @@ fn of_a_family(on: [bool; 19], token: &SyntaxToken, last: SyntaxKind, solid: Syn
         || (handling && super::handling::may_matter(kind, text))
         || (locals && super::locals::may_matter(kind))
         || (enums && super::wild_enums::may_matter(kind))
+        || (compared && super::float_consts::may_matter(token, last))
+        || (slices && super::slice_asserts::may_matter(token, solid))
+        || (pairs && super::tuple_arrays::may_matter(token, solid))
         || (cases && super::cases::may_matter(kind, text, solid))
         || (leftovers && super::leftovers::may_matter(kind, text, last, solid))
         || (unused && super::unused::may_matter(token, solid))

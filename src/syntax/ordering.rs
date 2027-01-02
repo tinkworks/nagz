@@ -1,13 +1,14 @@
 //! `arbitrary_source_item_ordering` of clippy's `restriction` group: whether the items of a module, the fields of a struct, the variants of an enum
 //! and the items of a trait or an `impl` are in the order that `clippy.toml` says, or clippy's own.
 //!
-//! Ported from clippy's file of its name (rust-clippy at `rust-1.100.0`). Each is compared with the one before it alone. Where it isn't known what
-//! is there, for a `cfg` or for a macro that writes items, the one after is compared with nothing.
+//! Ported from clippy's file of its name (rust-clippy at `rust-1.100.0`). Each is compared with the one before it alone, in the build
+//! without `cfg(test)` and in the one with it. Where it isn't known what is there, for another `cfg` or for a macro, the one after is compared with nothing.
 
 use super::scan::wanted;
-use super::{Place, Sink, bare, leading};
+use super::{BuildSink, OneBuild, Place, Sink, bare, leading};
+use crate::expansion::Expanded;
 use crate::order_options::OrderOptions;
-use crate::source::{head_start, own_attrs, predicate};
+use crate::source::{head_start, is_test_attr, keeps, may_give, own_attrs, predicate};
 use crate::syntax::arguments::{OwnMacros, is_known_std};
 use crate::syntax::constructs::is_checked;
 use crate::syntax::restrictions::gives_a_cfg;
@@ -18,6 +19,7 @@ use ra_ap_syntax::{GreenNode, NodeOrToken, SyntaxKind, SyntaxNode, TextRange, Te
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 
 /// The lints of this module.
@@ -32,67 +34,79 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
 }
 
 /// Run the lint on `node`.
-pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    use SyntaxKind as K;
+pub(super) fn check(
+    node: &SyntaxNode,
+    config: &Config,
+    own: &OwnMacros<'_>,
+    outside: Option<&Place<'_>>,
+    one_build: &OneBuild,
+    sink: &mut Sink<'_>,
+) {
     if !wants(node.kind()) || outside.is_some() || own.is_within() || !wanted(LINT) {
         return;
     }
-    let order = &config.items.order;
-    let category = match node.kind() {
-        K::ENUM => "enum",
-        K::IMPL => "impl",
-        K::STRUCT => "struct",
-        K::TRAIT => "trait",
-        _ => "module",
-    };
-    if !order.is_ordered(category) {
+    At { node, config, own, order: &config.items.order, written: None }.check(one_build, sink);
+}
+
+/// Run the lint again on what has a macro's call among its items: what is after one is compared with what `written` says that it writes. It says what
+/// [`check`] does there too.
+pub(crate) fn after_calls(written: &[Expanded], config: &Config, own: &OwnMacros<'_>, sink: &mut BuildSink<'_>) {
+    if !config.on.has(LINT) {
         return;
     }
-    // Whether the code is there is asked where there is something to say, once.
-    let is_there = OnceCell::new();
-    let sink: &mut Sink<'_> = &mut |lint, at: &SyntaxNode, start, message| {
-        if *is_there.get_or_init(|| is_checked(node, config, None)) {
-            sink(lint, at, start, message);
-        }
-    };
-    let cx = At { node, config, own, order };
-    match node.kind() {
-        K::MODULE | K::SOURCE_FILE => cx.module(sink),
-        // Another language may say how it is laid out.
-        _ if leading(node).next().is_some()
-            && own_attrs(node).any(|a| a.starts_with("repr(") || (a.starts_with("cfg_attr(") && a.contains("repr"))) => {}
-        K::ENUM => cx.members(K::VARIANT_LIST, K::VARIANT, sink),
-        K::STRUCT => cx.members(K::RECORD_FIELD_LIST, K::RECORD_FIELD, sink),
-        K::TRAIT => {
-            if ast::Trait::cast(node.clone()).is_some_and(|t| t.auto_token().is_none()) {
-                cx.associated("trait", sink);
-            }
-        }
-        _ => {
-            let is_of_a_trait = ast::Impl::cast(node.clone()).is_some_and(|i| i.trait_().is_some());
-            if !(is_of_a_trait && order.as_in_the_trait) {
-                cx.associated("impl", sink);
-            }
-        }
+    let of_a_list = |made: &&Expanded| made.of == made.call && made.call.parent().is_some_and(|list| is_a_list(list.kind()));
+    let mut lists: Vec<SyntaxNode> = written.iter().filter(of_a_list).filter_map(|made| made.call.parent()).collect();
+    lists.dedup();
+    if lists.is_empty() {
+        return;
+    }
+    let by_call: HashMap<&SyntaxNode, &Expanded> = written.iter().map(|made| (&made.of, made)).collect();
+    let mut seen = HashSet::new();
+    for list in lists.into_iter().filter(|list| seen.insert(list.clone())) {
+        let node = if list.kind() == SyntaxKind::SOURCE_FILE { Some(list) } else { list.parent() };
+        let Some(node) = node.filter(|n| wants(n.kind())) else { continue };
+        let one_build = OneBuild::default();
+        let sink: &mut Sink<'_> = &mut |lint, at: &SyntaxNode, start, message| sink(lint, at, start, message, one_build.0.get());
+        At { node: &node, config, own, order: &config.items.order, written: Some(&by_call) }.check(&one_build, sink);
     }
 }
 
-/// Is something with attributes there?
-#[derive(PartialEq, Eq)]
+/// Is a node of `kind` one that has the items of a module, a trait or an `impl`?
+fn is_a_list(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::ASSOC_ITEM_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE)
+}
+
+/// Is something with attributes there, in one of the builds?
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Presence {
     There,
     Gone,
     Unknown,
 }
 
-/// What may be right before the next one: `None` is nothing, or something that isn't known. More than one, after some that aren't in every build.
+/// [`Presence`] in the build without `cfg(test)` and in the one with it: clippy looks at each by itself.
+type InBuilds = [Presence; 2];
+
+/// What is there wherever the code around it is.
+const THERE: InBuilds = [Presence::There; 2];
+
+/// What `#[test]` is on.
+const A_TEST: InBuilds = [Presence::Gone, Presence::There];
+
+/// Is what is `inner` by itself there where what it is in is `outer`?
+fn within(outer: InBuilds, inner: InBuilds) -> InBuilds {
+    [0, 1].map(|build| match (outer[build], inner[build]) {
+        (Presence::Gone, _) | (_, Presence::Gone) => Presence::Gone,
+        (Presence::There, Presence::There) => Presence::There,
+        _ => Presence::Unknown,
+    })
+}
+
+/// What may be right before the next one in a build: `None` is nothing, or something that isn't known. More than one, after some that may be there.
+#[derive(Clone)]
 struct Before<T>(Vec<Option<T>>);
 
 impl<T> Before<T> {
-    fn new() -> Before<T> {
-        Before(vec![None])
-    }
-
     /// The message that all of them have about the next one, if they have the same.
     fn say<M: PartialEq>(&self, about: impl Fn(&T) -> Option<M>) -> Option<M> {
         let mut all = self.0.iter().map(|one| one.as_ref().and_then(&about));
@@ -100,17 +114,47 @@ impl<T> Before<T> {
         all.all(|other| other.as_ref() == Some(&first)).then_some(first)
     }
 
-    /// The next one is `this`, where it is there.
-    fn then(&mut self, this: T, presence: &Presence) {
-        if *presence == Presence::There {
+    /// The next one is `this`, or something that isn't known, where it is there.
+    fn then(&mut self, this: Option<T>, presence: Presence) {
+        match presence {
+            Presence::Gone => return,
+            Presence::There => self.0.clear(),
+            Presence::Unknown => {}
+        }
+        // What isn't known stands for anything.
+        if this.is_none() {
             self.0.clear();
         }
-        self.0.push(Some(this));
+        self.0.push(this);
+    }
+}
+
+/// [`Before`] in both builds: the second is there where it isn't the same as the first.
+struct Both<T>(Before<T>, Option<Before<T>>);
+
+impl<T: Clone> Both<T> {
+    fn new() -> Both<T> {
+        Both(Before(vec![None]), None)
     }
 
-    /// Something may be there that isn't known.
-    fn then_unknown(&mut self) {
-        self.0 = vec![None];
+    /// What each build says about the next one, which `is` says whether it has.
+    fn say<M: PartialEq + Clone>(&self, is: InBuilds, about: impl Fn(&T) -> Option<M>) -> [Option<M>; 2] {
+        let [without, with] = is.map(|p| p == Presence::There);
+        let first = if without || (with && self.1.is_none()) { self.0.say(&about) } else { None };
+        let second = if with { self.1.as_ref().map_or_else(|| first.clone(), |test| test.say(&about)) } else { None };
+        [first.filter(|_| without), second]
+    }
+
+    fn then(&mut self, this: Option<T>, is: InBuilds) {
+        if is == THERE {
+            self.1 = None;
+        } else if is[0] != is[1] && self.1.is_none() {
+            self.1 = Some(self.0.clone());
+        }
+        if let Some(test) = &mut self.1 {
+            test.then(this.clone(), is[1]);
+        }
+        self.0.then(this, is[0]);
     }
 }
 
@@ -174,6 +218,13 @@ impl<'g> Child<'g> {
         attributes.any(|attribute| has_a_word(attribute, is_it))
     }
 
+    /// Are its attributes with the word `test` all `#[test]`, and not `#[tokio::test]` or the like?
+    fn is_a_plain_test(self) -> bool {
+        let nodes = self.green.children().filter_map(NodeOrToken::into_node);
+        let mut of_tests = nodes.filter(|n| SyntaxKind::from(n.kind().0) == SyntaxKind::ATTR && has_a_word(n, |word| word == "test"));
+        of_tests.all(|attribute| usize::from(attribute.text_len()) == "#[test]".len())
+    }
+
     /// The node of it in `list`.
     fn node(self, list: &SyntaxNode) -> Option<SyntaxNode> {
         list.child_or_token_at_range(TextRange::at(self.start, self.green.text_len())).and_then(NodeOrToken::into_node)
@@ -188,7 +239,11 @@ fn has_a_word(node: &Green, is_it: fn(&str) -> bool) -> bool {
     })
 }
 
-/// What an item of a module is compared by.
+/// What takes a message for the build without `cfg(test)` and for the one with it, and its place.
+type Says<'a> = dyn FnMut(TextSize, [Option<Cow<'static, str>>; 2]) + 'a;
+
+/// What an item of a module, a trait or an `impl` is compared by.
+#[derive(Clone)]
 struct Item<'g> {
     group: usize,
     is_sorted: bool,
@@ -197,133 +252,234 @@ struct Item<'g> {
     start: TextSize,
 }
 
+impl Item<'_> {
+    fn owned(self) -> Item<'static> {
+        Item { name: Cow::Owned(self.name.into_owned()), ..self }
+    }
+}
+
 struct At<'a> {
     node: &'a SyntaxNode,
     config: &'a Config,
     own: &'a OwnMacros<'a>,
     order: &'a OrderOptions,
+    /// What each call writes, by the call: `None` where that isn't asked.
+    written: Option<&'a HashMap<&'a SyntaxNode, &'a Expanded>>,
 }
 
 impl At<'_> {
-    /// Is `child` of `list`, in what is looked at, in every build that this is in?
-    fn presence(&self, child: Child<'_>, list: &SyntaxNode) -> Presence {
-        // Most attributes say nothing of it, and a test's says it by its name.
-        if !child.has_an_attribute_with(|word| matches!(word, "cfg" | "cfg_attr")) {
-            return if child.has_an_attribute_with(|word| word == "test") { Presence::Unknown } else { Presence::There };
+    fn check(&self, one_build: &OneBuild, sink: &mut Sink<'_>) {
+        use SyntaxKind as K;
+        let Self { node, config, order, .. } = *self;
+        let category = match node.kind() {
+            K::ENUM => "enum",
+            K::IMPL => "impl",
+            K::STRUCT => "struct",
+            K::TRAIT => "trait",
+            _ => "module",
+        };
+        if !order.is_ordered(category) {
+            return;
         }
-        let Some(node) = child.node(list) else { return Presence::Unknown };
-        let mut all = Presence::There;
+        // Whether the code is there is asked where there is something to say, once.
+        let is_there = OnceCell::new();
+        let say: &mut Says<'_> = &mut |start, message| {
+            if *is_there.get_or_init(|| is_checked(node, config, None)) {
+                let said = |message| (LINT, node.clone(), start, message);
+                one_build.report(message.map(|m| m.map(said)), sink);
+            }
+        };
+        match node.kind() {
+            K::MODULE | K::SOURCE_FILE => self.module(say),
+            // Another language may say how it is laid out.
+            _ if leading(node).next().is_some()
+                && own_attrs(node).any(|a| a.starts_with("repr(") || (a.starts_with("cfg_attr(") && a.contains("repr"))) => {}
+            K::ENUM => self.members(K::VARIANT_LIST, K::VARIANT, say),
+            K::STRUCT => self.members(K::RECORD_FIELD_LIST, K::RECORD_FIELD, say),
+            K::TRAIT => {
+                if ast::Trait::cast(node.clone()).is_some_and(|t| t.auto_token().is_none()) {
+                    self.associated("trait", say);
+                }
+            }
+            _ => {
+                let is_of_a_trait = ast::Impl::cast(node.clone()).is_some_and(|i| i.trait_().is_some());
+                if !(is_of_a_trait && order.as_in_the_trait) {
+                    self.associated("impl", say);
+                }
+            }
+        }
+    }
+
+    /// Which builds have `child` of `list`, of those that this is in? Clippy passes over an item of a module that has a `cfg(test)`, by a
+    /// `cfg_attr` too: that is as if it weren't there.
+    fn presence(&self, child: Child<'_>, list: &SyntaxNode) -> InBuilds {
+        // Most attributes say nothing of it, and a test's says it by its name: no node is made for these.
+        if !child.has_an_attribute_with(|word| matches!(word, "cfg" | "cfg_attr")) {
+            return if !child.has_an_attribute_with(|word| word == "test") {
+                THERE
+            } else if child.is_a_plain_test() {
+                A_TEST
+            } else {
+                [Presence::Unknown; 2]
+            };
+        }
+        let Some(node) = child.node(list) else { return [Presence::Unknown; 2] };
+        let is_passed_over =
+            child.kind != SyntaxKind::MACRO_CALL && matches!(self.node.kind(), SyntaxKind::MODULE | SyntaxKind::SOURCE_FILE);
+        let here = |when: &str| self.config.surely_here(when, true);
+        let mut all = THERE;
         for attribute in own_attrs(&node) {
-            // The build with the tests has a test, and the other hasn't.
-            if gives_a_cfg(&attribute) || attribute == "test" {
-                return Presence::Unknown;
+            if is_passed_over && may_give(&attribute, "cfg(test)", &|when| here(when) == Some(false)) {
+                // It is only known to be passed over where each predicate is known to hold.
+                let is_given = may_give(&attribute, "cfg(test)", &|when| here(when) != Some(true));
+                all = within(all, [Presence::There, if is_given { Presence::Gone } else { Presence::Unknown }]);
             }
-            let Some(when) = predicate(&attribute) else { continue };
-            match [false, true].map(|test| self.config.surely_here(when, test)) {
-                [Some(false), Some(false)] => return Presence::Gone,
-                [Some(true), Some(true)] => {}
-                _ => all = Presence::Unknown,
-            }
+            let is = if attribute == "test" {
+                A_TEST
+            } else if predicate(&attribute).is_some() || gives_a_cfg(&attribute) {
+                [false, true].map(|test| match keeps(&attribute, &|when| self.config.surely_here(when, test)) {
+                    Some(true) => Presence::There,
+                    Some(false) => Presence::Gone,
+                    None => Presence::Unknown,
+                })
+            } else if is_test_attr(&attribute) {
+                [Presence::Unknown; 2]
+            } else {
+                continue;
+            };
+            all = within(all, is);
         }
         all
     }
 
+    /// What the macro's call `call`, which `is` says whether a build has, puts among the items, in their order: `None` for what isn't known.
+    fn written_by(&self, call: &SyntaxNode, is: InBuilds, out: &mut Vec<(Option<Item<'static>>, InBuilds)>) {
+        let known = self.written.and_then(|written| written.get(call)).filter(|made| !made.has_a_library_s());
+        let Some((made, list)) = known.and_then(|made| Some((made, made.list()?))) else {
+            out.push((None, is));
+            return;
+        };
+        for child in Child::all(list.green(), list.text_range().start()) {
+            let Some(node) = child.node(&list).filter(|node| made.writes(node)) else { continue };
+            if child.kind == SyntaxKind::MACRO_CALL {
+                self.written_by(&node, within(is, self.presence(child, &list)), out);
+            } else if let Some(item) = self.read(child, &list) {
+                out.push((Some(item.owned()), within(is, self.presence(child, &list))));
+            }
+        }
+    }
+
     /// The nodes of `kind` in the list of the kind `list`, by their names, in the order of the alphabet.
-    fn members(&self, list: SyntaxKind, kind: SyntaxKind, sink: &mut Sink<'_>) {
+    fn members(&self, list: SyntaxKind, kind: SyntaxKind, say: &mut Says<'_>) {
         let Some(list) = self.node.children().find(|n| n.kind() == list) else { return };
-        let mut before = Before::new();
+        let mut before = Both::new();
         for member in Child::all(list.green(), list.text_range().start()).filter(|c| c.kind == kind) {
-            let presence = self.presence(member, &list);
-            if presence == Presence::Gone {
-                continue;
-            }
+            let is = self.presence(member, &list);
             let Some((name, start)) = member.name() else { return };
-            if presence == Presence::There && before.say(|b| (*b > name).then_some(())).is_some() {
-                sink(LINT, self.node, start, ALPHABET.into());
+            let wrong = before.say(is, |b| (*b > name).then_some(()));
+            if wrong != [None; 2] {
+                say(start, wrong.map(|w| w.map(|()| ALPHABET.into())));
             }
-            before.then(name, &presence);
+            before.then(Some(name), is);
         }
     }
 
     /// The items of a trait or an `impl`, which is the category `of`.
-    fn associated(&self, of: &str, sink: &mut Sink<'_>) {
+    fn associated(&self, of: &str, say: &mut Says<'_>) {
         let Some(list) = self.node.children().find(|n| n.kind() == SyntaxKind::ASSOC_ITEM_LIST) else { return };
-        let mut before = Before::new();
-        for item in Child::all(list.green(), list.text_range().start()) {
-            let kind = match item.kind {
-                SyntaxKind::CONST => "const",
-                SyntaxKind::TYPE_ALIAS => "type",
-                SyntaxKind::FN => "fn",
-                SyntaxKind::MACRO_CALL => {
-                    before.then_unknown();
-                    continue;
-                }
-                _ => continue,
-            };
-            let presence = self.presence(item, &list);
-            if presence == Presence::Gone {
+        let mut before = Both::new();
+        for child in Child::all(list.green(), list.text_range().start()) {
+            if child.kind == SyntaxKind::MACRO_CALL {
+                self.pass_call(child, &list, &mut before);
                 continue;
             }
-            let Some((name, start)) = item.name() else { return };
-            let this = (self.order.place_of(kind), name);
+            let Some(this) = self.associated_item(child) else { continue };
+            let is = self.presence(child, &list);
             // Whether it is the name that is wrong, or the kind.
-            let wrong = before.say(|b: &(usize, &str)| match b.0.cmp(&this.0) {
-                Ordering::Equal => (b.1 > this.1).then_some(true),
+            let wrong = before.say(is, |b: &Item<'_>| match b.group.cmp(&this.group) {
+                Ordering::Equal => (b.name > this.name).then_some(true),
                 Ordering::Greater => Some(false),
                 Ordering::Less => None,
             });
-            match wrong.filter(|_| presence == Presence::There) {
-                Some(true) => sink(LINT, self.node, start, ALPHABET.into()),
-                Some(false) => {
-                    let message = format!("incorrect ordering of {of} items (defined order: {})", self.order.printed());
-                    let start = item.node(&list).map_or(start, |n| head_start(&n));
-                    sink(LINT, self.node, start, message.into());
+            for is_name in [true, false] {
+                let of_this = wrong.map(|w| w == Some(is_name));
+                if of_this == [false; 2] {
+                    continue;
                 }
-                None => {}
+                let (start, message): (_, Cow<'static, str>) = if is_name {
+                    (this.start, ALPHABET.into())
+                } else {
+                    let message = format!("incorrect ordering of {of} items (defined order: {})", self.order.printed());
+                    (child.node(&list).map_or(this.start, |n| head_start(&n)), message.into())
+                };
+                say(start, of_this.map(|is| is.then(|| message.clone())));
             }
-            before.then(this, &presence);
+            before.then(Some(this), is);
         }
     }
 
-    fn module(&self, sink: &mut Sink<'_>) {
+    /// Something of a trait or an `impl`, by its kind and its name.
+    fn associated_item<'g>(&self, child: Child<'g>) -> Option<Item<'g>> {
+        let kind = match child.kind {
+            SyntaxKind::CONST => "const",
+            SyntaxKind::TYPE_ALIAS => "type",
+            SyntaxKind::FN => "fn",
+            _ => return None,
+        };
+        let (name, start) = child.name()?;
+        Some(Item { group: self.order.place_of(kind), is_sorted: true, is_use: false, name: Cow::Borrowed(name), start })
+    }
+
+    /// What `child` of `list` is compared by, where that is one of the node's items; `None` for one that clippy doesn't look at.
+    fn read<'g>(&self, child: Child<'g>, list: &SyntaxNode) -> Option<Item<'g>> {
+        match self.node.kind() {
+            SyntaxKind::MODULE | SyntaxKind::SOURCE_FILE => self.item(child, list),
+            _ => self.associated_item(child),
+        }
+    }
+
+    /// Go past the macro's call `child` of `list`: what it writes is before the next one.
+    fn pass_call(&self, child: Child<'_>, list: &SyntaxNode, before: &mut Both<Item<'_>>) {
+        let mut out = Vec::new();
+        match child.node(list) {
+            Some(call) => self.written_by(&call, self.presence(child, list), &mut out),
+            None => out.push((None, THERE)),
+        }
+        for (item, is) in out {
+            before.then(item, is);
+        }
+    }
+
+    fn module(&self, say: &mut Says<'_>) {
         let list = if self.node.kind() == SyntaxKind::MODULE {
             self.node.children().find(|n| n.kind() == SyntaxKind::ITEM_LIST)
         } else {
             Some(self.node.clone())
         };
         let Some(list) = list else { return };
-        let mut before = Before::new();
+        let mut before = Both::new();
         for child in Child::all(list.green(), list.text_range().start()) {
             if child.kind == SyntaxKind::MACRO_CALL {
                 // What a macro of std's writes is no item to clippy.
                 let call = child.node(&list).and_then(ast::MacroCall::cast);
                 if !call.is_some_and(|call| is_known_std(&call, self.own) || self.is_thread_local(&call)) {
-                    before.then_unknown();
+                    self.pass_call(child, &list, &mut before);
                 }
                 continue;
             }
             let Some(item) = self.item(child, &list) else { continue };
-            // Clippy passes over the tests.
-            if child.has_an_attribute_with(|word| word == "cfg")
-                && child.node(&list).is_some_and(|n| own_attrs(&n).any(|a| a == "cfg(test)"))
-            {
-                continue;
-            }
-            let presence = self.presence(child, &list);
-            if presence == Presence::Gone {
-                continue;
-            }
-            let message = before.say(|b: &Item<'_>| match b.group.cmp(&item.group) {
+            let is = self.presence(child, &list);
+            let wrong = before.say(is, |b: &Item<'_>| match b.group.cmp(&item.group) {
                 Ordering::Greater => Some("incorrect ordering of items (module item groupings specify another order)"),
                 Ordering::Equal => (!item.is_use && item.is_sorted && b.name > item.name).then_some(ALPHABET),
                 Ordering::Less => None,
             });
-            if let Some(message) = message.filter(|_| presence == Presence::There) {
+            if wrong != [None; 2] {
                 let is_an_impl = child.kind == SyntaxKind::IMPL;
                 let start = child.node(&list).filter(|_| is_an_impl).map_or(item.start, |n| head_start(&n));
-                sink(LINT, self.node, start, message.into());
+                say(start, wrong.map(|w| w.map(Cow::Borrowed)));
             }
-            before.then(item, &presence);
+            before.then(Some(item), is);
         }
     }
 
@@ -412,9 +568,10 @@ fn implemented(node: &SyntaxNode) -> Option<String> {
 }
 
 /// What the lint gets wrong ([`Lint::gap`]).
-pub(crate) const GAP: &str = "an item, a field or a variant under a `cfg` that isn't known to be on in every build here, and a `#[test]`, has no finding itself, and one after it has one \
-     only where it has one with it and without it; what is after a macro's call that isn't std's is compared with nothing; where `trait-impl-item-order` allows the order of the trait, an `impl` of \
-     one is left alone; the items that a macro writes, those in a macro's arguments, and those that an attribute macro writes or takes away";
+pub(crate) const GAP: &str = "an item, a field or a variant under a `cfg` that isn't known to be on or off here has no finding itself, and one after it has one only where it has one with it and \
+     without it; what is after a macro's call that isn't std's, of a library's macro or of one that isn't known, is compared with nothing; where `trait-impl-item-order` \
+     allows the order of the trait, an `impl` of one is left alone; the items that a macro writes have no finding themselves, nor have those in a macro's arguments, and those that an attribute macro \
+     writes or takes away; a `#[test]` in a target that has `harness = false`, where rustc takes the test away, is compared with what is before it and after it";
 
 #[cfg(test)]
 mod tests {
@@ -484,17 +641,95 @@ mod tests {
             ("struct S { c: u8, #[cfg(target_feature = \"avx\")] b: u8, a: u8 }", vec![57]),
             // Only with it.
             ("struct S { a: u8, #[cfg(target_feature = \"avx\")] c: u8, b: u8 }", vec![]),
-            ("const A: u8 = 1; #[test] fn t() {} struct S;", vec![]),
             // Only without it, and with nothing before it.
             ("struct S { c: u8, #[cfg(target_feature = \"avx\")] a: u8, b: u8 }", vec![]),
             ("#[cfg(target_feature = \"avx\")] fn f() {} struct S;", vec![]),
+            ("const A: u8 = 1; #[tokio::test] fn t() {} struct S;", vec![]),
             ("struct S { c: u8, #[cfg(any())] a: u8, b: u8 }", vec![40]),
             ("struct S { c: u8, #[cfg(feature = \"x\")] a: u8, b: u8 }", vec![48]),
-            // A macro may write anything.
+            // One that nagz doesn't have may write anything.
             ("fn f() {} m!(); struct S;", vec![]),
             ("impl S { fn b() {} m!(); fn a() {} }", vec![]),
         ] {
             assert_eq!(columns(text), at, "{text}");
+        }
+    }
+
+    /// #371: clippy has a finding on `S` in an integration test, and none in one with `harness = false` (2027-01-02). nagz has it in both.
+    /// #451: nor has it one on the test itself, which needs functions that are sorted (2027-01-02).
+    #[test]
+    fn a_test_without_the_harness_is_a_gap() {
+        assert_eq!(columns("const A: u8 = 1; #[test] fn t() {} struct S;"), [43]);
+        let mut config = Config::default();
+        config.apply_clippy_toml("module-items-ordered-within-groupings = \"all\"").expect("a valid file");
+        assert_eq!(places_with(LINT, "fn main() {}\n#[test]\nfn a() {}\n", config), [(3, 4)]);
+        let gap = "a `#[test]` in a target that has `harness = false`, where rustc takes the test away, is compared with what is before it and after it";
+        assert!(LINT.gap().contains(gap), "{}", LINT.gap());
+    }
+
+    #[test]
+    fn each_build_has_its_own_order() {
+        for (text, at) in [
+            ("#[cfg(not(test))] fn f() {} struct S;", vec![36]),
+            ("#[cfg(any(test, windows))] fn f() {} struct S;", vec![45]),
+            ("fn f() {} #[cfg(any(test, windows))] struct S;", vec![45]),
+            ("const A: u8 = 1; #[test] fn t() {} struct S;", vec![43]),
+            ("const A: u8 = 1; #[test] #[should_panic] fn t() {} struct S;", vec![59]),
+            // The first is there without the second, and the third is after either.
+            ("fn f() {} #[cfg(not(test))] struct S; const A: u8 = 1;", vec![36, 45]),
+            ("struct S { #[cfg(test)] c: u8, b: u8, #[cfg(not(test))] a: u8 }", vec![32, 57]),
+            ("enum E { #[cfg(not(test))] C, B, #[cfg(test)] A }", vec![31, 47]),
+            ("impl S { #[cfg(test)] fn c() {} fn b() {} #[cfg(not(test))] fn a() {} const Z: u8 = 1; }", vec![36, 64, 71]),
+            // By a `cfg_attr`.
+            ("#[cfg_attr(unix, cfg(windows))] fn f() {} struct S;", vec![]),
+            ("#[cfg_attr(unix, cfg(not(windows)))] fn f() {} struct S;", vec![55]),
+            ("#[cfg_attr(test, cfg(any()))] fn f() {} struct S;", vec![48]),
+            ("#[cfg_attr(target_feature = \"avx\", cfg(any()))] fn f() {} struct S;", vec![]),
+            // Clippy passes over the tests of a module, in the build where they are marked.
+            ("fn f() {} #[cfg_attr(all(), cfg(test))] struct S; fn e() {}", vec![]),
+            ("fn f() {} #[cfg_attr(test, cfg(test))] struct S;", vec![47]),
+            // It isn't known whether this one is marked.
+            ("fn f() {} #[cfg_attr(target_feature = \"avx\", cfg(test))] struct S; struct T;", vec![]),
+            ("fn f() {} #[cfg_attr(all(), cfg_attr(target_feature = \"avx\", cfg(test)))] struct S; struct T;", vec![]),
+            ("struct S { b: u8, #[cfg_attr(all(), cfg(test))] a: u8 }", vec![49]),
+            // No build has both.
+            ("#[cfg(test)] mod m { #[cfg(not(test))] fn f() {} struct S; }", vec![]),
+            ("#[cfg(not(test))] fn f() {} #[cfg(any(test, windows))] struct S;", vec![]),
+        ] {
+            assert_eq!(columns(text), at, "{text}");
+        }
+    }
+
+    #[test]
+    fn what_a_macro_writes_is_before_what_comes_after_its_call() {
+        const MACROS: &str = "macro_rules! f { ($n:ident) => { fn $n() {} }; } macro_rules! s { () => { struct G; }; } \
+                              macro_rules! fs { () => { fn g() {} s!(); }; } macro_rules! i { ($i:item) => { $i }; } \
+                              macro_rules! t { () => { #[cfg(not(test))] fn g() {} }; } macro_rules! d { () => { fn b(); }; } \
+                              macro_rules! n { () => {}; } macro_rules! nn { () => { n!(); n!(); }; }";
+        for (text, at) in [
+            ("mod m { f!(g); struct S; }", vec![23]),
+            ("mod m { fn f() {} s!(); struct T; }", vec![]),
+            ("mod m { fn f() {} s!(); const A: u8 = 1; }", vec![31]),
+            ("mod m { fs!(); struct T; }", vec![]),
+            ("mod m { fs!(); const A: u8 = 1; }", vec![22]),
+            ("mod m { i! { fn f() {} } struct S; }", vec![33]),
+            ("mod m { f!(_f); struct S; }", vec![]),
+            ("mod m { t!(); struct S; }", vec![22]),
+            ("mod m { #[cfg(windows)] f!(g); struct S; }", vec![]),
+            ("mod m { fn f() {} #[cfg(windows)] s!(); const A: u8 = 1; }", vec![47]),
+            ("struct S; impl S { f!(b); fn a() {} }", vec![30]),
+            ("trait T { d!(); fn a(); }", vec![20]),
+            // One that writes nothing.
+            ("mod m { fn f() {} n!(); struct S; }", vec![32]),
+            ("mod m { fn f() {} nn!(); struct S; }", vec![33]),
+            ("struct S; impl S { fn b() {} n!(); fn a() {} }", vec![39]),
+            // One that isn't known.
+            ("mod m { f!(g); other!(); struct S; }", vec![]),
+        ] {
+            // In a function, so that they aren't after the macros in a module.
+            let found = found(LINT, &format!("{MACROS} fn around() {{\n{text}\n}}"));
+            let columns: Vec<u32> = found.into_iter().map(|(line, column, _)| if line == 2 { column } else { 0 }).collect();
+            assert_eq!(columns, at, "{text}");
         }
     }
 

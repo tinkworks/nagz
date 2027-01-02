@@ -66,6 +66,21 @@ class Suggestions(unittest.TestCase):
         self.assertEqual({at[1] for at in missing}, {3})
 
 
+class OfThePackages(unittest.TestCase):
+    def test_a_message_has_the_place_that_nagz_gives(self):
+        def said(file, line, message):
+            span = {"file_name": file, "line_start": line, "is_primary": True}
+            helps = ["rename it", "for further information visit https://rust-lang.github.io/rust-clippy/x"]
+            children = [{"level": "help", "message": h, "spans": []} for h in helps]
+            return {"code": {"code": "clippy::negative_feature_names"}, "message": message, "spans": [span], "children": children}
+        theirs = [{"reason": "compiler-message", "message": said("/r/src/lib.rs", 0, "a")}, {"reason": "build-finished", "success": True}]
+        text = "\n".join(map(json.dumps, theirs))
+        key = ("clippy::negative_feature_names", "a", ("rename it",))
+        self.assertEqual(sb.said_of_packages(text).keys(), {key})
+        self.assertEqual(sb.said_of_packages(json.dumps(said("m/Cargo.toml", 7, "a"))), {key: ("m/Cargo.toml", 7)})
+        self.assertEqual(sb.parse_clippy(text, pathlib.Path("/r")), {("Cargo.toml", 0, "clippy::negative_feature_names")})
+
+
 class Compiled(unittest.TestCase):
     def test_what_clippy_read_is_the_files_of_the_dep_info_and_the_manifest(self):
         with tempfile.TemporaryDirectory() as d:

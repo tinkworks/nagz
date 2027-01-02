@@ -39,7 +39,7 @@ pub(super) fn is_on() -> bool {
 
 /// Run the lint on `node`.
 pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    if !wants(node.kind()) || !wanted(LINT) || own.is_within() || is_the_match_of_a_macro(node, outside) {
+    if !wants(node.kind()) || !wanted(LINT) || is_the_match_of_a_macro(node, outside) {
         return;
     }
     if !may_have_a_wildcard(node.green()) {

@@ -38,7 +38,7 @@ pub(crate) struct Names {
     /// `Option as ..` is somewhere: an import that gives `Option` another name.
     pub(crate) option_renamed: bool,
     /// Which of [`ON_DEMAND`] the file names, a bit for each: an attribute that sets the level of one does.
-    on_demand: u128,
+    on_demand: Bits,
     /// Four slashes are in a token: every comment that starts with them, which nearly no file has, and some strings.
     pub(crate) four_slashes: bool,
     /// The name of a constant isn't in upper case, which few files have.
@@ -53,11 +53,13 @@ pub(crate) struct Names {
 /// don't look where nothing does ([`wanted`]).
 pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::AbsolutePaths,
+    Lint::AllocInsteadOfCore,
     Lint::ArbitrarySourceItemOrdering,
     Lint::AsConversions,
     Lint::AsPointerUnderscore,
     Lint::AsPtrCastMut,
     Lint::AsUnderscore,
+    Lint::AssertionsOnResultStates,
     Lint::BigEndianBytes,
     Lint::CfgNotTest,
     Lint::ClearWithDrain,
@@ -83,6 +85,7 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::FieldScopedVisibilityModifiers,
     Lint::FiletypeIsFile,
     Lint::FloatArithmetic,
+    Lint::FloatCmpConst,
     Lint::FnToNumericCastAny,
     Lint::FormatPushString,
     Lint::GetUnwrap,
@@ -109,7 +112,9 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::MemForget,
     Lint::MinIdentChars,
     Lint::MissingAssertMessage,
+    Lint::MissingAssertsForIndexing,
     Lint::MissingErrorsDoc,
+    Lint::MissingTraitMethods,
     Lint::MixedReadWriteInExpression,
     Lint::ModuloArithmetic,
     Lint::MutexAtomic,
@@ -133,6 +138,7 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::RefPatterns,
     Lint::RenamedFunctionParams,
     Lint::RestPatInFullyBoundStructs,
+    Lint::RestPatternAccessibleField,
     Lint::ReturnAndThen,
     Lint::SameNameMethod,
     Lint::SearchIsSome,
@@ -145,6 +151,8 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::ShadowUnrelated,
     Lint::SingleCharLifetimeNames,
     Lint::SingleOptionMap,
+    Lint::StdInsteadOfAlloc,
+    Lint::StdInsteadOfCore,
     Lint::StrToString,
     Lint::StringAdd,
     Lint::StringAddAssign,
@@ -159,8 +167,10 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::TrailingEmptyArray,
     Lint::TraitDuplicationInBounds,
     Lint::TryErr,
+    Lint::TupleArrayConversions,
     Lint::TypeRepetitionInBounds,
     Lint::Unimplemented,
+    Lint::UnnecessaryRestPattern,
     Lint::UnnecessarySafetyComment,
     Lint::UnnecessarySafetyDoc,
     Lint::UnnecessarySelfImports,
@@ -173,25 +183,49 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::UnusedRounding,
     Lint::UnwrapInResult,
     Lint::UseDebug,
+    Lint::UseSelf,
     Lint::UselessLetIfSeq,
     Lint::VerboseFileReads,
     Lint::WhileFloat,
     Lint::WildcardEnumMatchArm,
 ];
 
+/// A set of [`ON_DEMAND`], by their places in it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Bits([u128; 2]);
+
+impl Bits {
+    const NONE: Bits = Bits([0; 2]);
+
+    /// The one at the place `at`. One past the end doesn't compile where this is a constant.
+    const fn one(at: usize) -> Bits {
+        let mut bits = [0; 2];
+        bits[at / 128] = 1 << (at % 128);
+        Bits(bits)
+    }
+
+    const fn with(self, other: Bits) -> Bits {
+        Bits([self.0[0] | other.0[0], self.0[1] | other.0[1]])
+    }
+
+    const fn meets(self, other: Bits) -> bool {
+        self.0[0] & other.0[0] != 0 || self.0[1] & other.0[1] != 0
+    }
+}
+
 /// All of [`ON_DEMAND`].
-const ALL_ON_DEMAND: u128 = on_demand(ON_DEMAND);
+const ALL_ON_DEMAND: Bits = on_demand(ON_DEMAND);
 
 /// The bits of `lints`. One that isn't in [`ON_DEMAND`] doesn't compile where this is a constant.
-const fn on_demand(lints: &[Lint]) -> u128 {
-    let mut bits = 0;
+const fn on_demand(lints: &[Lint]) -> Bits {
+    let mut bits = Bits::NONE;
     let mut i = 0;
     while i < lints.len() {
         let mut at = 0;
         while ON_DEMAND[at] as usize != lints[i] as usize {
             at += 1;
         }
-        bits |= 1 << at;
+        bits = bits.with(Bits::one(at));
         i += 1;
     }
     bits
@@ -199,7 +233,7 @@ const fn on_demand(lints: &[Lint]) -> u128 {
 
 /// Some of [`ON_DEMAND`], to ask of all of them at once: a constant.
 #[derive(Clone, Copy)]
-pub(crate) struct Demand(u128);
+pub(crate) struct Demand(Bits);
 
 impl Demand {
     pub(crate) const fn of(lints: &[Lint]) -> Demand {
@@ -208,7 +242,17 @@ impl Demand {
 
     /// May one of them be reported in the file that is being linted?
     pub(crate) fn is_there(self) -> bool {
-        names().on_demand & self.0 != 0
+        names().on_demand.meets(self.0)
+    }
+
+    /// Those that the file `root` names, and those that something outside of it may report in it, which `on` says.
+    pub(crate) fn in_file(root: &SyntaxNode, on: impl Fn(Lint) -> bool) -> Demand {
+        Demand(read(root).on_demand).and(on)
+    }
+
+    /// These, and those that `on` is true of.
+    pub(crate) fn and(self, on: impl Fn(Lint) -> bool) -> Demand {
+        Demand(ON_DEMAND.iter().enumerate().filter(|(_, l)| on(**l)).fold(self.0, |bits, (i, _)| bits.with(Bits::one(i))))
     }
 }
 
@@ -228,26 +272,31 @@ pub(crate) fn file_number() -> u64 {
 /// Read the names of the file `root` once, for the nodes in it that ask [`names`]: a lint that needs them looks at many nodes,
 /// and walking up the tree to the file for each would cost more than the lint does.
 /// `is_module` is [`Names::is_module`], `has_a_mod` is [`Names::has_a_mod`], and `on` says whether something outside the file may report one of [`ON_DEMAND`] in it.
-pub(crate) fn enter(root: &SyntaxNode, (is_module, has_a_mod): (bool, bool), on: impl Fn(Lint) -> bool) {
+pub(crate) fn enter(root: &SyntaxNode, of: (bool, bool), on: impl Fn(Lint) -> bool) {
+    enter_with(root, of, Demand(Bits::NONE).and(on));
+}
+
+/// As [`enter`], with the lints that something outside of `root` may report in it as `on`.
+pub(crate) fn enter_with(root: &SyntaxNode, (is_module, has_a_mod): (bool, bool), on: Demand) {
     let mut names = Names { is_module, has_a_mod, ..read(root) };
-    names.on_demand |= ON_DEMAND.iter().enumerate().filter(|(_, l)| on(**l)).fold(0, |bits, (i, _)| bits | 1 << i);
+    names.on_demand = names.on_demand.with(on.0);
     CURRENT.with(|c| c.set(names));
     ENTERED.with(|n| n.set(n.get() + 1));
 }
 
 /// May `lint`, one of [`ON_DEMAND`], be reported in the file that is being linted?
 pub(crate) fn wanted(lint: Lint) -> bool {
-    ON_DEMAND.iter().position(|l| *l == lint).is_none_or(|i| names().on_demand & (1 << i) != 0)
+    ON_DEMAND.iter().position(|l| *l == lint).is_none_or(|i| names().on_demand.meets(Bits::one(i)))
 }
 
 /// Which of [`ON_DEMAND`] `word` names after `clippy::`.
-fn named_on_demand(word: &str) -> u128 {
+fn named_on_demand(word: &str) -> Bits {
     // The groups that they are in.
     if matches!(word, "nursery" | "pedantic" | "restriction") {
         return ALL_ON_DEMAND;
     }
     let word = crate::old_names::bare(word);
-    ON_DEMAND.iter().position(|l| l.name().strip_prefix("clippy::") == Some(word)).map_or(0, |i| 1 << i)
+    ON_DEMAND.iter().position(|l| l.name().strip_prefix("clippy::") == Some(word)).map_or(Bits::NONE, Bits::one)
 }
 
 /// The names of the file that is being linted.
@@ -270,7 +319,7 @@ fn read(root: &SyntaxNode) -> Names {
         odd_constant: false,
         is_module: true,
         has_a_mod: true,
-        on_demand: 0,
+        on_demand: Bits::NONE,
     };
     // The last word that is not trivia is `Option`, so that an `as` after it renames it.
     let mut after_option = false;
@@ -301,7 +350,7 @@ fn read(root: &SyntaxNode) -> Names {
                     match t.text() {
                         "exit" => names.exit = true,
                         "cognitive_complexity" => names.cognitive_complexity = true,
-                        word if after_clippy => names.on_demand |= named_on_demand(word),
+                        word if after_clippy => names.on_demand = names.on_demand.with(named_on_demand(word)),
                         _ => {}
                     }
                     after_clippy = t.text() == "clippy";
@@ -338,18 +387,44 @@ pub(crate) fn any_ident(node: &SyntaxNode, wanted: impl Fn(&str) -> bool) -> boo
     false
 }
 
+/// Is there an `as` right after an identifier in `node` that `wanted` is true of, as in a `use` that gives it another name?
+pub(crate) fn renames(node: &SyntaxNode, wanted: impl Fn(&str) -> bool) -> bool {
+    let green = node.green();
+    let mut stack = vec![green.children()];
+    let mut last = None;
+    while let Some(children) = stack.last_mut() {
+        let Some(child) = children.next() else {
+            stack.pop();
+            continue;
+        };
+        match child {
+            NodeOrToken::Node(n) => stack.push(n.children()),
+            NodeOrToken::Token(t) => {
+                let kind = SyntaxKind::from(t.kind().0);
+                if kind == SyntaxKind::AS_KW && last.is_some_and(&wanted) {
+                    return true;
+                }
+                if !kind.is_trivia() {
+                    last = (kind == SyntaxKind::IDENT).then(|| t.text());
+                }
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ALL_ON_DEMAND, ON_DEMAND, named_on_demand};
+    use super::{ALL_ON_DEMAND, Bits, ON_DEMAND, named_on_demand};
 
     #[test]
     fn each_lint_on_demand_has_its_bit() {
         for (i, lint) in ON_DEMAND.iter().enumerate() {
-            assert_eq!(named_on_demand(lint.name().trim_start_matches("clippy::")), 1 << i, "{}", lint.name());
+            assert_eq!(named_on_demand(lint.name().trim_start_matches("clippy::")), Bits::one(i), "{}", lint.name());
             // A name for its group turns every one of them on.
             let [group] = lint.groups() else { panic!("{} is in one group", lint.name()) };
             assert_eq!(named_on_demand(group.trim_start_matches("clippy::")), ALL_ON_DEMAND, "{}", lint.name());
         }
-        assert_eq!(ALL_ON_DEMAND, (1 << ON_DEMAND.len()) - 1);
+        assert_eq!(ALL_ON_DEMAND.0.map(u128::count_ones).iter().sum::<u32>() as usize, ON_DEMAND.len());
     }
 }

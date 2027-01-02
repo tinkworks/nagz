@@ -99,6 +99,17 @@ fn in_a_function() {
     struct Inside(i32, [u8; 0]); //~ clippy::trailing_empty_array
 }
 
+fn in_a_call_with_tests() {
+    println!("{}", {
+        #[cfg(test)]
+        println!("{}", {
+            struct InACallForTests(i32, [u8; 0]); //~ clippy::trailing_empty_array
+            1
+        });
+        1
+    });
+}
+
 mod module {
     pub struct InAModule { //~ clippy::trailing_empty_array
         pub last: [u8; 0],

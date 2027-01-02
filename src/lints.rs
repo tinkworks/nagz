@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub enum Lint {
     AbsolutePaths,
     AbsurdExtremeComparisons,
+    AllocInsteadOfCore,
     AllowAttributes,
     AllowAttributesWithoutReason,
     AlmostCompleteRange,
@@ -17,6 +18,7 @@ pub enum Lint {
     AsPointerUnderscore,
     AsPtrCastMut,
     AsUnderscore,
+    AssertionsOnResultStates,
     AwaitHoldingInvalidType,
     AwaitHoldingLock,
     AwaitHoldingRefcellRef,
@@ -29,6 +31,7 @@ pub enum Lint {
     BoxCollection,
     BuiltinTypeShadow,
     ByteCharSlices,
+    CargoCommonMetadata,
     CfgNotTest,
     CharsLastCmp,
     CharsNextCmp,
@@ -106,6 +109,7 @@ pub enum Lint {
     FieldScopedVisibilityModifiers,
     FiletypeIsFile,
     FloatArithmetic,
+    FloatCmpConst,
     FnParamsExcessiveBools,
     FnToNumericCastAny,
     FormatPushString,
@@ -185,20 +189,25 @@ pub enum Lint {
     MinMax,
     MisrefactoredAssignOp,
     MissingAssertMessage,
+    MissingAssertsForIndexing,
+    MissingDocsInPrivateItems,
     MissingEnforcedImportRenames,
     MissingErrorsDoc,
     MissingInlineInPublicItems,
     MissingSafetyDoc,
+    MissingTraitMethods,
     MistypedLiteralSuffixes,
     MixedAttributesStyle,
     MixedCaseHexLiterals,
     MixedReadWriteInExpression,
     ModModuleFiles,
     ModuleInception,
+    ModuleNameRepetitions,
     ModuloArithmetic,
     ModuloOne,
     MultiAssignments,
     MultipleBoundLocations,
+    MultipleInherentImpl,
     MustUseUnit,
     MutFromRef,
     MutexAtomic,
@@ -218,6 +227,7 @@ pub enum Lint {
     NeedlessRawStrings,
     NeedlessReturn,
     NeedlessTypeCast,
+    NegativeFeatureNames,
     NewRetNoSelf,
     NoMangleWithRustAbi,
     NonAsciiLiteral,
@@ -262,8 +272,10 @@ pub enum Lint {
     ReadZeroByteVec,
     RedundantAtRestPattern,
     RedundantComparisons,
+    RedundantFeatureNames,
     RedundantFieldNames,
     RedundantPattern,
+    RedundantPubCrate,
     RedundantSemicolons,
     RedundantStaticLifetimes,
     RedundantTestPrefix,
@@ -275,6 +287,7 @@ pub enum Lint {
     ReprPackedWithoutAbi,
     ReserveAfterInitialization,
     RestPatInFullyBoundStructs,
+    RestPatternAccessibleField,
     ReturnAndThen,
     ReversedEmptyRanges,
     SameFunctionsInIfCondition,
@@ -299,6 +312,8 @@ pub enum Lint {
     SingleElementLoop,
     SingleOptionMap,
     SomeFilter,
+    StdInsteadOfAlloc,
+    StdInsteadOfCore,
     StrToString,
     StringAdd,
     StringAddAssign,
@@ -330,6 +345,7 @@ pub enum Lint {
     TrailingEmptyArray,
     TraitDuplicationInBounds,
     TryErr,
+    TupleArrayConversions,
     TypeComplexity,
     TypeRepetitionInBounds,
     UndocumentedUnsafeBlocks,
@@ -338,6 +354,7 @@ pub enum Lint {
     Unimplemented,
     UnnecessaryClippyCfg,
     UnnecessaryLiteralBound,
+    UnnecessaryRestPattern,
     UnnecessarySafetyComment,
     UnnecessarySafetyDoc,
     UnnecessarySelfImports,
@@ -370,6 +387,7 @@ pub enum Lint {
     UnwrapUsed,
     UpperCaseAcronyms,
     UseDebug,
+    UseSelf,
     UselessAttribute,
     UselessConcat,
     UselessLetIfSeq,
@@ -377,6 +395,7 @@ pub enum Lint {
     VerboseFileReads,
     WhileFloat,
     WhileTrue,
+    WildcardDependencies,
     WildcardEnumMatchArm,
     WildcardImports,
     WriteLiteral,
@@ -408,6 +427,9 @@ pub(crate) enum Within {
     GivenWhole,
     /// The same, in a function, a closure or an `async` block that is given whole too: what comes after the call isn't in the expansion.
     InFunction,
+    /// The same, on an `fn` or in one, which is given whole: what a closure or an `async` block of the call is in isn't in the expansion, nor are the
+    /// names around it.
+    InGivenFunction,
     /// All of it, where the function around it is written by the call too: what comes after the call isn't in the expansion.
     OfFunction,
     /// All of it, where the block around it is of the same as it: clippy stops at an item that is of another.
@@ -415,6 +437,10 @@ pub(crate) enum Within {
     /// As `Given`, where what is right around it is of the call too, or of the code around the call: clippy says nothing of a `print!` that is
     /// a definition's `drop($e)` or `{ $e }`.
     Kept,
+    /// All of it, where one of the two wrote both ends of the item: clippy takes any other for a proc macro's.
+    AtBothEnds,
+    /// What the definition wrote, for a lint on docs, where all the docs that are around it are the definition's too: clippy reads those of a call another way.
+    Defined,
     /// Not looked at.
     Nothing,
 }
@@ -424,6 +450,7 @@ impl Lint {
     pub const ALL: &'static [Lint] = &[
         Lint::AbsolutePaths,
         Lint::AbsurdExtremeComparisons,
+        Lint::AllocInsteadOfCore,
         Lint::AllowAttributes,
         Lint::AllowAttributesWithoutReason,
         Lint::AlmostCompleteRange,
@@ -433,6 +460,7 @@ impl Lint {
         Lint::AsPointerUnderscore,
         Lint::AsPtrCastMut,
         Lint::AsUnderscore,
+        Lint::AssertionsOnResultStates,
         Lint::AwaitHoldingInvalidType,
         Lint::AwaitHoldingLock,
         Lint::AwaitHoldingRefcellRef,
@@ -445,6 +473,7 @@ impl Lint {
         Lint::BoxCollection,
         Lint::BuiltinTypeShadow,
         Lint::ByteCharSlices,
+        Lint::CargoCommonMetadata,
         Lint::CfgNotTest,
         Lint::CharsLastCmp,
         Lint::CharsNextCmp,
@@ -522,6 +551,7 @@ impl Lint {
         Lint::FieldScopedVisibilityModifiers,
         Lint::FiletypeIsFile,
         Lint::FloatArithmetic,
+        Lint::FloatCmpConst,
         Lint::FnParamsExcessiveBools,
         Lint::FnToNumericCastAny,
         Lint::FormatPushString,
@@ -601,20 +631,25 @@ impl Lint {
         Lint::MinMax,
         Lint::MisrefactoredAssignOp,
         Lint::MissingAssertMessage,
+        Lint::MissingAssertsForIndexing,
+        Lint::MissingDocsInPrivateItems,
         Lint::MissingEnforcedImportRenames,
         Lint::MissingErrorsDoc,
         Lint::MissingInlineInPublicItems,
         Lint::MissingSafetyDoc,
+        Lint::MissingTraitMethods,
         Lint::MistypedLiteralSuffixes,
         Lint::MixedAttributesStyle,
         Lint::MixedCaseHexLiterals,
         Lint::MixedReadWriteInExpression,
         Lint::ModModuleFiles,
         Lint::ModuleInception,
+        Lint::ModuleNameRepetitions,
         Lint::ModuloArithmetic,
         Lint::ModuloOne,
         Lint::MultiAssignments,
         Lint::MultipleBoundLocations,
+        Lint::MultipleInherentImpl,
         Lint::MustUseUnit,
         Lint::MutFromRef,
         Lint::MutexAtomic,
@@ -634,6 +669,7 @@ impl Lint {
         Lint::NeedlessRawStrings,
         Lint::NeedlessReturn,
         Lint::NeedlessTypeCast,
+        Lint::NegativeFeatureNames,
         Lint::NewRetNoSelf,
         Lint::NoMangleWithRustAbi,
         Lint::NonAsciiLiteral,
@@ -678,8 +714,10 @@ impl Lint {
         Lint::ReadZeroByteVec,
         Lint::RedundantAtRestPattern,
         Lint::RedundantComparisons,
+        Lint::RedundantFeatureNames,
         Lint::RedundantFieldNames,
         Lint::RedundantPattern,
+        Lint::RedundantPubCrate,
         Lint::RedundantSemicolons,
         Lint::RedundantStaticLifetimes,
         Lint::RedundantTestPrefix,
@@ -691,6 +729,7 @@ impl Lint {
         Lint::ReprPackedWithoutAbi,
         Lint::ReserveAfterInitialization,
         Lint::RestPatInFullyBoundStructs,
+        Lint::RestPatternAccessibleField,
         Lint::ReturnAndThen,
         Lint::ReversedEmptyRanges,
         Lint::SameFunctionsInIfCondition,
@@ -715,6 +754,8 @@ impl Lint {
         Lint::SingleElementLoop,
         Lint::SingleOptionMap,
         Lint::SomeFilter,
+        Lint::StdInsteadOfAlloc,
+        Lint::StdInsteadOfCore,
         Lint::StrToString,
         Lint::StringAdd,
         Lint::StringAddAssign,
@@ -746,6 +787,7 @@ impl Lint {
         Lint::TrailingEmptyArray,
         Lint::TraitDuplicationInBounds,
         Lint::TryErr,
+        Lint::TupleArrayConversions,
         Lint::TypeComplexity,
         Lint::TypeRepetitionInBounds,
         Lint::UndocumentedUnsafeBlocks,
@@ -754,6 +796,7 @@ impl Lint {
         Lint::Unimplemented,
         Lint::UnnecessaryClippyCfg,
         Lint::UnnecessaryLiteralBound,
+        Lint::UnnecessaryRestPattern,
         Lint::UnnecessarySafetyComment,
         Lint::UnnecessarySafetyDoc,
         Lint::UnnecessarySelfImports,
@@ -786,6 +829,7 @@ impl Lint {
         Lint::UnwrapUsed,
         Lint::UpperCaseAcronyms,
         Lint::UseDebug,
+        Lint::UseSelf,
         Lint::UselessAttribute,
         Lint::UselessConcat,
         Lint::UselessLetIfSeq,
@@ -793,6 +837,7 @@ impl Lint {
         Lint::VerboseFileReads,
         Lint::WhileFloat,
         Lint::WhileTrue,
+        Lint::WildcardDependencies,
         Lint::WildcardEnumMatchArm,
         Lint::WildcardImports,
         Lint::WriteLiteral,
@@ -810,6 +855,7 @@ impl Lint {
         match self {
             Lint::AbsolutePaths => "clippy::absolute_paths",
             Lint::AbsurdExtremeComparisons => "clippy::absurd_extreme_comparisons",
+            Lint::AllocInsteadOfCore => "clippy::alloc_instead_of_core",
             Lint::AllowAttributes => "clippy::allow_attributes",
             Lint::AllowAttributesWithoutReason => "clippy::allow_attributes_without_reason",
             Lint::AlmostCompleteRange => "clippy::almost_complete_range",
@@ -819,6 +865,7 @@ impl Lint {
             Lint::AsPointerUnderscore => "clippy::as_pointer_underscore",
             Lint::AsPtrCastMut => "clippy::as_ptr_cast_mut",
             Lint::AsUnderscore => "clippy::as_underscore",
+            Lint::AssertionsOnResultStates => "clippy::assertions_on_result_states",
             Lint::AwaitHoldingInvalidType => "clippy::await_holding_invalid_type",
             Lint::AwaitHoldingLock => "clippy::await_holding_lock",
             Lint::AwaitHoldingRefcellRef => "clippy::await_holding_refcell_ref",
@@ -831,6 +878,7 @@ impl Lint {
             Lint::BoxCollection => "clippy::box_collection",
             Lint::BuiltinTypeShadow => "clippy::builtin_type_shadow",
             Lint::ByteCharSlices => "clippy::byte_char_slices",
+            Lint::CargoCommonMetadata => "clippy::cargo_common_metadata",
             Lint::CfgNotTest => "clippy::cfg_not_test",
             Lint::CharsLastCmp => "clippy::chars_last_cmp",
             Lint::CharsNextCmp => "clippy::chars_next_cmp",
@@ -908,6 +956,7 @@ impl Lint {
             Lint::FieldScopedVisibilityModifiers => "clippy::field_scoped_visibility_modifiers",
             Lint::FiletypeIsFile => "clippy::filetype_is_file",
             Lint::FloatArithmetic => "clippy::float_arithmetic",
+            Lint::FloatCmpConst => "clippy::float_cmp_const",
             Lint::FnParamsExcessiveBools => "clippy::fn_params_excessive_bools",
             Lint::FnToNumericCastAny => "clippy::fn_to_numeric_cast_any",
             Lint::FormatPushString => "clippy::format_push_string",
@@ -987,20 +1036,25 @@ impl Lint {
             Lint::MinMax => "clippy::min_max",
             Lint::MisrefactoredAssignOp => "clippy::misrefactored_assign_op",
             Lint::MissingAssertMessage => "clippy::missing_assert_message",
+            Lint::MissingAssertsForIndexing => "clippy::missing_asserts_for_indexing",
+            Lint::MissingDocsInPrivateItems => "clippy::missing_docs_in_private_items",
             Lint::MissingEnforcedImportRenames => "clippy::missing_enforced_import_renames",
             Lint::MissingErrorsDoc => "clippy::missing_errors_doc",
             Lint::MissingInlineInPublicItems => "clippy::missing_inline_in_public_items",
             Lint::MissingSafetyDoc => "clippy::missing_safety_doc",
+            Lint::MissingTraitMethods => "clippy::missing_trait_methods",
             Lint::MistypedLiteralSuffixes => "clippy::mistyped_literal_suffixes",
             Lint::MixedAttributesStyle => "clippy::mixed_attributes_style",
             Lint::MixedCaseHexLiterals => "clippy::mixed_case_hex_literals",
             Lint::MixedReadWriteInExpression => "clippy::mixed_read_write_in_expression",
             Lint::ModModuleFiles => "clippy::mod_module_files",
             Lint::ModuleInception => "clippy::module_inception",
+            Lint::ModuleNameRepetitions => "clippy::module_name_repetitions",
             Lint::ModuloArithmetic => "clippy::modulo_arithmetic",
             Lint::ModuloOne => "clippy::modulo_one",
             Lint::MultiAssignments => "clippy::multi_assignments",
             Lint::MultipleBoundLocations => "clippy::multiple_bound_locations",
+            Lint::MultipleInherentImpl => "clippy::multiple_inherent_impl",
             Lint::MustUseUnit => "clippy::must_use_unit",
             Lint::MutFromRef => "clippy::mut_from_ref",
             Lint::MutexAtomic => "clippy::mutex_atomic",
@@ -1020,6 +1074,7 @@ impl Lint {
             Lint::NeedlessRawStrings => "clippy::needless_raw_strings",
             Lint::NeedlessReturn => "clippy::needless_return",
             Lint::NeedlessTypeCast => "clippy::needless_type_cast",
+            Lint::NegativeFeatureNames => "clippy::negative_feature_names",
             Lint::NewRetNoSelf => "clippy::new_ret_no_self",
             Lint::NoMangleWithRustAbi => "clippy::no_mangle_with_rust_abi",
             Lint::NonAsciiLiteral => "clippy::non_ascii_literal",
@@ -1064,8 +1119,10 @@ impl Lint {
             Lint::ReadZeroByteVec => "clippy::read_zero_byte_vec",
             Lint::RedundantAtRestPattern => "clippy::redundant_at_rest_pattern",
             Lint::RedundantComparisons => "clippy::redundant_comparisons",
+            Lint::RedundantFeatureNames => "clippy::redundant_feature_names",
             Lint::RedundantFieldNames => "clippy::redundant_field_names",
             Lint::RedundantPattern => "clippy::redundant_pattern",
+            Lint::RedundantPubCrate => "clippy::redundant_pub_crate",
             Lint::RedundantSemicolons => "redundant_semicolons",
             Lint::RedundantStaticLifetimes => "clippy::redundant_static_lifetimes",
             Lint::RedundantTestPrefix => "clippy::redundant_test_prefix",
@@ -1077,6 +1134,7 @@ impl Lint {
             Lint::ReprPackedWithoutAbi => "clippy::repr_packed_without_abi",
             Lint::ReserveAfterInitialization => "clippy::reserve_after_initialization",
             Lint::RestPatInFullyBoundStructs => "clippy::rest_pat_in_fully_bound_structs",
+            Lint::RestPatternAccessibleField => "clippy::rest_pattern_accessible_field",
             Lint::ReturnAndThen => "clippy::return_and_then",
             Lint::ReversedEmptyRanges => "clippy::reversed_empty_ranges",
             Lint::SameFunctionsInIfCondition => "clippy::same_functions_in_if_condition",
@@ -1101,6 +1159,8 @@ impl Lint {
             Lint::SingleElementLoop => "clippy::single_element_loop",
             Lint::SingleOptionMap => "clippy::single_option_map",
             Lint::SomeFilter => "clippy::some_filter",
+            Lint::StdInsteadOfAlloc => "clippy::std_instead_of_alloc",
+            Lint::StdInsteadOfCore => "clippy::std_instead_of_core",
             Lint::StrToString => "clippy::str_to_string",
             Lint::StringAdd => "clippy::string_add",
             Lint::StringAddAssign => "clippy::string_add_assign",
@@ -1132,6 +1192,7 @@ impl Lint {
             Lint::TrailingEmptyArray => "clippy::trailing_empty_array",
             Lint::TraitDuplicationInBounds => "clippy::trait_duplication_in_bounds",
             Lint::TryErr => "clippy::try_err",
+            Lint::TupleArrayConversions => "clippy::tuple_array_conversions",
             Lint::TypeComplexity => "clippy::type_complexity",
             Lint::TypeRepetitionInBounds => "clippy::type_repetition_in_bounds",
             Lint::UndocumentedUnsafeBlocks => "clippy::undocumented_unsafe_blocks",
@@ -1140,6 +1201,7 @@ impl Lint {
             Lint::UnexpectedCfgs => "unexpected_cfgs",
             Lint::UnnecessaryClippyCfg => "clippy::unnecessary_clippy_cfg",
             Lint::UnnecessaryLiteralBound => "clippy::unnecessary_literal_bound",
+            Lint::UnnecessaryRestPattern => "clippy::unnecessary_rest_pattern",
             Lint::UnnecessarySafetyComment => "clippy::unnecessary_safety_comment",
             Lint::UnnecessarySafetyDoc => "clippy::unnecessary_safety_doc",
             Lint::UnnecessarySelfImports => "clippy::unnecessary_self_imports",
@@ -1173,6 +1235,7 @@ impl Lint {
             Lint::UnusualByteGroupings => "clippy::unusual_byte_groupings",
             Lint::UnwrapUsed => "clippy::unwrap_used",
             Lint::UpperCaseAcronyms => "clippy::upper_case_acronyms",
+            Lint::UseSelf => "clippy::use_self",
             Lint::UselessAttribute => "clippy::useless_attribute",
             Lint::UselessConcat => "clippy::useless_concat",
             Lint::UselessLetIfSeq => "clippy::useless_let_if_seq",
@@ -1180,6 +1243,7 @@ impl Lint {
             Lint::VerboseFileReads => "clippy::verbose_file_reads",
             Lint::WhileFloat => "clippy::while_float",
             Lint::WhileTrue => "while_true",
+            Lint::WildcardDependencies => "clippy::wildcard_dependencies",
             Lint::WildcardEnumMatchArm => "clippy::wildcard_enum_match_arm",
             Lint::WildcardImports => "clippy::wildcard_imports",
             Lint::WriteLiteral => "clippy::write_literal",
@@ -1235,6 +1299,7 @@ impl Lint {
     pub fn default_level(self) -> Level {
         match self {
             Lint::AbsolutePaths
+            | Lint::AllocInsteadOfCore
             | Lint::AllowAttributes
             | Lint::AllowAttributesWithoutReason
             | Lint::ArbitrarySourceItemOrdering
@@ -1242,7 +1307,9 @@ impl Lint {
             | Lint::AsPointerUnderscore
             | Lint::AsPtrCastMut
             | Lint::AsUnderscore
+            | Lint::AssertionsOnResultStates
             | Lint::BigEndianBytes
+            | Lint::CargoCommonMetadata
             | Lint::CfgNotTest
             | Lint::CheckedConversions
             | Lint::ClearWithDrain
@@ -1282,6 +1349,7 @@ impl Lint {
             | Lint::FieldScopedVisibilityModifiers
             | Lint::FiletypeIsFile
             | Lint::FloatArithmetic
+            | Lint::FloatCmpConst
             | Lint::FnParamsExcessiveBools
             | Lint::FnToNumericCastAny
             | Lint::FormatPushString
@@ -1322,16 +1390,22 @@ impl Lint {
             | Lint::MemForget
             | Lint::MinIdentChars
             | Lint::MissingAssertMessage
+            | Lint::MissingAssertsForIndexing
+            | Lint::MissingDocsInPrivateItems
             | Lint::MissingErrorsDoc
             | Lint::MissingInlineInPublicItems
+            | Lint::MissingTraitMethods
             | Lint::MixedReadWriteInExpression
             | Lint::ModModuleFiles
+            | Lint::ModuleNameRepetitions
             | Lint::ModuloArithmetic
+            | Lint::MultipleInherentImpl
             | Lint::MutexAtomic
             | Lint::MutexInteger
             | Lint::NeedlessRawStringHashes
             | Lint::NeedlessRawStrings
             | Lint::NeedlessTypeCast
+            | Lint::NegativeFeatureNames
             | Lint::NoMangleWithRustAbi
             | Lint::NonAsciiLiteral
             | Lint::NonZeroSuggestions
@@ -1353,12 +1427,15 @@ impl Lint {
             | Lint::RcBuffer
             | Lint::RcMutex
             | Lint::ReadZeroByteVec
+            | Lint::RedundantFeatureNames
+            | Lint::RedundantPubCrate
             | Lint::RedundantTestPrefix
             | Lint::RedundantTypeAnnotations
             | Lint::RefOptionRef
             | Lint::RefPatterns
             | Lint::RenamedFunctionParams
             | Lint::RestPatInFullyBoundStructs
+            | Lint::RestPatternAccessibleField
             | Lint::ReturnAndThen
             | Lint::SameFunctionsInIfCondition
             | Lint::SameNameMethod
@@ -1376,6 +1453,8 @@ impl Lint {
             | Lint::SimilarNames
             | Lint::SingleCharLifetimeNames
             | Lint::SingleOptionMap
+            | Lint::StdInsteadOfAlloc
+            | Lint::StdInsteadOfCore
             | Lint::StrToString
             | Lint::StringAdd
             | Lint::StringAddAssign
@@ -1394,10 +1473,12 @@ impl Lint {
             | Lint::TrailingEmptyArray
             | Lint::TraitDuplicationInBounds
             | Lint::TryErr
+            | Lint::TupleArrayConversions
             | Lint::TypeRepetitionInBounds
             | Lint::UndocumentedUnsafeBlocks
             | Lint::UnicodeNotNfc
             | Lint::Unimplemented
+            | Lint::UnnecessaryRestPattern
             | Lint::UnnecessaryLiteralBound
             | Lint::UnnecessarySafetyComment
             | Lint::UnnecessarySafetyDoc
@@ -1418,10 +1499,12 @@ impl Lint {
             | Lint::UnwrapInResult
             | Lint::UnwrapUsed
             | Lint::UseDebug
+            | Lint::UseSelf
             | Lint::UselessLetIfSeq
             | Lint::VerboseBitMask
             | Lint::VerboseFileReads
             | Lint::WhileFloat
+            | Lint::WildcardDependencies
             | Lint::WildcardEnumMatchArm
             | Lint::WildcardImports => Level::Allow,
             Lint::AbsurdExtremeComparisons
@@ -1793,12 +1876,14 @@ impl Lint {
             | Lint::UnnecessaryClippyCfg => &["clippy::all", "clippy::suspicious"],
             Lint::BoxCollection => &["clippy::all", "clippy::perf"],
             Lint::AbsolutePaths
+            | Lint::AllocInsteadOfCore
             | Lint::AllowAttributes
             | Lint::AllowAttributesWithoutReason
             | Lint::ArbitrarySourceItemOrdering
             | Lint::AsConversions
             | Lint::AsPointerUnderscore
             | Lint::AsUnderscore
+            | Lint::AssertionsOnResultStates
             | Lint::BigEndianBytes
             | Lint::CfgNotTest
             | Lint::CloneOnRefPtr
@@ -1823,6 +1908,7 @@ impl Lint {
             | Lint::FieldScopedVisibilityModifiers
             | Lint::FiletypeIsFile
             | Lint::FloatArithmetic
+            | Lint::FloatCmpConst
             | Lint::FnToNumericCastAny
             | Lint::GetUnwrap
             | Lint::HostEndianBytes
@@ -1846,10 +1932,15 @@ impl Lint {
             | Lint::MemForget
             | Lint::MinIdentChars
             | Lint::MissingAssertMessage
+            | Lint::MissingAssertsForIndexing
+            | Lint::MissingDocsInPrivateItems
             | Lint::MissingInlineInPublicItems
+            | Lint::MissingTraitMethods
             | Lint::MixedReadWriteInExpression
             | Lint::ModModuleFiles
+            | Lint::ModuleNameRepetitions
             | Lint::ModuloArithmetic
+            | Lint::MultipleInherentImpl
             | Lint::MutexAtomic
             | Lint::MutexInteger
             | Lint::NeedlessRawStrings
@@ -1874,6 +1965,7 @@ impl Lint {
             | Lint::RefPatterns
             | Lint::RenamedFunctionParams
             | Lint::RestPatInFullyBoundStructs
+            | Lint::RestPatternAccessibleField
             | Lint::ReturnAndThen
             | Lint::SameNameMethod
             | Lint::SelfNamedModuleFiles
@@ -1884,6 +1976,8 @@ impl Lint {
             | Lint::ShadowSame
             | Lint::ShadowUnrelated
             | Lint::SingleCharLifetimeNames
+            | Lint::StdInsteadOfAlloc
+            | Lint::StdInsteadOfCore
             | Lint::StrToString
             | Lint::StringAdd
             | Lint::StringLitCharsAny
@@ -1894,6 +1988,7 @@ impl Lint {
             | Lint::TryErr
             | Lint::UndocumentedUnsafeBlocks
             | Lint::Unimplemented
+            | Lint::UnnecessaryRestPattern
             | Lint::UnnecessarySafetyComment
             | Lint::UnnecessarySafetyDoc
             | Lint::UnnecessarySelfImports
@@ -1922,15 +2017,18 @@ impl Lint {
             | Lint::NeedlessTypeCast
             | Lint::PathBufPushOverwrite
             | Lint::ReadZeroByteVec
+            | Lint::RedundantPubCrate
             | Lint::SearchIsSome
             | Lint::SetContainsOrInsert
             | Lint::SingleOptionMap
+            | Lint::UseSelf
             | Lint::StringLitAsBytes
             | Lint::SuboptimalFlops
             | Lint::SuspiciousOperationGroupings
             | Lint::TooLongFirstDocParagraph
             | Lint::TrailingEmptyArray
             | Lint::TraitDuplicationInBounds
+            | Lint::TupleArrayConversions
             | Lint::TypeRepetitionInBounds
             | Lint::UnnecessaryStructInitialization
             | Lint::UnusedPeekable
@@ -1981,6 +2079,9 @@ impl Lint {
             | Lint::UnusedSelf
             | Lint::VerboseBitMask
             | Lint::WildcardImports => &["clippy::pedantic"],
+            Lint::CargoCommonMetadata | Lint::NegativeFeatureNames | Lint::RedundantFeatureNames | Lint::WildcardDependencies => {
+                &["clippy::cargo"]
+            }
             Lint::Deprecated | Lint::UnexpectedCfgs | Lint::UnsafeCode | Lint::WhileTrue => &[],
             Lint::EllipsisInclusiveRangePatterns => &["rust_2018_idioms", "rust_2021_compatibility"],
             Lint::NonCamelCaseTypes | Lint::NonSnakeCase | Lint::NonUpperCaseGlobals => &["bad_style", "nonstandard_style"],
@@ -2002,11 +2103,25 @@ impl Lint {
     pub(crate) fn names_of_std(self) -> &'static [&'static str] {
         match self {
             Lint::IfThenSomeElseNone => &["None", "Option", "Some"],
+            Lint::BoxCollection => &["Box", "String", "Vec", "std"],
             Lint::CollectionIsNeverRead => &["Option", "String", "Vec"],
-            Lint::EquatableIfLet | Lint::OptionOption | Lint::ReturnAndThen | Lint::SingleOptionMap => &["Option"],
-            Lint::LegacyNumericConstants => &["core", "std"],
+            Lint::EquatableIfLet | Lint::OptionOption | Lint::RefOptionRef | Lint::ReturnAndThen | Lint::SingleOptionMap => &["Option"],
+            Lint::Exit => &["std"],
+            Lint::FromOverInto => &["Into"],
+            Lint::InherentToStringShadowDisplay => &["Display", "String"],
+            Lint::ErrorImplError | Lint::FloatCmpConst | Lint::LegacyNumericConstants => &["core", "std"],
+            Lint::RcBuffer | Lint::RcMutex => &["String", "Vec", "alloc", "std"],
             Lint::ManualCStrLiterals => &["CStr"],
             Lint::ReadZeroByteVec => &["Vec"],
+            Lint::SameNameMethod => &["Clone", "Debug", "Default", "Display", "Drop", "Hash", "Iterator", "PartialEq", "PartialOrd"],
+            Lint::StringAdd | Lint::StringAddAssign => &["String"],
+            Lint::WildcardEnumMatchArm => &["Bound", "Component", "ErrorKind", "FpCategory", "Ordering", "core", "std"],
+            Lint::AssertionsOnResultStates | Lint::MapUnwrapOr => &["Err", "None", "Ok", "Option", "Result", "Some", "std"],
+            Lint::CharsLastCmp | Lint::CharsNextCmp => &["Some"],
+            Lint::IneffectiveOpenOptions | Lint::NonsensicalOpenOptions | Lint::SuspiciousOpenOptions => {
+                &["File", "OpenOptions", "fs", "std"]
+            }
+            Lint::PermissionsSetReadonlyFalse => &["File", "Metadata", "Permissions", "fs", "std"],
             _ => &[],
         }
     }
@@ -2020,20 +2135,32 @@ impl Lint {
         match self {
             Lint::AllowAttributesWithoutReason
             | Lint::CheckedConversions
+            | Lint::EnumVariantNames
             | Lint::ExplicitWrite
             | Lint::ImpreciseFlops
             | Lint::LegacyNumericConstants
             | Lint::LetUnderscoreUntyped
+            | Lint::LetWithTypeUnderscore
+            | Lint::MixedReadWriteInExpression
             | Lint::NeedlessLifetimes
             | Lint::NonZeroSuggestions
+            | Lint::PathStatements
+            | Lint::StructFieldNames
             | Lint::SuboptimalFlops
-            | Lint::SuspiciousXorUsedAsPow => Within::OneOf,
-            Lint::AlmostCompleteRange
+            | Lint::SuspiciousXorUsedAsPow
+            | Lint::UnusedAttributes
+            | Lint::UnusedDocComments
+            | Lint::UpperCaseAcronyms
+            | Lint::UselessConcat => Within::OneOf,
+            Lint::AllocInsteadOfCore
+            | Lint::AlmostCompleteRange
             | Lint::ApproxConstant
             | Lint::AsPtrCastMut
             | Lint::AsUnderscore
             | Lint::BigEndianBytes
+            | Lint::BlanketClippyRestrictionLints
             | Lint::BuiltinTypeShadow
+            | Lint::CfgNotTest
             | Lint::CmpNull
             | Lint::CreateDir
             | Lint::DbgMacro
@@ -2048,8 +2175,11 @@ impl Lint {
             | Lint::EmptyEnumVariantsWithBrackets
             | Lint::EmptyEnums
             | Lint::EmptyStructsWithBrackets
+            | Lint::ErrorImplError
+            | Lint::ExtraUnusedTypeParameters
             | Lint::FieldScopedVisibilityModifiers
             | Lint::FnToNumericCastAny
+            | Lint::FromOverInto
             | Lint::HostEndianBytes
             | Lint::IgnoreWithoutReason
             | Lint::ImplHashBorrowWithStrAndBytes
@@ -2064,18 +2194,23 @@ impl Lint {
             | Lint::IntegerDivisionRemainderUsed
             | Lint::LittleEndianBytes
             | Lint::LossyFloatLiteral
+            | Lint::ManualNonExhaustive
             | Lint::ManualNoopWaker
             | Lint::ManualRangePatterns
             | Lint::ManualTake
             | Lint::MemForget
             | Lint::MinIdentChars
             | Lint::MisrefactoredAssignOp
+            | Lint::MissingErrorsDoc
+            | Lint::MissingSafetyDoc
+            | Lint::MissingTraitMethods
             | Lint::MistypedLiteralSuffixes
             | Lint::MixedCaseHexLiterals
             | Lint::MultiAssignments
             | Lint::MultipleBoundLocations
             | Lint::MutFromRef
             | Lint::NeedlessPubSelf
+            | Lint::NeedlessRawStringHashes
             | Lint::NeedlessRawStrings
             | Lint::NewRetNoSelf
             | Lint::NonCamelCaseTypes
@@ -2086,6 +2221,8 @@ impl Lint {
             | Lint::PartialPubFields
             | Lint::PartialeqNeImpl
             | Lint::PathbufInitThenPush
+            | Lint::PermissionsSetReadonlyFalse
+            | Lint::PointersInNomemAsmBlock
             | Lint::PossibleMissingComma
             | Lint::PossibleMissingElse
             | Lint::PubUnderscoreFields
@@ -2095,14 +2232,19 @@ impl Lint {
             | Lint::QuestionMarkUsed
             | Lint::RedundantAtRestPattern
             | Lint::RedundantPattern
+            | Lint::RefOptionRef
             | Lint::ReprPackedWithoutAbi
             | Lint::ReserveAfterInitialization
+            | Lint::SameNameMethod
             | Lint::SelfAssignment
             | Lint::SelfNamedConstructors
             | Lint::SeparatedLiteralSuffix
             | Lint::ShouldPanicWithoutExpect
             | Lint::SingleCharLifetimeNames
             | Lint::SingleOptionMap
+            | Lint::StdInsteadOfAlloc
+            | Lint::StdInsteadOfCore
+            | Lint::StringAdd
             | Lint::StringAddAssign
             | Lint::StringSlice
             | Lint::SuspiciousArithmeticImpl
@@ -2114,6 +2256,9 @@ impl Lint {
             | Lint::ToplevelRefArg
             | Lint::TrailingEmptyArray
             | Lint::TryErr
+            | Lint::UndocumentedUnsafeBlocks
+            | Lint::UnicodeNotNfc
+            | Lint::UnnecessarySafetyDoc
             | Lint::UnnecessarySelfImports
             | Lint::UnneededFieldPattern
             | Lint::UnneededWildcardPattern
@@ -2121,17 +2266,22 @@ impl Lint {
             | Lint::UnsafeCode
             | Lint::UnsafeRemovedFromName
             | Lint::UnseparatedLiteralSuffix
+            | Lint::UnusedLabels
             | Lint::UnusedResultOk
             | Lint::UnusedRounding
             | Lint::UselessLetIfSeq
             | Lint::VerboseBitMask
             | Lint::ZeroPrefixedLiteral
             | Lint::ZeroPtr => Within::Written,
+            Lint::AbsolutePaths
             // clippy says nothing of an `#[allow]` that a macro writes, and `Given` is what the call gave.
-            Lint::AllowAttributes
+            | Lint::AllowAttributes
             | Lint::AsConversions
             | Lint::BlocksInConditions
             | Lint::BorrowedBox
+            | Lint::BoxCollection
+            | Lint::CharsLastCmp
+            | Lint::CharsNextCmp
             | Lint::ClearWithDrain
             | Lint::CloneOnRefPtr
             | Lint::CognitiveComplexity
@@ -2142,23 +2292,34 @@ impl Lint {
             | Lint::DefaultUnionRepresentation
             | Lint::DerefBySlicing
             | Lint::DisallowedNames
+            | Lint::DoubleParens
+            | Lint::DuplicatedAttributes
             | Lint::ElidableLifetimeNames
+            | Lint::EmptyLineAfterOuterAttr
             | Lint::EmptyLoop
             | Lint::EnumGlobUse
             | Lint::EquatableIfLet
             | Lint::ExpectUsed
+            | Lint::ExtraUnusedLifetimes
             | Lint::FallibleImplFrom
             | Lint::FiletypeIsFile
             | Lint::FloatArithmetic
+            | Lint::FnParamsExcessiveBools
             | Lint::FormatPushString
+            | Lint::FourForwardSlashes
             | Lint::GetUnwrap
             | Lint::IfNotElse
+            | Lint::IfSameThenElse
             | Lint::IfThenSomeElseNone
             | Lint::InconsistentDigitGrouping
+            | Lint::IneffectiveOpenOptions
             | Lint::InfallibleDestructuringMatch
+            | Lint::InfiniteLoop
+            | Lint::InherentToStringShadowDisplay
             | Lint::InitNumberedFields
             | Lint::InlineAlways
             | Lint::InvisibleCharacters
+            | Lint::ItemsAfterTestModule
             | Lint::IterOnEmptyCollections
             | Lint::IterOnSingleItems
             | Lint::IterOverHashType
@@ -2170,25 +2331,37 @@ impl Lint {
             | Lint::ManualAsyncFn
             | Lint::ManySingleCharNames
             | Lint::MapErrIgnore
+            | Lint::MapUnwrapOr
             | Lint::MapWithUnusedArgumentOverRanges
             | Lint::MatchSingleBinding
+            | Lint::MixedAttributesStyle
             | Lint::ModuloArithmetic
+            | Lint::MustUseUnit
             | Lint::MutexAtomic
             | Lint::MutexInteger
             | Lint::NeedlessArbitrarySelfType
             | Lint::NeedlessBool
             | Lint::NeedlessBoolAssign
             | Lint::NeedlessBorrowedReference
+            | Lint::NeedlessElse
             | Lint::NeedlessIfs
             | Lint::NeedlessParensOnRangeLiterals
             | Lint::NoMangleWithRustAbi
             | Lint::NonAsciiLiteral
+            | Lint::NonsensicalOpenOptions
             | Lint::OptionOption
             | Lint::PanicInResultFn
             | Lint::PathBufPushOverwrite
+            | Lint::Precedence
+            | Lint::PrecedenceBits
+            | Lint::RcBuffer
+            | Lint::RcMutex
             | Lint::ReadZeroByteVec
             | Lint::RedundantFieldNames
+            | Lint::RedundantSemicolons
+            | Lint::RedundantStaticLifetimes
             | Lint::RedundantTestPrefix
+            | Lint::RedundantTypeAnnotations
             | Lint::RefPatterns
             | Lint::RenamedFunctionParams
             | Lint::RestPatInFullyBoundStructs
@@ -2198,27 +2371,40 @@ impl Lint {
             | Lint::SemicolonOutsideBlock
             | Lint::SetContainsOrInsert
             | Lint::SimilarNames
+            | Lint::SingleComponentPathImports
+            | Lint::SingleElementLoop
             | Lint::SomeFilter
             | Lint::StrToString
             | Lint::StringLitAsBytes
             | Lint::StringLitCharsAny
+            | Lint::StructExcessiveBools
+            | Lint::SuspiciousElseFormatting
+            | Lint::SuspiciousOpenOptions
             | Lint::SuspiciousOperationGroupings
+            | Lint::TooManyLines
             | Lint::TraitDuplicationInBounds
             | Lint::TypeComplexity
             | Lint::TypeRepetitionInBounds
+            | Lint::UnnecessaryLiteralBound
             | Lint::UnreadableLiteral
+            | Lint::UnusedAsync
             | Lint::UnusedBraces
+            | Lint::UnusedParens
+            | Lint::UnusedSelf
             | Lint::UnusualByteGroupings
             | Lint::UnwrapInResult
             | Lint::UnwrapUsed
             | Lint::VerboseFileReads
             | Lint::WhileFloat
             | Lint::WhileTrue
+            | Lint::WildcardEnumMatchArm
             | Lint::WildcardImports => Within::Given,
             Lint::DebugAssertWithMutCall
             | Lint::ManualCStrLiterals
             | Lint::MissingAssertMessage
             | Lint::Panic
+            | Lint::PointerFormat
+            | Lint::PrintLiteral
             | Lint::PrintStderr
             | Lint::PrintStdout
             | Lint::PrintWithNewline
@@ -2227,12 +2413,42 @@ impl Lint {
             | Lint::Todo
             | Lint::Unimplemented
             | Lint::Unreachable
+            | Lint::UseDebug
+            | Lint::WriteLiteral
             | Lint::WriteWithNewline
             | Lint::WritelnEmptyString => Within::Kept,
-            Lint::CollectionIsNeverRead => Within::OfFunction,
+            Lint::DocBrokenLink
+            | Lint::DocLazyContinuation
+            | Lint::DocLinkCode
+            | Lint::DocLinkWithQuotes
+            | Lint::DocMarkdown
+            | Lint::DocNestedRefdefs
+            | Lint::DocOverindentedListItems
+            | Lint::DocParagraphsMissingPunctuation
+            | Lint::DocSuspiciousFootnotes
+            | Lint::EmptyDocs
+            | Lint::NeedlessDoctestMain
+            | Lint::SuspiciousDocComments
+            | Lint::TabsInDocComments
+            | Lint::TestAttrInDoctest => Within::Defined,
+            Lint::CollectionIsNeverRead | Lint::Exit | Lint::FloatCmpConst | Lint::TupleArrayConversions => Within::OfFunction,
             Lint::ItemsAfterStatements => Within::InBlock,
+            Lint::TooLongFirstDocParagraph => Within::AtBothEnds,
             Lint::NeedlessReturn => Within::InFunction,
-            Lint::AsPointerUnderscore | Lint::TooManyArguments => Within::GivenWhole,
+            Lint::AsPointerUnderscore | Lint::TooManyArguments | Lint::UnusedAsyncTraitImpl => Within::GivenWhole,
+            Lint::AssertionsOnResultStates
+            | Lint::LiteralStringWithFormattingArgs
+            | Lint::MissingAssertsForIndexing
+            | Lint::NeedlessRangeLoop
+            | Lint::NeedlessTypeCast
+            | Lint::OnlyUsedInRecursion
+            | Lint::SelfOnlyUsedInRecursion
+            | Lint::ShadowReuse
+            | Lint::ShadowSame
+            | Lint::ShadowUnrelated
+            | Lint::UnnecessaryStructInitialization
+            | Lint::UnusedPeekable
+            | Lint::UnusedUnit => Within::InGivenFunction,
             _ => Within::Nothing,
         }
     }
@@ -2246,6 +2462,7 @@ impl Lint {
     /// Where this says that what a macro writes or is given is missed, and [`Lint::within`] names the lint, that is of a macro that
     /// [`crate::expansion`] doesn't expand: a proc macro, one of a library whose source isn't there, and a call where it isn't sure which
     /// `macro_rules!` of the file, of the crate's other files or of a library it is of, or that isn't matched or written out as code.
+    /// Of an item that the crate may export, and that one of [`crate::exported_items::OF_CALLS`] is about, it is of a macro of another file or a library too.
     ///
     /// For every lint: a crate of another workspace that loads a file by a `#[path]` isn't seen, and with `--base` neither is
     /// one of a package that the change doesn't reach. A file that a crate has in more than 256 ways, or below more than
@@ -2272,7 +2489,7 @@ impl Lint {
                  which are left alone (`mod a;` and `#[cfg(target_feature = \"avx\")] mod b;`); two in a module under a `cfg` that nagz can't tell to be off here, which are reported; two whose `cfg`s have more than 12 names, which aren't compared"
             }
             Lint::MissingSafetyDoc => {
-                "an item a macro writes, or an `impl` of a type a macro writes; docs under a `cfg_attr` or from another macro than \
+                "an item a macro of another file or crate writes, or one in a body that a macro writes; an `impl` of a type such a macro writes; docs under a `cfg_attr` or from another macro than \
                  `include_str!` and `concat!` count as having the section; an item under a `cfg` that nagz can't tell to be off here; an item is reported unless it is proven hidden in every build that has it, so a name that \
                  two globs of a module give, which clippy takes from the one that rustc resolves first, costs a finding too many \
                  unless the globs name modules and the first one is seen to give the name in each build that has the other; a name \
@@ -2384,8 +2601,8 @@ impl Lint {
             Lint::SingleComponentPathImports => "a `self::name` in a macro's tokens counts as a use of the import",
             Lint::TabsInDocComments => "docs under an attribute that may be a macro, or in a macro's arguments",
             Lint::UnneededWildcardPattern => {
-                "a struct's pattern where `rest_pattern_accessible_field` is on; code that a macro of another file writes, which clippy \
-                 reports where it is written"
+                "a struct's pattern in a file below a module that turns `rest_pattern_accessible_field` on, of which clippy says nothing; code that a \
+                 macro of another file writes, which clippy reports where it is written"
             }
             Lint::UnsafeRemovedFromName => "an import that a macro writes",
             Lint::BoxCollection
@@ -2466,6 +2683,11 @@ impl Lint {
                 "a literal in a `macro_rules!` body, which clippy reports where it is written when the macro is called, and in the \
                  arguments of a macro other than std's, in the arguments of `thread_local!` and inside `file!()`, where nagz and clippy differ"
             }
+            // `tests/props` compares the rest: the members, the levels and `cargo-ignore-publish`.
+            Lint::CargoCommonMetadata | Lint::NegativeFeatureNames | Lint::RedundantFeatureNames | Lint::WildcardDependencies => {
+                "a package of a workspace whose root is above what nagz is asked to lint: clippy looks at all members of that one; a crate's root with \
+                 an attribute that may allow or raise the lint under a predicate that nagz can't know, of which it says nothing"
+            }
             // clippy too says nothing of a member's manifest, and `tests/props` compares the levels of the command line.
             Lint::LintGroupsPriority => {
                 "a crate's root with an attribute that may allow or raise the lint, or with a `cfg` and a level, under a predicate that nagz can't \
@@ -2501,7 +2723,11 @@ impl Lint {
                 "a name with a capital letter in the arm, which is taken for a constant and not a binding"
             }
             Lint::ManualNoopWaker => "a `Wake` that a glob of another crate gives; an `impl` that a macro writes",
-            Lint::ManualRangePatterns | Lint::NeedlessBorrowedReference => "a pattern that a macro writes",
+            Lint::ManualRangePatterns => "a pattern that a macro writes",
+            Lint::NeedlessBorrowedReference => {
+                "a pattern that a macro writes; a `&mut ref mut` in a closure that is called once or in the arguments of a macro, or of a variable whose name, or a string with \
+                 it, comes again after the `match` or `if let` and means something else"
+            }
             Lint::MatchSingleBinding => {
                 "a pattern of a struct that the file doesn't have or that a path names by an import or `crate`, and a name with a capital letter \
                  in one, which clippy resolves to a struct, a constant or a variant to tell whether the pattern can fail; an array's pattern \
@@ -2696,6 +2922,14 @@ impl Lint {
             Lint::SameNameMethod => crate::syntax::same_names::GAP,
             Lint::UnnecessarySafetyComment => crate::syntax::safe_comments::GAP,
             Lint::WildcardEnumMatchArm => crate::syntax::wild_enums::GAP,
+            Lint::AssertionsOnResultStates => crate::syntax::result_states::GAP,
+            Lint::FloatCmpConst => crate::syntax::float_consts::GAP,
+            Lint::MissingDocsInPrivateItems | Lint::ModuleNameRepetitions | Lint::MultipleInherentImpl | Lint::RedundantPubCrate => {
+                crate::private_items::gap(self)
+            }
+            Lint::MissingAssertsForIndexing => crate::syntax::slice_asserts::GAP,
+            Lint::MissingTraitMethods => crate::syntax::provided_methods::GAP,
+            Lint::TupleArrayConversions => crate::syntax::tuple_arrays::GAP,
             Lint::ArbitrarySourceItemOrdering => crate::syntax::ordering::GAP,
             Lint::LiteralStringWithFormattingArgs => crate::syntax::placeholders::GAP,
             Lint::DefaultUnionRepresentation | Lint::TrailingEmptyArray => crate::syntax::layouts::gap(self),
@@ -2704,6 +2938,9 @@ impl Lint {
             Lint::FiletypeIsFile | Lint::MutexAtomic | Lint::MutexInteger | Lint::VerboseFileReads => crate::syntax::std_values::gap(self),
             Lint::ShadowReuse | Lint::ShadowSame | Lint::ShadowUnrelated => crate::syntax::shadowing::GAP,
             Lint::AbsolutePaths => crate::syntax::absolute_paths::GAP,
+            Lint::RestPatternAccessibleField | Lint::UnnecessaryRestPattern => crate::syntax::rest_patterns::GAP,
+            Lint::UseSelf => crate::syntax::self_names::GAP,
+            Lint::AllocInsteadOfCore | Lint::StdInsteadOfAlloc | Lint::StdInsteadOfCore => crate::syntax::std_crates::GAP,
             Lint::InlineAsmX86AttSyntax | Lint::InlineAsmX86IntelSyntax => crate::syntax::asm::GAP,
             Lint::SuspiciousOperationGroupings => crate::syntax::groupings::GAP,
             Lint::ExhaustiveEnums | Lint::ExhaustiveStructs | Lint::MissingErrorsDoc | Lint::MissingInlineInPublicItems => {

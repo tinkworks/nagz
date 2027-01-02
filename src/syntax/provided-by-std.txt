@@ -1,0 +1,22 @@
+alloc::GlobalAlloc alloc_zeroed:28 realloc:28
+borrow::ToOwned clone_into:63
+clone::Clone clone_from:0
+cmp::Eq assert_receiver_is_total_eq:0
+cmp::Ord max:21 min:21 clamp:50
+cmp::PartialEq ne:0
+cmp::PartialOrd lt:0 le:0 gt:0 ge:0
+error::Error source:30 description:0 cause:0
+fmt::Write write_char:1 write_fmt:0
+hash::BuildHasher hash_one:71
+hash::Hash hash_slice:3
+hash::Hasher write_u8:3 write_u16:3 write_u32:3 write_u64:3 write_u128:26 write_usize:3 write_i8:3 write_i16:3 write_i32:3 write_i64:3 write_i128:26 write_isize:3
+io::BufRead read_until:0 skip_until:83 read_line:0 split:0 lines:0
+io::Read read:0 read_vectored:36 read_to_end:0 read_to_string:0 read_exact:6 by_ref:0 bytes:0 chain:0 take:0
+io::Seek rewind:55 stream_position:51 seek_relative:80
+io::Write write_vectored:36 write_all:0 write_fmt:0 by_ref:0
+iter::DoubleEndedIterator nth_back:37 try_rfold:27 rfold:27 rfind:27
+iter::ExactSizeIterator len:0
+iter::Iterator size_hint:0 count:0 last:0 nth:0 step_by:28 chain:0 zip:0 map:0 for_each:21 filter:0 filter_map:0 enumerate:0 peekable:0 skip_while:0 take_while:0 map_while:57 skip:0 take:0 scan:0 flat_map:0 flatten:29 fuse:0 inspect:0 by_ref:0 collect:0 partition:0 try_fold:27 try_for_each:27 fold:0 reduce:51 all:0 any:0 find:0 find_map:30 position:0 rposition:0 max:0 min:0 max_by_key:6 max_by:15 min_by_key:6 min_by:15 rev:0 unzip:0 copied:36 cloned:0 cycle:0 sum:11 product:11 cmp:5 partial_cmp:5 eq:5 ne:5 lt:5 le:5 gt:5 ge:5 is_sorted:82 is_sorted_by:82 is_sorted_by_key:82
+ops::RangeBounds contains:35
+os::unix::fs::FileExt read_exact_at:33 write_all_at:33
+task::Wake wake_by_ref:51

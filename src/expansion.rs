@@ -19,7 +19,7 @@ use crate::syntax::arguments::OwnMacros;
 use crate::syntax::walk;
 use paths::ByPath;
 use ra_ap_syntax::ast::{self, HasName};
-use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use rules::{Body, Definition};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -49,17 +49,22 @@ const FOR_A_FILE_OF_LIBRARIES: usize = 1 << 16;
 /// The most calls that are expanded for one file, those in what others write among them.
 const MOST_CALLS: usize = 1 << 12;
 
+/// The lints on an expression or a pattern of two sides that is the node of their finding: where that ends says whether a definition has a part in it.
+const ON_TWO_SIDES: [Lint; 4] = [Lint::AlmostCompleteRange, Lint::DoubleComparisons, Lint::IntPlusOne, Lint::VerboseBitMask];
+
 /// The lints of [`Within::Written`] on a literal, and on a call of `option_env!`: a definition that goes on after one changes nothing for them.
-const ON_ONE_VALUE: [Lint; 11] = [
+const ON_ONE_VALUE: [Lint; 13] = [
     Lint::ApproxConstant,
     Lint::DecimalLiteralRepresentation,
     Lint::LossyFloatLiteral,
     Lint::MistypedLiteralSuffixes,
     Lint::MixedCaseHexLiterals,
+    Lint::NeedlessRawStringHashes,
     Lint::NeedlessRawStrings,
     Lint::OctalEscapes,
     Lint::OptionEnvUnwrap,
     Lint::SeparatedLiteralSuffix,
+    Lint::UnicodeNotNfc,
     Lint::UnseparatedLiteralSuffix,
     Lint::ZeroPrefixedLiteral,
 ];
@@ -205,6 +210,8 @@ pub(crate) struct Expanded {
     pub(crate) calls: Rc<Vec<SyntaxNode>>,
     /// The attributes around this one in what other calls write, outermost first.
     pub(crate) attrs: Rc<Vec<String>>,
+    /// Whether one of those, but for what is on a call itself, makes it test code.
+    pub(crate) in_tests: bool,
     /// Whether the call is where a constant is computed.
     pub(crate) constant: bool,
     pieces: Vec<Piece>,
@@ -212,11 +219,19 @@ pub(crate) struct Expanded {
     unseen: Vec<usize>,
     /// What of the text the call writes, which the rest is around.
     written: Range<usize>,
+    /// Where the calls in it are that are expanded too, in order.
+    passed: Vec<Range<usize>>,
     /// Whether it is written by a call that another writes: where rustc has what is of more than one definition isn't worked out.
     nested: bool,
 }
 
 impl Expanded {
+    /// Whether what `call`, which this wrote, writes is known.
+    pub(crate) fn expands(&self, call: &SyntaxNode) -> bool {
+        let at = usize::from(call.text_range().start());
+        self.passed.binary_search_by_key(&at, |range| range.start).is_ok()
+    }
+
     fn piece(&self, at: usize) -> Option<&Piece> {
         let i = self.pieces.partition_point(|p| p.at.end <= at);
         self.pieces.get(i).filter(|p| p.at.contains(&at))
@@ -235,9 +250,25 @@ impl Expanded {
     }
 
     /// Whether the call writes all of `node`: not what is around that to parse it.
-    fn writes(&self, node: &SyntaxNode) -> bool {
+    pub(crate) fn writes(&self, node: &SyntaxNode) -> bool {
         let range = node.text_range();
         self.written.start <= range.start().into() && usize::from(range.end()) <= self.written.end
+    }
+
+    /// The list that has the items which the call writes, where it is among items: other nodes may be in it too.
+    pub(crate) fn list(&self) -> Option<SyntaxNode> {
+        let written = TextRange::new(TextSize::try_from(self.written.start).ok()?, TextSize::try_from(self.written.end).ok()?);
+        let inner = match self.root.covering_element(written) {
+            NodeOrToken::Node(node) => node,
+            NodeOrToken::Token(token) => token.parent()?,
+        };
+        let is_a_list = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::ASSOC_ITEM_LIST | SyntaxKind::SOURCE_FILE);
+        inner.ancestors().find(is_a_list)
+    }
+
+    /// Whether a library's macro wrote a part of it.
+    pub(crate) fn has_a_library_s(&self) -> bool {
+        self.pieces.iter().any(|p| p.outside)
     }
 
     /// Whether a library's macro wrote one of the ends of `node`, without its attributes.
@@ -271,8 +302,14 @@ impl Expanded {
     }
 
     /// Whether the call gives all of `node`, the parentheses that it is in too: those that are written around a `$e` to keep it in one are nobody's.
-    fn gives(&self, node: &SyntaxNode) -> bool {
+    pub(crate) fn gives(&self, node: &SyntaxNode) -> bool {
         self.piece(node.text_range().start().into()).is_some() && self.is_given(node)
+    }
+
+    /// Whether `node` ends in a `$b:block` that it has more before: rustc has such a node in the definition, whoever wrote what is before.
+    pub(crate) fn ends_in_a_block_put_there(&self, node: &SyntaxNode) -> bool {
+        let last = usize::from(node.text_range().end()).checked_sub(1).and_then(|at| self.piece(at));
+        last.is_some_and(|p| p.is_block && p.at.start > node.text_range().start().into())
     }
 
     /// `node` without the parentheses around it that the call didn't give, when it gave what is in them: rustc has the `$e` of a
@@ -280,6 +317,14 @@ impl Expanded {
     fn peeled(&self, node: &SyntaxNode) -> SyntaxNode {
         let inside = |n: &SyntaxNode| if n.kind() == SyntaxKind::PAREN_EXPR { n.first_child() } else { None };
         std::iter::successors(Some(node.clone()), inside).find(|n| self.gives(n)).unwrap_or_else(|| node.clone())
+    }
+
+    /// Whether the parentheses at `start` are the call's: of a `($e)` where the call gave `(a)` it has those, and where it gave `a` nobody has.
+    pub(crate) fn gives_parentheses(&self, start: TextSize) -> bool {
+        let first = self.root.token_at_offset(start).right_biased().filter(|t| t.kind() == SyntaxKind::L_PAREN);
+        let Some(around) = first.and_then(|t| t.parent()) else { return false };
+        let value = self.peeled(&around);
+        value.first_token().is_some_and(|t| t.kind() == SyntaxKind::L_PAREN && t.parent().as_ref() == Some(&value)) && self.gives(&value)
     }
 
     /// The value that the call gives, where it is an expression.
@@ -351,8 +396,13 @@ impl Expanded {
                 let is_function = |n: &SyntaxNode| n.kind() == K::FN || crate::returns::is_a_body(n);
                 self.is_given(node) && node.ancestors().skip(1).find(is_function).is_some_and(|n| self.writes(&n) && self.is_given(&n))
             }
+            Within::InGivenFunction => {
+                let function = node.ancestors().find(|n| n.kind() == K::FN);
+                self.is_given(node) && function.is_some_and(|n| self.writes(&n) && self.is_given(&n))
+            }
             Within::OfFunction => node.ancestors().skip(1).find(|n| n.kind() == K::FN).is_some_and(|n| self.writes(&n)),
             Within::InBlock => self.is_of_its_block(node),
+            Within::AtBothEnds => self.ends(node).is_some(),
             Within::Kept => {
                 let is_itself = |n: &SyntaxNode| matches!(n.kind(), K::MACRO_CALL | K::MACRO_EXPR | K::PAREN_EXPR | K::EXPR_STMT);
                 let around = node.ancestors().skip(1).find(|n| !is_itself(n));
@@ -360,19 +410,34 @@ impl Expanded {
                 let is_named = self.piece(node.text_range().start().into()).is_some_and(|p| p.is_name);
                 self.is_given(node) && !is_named && around.is_none_or(|n| !self.writes(&n) || self.is_given(&n))
             }
+            Within::Defined => !self.nested && self.is_defined(node),
             Within::Nothing => false,
         }
     }
 
-    /// Whether the definition goes on with the value that `first`, a token of what `given` puts there, begins, as in `$a / 8`, so that a finding of
-    /// `lint` there may be about both. It isn't when that ends in a bracket before the argument does, or has the operator that `lint` is about.
-    fn goes_on_after(&self, first: &SyntaxToken, given: &Piece, lint: Lint) -> bool {
+    /// Whether the definition alone wrote the docs of `node`, or those that `node` is one of. Of an attribute with docs it isn't known what they say.
+    fn is_defined(&self, node: &SyntaxNode) -> bool {
         use SyntaxKind as K;
-        let own: &[&str] = match lint {
-            Lint::AlmostCompleteRange => &[".."],
-            Lint::IntPlusOne => &["<=", ">="],
-            _ => &[],
-        };
+        let owner = if matches!(node.kind(), K::ATTR | K::DOC_COMMENT) { node.parent() } else { Some(node.clone()) };
+        // The docs with a `!` are inside, in the block of a function or the list of a module.
+        let is_inside = |n: &SyntaxNode| matches!(n.kind(), K::ASSOC_ITEM_LIST | K::BLOCK_EXPR | K::ITEM_LIST | K::STMT_LIST);
+        let of = std::iter::successors(owner, |n| n.children().find(is_inside));
+        let mut any = false;
+        let all = crate::work::counted(of.flat_map(|n| n.children().collect::<Vec<_>>())).all(|n| match n.kind() {
+            K::ATTR => !crate::syntax::any_token(&n, |kind, text| kind == K::IDENT as u16 && text == "doc"),
+            K::DOC_COMMENT => {
+                any = true;
+                self.is_of_one(&n) && !self.is_given(&n)
+            }
+            _ => true,
+        });
+        any && all
+    }
+
+    /// Whether the definition goes on with the value that `first`, a token of what `given` puts there, begins, as in `$a / 8`, so that a finding
+    /// there may be about both. It isn't when that ends in a bracket before the argument does.
+    fn goes_on_after(&self, first: &SyntaxToken, given: &Piece) -> bool {
+        use SyntaxKind as K;
         let mut depth = 0_usize;
         for token in std::iter::successors(Some(first.clone()), SyntaxToken::next_token).filter(|t| !t.kind().is_trivia()) {
             let at = usize::from(token.text_range().start());
@@ -381,7 +446,6 @@ impl Expanded {
                     K::L_PAREN | K::L_BRACK | K::L_CURLY => depth += 1,
                     K::R_PAREN | K::R_BRACK | K::R_CURLY if depth == 0 => return false,
                     K::R_PAREN | K::R_BRACK | K::R_CURLY => depth -= 1,
-                    _ if depth == 0 && own.iter().any(|operator| self.text[at..].starts_with(operator)) => return false,
                     _ => {}
                 }
             } else if let Some(piece) = self.piece(at) {
@@ -392,10 +456,23 @@ impl Expanded {
         false
     }
 
+    /// `start`, or where what a `$e` gives starts when that is a parenthesis which is put around it in the arguments of a macro of std's, to keep
+    /// it in one: those are nobody's, and each call that hands it on has its own.
+    fn in_put_parentheses(&self, node: &SyntaxNode, start: TextSize) -> TextSize {
+        if self.piece(start.into()).is_some() || !node.text_range().contains(start) {
+            return start;
+        }
+        let first = node.token_at_offset(start).right_biased();
+        let in_arguments = first.filter(|t| t.parent().is_some_and(|group| group.kind() == SyntaxKind::TOKEN_TREE));
+        let is_put = |t: &SyntaxToken| t.kind() == SyntaxKind::L_PAREN && self.piece(t.text_range().start().into()).is_none();
+        let inside = std::iter::successors(in_arguments, SyntaxToken::next_token).find(|t| !is_put(t)).map(|t| t.text_range().start());
+        inside.filter(|&at| self.piece(at.into()).is_some_and(|p| p.by == 0)).unwrap_or(start)
+    }
+
     /// Where the file, or the definition of another one, has a finding on `node` that starts at `start`. What a definition begins is there, whatever `$name` it has in
     /// it. `None` for what an argument begins and the definition goes on with, as in `$a == $b`: clippy says nothing of some of it,
-    /// and rustc has the rest at the `$a` or after it.
-    pub(crate) fn place(&self, node: &SyntaxNode, start: TextSize, lint: Lint) -> Option<(Source, TextSize)> {
+    /// and rustc has the rest at the `$a` or after it. `end` is where the node of a finding in the arguments of a macro of std's ends, of which `node` is the call.
+    pub(crate) fn place(&self, node: &SyntaxNode, start: TextSize, end: Option<TextSize>, lint: Lint) -> Option<(Source, TextSize)> {
         let node = &self.peeled(node);
         let own = node.text_range().start();
         // What the call didn't give before what it gave is the parentheses around it. Those that it gave are a part of it to rustc.
@@ -404,12 +481,16 @@ impl Expanded {
             let around = node.ancestors().skip(1).take_while(|n| n.kind() == SyntaxKind::PAREN_EXPR);
             around.filter(|n| self.gives(n)).last().map_or(own, |n| n.text_range().start())
         } else {
-            start
+            self.in_put_parentheses(node, start)
         };
         let at = usize::from(start);
         // A parenthesis of the definition's before what the call gave isn't where that starts.
         let first = self.piece(at).filter(|first| !first.outside).filter(|first| {
-            first.by == 0 || !matches!(lint.within(), Within::Given | Within::GivenWhole | Within::InFunction | Within::Kept)
+            first.by == 0
+                || !matches!(
+                    lint.within(),
+                    Within::Given | Within::GivenWhole | Within::InFunction | Within::InGivenFunction | Within::Kept
+                )
         })?;
         // What starts there: the node, or a part of it such as a field. Where a lint is about the visibility that one starts with,
         // only that is meant.
@@ -424,11 +505,14 @@ impl Expanded {
         if self.unseen.contains(&at) || first.is_name && whole.as_ref().is_some_and(is_field) {
             return None;
         }
+        // Such as the `a == b || a < b` of `$e && x`, but not the `$e == x || $e < x` that starts with a `p || q`.
+        let is_in_the_value = || ON_TWO_SIDES.contains(&lint) && end.is_some_and(|end| usize::from(end) <= first.at.end);
         // In the arguments of a macro of std's there are only tokens: what a definition's operator follows may be one side of a value.
         if whole.as_ref().is_none_or(|n| n.kind() == SyntaxKind::TOKEN_TREE)
             && first.by == 0
             && !ON_ONE_VALUE.contains(&lint)
-            && token.as_ref().is_some_and(|token| self.goes_on_after(token, first, lint))
+            && !is_in_the_value()
+            && token.as_ref().is_some_and(|token| self.goes_on_after(token, first))
         {
             return None;
         }
@@ -436,7 +520,9 @@ impl Expanded {
         // the functions that it writes return.
         let is_function = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::FN | SyntaxKind::CLOSURE_EXPR);
         let function = || node.ancestors().find(is_function).filter(|_| lint == Lint::ImplicitReturn);
-        if whole.as_ref().is_some_and(|n| self.is_a_library_s(n)) || function().is_some_and(|n| self.is_a_library_s(&n)) {
+        // Nor does it look at the names in such an `enum`.
+        let of_names = || node.ancestors().find(|n| n.kind() == SyntaxKind::ENUM).filter(|_| lint == Lint::UpperCaseAcronyms);
+        if whole.as_ref().is_some_and(|n| self.is_a_library_s(n)) || function().or_else(of_names).is_some_and(|n| self.is_a_library_s(&n)) {
             return None;
         }
         let is_known = whole
@@ -520,10 +606,7 @@ impl Open {
         if !is_macro_use(&module) {
             return None;
         }
-        // To the end of the `mod` around it, or further when that has the attribute too.
-        let out = |m: &SyntaxNode| m.ancestors().skip(1).find(|n| n.kind() == SyntaxKind::MODULE).filter(is_macro_use);
-        let last = std::iter::successors(Some(module.clone()), out).last()?;
-        Some(Open { scope: module.text_range().end()..last.parent()?.text_range().end(), module, names: OnceCell::new() })
+        Some(Open { scope: scope_after(&module)?, module, names: OnceCell::new() })
     }
 
     /// May this give the macro `name` another definition?
@@ -549,6 +632,14 @@ impl Open {
         }
         Some(names)
     }
+}
+
+/// Where `module` gives its macros to what is after it, if it hands them on: to the end of the `mod` around it, or further when that has the
+/// attribute too.
+pub(crate) fn scope_after(module: &SyntaxNode) -> Option<Range<TextSize>> {
+    let out = |m: &SyntaxNode| m.ancestors().skip(1).find(|n| n.kind() == SyntaxKind::MODULE).filter(is_macro_use);
+    let last = std::iter::successors(Some(module.clone()), out).last()?;
+    Some(module.text_range().end()..last.parent()?.text_range().end())
 }
 
 /// `mod name;`: what that hands on is in the [`Given`]s of a file that has any.
@@ -585,8 +676,9 @@ fn around(call: &SyntaxNode) -> Option<(String, &'static str)> {
     })
 }
 
-/// A macro by its text and its place there, what is around a call of it, the attributes there and what it is given but for types of numbers.
-type ButForTypes = (Source, TextSize, Option<SyntaxNode>, Vec<String>, String);
+/// A macro by its text and its place there, what is around a call of it, the attributes there, whether they make it test code ([`Expanded::in_tests`]),
+/// and what it is given but for types of numbers.
+type ButForTypes = (Source, TextSize, Option<SyntaxNode>, Vec<String>, bool, String);
 
 /// Which calls are expanded, and what of that is given.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -652,6 +744,8 @@ struct Call<'c> {
     /// The calls that it is in, outermost first.
     outside: Rc<Vec<SyntaxNode>>,
     attrs: Rc<Vec<String>>,
+    /// [`Expanded::in_tests`] of it.
+    in_tests: bool,
     constant: bool,
     depth: usize,
     /// Whether a macro that [`Asked`] is about wrote it.
@@ -812,7 +906,7 @@ impl<'a> Expander<'a> {
             let is_call = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR | SyntaxKind::EXPR_STMT);
             let around = call.root.ancestors().find(|n| !is_call(n));
             let attrs = own_attrs(call.root).chain(call.attrs.iter().cloned()).chain(own_attrs(call.node)).collect();
-            if !self.of_types.insert((source, definition.at(), around, attrs, key)) {
+            if !self.of_types.insert((source, definition.at(), around, attrs, call.in_tests, key)) {
                 return None;
             }
         }
@@ -823,24 +917,28 @@ impl<'a> Expander<'a> {
             name_std_s_alone(&mut expansion, &exports);
         }
         self.written += expansion.text.len();
-        if self.written > self.most || expansion.segments.is_empty() {
+        // That a call writes none of the items around it says what is before the next one. A library may have another version.
+        let is_nothing = expansion.segments.is_empty() && !(known_as.library.is_none() && is_in_a_list(call.node));
+        if self.written > self.most || is_nothing {
             return None;
         }
         let (before, after) = around(call.node)?;
         let text = format!("{before}{}{after}", expansion.text);
         let parse = nesting::parse(&text, nesting::edition(self.year)).filter(|p| p.errors().is_empty())?;
         let (pieces, unseen) = pieces(&expansion, call, (source, self.count, known_as.library.is_some()), before.len());
-        let made = Expanded {
+        let mut made = Expanded {
             root: parse.tree().syntax().clone(),
             text,
             call: call.root.clone(),
             of: call.node.clone(),
             calls: Rc::new(call.outside.iter().chain([call.node]).cloned().collect()),
             attrs: Rc::clone(&call.attrs),
+            in_tests: call.in_tests,
             constant: call.constant,
             pieces,
             unseen,
             written: before.len()..before.len() + expansion.text.len(),
+            passed: Vec::new(),
             nested: call.depth > 0,
         };
         // The calls in it that are expanded, which have what they are given again.
@@ -850,7 +948,8 @@ impl<'a> Expander<'a> {
                 if self.asked == Asked::Items && !is_among_items(&node) {
                     continue;
                 }
-                let attrs = made.attrs.iter().cloned().chain(attrs_within(&node)).collect();
+                let (within, is_in_tests) = attrs_within(&node);
+                let attrs = made.attrs.iter().cloned().chain(within).collect();
                 let is_expanded = self.expand(&Call {
                     node: &node,
                     text: &made.text,
@@ -859,6 +958,7 @@ impl<'a> Expander<'a> {
                     root: call.root,
                     outside: Rc::clone(&made.calls),
                     attrs: Rc::new(attrs),
+                    in_tests: made.in_tests || is_in_tests,
                     constant: call.constant || crate::tokens::in_const_context(&node),
                     depth: call.depth + 1,
                     of_others,
@@ -876,6 +976,7 @@ impl<'a> Expander<'a> {
             }
         };
         if is_asked {
+            made.passed = passed;
             self.out.push(made);
         }
         Some(())
@@ -907,6 +1008,11 @@ pub(crate) fn of_libraries(
     } else {
         Vec::new()
     }
+}
+
+/// Whether the call `node` stands where a module, a trait or an `impl` has its items.
+fn is_in_a_list(node: &SyntaxNode) -> bool {
+    is_among_items(node) || node.parent().is_some_and(|p| p.kind() == SyntaxKind::ASSOC_ITEM_LIST)
 }
 
 /// Whether the call `node` stands where a module has its items.
@@ -1071,6 +1177,7 @@ fn written(
                 root: &node,
                 outside: Rc::default(),
                 attrs: Rc::default(),
+                in_tests: false,
                 constant,
                 depth: 0,
                 of_others: false,

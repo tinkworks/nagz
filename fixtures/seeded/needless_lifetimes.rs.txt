@@ -261,3 +261,9 @@ pub fn by_path_hidden<'a>(x: &'a u8, y: self::types::Inner) -> &'a u8 { x }
 pub fn std_by_module<'a>(x: &'a u8, y: std::collections::HashMap<u8, u8>) -> &'a u8 { x } //~ clippy::needless_lifetimes
 pub fn std_hidden<'a>(x: &'a u8, y: std::str::Chars) -> &'a u8 { x }
 pub fn std_path<'a>(x: &'a u8, y: &dyn std::fmt::Display) {} //~ clippy::needless_lifetimes
+
+// A trait object with a lifetime of its own, in a bound.
+pub fn object_in_where<'a, F>(x: &'a u8, f: F) -> &'a u8 where F: Fn(Box<dyn std::fmt::Debug + '_>) { x }
+pub fn object_in_bound<'a, F: Fn(Box<dyn std::fmt::Debug + 'static>)>(x: &'a u8, f: F) -> &'a u8 { x }
+pub fn object_in_fn_pointer<'a>(x: &'a u8, f: fn(Box<dyn std::fmt::Debug + 'static>)) -> &'a u8 { x } //~ clippy::needless_lifetimes
+pub fn object_without<'a, F: Fn() -> Box<dyn std::fmt::Debug>>(x: &'a u8, f: F) -> &'a u8 { x } //~ clippy::needless_lifetimes
