@@ -129,6 +129,30 @@ fn code_that_a_build_may_leave_out_is_silent() {
     assert_eq!(of("#[cfg(feature = \"off\")]"), [0, 0, 0]);
 }
 
+/// #351. In a body too, an `impl<T> From<T>` counts in the builds that may have it, as clippy 1.100.1 has it.
+#[test]
+fn a_from_under_a_cfg_in_a_body_counts_in_the_builds_that_may_have_it() {
+    let of = |around: &str, into: &str, from: &str| {
+        let into = format!("{into}\nimpl Into<P> for S<u8> {{ fn into(self) -> P {{ P }} }}\n");
+        let from = format!("{from}\nimpl<T: Copy> From<T> for S<T> {{ fn from(_: T) -> Self {{ todo!() }} }}\n");
+        places(Lint::FromOverInto, &format!("{around}\npub fn f() {{\nstruct P;\nstruct S<T>(T);\n{into}{from}}}\n")).len()
+    };
+    // Off, in one of the two builds, on, and not known.
+    let froms = [
+        "#[cfg(target_os = \"none\")]",
+        "#[cfg(test)]",
+        "#[cfg(not(test))]",
+        "",
+        "#[cfg(any(unix, windows))]",
+        "#[cfg(target_feature = \"avx512f\")]",
+    ];
+    assert_eq!(froms.map(|from| of("", "", from)), [1, 1, 1, 0, 0, 0]);
+    // The `impl` of `Into` is in one build alone.
+    assert_eq!(froms.map(|from| of("", "#[cfg(test)]", from)), [1, 0, 1, 0, 0, 0]);
+    assert_eq!(froms.map(|from| of("#[test]", "", from)), [1, 0, 1, 0, 0, 0]);
+    assert_eq!(froms.map(|from| of("", "#[cfg(not(test))]", from)), [1, 1, 0, 0, 0, 0]);
+}
+
 #[test]
 fn a_type_and_an_impl_are_compared_in_each_build_that_has_both() {
     // The `cfg`s of two types with one name and of the `impl`, and the lines of the findings.
