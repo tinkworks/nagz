@@ -20,15 +20,16 @@
 # test = "the_name_of_the_test"
 # upstream = "https://github.com/rust-lang/rust-clippy/issues/1"   # or "none: why not"
 
-# The three below were compared together, 2026-12-26, on Linux x86_64: the 300 most downloaded crates, of which 286 build, and those of the
-# next 400 with one of the three constructs in their text (15, of which 12 build). `fetch DIR --count 700` gets them all.
+# The three below were compared together with clippy 1.101.0, 2026-12-31, on macOS arm64: 340 crates from a machine's cargo registry, each
+# at the newest version it had there (33 with one of the three constructs in their text), of which 315 build. These are not the 300 most
+# downloaded crates of the comparison with 1.100.1; `fetch DIR` gets those.
 
 ["clippy::deprecated_clippy_cfg_attr"]
-toolchain = "1.100.1"
-date = "2026-12-26"
+toolchain = "1.101.0"
+date = "2026-12-31"
 command = "scripts/registry.py compare DIR deprecated_clippy_cfg_attr non_minimal_cfg unnecessary_clippy_cfg"
-crates = 298
-both = 7
+crates = 315
+both = 9
 differences = []
 
 [["clippy::deprecated_clippy_cfg_attr".explained]]
@@ -42,11 +43,11 @@ test = "an_attribute_in_a_file_that_clippy_never_reads_is_as_wrong_as_in_one_tha
 upstream = "none: clippy lints the modules that one build reads, by design"
 
 ["clippy::non_minimal_cfg"]
-toolchain = "1.100.1"
-date = "2026-12-26"
+toolchain = "1.101.0"
+date = "2026-12-31"
 command = "scripts/registry.py compare DIR deprecated_clippy_cfg_attr non_minimal_cfg unnecessary_clippy_cfg"
-crates = 298
-both = 9
+crates = 315
+both = 6
 differences = []
 
 [["clippy::non_minimal_cfg".explained]]
@@ -60,10 +61,10 @@ test = "an_attribute_in_a_file_that_clippy_never_reads_is_as_wrong_as_in_one_tha
 upstream = "none: clippy lints the modules that one build reads, by design"
 
 ["clippy::unnecessary_clippy_cfg"]
-toolchain = "1.100.1"
-date = "2026-12-26"
+toolchain = "1.101.0"
+date = "2026-12-31"
 command = "scripts/registry.py compare DIR deprecated_clippy_cfg_attr non_minimal_cfg unnecessary_clippy_cfg"
-crates = 298
+crates = 315
 both = 2
 differences = []
 

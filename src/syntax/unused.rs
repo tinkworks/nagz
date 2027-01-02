@@ -28,7 +28,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, out
         K::EXPR_STMT if on(Lint::PathStatements) => path_statement(node, sink),
         K::BLOCK_EXPR if on(Lint::UnusedBraces) => braces(node, config, own, outside, sink),
         K::PAREN_EXPR if on(Lint::UnusedParens) => parens(node, own, outside, sink),
-        K::PAREN_PAT if on(Lint::UnusedParens) => pattern(node, sink),
+        K::PAREN_PAT if on(Lint::UnusedParens) => pattern(node, outside, sink),
         K::PAREN_TYPE if on(Lint::UnusedParens) => paren_type(node, sink),
         K::TYPE_BOUND if on(Lint::UnusedParens) => bound(node, config, sink),
         _ => {}
@@ -544,7 +544,7 @@ fn keeps_temporaries(expr: &ast::Expr, own: &OwnMacros<'_>) -> bool {
 }
 
 /// `(p)`, a pattern.
-fn pattern(node: &SyntaxNode, sink: &mut Sink<'_>) {
+fn pattern(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
     let Some(parent) = node.parent() else { return };
     // Whether an or-pattern needs them there, and whether a `mut a` does.
@@ -564,7 +564,8 @@ fn pattern(node: &SyntaxNode, sink: &mut Sink<'_>) {
     let is_needed = match &inner {
         // A macro may write any of them.
         ast::Pat::MacroPat(_) | ast::Pat::RangePat(_) => true,
-        ast::Pat::OrPat(_) => or_needs,
+        // rustc says nothing of those around the whole pattern of a `matches!`.
+        ast::Pat::OrPat(_) => or_needs || node.ancestors().nth(3).is_some_and(|m| super::arguments::is_the_match_of_a_macro(&m, outside)),
         ast::Pat::IdentPat(name) => mut_needs && is_mutable(name),
         _ => false,
     };

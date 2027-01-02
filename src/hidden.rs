@@ -12,6 +12,8 @@ use crate::macros::{Dependency, dependencies_of, package_of};
 use crate::outline::{Item, may_give_a_path};
 use crate::reexports::Manifests;
 use crate::texts::Texts;
+use crate::trail::Trail;
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -113,13 +115,7 @@ impl<'a> Tree<'a> {
     }
 
     /// [`Tree::hidden`], without the calls whose own `cfg`s `is_off` says yes to: those that no build has load nothing.
-    pub(crate) fn hidden_but(
-        &self,
-        krate: &Crate<'_>,
-        tests: bool,
-        mut called: bool,
-        is_off: &dyn Fn(&[String]) -> bool,
-    ) -> Option<Hidden> {
+    pub(crate) fn hidden_but(&self, krate: &Crate<'_>, tests: bool, mut called: bool, is_off: &dyn Fn(&Trail) -> bool) -> Option<Hidden> {
         let files = self.files;
         let mut writes = false;
         let modules = || krate.modules.iter().filter(|m| tests || !m.attrs.test);
@@ -135,9 +131,13 @@ impl<'a> Tree<'a> {
                     Item::Macro { name, plain: true, .. } if !own.contains(name.as_str()) => false,
                     Item::Macro { name, words, mods, paths, .. } => {
                         called |= !LOAD_NONE.contains(&name.as_str()) || !mods.is_empty() || own.contains(name.as_str());
-                        let there =
-                            |name: &String| files.has(&m.dir.join(format!("{name}.rs"))) || files.has(&m.dir.join(name).join("mod.rs"));
-                        *paths || words.iter().any(|w| w == "include") || !mods.iter().all(there)
+                        *paths || words.iter().any(|w| w == "include") || {
+                            let dir = OnceCell::new();
+                            let dir = || dir.get_or_init(|| m.dir.children(files));
+                            let there =
+                                |name: &String| files.has(&dir().join(format!("{name}.rs"))) || files.has(&dir().join(name).join("mod.rs"));
+                            !mods.iter().all(there)
+                        }
                     }
                     Item::MacroDef { mods, paths, .. } => {
                         writes |= mods;
@@ -156,9 +156,18 @@ impl<'a> Tree<'a> {
         }
         let own: HashSet<&Path> = modules().map(|m| m.file).collect();
         // An inline module with a `#[path]` has its files in a directory that none of the crate's may be in.
-        let dirs: BTreeSet<&Path> = own.iter().filter_map(|f| f.parent()).chain(modules().map(|m| m.dir.as_path())).collect();
+        let mut dirs: BTreeSet<PathBuf> = own.iter().filter_map(|f| f.parent()).map(Path::to_path_buf).collect();
         if !dirs.iter().all(|dir| self.is_listed(dir)) {
             return None;
+        }
+        // One by one, and only those in none of the others are kept: a crate has one for each of its modules.
+        for dir in modules().filter(|m| !m.block).map(|m| m.dir.children(files)) {
+            if !self.is_listed(&dir) {
+                return None;
+            }
+            if !dir.ancestors().any(|a| dirs.contains(a)) {
+                dirs.insert(dir);
+            }
         }
         let of_all = dirs.iter().filter(|d| !d.ancestors().skip(1).any(|a| dirs.contains(a)));
         let hidden = Hidden { beside: of_all.map(|dir| self.beside(dir)).collect() };

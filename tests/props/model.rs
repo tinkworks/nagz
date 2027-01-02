@@ -82,6 +82,7 @@ pub(crate) const LINTS: &[&str] = &[
     "clippy::complexity",
     "clippy::suspicious",
     "clippy::restriction",
+    "unused",
 ];
 
 /// The lints that some of the generated code breaks, so that [`LINTS`] naming one is not enough: what `src/proven.rs` reads.
@@ -127,6 +128,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::deprecated_clippy_cfg_attr",
     "clippy::deref_by_slicing",
     "clippy::derive_ord_xor_partial_ord",
+    "clippy::derive_partial_eq_without_eq",
     "clippy::derived_hash_with_manual_eq",
     "clippy::disallowed_names",
     "clippy::doc_include_without_cfg",
@@ -229,6 +231,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::missing_docs_in_private_items",
     "clippy::missing_errors_doc",
     "clippy::missing_inline_in_public_items",
+    "clippy::missing_panics_doc",
     "clippy::missing_safety_doc",
     "clippy::missing_trait_methods",
     "clippy::mistyped_literal_suffixes",
@@ -361,6 +364,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::type_repetition_in_bounds",
     "clippy::undocumented_unsafe_blocks",
     "clippy::unimplemented",
+    "clippy::uninhabited_references",
     "clippy::unnecessary_clippy_cfg",
     "clippy::unnecessary_rest_pattern",
     "clippy::unnecessary_safety_comment",
@@ -415,8 +419,14 @@ pub(crate) const GENERATED: &[&str] = &[
 const INHERITED: &[&str] = &["cfg-attr-other", "cfg-attr-test-raises", "cfg-attr-test", "glob-in-module", "restriction-raised"];
 
 /// The tags of a group tied at one priority with another entry, in the order of the groups in [`LINTS`].
-const TIES: [&str; 5] =
-    ["same-priority:all", "same-priority:style", "same-priority:complexity", "same-priority:suspicious", "same-priority:restriction"];
+const TIES: [&str; 6] = [
+    "same-priority:all",
+    "same-priority:style",
+    "same-priority:complexity",
+    "same-priority:suspicious",
+    "same-priority:restriction",
+    "same-priority:unused",
+];
 
 /// How many of [`LINTS`] are lints, not groups.
 const PORTED: usize = 68;
@@ -1813,6 +1823,10 @@ fn seldom_ix() -> Gen<u8> {
     gens::one_of(ix)
 }
 
+fn index(name: &str) -> u8 {
+    u8::try_from(LINTS.iter().position(|l| *l == name).expect("a name of LINTS")).expect("few lints")
+}
+
 fn lint_ix() -> Gen<u8> {
     gens::frequency([(1, gens::u8_range(0..=u8::try_from(LINTS.len() - 1).unwrap_or(0))), (1, seldom_ix())])
 }
@@ -1915,6 +1929,8 @@ fn manifest_lint() -> Gen<ManifestLint> {
             (3, gens::u8_range(0..=u8::try_from(PORTED - 1).unwrap_or(0))),
             (2, seldom_ix()),
             (2, gens::u8_range(u8::try_from(PORTED).unwrap_or(0)..=u8::try_from(LINTS.len() - 1).unwrap_or(0))),
+            // rustc's one group and its one lint here: only a tie of the two is a finding of `lint_groups_priority`.
+            (1, gens::one_of(vec![gens::constant(index("unused")), gens::constant(index("unsafe_code"))])),
         ]),
         gens::frequency([(3, gens::constant(Level::Warn)), (2, gens::constant(Level::Allow)), (1, gens::constant(Level::Deny))]),
         gens::i64_range(-1..=1).map(|p| i8::try_from(p).unwrap_or(0)),

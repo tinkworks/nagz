@@ -257,7 +257,7 @@ pub fn in_macros(x: u8, b: bool) {
 pub fn in_macros_2(x: u8, b: bool) {
     println!("{}", (x));
     println!("{}", x.max((1))); //~ unused_parens
-    let a = matches!(x, (1 | 2)); //~ unused_parens
+    let a = matches!(x, (1 | 2));
     let a = matches!((x), 1); //~ unused_parens
 }
 

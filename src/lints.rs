@@ -59,6 +59,7 @@ pub enum Lint {
     DeprecatedSemver,
     DerefBySlicing,
     DeriveOrdXorPartialOrd,
+    DerivePartialEqWithoutEq,
     DerivedHashWithManualEq,
     DisallowedFields,
     DisallowedMacros,
@@ -194,6 +195,7 @@ pub enum Lint {
     MissingEnforcedImportRenames,
     MissingErrorsDoc,
     MissingInlineInPublicItems,
+    MissingPanicsDoc,
     MissingSafetyDoc,
     MissingTraitMethods,
     MistypedLiteralSuffixes,
@@ -351,6 +353,7 @@ pub enum Lint {
     UndocumentedUnsafeBlocks,
     UnexpectedCfgs,
     UnicodeNotNfc,
+    UninhabitedReferences,
     Unimplemented,
     UnnecessaryClippyCfg,
     UnnecessaryLiteralBound,
@@ -501,6 +504,7 @@ impl Lint {
         Lint::DeprecatedSemver,
         Lint::DerefBySlicing,
         Lint::DeriveOrdXorPartialOrd,
+        Lint::DerivePartialEqWithoutEq,
         Lint::DerivedHashWithManualEq,
         Lint::DisallowedFields,
         Lint::DisallowedMacros,
@@ -636,6 +640,7 @@ impl Lint {
         Lint::MissingEnforcedImportRenames,
         Lint::MissingErrorsDoc,
         Lint::MissingInlineInPublicItems,
+        Lint::MissingPanicsDoc,
         Lint::MissingSafetyDoc,
         Lint::MissingTraitMethods,
         Lint::MistypedLiteralSuffixes,
@@ -793,6 +798,7 @@ impl Lint {
         Lint::UndocumentedUnsafeBlocks,
         Lint::UnexpectedCfgs,
         Lint::UnicodeNotNfc,
+        Lint::UninhabitedReferences,
         Lint::Unimplemented,
         Lint::UnnecessaryClippyCfg,
         Lint::UnnecessaryLiteralBound,
@@ -906,6 +912,7 @@ impl Lint {
             Lint::DeprecatedSemver => "clippy::deprecated_semver",
             Lint::DerefBySlicing => "clippy::deref_by_slicing",
             Lint::DeriveOrdXorPartialOrd => "clippy::derive_ord_xor_partial_ord",
+            Lint::DerivePartialEqWithoutEq => "clippy::derive_partial_eq_without_eq",
             Lint::DerivedHashWithManualEq => "clippy::derived_hash_with_manual_eq",
             Lint::DisallowedFields => "clippy::disallowed_fields",
             Lint::DisallowedMacros => "clippy::disallowed_macros",
@@ -1041,6 +1048,7 @@ impl Lint {
             Lint::MissingEnforcedImportRenames => "clippy::missing_enforced_import_renames",
             Lint::MissingErrorsDoc => "clippy::missing_errors_doc",
             Lint::MissingInlineInPublicItems => "clippy::missing_inline_in_public_items",
+            Lint::MissingPanicsDoc => "clippy::missing_panics_doc",
             Lint::MissingSafetyDoc => "clippy::missing_safety_doc",
             Lint::MissingTraitMethods => "clippy::missing_trait_methods",
             Lint::MistypedLiteralSuffixes => "clippy::mistyped_literal_suffixes",
@@ -1197,6 +1205,7 @@ impl Lint {
             Lint::TypeRepetitionInBounds => "clippy::type_repetition_in_bounds",
             Lint::UndocumentedUnsafeBlocks => "clippy::undocumented_unsafe_blocks",
             Lint::UnicodeNotNfc => "clippy::unicode_not_nfc",
+            Lint::UninhabitedReferences => "clippy::uninhabited_references",
             Lint::Unimplemented => "clippy::unimplemented",
             Lint::UnexpectedCfgs => "unexpected_cfgs",
             Lint::UnnecessaryClippyCfg => "clippy::unnecessary_clippy_cfg",
@@ -1322,6 +1331,7 @@ impl Lint {
             | Lint::DebugAssertWithMutCall
             | Lint::DecimalBitwiseOperands
             | Lint::DecimalLiteralRepresentation
+            | Lint::DerivePartialEqWithoutEq
             | Lint::DefaultUnionRepresentation
             | Lint::DefinitionInModuleRoot
             | Lint::DerefBySlicing
@@ -1394,6 +1404,7 @@ impl Lint {
             | Lint::MissingDocsInPrivateItems
             | Lint::MissingErrorsDoc
             | Lint::MissingInlineInPublicItems
+            | Lint::MissingPanicsDoc
             | Lint::MissingTraitMethods
             | Lint::MixedReadWriteInExpression
             | Lint::ModModuleFiles
@@ -1475,6 +1486,7 @@ impl Lint {
             | Lint::TryErr
             | Lint::TupleArrayConversions
             | Lint::TypeRepetitionInBounds
+            | Lint::UninhabitedReferences
             | Lint::UndocumentedUnsafeBlocks
             | Lint::UnicodeNotNfc
             | Lint::Unimplemented
@@ -2005,6 +2017,7 @@ impl Lint {
             | Lint::ClearWithDrain
             | Lint::CollectionIsNeverRead
             | Lint::DebugAssertWithMutCall
+            | Lint::DerivePartialEqWithoutEq
             | Lint::DocLinkCode
             | Lint::EmptyEnums
             | Lint::EquatableIfLet
@@ -2030,6 +2043,7 @@ impl Lint {
             | Lint::TraitDuplicationInBounds
             | Lint::TupleArrayConversions
             | Lint::TypeRepetitionInBounds
+            | Lint::UninhabitedReferences
             | Lint::UnnecessaryStructInitialization
             | Lint::UnusedPeekable
             | Lint::UnusedRounding
@@ -2057,6 +2071,7 @@ impl Lint {
             | Lint::ManySingleCharNames
             | Lint::MapUnwrapOr
             | Lint::MissingErrorsDoc
+            | Lint::MissingPanicsDoc
             | Lint::NeedlessRawStringHashes
             | Lint::NoMangleWithRustAbi
             | Lint::OptionOption
@@ -2108,7 +2123,7 @@ impl Lint {
             Lint::EquatableIfLet | Lint::OptionOption | Lint::RefOptionRef | Lint::ReturnAndThen | Lint::SingleOptionMap => &["Option"],
             Lint::Exit => &["std"],
             Lint::FromOverInto => &["Into"],
-            Lint::InherentToStringShadowDisplay => &["Display", "String"],
+            Lint::InherentToString | Lint::InherentToStringShadowDisplay => &["Display", "String"],
             Lint::ErrorImplError | Lint::FloatCmpConst | Lint::LegacyNumericConstants => &["core", "std"],
             Lint::RcBuffer | Lint::RcMutex => &["String", "Vec", "alloc", "std"],
             Lint::ManualCStrLiterals => &["CStr"],
@@ -2133,8 +2148,7 @@ impl Lint {
     #[expect(clippy::too_many_lines, reason = "one line for each lint")]
     pub(crate) fn within(self) -> Within {
         match self {
-            Lint::AllowAttributes
-            | Lint::AllowAttributesWithoutReason
+            Lint::AllowAttributesWithoutReason
             | Lint::CheckedConversions
             | Lint::EnumVariantNames
             | Lint::ExplicitWrite
@@ -2270,11 +2284,14 @@ impl Lint {
             | Lint::UnusedLabels
             | Lint::UnusedResultOk
             | Lint::UnusedRounding
+            | Lint::UselessAttribute
             | Lint::UselessLetIfSeq
             | Lint::VerboseBitMask
             | Lint::ZeroPrefixedLiteral
             | Lint::ZeroPtr => Within::Written,
             Lint::AbsolutePaths
+            // clippy says nothing of an `#[allow]` that a macro writes, and `Given` is what the call gave.
+            | Lint::AllowAttributes
             | Lint::AsConversions
             | Lint::BlocksInConditions
             | Lint::BorrowedBox
@@ -2314,6 +2331,7 @@ impl Lint {
             | Lint::IneffectiveOpenOptions
             | Lint::InfallibleDestructuringMatch
             | Lint::InfiniteLoop
+            | Lint::InherentToString
             | Lint::InherentToStringShadowDisplay
             | Lint::InitNumberedFields
             | Lint::InlineAlways
@@ -2334,6 +2352,7 @@ impl Lint {
             | Lint::MapWithUnusedArgumentOverRanges
             | Lint::MatchSingleBinding
             | Lint::MixedAttributesStyle
+            | Lint::ModuleInception
             | Lint::ModuloArithmetic
             | Lint::MustUseUnit
             | Lint::MutexAtomic
@@ -2657,9 +2676,13 @@ impl Lint {
                 "an attribute in a file that rustc doesn't read as a module here, which is reported: its `mod` is under a `cfg` that nagz can't \
                  tell to be off here, only an `include!` loads it, or nothing is seen to load it"
             }
-            Lint::DeprecatedSemver | Lint::UselessAttribute => {
+            Lint::DeprecatedSemver => {
                 "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a \
                  `cfg_attr` of which nagz can't tell whether the run here has it"
+            }
+            Lint::UselessAttribute => {
+                "an attribute that a `cfg_attr` in a `macro_rules!` body gives, and any beside what a library's macro writes; a `cfg_attr` of which nagz can't tell whether the run here \
+                 has it"
             }
             Lint::DocSuspiciousFootnotes | Lint::NeedlessDoctestMain | Lint::TestAttrInDoctest => {
                 "docs that a `macro_rules!` body writes, and docs from `include_str!` or from a `cfg_attr` of which nagz can't tell whether the run here has it, \
@@ -2722,7 +2745,11 @@ impl Lint {
                 "a name with a capital letter in the arm, which is taken for a constant and not a binding"
             }
             Lint::ManualNoopWaker => "a `Wake` that a glob of another crate gives; an `impl` that a macro writes",
-            Lint::ManualRangePatterns | Lint::NeedlessBorrowedReference => "a pattern that a macro writes",
+            Lint::ManualRangePatterns => "a pattern that a macro writes",
+            Lint::NeedlessBorrowedReference => {
+                "a pattern that a macro writes; a `&mut ref mut` in a closure that is called once or in the arguments of a macro, or of a variable whose name, or a string with \
+                 it, comes again after the `match` or `if let` and means something else"
+            }
             Lint::MatchSingleBinding => {
                 "a pattern of a struct that the file doesn't have or that a path names by an import or `crate`, and a name with a capital letter \
                  in one, which clippy resolves to a struct, a constant or a variant to tell whether the pattern can fail; an array's pattern \
@@ -2934,6 +2961,9 @@ impl Lint {
             Lint::ShadowReuse | Lint::ShadowSame | Lint::ShadowUnrelated => crate::syntax::shadowing::GAP,
             Lint::AbsolutePaths => crate::syntax::absolute_paths::GAP,
             Lint::RestPatternAccessibleField | Lint::UnnecessaryRestPattern => crate::syntax::rest_patterns::GAP,
+            Lint::DerivePartialEqWithoutEq => crate::syntax::eq_derives::GAP,
+            Lint::MissingPanicsDoc => crate::syntax::may_panic::GAP,
+            Lint::UninhabitedReferences => crate::syntax::uninhabited::GAP,
             Lint::UseSelf => crate::syntax::self_names::GAP,
             Lint::AllocInsteadOfCore | Lint::StdInsteadOfAlloc | Lint::StdInsteadOfCore => crate::syntax::std_crates::GAP,
             Lint::InlineAsmX86AttSyntax | Lint::InlineAsmX86IntelSyntax => crate::syntax::asm::GAP,

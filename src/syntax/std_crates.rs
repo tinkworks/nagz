@@ -31,7 +31,7 @@ const NAMED: &[&str] = &["alloc", "std"];
 const OF_ARCH: &[&str] = &["asm", "global_asm", "naked_asm"];
 
 /// The minor version of the Rust that `std-reexports.txt` is of. What `std::arch` has for an architecture came in many versions, up to that.
-const LATEST: u32 = 100;
+const LATEST: u32 = 101;
 
 /// Where an item is from that `std` or `alloc` names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,8 +323,8 @@ fn message(lint: Lint) -> &'static str {
 }
 
 /// What these lints get wrong, which [`Lint::gap`] says.
-pub(crate) const GAP: &str = "which crate an item is from is known for what std's docs of Rust 1.100 have on Linux, and for all of `std::arch`, whose items have no version here: with an \
-     `msrv` before 1.100 nagz says nothing of them. A path whose parts a definition and a call write together, one that a macro of another crate or a `pin!` writes or gets, and one in a call inside \
+pub(crate) const GAP: &str = "which crate an item is from is known for what std's docs of Rust 1.101 have on Linux, and for all of `std::arch`, whose items have no version here: with an \
+     `msrv` before 1.101 nagz says nothing of them. A path whose parts a definition and a call write together, one that a macro of another crate or a `pin!` writes or gets, and one in a call inside \
      of `thread_local!` aren't seen, nor is one in a static there that has an `allow`, an `expect` or a `cfg`. Clippy gives a finding the level of the path after it, so that an `#[allow]` on an item (not in a body) doesn't hold for \
      the last path there and does for the one before the item; here it is the level of the code itself. `std` and `alloc` are taken for the crates also where a glob or a macro may \
      give a module of that name, which is wrong where one does. Code under a `cfg` that isn't known to be on here is left alone";

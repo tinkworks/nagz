@@ -1,11 +1,12 @@
 //! `needless_borrowed_reference`, `manual_range_patterns` and `infallible_destructuring_match`.
 
-use super::{Sink, peel_parens};
+use super::super::binders::{binder, one_name};
+use super::{Sink, bare, peel_parens};
 use crate::Lint;
 use crate::source::head_start;
 use crate::work::counted;
 use ra_ap_syntax::ast::{self, HasGenericArgs, HasName, RangeItem, RangeOp};
-use ra_ap_syntax::{AstNode, SyntaxNode};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken};
 
 /// HIR has no parentheses in patterns.
 pub(super) fn peel_pat(mut pat: ast::Pat) -> ast::Pat {
@@ -37,14 +38,13 @@ fn without_rest(pats: impl Iterator<Item = ast::Pat>) -> Vec<ast::Pat> {
 
 pub(super) fn needless_borrowed_reference(node: &SyntaxNode, sink: &mut Sink<'_>) {
     let Some(ast::Pat::RefPat(reference)) = ast::Pat::cast(node.clone()) else { return };
-    if reference.mut_token().is_some() {
-        return;
-    }
+    let is_mut = reference.mut_token().is_some();
     // A pattern in an or-pattern needs the same binding mode in each arm. This looks through the patterns above it
     // and no further: a field of a struct pattern is not a pattern in HIR.
     let mut above = node.parent();
     while let Some(parent) = above.filter(|p| ast::Pat::can_cast(p.kind())) {
-        if ast::OrPat::can_cast(parent.kind()) {
+        // Nothing moves out of another reference.
+        if ast::OrPat::can_cast(parent.kind()) || (is_mut && ast::RefPat::can_cast(parent.kind())) {
             return;
         }
         above = parent.parent();
@@ -52,6 +52,13 @@ pub(super) fn needless_borrowed_reference(node: &SyntaxNode, sink: &mut Sink<'_>
     let Some(inner) = reference.pat().map(peel_pat) else { return };
     let at = head_start(node);
     let message = match &inner {
+        ast::Pat::IdentPat(i) if is_mut => {
+            if i.ref_token().is_none() || i.mut_token().is_none() || i.pat().is_some() || !may_move(node) {
+                return;
+            }
+            "this pattern takes a mutable reference on something that is being dereferenced"
+        }
+        _ if is_mut => return,
         ast::Pat::IdentPat(_) if is_ref_binding(&inner) => "this pattern takes a reference on something that is being dereferenced",
         ast::Pat::SlicePat(slice) => {
             let mut pats = slice.pats();
@@ -91,6 +98,47 @@ pub(super) fn needless_borrowed_reference(node: &SyntaxNode, sink: &mut Sink<'_>
     sink(Lint::NeedlessBorrowedReference, node, at, message.into());
 }
 
+/// Whether the `&mut` that the pattern `node` matches may be moved: what the `match` or `let` is of is a variable, and nothing uses it
+/// after. Silent where a later name is the same and where a closure is around it, which clippy knows more of.
+fn may_move(node: &SyntaxNode) -> bool {
+    use SyntaxKind as K;
+    let is_part = |n: &SyntaxNode| {
+        ast::Pat::can_cast(n.kind())
+            || matches!(n.kind(), K::RECORD_PAT_FIELD_LIST | K::RECORD_PAT_FIELD | K::MATCH_ARM | K::MATCH_ARM_LIST)
+    };
+    let Some(around) = counted(node.ancestors().skip(1)).find(|n| !is_part(n)) else { return false };
+    let (value, scope) = match around.kind() {
+        K::MATCH_EXPR => (ast::MatchExpr::cast(around.clone()).and_then(|m| m.expr()), around),
+        K::LET_EXPR => {
+            let value = ast::LetExpr::cast(around.clone()).and_then(|l| l.expr());
+            (value, around.parent().filter(|p| p.kind() == K::IF_EXPR).unwrap_or(around))
+        }
+        _ => return false,
+    };
+    let Some(name) = value.and_then(|v| one_name(&peel_parens(v))) else { return false };
+    let Some(binder) = binder(&name, &scope, None) else { return false };
+    // The variable of a `for` or a `while let` is another one each time.
+    let has_it = |n: &SyntaxNode| matches!(n.kind(), K::STMT_LIST | K::FN | K::FOR_EXPR | K::WHILE_EXPR);
+    let Some(block) = counted(binder.syntax().ancestors()).find(has_it) else { return false };
+    let is_again = |n: &SyntaxNode| match n.kind() {
+        K::LOOP_EXPR | K::WHILE_EXPR | K::FOR_EXPR | K::CLOSURE_EXPR => true,
+        K::BLOCK_EXPR => ast::BlockExpr::cast(n.clone()).is_some_and(|b| b.async_token().is_some()),
+        _ => false,
+    };
+    if counted(scope.ancestors()).take_while(|n| *n != block).any(|n| is_again(&n)) {
+        return false;
+    }
+    let after = scope.last_token().and_then(|t| t.next_token());
+    let mut after =
+        counted(std::iter::successors(after, SyntaxToken::next_token)).take_while(|t| t.text_range().end() <= block.text_range().end());
+    // A string may be a format string that names it.
+    !after.any(|t| match t.kind() {
+        K::IDENT => bare(t.text()) == name,
+        K::STRING => t.text().contains(&name),
+        _ => false,
+    })
+}
+
 /// Each is `ref name` or `_`, and one at least is `ref name`.
 fn every_field_takes_a_reference(pats: &[ast::Pat]) -> bool {
     pats.iter().all(|p| is_ref_binding(p) || matches!(p, ast::Pat::WildcardPat(_))) && pats.iter().any(is_ref_binding)
@@ -98,10 +146,16 @@ fn every_field_takes_a_reference(pats: &[ast::Pat]) -> bool {
 
 /// An integer in a pattern: `-3`, or `7u8`, which is what clippy's `Num::new` takes. Not a number: a character or
 /// anything with a name.
-fn number(pat: &ast::Pat) -> Option<i128> {
+pub(crate) fn number(pat: &ast::Pat) -> Option<i128> {
     let ast::Pat::LiteralPat(literal) = pat else { return None };
-    let ast::LiteralKind::IntNumber(int) = literal.literal()?.kind() else { return None };
-    let value = i128::try_from(int.value().ok()?).ok()?;
+    // Of the characters and bytes clippy takes the ASCII letters and digits alone: `'<'..='>'` says little.
+    let readable = |c: char| c.is_ascii_alphanumeric().then_some(i128::from(u32::from(c)));
+    let value = match literal.literal()?.kind() {
+        ast::LiteralKind::IntNumber(int) => i128::try_from(int.value().ok()?).ok()?,
+        ast::LiteralKind::Char(c) => readable(c.value().ok()?)?,
+        ast::LiteralKind::Byte(b) => readable(char::from(b.value().ok()?))?,
+        _ => return None,
+    };
     Some(if literal.minus_token().is_some() { -value } else { value })
 }
 

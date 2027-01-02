@@ -26,7 +26,7 @@ pub struct Un { a: [u8; Some(3).unwrap()], b: [u8; same!(Some(3).expect("a"))], 
 pub struct Gd<const N: usize = { 7 % 1 }, T = [u8; same!(7 % 1)]>(T);
 pub union Un2 { a: [u8; same!(9 % 1)], b: () }
 pub fn wh<T>(x: T) where T: Into<[u8; same!(7 % 1)]> {}
-pub fn im(x: impl Into<[u8; same!(7 % 1)]>) -> impl Into<[u8; def!()]> { [] }
+pub fn im(x: impl Into<[u8; same!(7 % 1)]>) -> impl Into<[u8; def!()]> { x }
 pub const CC: [u8; same!(7 % 1)] = [];
 unsafe extern "C" { static EX: [u8; same!(7 % 1)]; fn ef(x: [u8; same!(7 % 1)]); }
 pub struct Bl { a: [u8; { same!(7 % 1); fn inner() { same!(7 % 1); } same!((0)..5); 3 }], r: [u8; same!(((1)..5).end)] }

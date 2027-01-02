@@ -120,7 +120,7 @@ fn has_features(attr: &str) -> bool {
 /// `missing_errors_doc` on `item` and the functions in it.
 fn errors(item: &SyntaxNode, private: bool, out: &mut Vec<Candidate>) {
     let mut function = |f: &ast::Fn, via: Via| {
-        let Some(path) = result_of(f).filter(|_| !has_errors(f.syntax())) else { return };
+        let Some(path) = result_of(f).filter(|_| lacks_heading(f.syntax(), "Errors")) else { return };
         let (node, message) = (f.syntax(), "docs for function returning `Result` missing `# Errors` section");
         // What is reported by the file alone has no crate to ask.
         let is_std = || f.ret_type().and_then(|r| r.ty()).is_some_and(|ty| is_result(ty, &facts(node, None)));
@@ -179,10 +179,9 @@ fn result_of(f: &ast::Fn) -> Option<Vec<String>> {
     (path[0] != "Self" && !is_a_parameter()).then_some(path)
 }
 
-/// Do the docs of `node` have an `# Errors`, as far as they can be read? Those that can't be are taken to.
-fn has_errors(node: &SyntaxNode) -> bool {
-    let Some(docs) = readable(node) else { return true };
-    has_heading(&markdown(docs.texts), "Errors")
+/// Do the docs of `node` surely have no section with the heading `name`? Those that can't be read may have it.
+pub(super) fn lacks_heading(node: &SyntaxNode, name: &str) -> bool {
+    readable(node).is_some_and(|docs| !has_heading(&markdown(docs.texts), name))
 }
 
 /// The docs of `node` as their list has them, unless nothing is to be said of them: those that can't be read or that a macro may change.

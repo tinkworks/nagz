@@ -11,7 +11,7 @@ pub(crate) mod arithmetic;
 pub(crate) mod around_calls;
 pub(crate) mod asm;
 pub(crate) mod assertions;
-mod attributes;
+pub(crate) mod attributes;
 mod binders;
 mod bindings;
 mod bit_masks;
@@ -29,6 +29,7 @@ pub(crate) mod doc_breaks;
 pub(crate) mod doc_markdown;
 mod docs;
 mod empty_lines;
+pub(crate) mod eq_derives;
 mod expressions;
 pub(crate) mod float_consts;
 pub(crate) mod flops;
@@ -81,7 +82,7 @@ pub(crate) mod std_crates;
 mod std_items;
 pub(crate) mod std_values;
 pub(crate) mod tails;
-mod test_module;
+pub(crate) mod test_module;
 mod trait_impls;
 pub(crate) mod trait_names;
 pub(crate) mod tuple_arrays;
@@ -89,6 +90,7 @@ pub(crate) mod typed;
 mod underscores;
 pub(crate) mod unexpected_cfgs;
 mod unicode;
+pub(crate) mod uninhabited;
 pub(crate) mod unused;
 pub(crate) mod unused_attributes;
 pub(crate) mod usages;
@@ -113,7 +115,7 @@ pub(crate) use arguments::printed;
 /// What the lints of [`idioms`] get wrong, which [`Lint::gap`] says.
 pub(crate) use attributes::levels_of_file;
 pub(crate) use doc_markdown::is_rewritten;
-pub(crate) use docs::{Footnote, Footnotes, exported as exported_docs, footnotes, gap as docs_gap};
+pub(crate) use docs::{Footnote, Footnotes, exported as exported_docs, footnotes, gap as docs_gap, may_panic};
 pub(crate) use empty_lines::{Gap, gaps, leaves_the_code, stays};
 pub(crate) use flow::{last_reserve, peel_blocks, peel_blocks_with_stmt, repeated_operand};
 #[cfg(feature = "types")]
@@ -207,7 +209,7 @@ pub(crate) fn lint(
     }
     if attributes::wants(node.kind()) || walk::every_kind() {
         metered("attributes", || {
-            attributes::check(node, config, &mut |owner, (lint, start, message), cfg| {
+            attributes::check(node, config, own.is_within(), &mut |owner, (lint, start, message), cfg| {
                 report(lint, owner, start, message.into_owned(), &under(cfg));
             });
         });
@@ -255,7 +257,7 @@ pub(crate) fn lint(
             let Scope { attrs: of_build, given, .. } = in_build(above.build);
             let mut attrs = above.attrs;
             attrs.extend(of_build.iter().cloned());
-            let scope = Scope { attrs: Rc::new(attrs), given, ..Scope::default() };
+            let scope = Scope { attrs: Rc::new(attrs), given, end: above.end, in_tests: above.in_tests, ..Scope::default() };
             report(lint, node, start, message.into_owned(), &scope);
         });
     }
@@ -533,13 +535,21 @@ static FAMILIES: &[Family] = {
             .of(self_names::LINTS),
         declared("rest_patterns", rest_patterns::wants, |node, at, sink| rest_patterns::check(node, at.config, at.outside, sink))
             .of(rest_patterns::LINTS),
+        declared("eq_derives", eq_derives::wants, |node, at, sink| {
+            if at.outside.is_none() {
+                eq_derives::check(node, at.config, sink);
+            }
+        })
+        .of(eq_derives::LINTS),
+        declared("uninhabited", uninhabited::wants, |node, at, sink| uninhabited::check(node, at.config, at.outside, sink))
+            .of(uninhabited::LINTS),
         declared("groupings", groupings::wants, |node, at, sink| groupings::check(node, at.config, at.outside, sink)).of(groupings::LINTS),
         declared("cases", cases::wants, |node, at, sink| cases::check(node, at.config, at.own, at.outside, sink)).of(cases::LINTS),
         declared("leftovers", leftovers::wants, |node, at, sink| leftovers::check(node, at.config, sink)).of(leftovers::LINTS),
         declared("unused", unused::wants, |node, at, sink| unused::check(node, at.config, at.own, at.outside, sink)).of(unused::LINTS),
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
-                crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));
+                crate::gated::direct(node, at.config, at.own, &mut |lint, at, start, message| sink(lint, at, start, message.into()));
                 impls::to_string(node, at.config, &at.one_build, sink);
             }
         })
@@ -740,6 +750,11 @@ fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, out
 pub(crate) fn declared_in(root: &SyntaxNode) -> impl Fn(&str) -> bool + use<> {
     let facts = options::facts::facts(root, None);
     move |name| facts.declares(name)
+}
+
+/// Does the file `root` give the name `Result` to something else than std's, or an alias of it? An expansion doesn't show that.
+pub(crate) fn has_another_result(root: &SyntaxNode) -> bool {
+    panics::result_fn::is_another_s("Result", &options::facts::facts(root, None))
 }
 
 /// Is `node` where a constant is computed, a `const fn` too?

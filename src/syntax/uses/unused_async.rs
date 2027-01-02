@@ -170,8 +170,9 @@ pub(crate) fn may_be_a_value_beside(node: &SyntaxNode, calls: &[SyntaxNode]) -> 
     let name = ast::Fn::cast(node.clone()).filter(|_| is_free).and_then(|f| f.name());
     name.is_some_and(|name| {
         let name = bare(name.text());
-        calls.iter().any(|call| {
-            let facts = super::facts::of(call);
+        // The first is in the file, and its facts are asked for with each function that a call writes.
+        calls.iter().enumerate().any(|(i, call)| {
+            let facts = if i == 0 { super::facts::of_file(call) } else { super::facts::of_apart(call, &calls[0]) };
             let scope = call.parent().map(|scope| scope.text_range()).filter(|scope| facts.out_of_line_scopes.contains(scope));
             let is_beside = |at: &TextRange| *at != call.text_range() && scope.is_some_and(|scope| scope.contains_range(*at));
             facts.out_of_line.iter().any(is_beside) || facts.value_names.contains(name) || facts.indirect(call).has(name)
@@ -267,7 +268,7 @@ pub(crate) fn named_as_values(krate: &Crate<'_>, hidden: Option<Hidden>, texts: 
     for module in &krate.modules {
         let (_, above) = krate.may_have(module);
         let test = module.attrs.test.then(|| "cfg(test)".to_string());
-        let cfgs = module.attrs.cfg[above..].iter().map(|cfg| format!("cfg({cfg})"));
+        let cfgs = module.attrs.cfg.iter().skip(above).map(|cfg| format!("cfg({cfg})"));
         files.entry(module.file).or_default().insert(test.into_iter().chain(cfgs).collect());
     }
     let mut named = Values::default();

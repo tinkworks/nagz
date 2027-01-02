@@ -463,8 +463,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::SemicolonInsideBlock | Lint::SemicolonOutsideBlock => {
             "a block under a `cfg` in its file that isn't known to be on here, or whose last statement or value is \
              under one of those, which is left alone, as is one with nothing after it but what may be off; one in a file whose `mod` has a `cfg` that nagz can't tell to be \
-             off here, which is reported; one that ends in the call of a macro that writes no expression, which is reported; one that a macro writes or \
-             that is in the arguments of a macro that isn't std's; with the unstable `stmt_expr_attributes`, a block that has an attribute"
+             off here, which is reported; one that ends in the call of a macro that writes no expression, which is reported; one that a macro that nagz can't \
+             expand writes or gets; with the unstable `stmt_expr_attributes`, a block that has an attribute"
         }
         _ => {
             "code under a `cfg` in its file that isn't known to be on here, which is left alone; code \
@@ -746,6 +746,41 @@ mod tests {
         // Nor does it that one build alone has the parameter, in a macro's arguments too.
         let within = "fn g() { println!(\"{}\", { pub fn f(#[cfg(test)] a: impl A) {} 1 }); }";
         assert_eq!(places(Lint::ImplTraitInParams, within).len(), 1);
+    }
+
+    /// clippy 1.100.1 says the same of each (`cargo clippy --all-targets`, 2027-01-02).
+    #[test]
+    fn what_is_around_a_function_in_a_macro_s_arguments_makes_its_parameters_test_code() {
+        for param in ["a: impl A", "#[cfg(test)] a: impl A"] {
+            let item = format!("pub fn f({param}) {{}}");
+            let count = |before: &str, [open, close]: [&str; 2]| {
+                let text = format!("{before} fn g() {{ println!(\"{{}}\", {{ {open} {item} {close} 1 }}); }}");
+                places(Lint::ImplTraitInParams, &text).len()
+            };
+            let inner = ["println!(\"{}\", {", "1 });"];
+            let nested = ["#[cfg(test)] fn h() { println!(\"{}\", {", "1 }); }"];
+            for (before, around, want) in [
+                ("", ["", ""], 1),
+                ("", ["#[cfg(test)]", ""], 1),
+                ("", inner, 1),
+                ("", ["#[test] fn t() {}", ""], 1),
+                ("", ["#[cfg(test)] mod m {", "}"], 0),
+                ("", ["#[test] fn t() {", "}"], 0),
+                ("", nested, 0),
+                // A `#[cfg(test)]` on a call is gone with it, and one in a module's braces or a function's is the module's or the function's.
+                ("", ["#[cfg(test)] println!(\"{}\", {", "1 });"], 1),
+                ("", ["#[cfg(test)] println!(\"{}\", { #[cfg(test)]", "1 });"], 1),
+                ("", ["#[cfg(test)] { println!(\"{}\", {", "1 }); }"], 0),
+                ("", ["mod m { #![cfg(test)]", "}"], 0),
+                ("", ["mod m { #[cfg(test)]", "}"], 1),
+                ("", ["fn h() { #![cfg(test)]", "}"], 0),
+                ("", ["#[cfg(test)] println!(\"{}\", { mod m { #![cfg(test)]", "} 1 });"], 0),
+                ("#[cfg(test)]", ["", ""], 0),
+                ("#[cfg(test)]", ["#[cfg(test)]", ""], 0),
+            ] {
+                assert_eq!(count(before, around), want, "{before} {around:?} {item}");
+            }
+        }
     }
 
     #[test]
