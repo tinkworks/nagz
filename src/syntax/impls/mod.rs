@@ -10,7 +10,7 @@ mod conversions;
 mod derives;
 mod functions;
 mod names;
-mod types;
+pub(super) mod types;
 mod written;
 
 #[cfg(test)]

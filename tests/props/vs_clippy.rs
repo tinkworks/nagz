@@ -130,6 +130,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::default_union_representation",
     "clippy::deref_by_slicing",
     "clippy::derive_ord_xor_partial_ord",
+    "clippy::derive_partial_eq_without_eq",
     "clippy::derived_hash_with_manual_eq",
     "clippy::else_if_without_else",
     "clippy::empty_drop",
@@ -175,6 +176,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::min_ident_chars",
     "clippy::missing_assert_message",
     "clippy::missing_asserts_for_indexing",
+    "clippy::missing_panics_doc",
     "clippy::missing_trait_methods",
     "clippy::mixed_read_write_in_expression",
     "clippy::modulo_arithmetic",
@@ -231,6 +233,7 @@ const NEED_A_BUILD: &[&str] = &[
     "clippy::try_err",
     "clippy::tuple_array_conversions",
     "clippy::type_repetition_in_bounds",
+    "clippy::uninhabited_references",
     "clippy::unnecessary_rest_pattern",
     "clippy::unnecessary_safety_comment",
     "clippy::unnecessary_self_imports",
@@ -2712,7 +2715,8 @@ fn known_differences_still_happen() {
 }
 
 /// The lints whose snippets are items that the crate has to export.
-const EXPORTED: &[&str] = &["clippy::exhaustive_enums", "clippy::exhaustive_structs", "clippy::missing_errors_doc"];
+const EXPORTED: &[&str] =
+    &["clippy::exhaustive_enums", "clippy::exhaustive_structs", "clippy::missing_errors_doc", "clippy::missing_panics_doc"];
 
 /// Each snippet in a module of its own under `attr`, so that a name is only its own snippet's; and the line where each one's starts, with
 /// its lint.

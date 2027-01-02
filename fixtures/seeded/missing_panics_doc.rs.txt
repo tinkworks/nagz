@@ -1,0 +1,281 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::missing_panics_doc)]
+
+use std::num::NonZeroUsize;
+use std::sync::Mutex;
+
+pub fn an_unwrap(o: Option<u8>) { //~ clippy::missing_panics_doc
+    o.unwrap();
+}
+
+pub fn an_expect(r: Result<u8, u8>) { //~ clippy::missing_panics_doc
+    r.expect("a value");
+}
+
+pub fn of_a_parse(s: &str) -> u8 { //~ clippy::missing_panics_doc
+    s.parse().unwrap()
+}
+
+pub fn of_a_lock(m: &Mutex<u8>) -> u8 { //~ clippy::missing_panics_doc
+    *m.lock().unwrap()
+}
+
+pub fn of_a_reference(o: &&Option<u8>) { //~ clippy::missing_panics_doc
+    o.unwrap();
+}
+
+pub fn in_parentheses(o: Option<u8>) { //~ clippy::missing_panics_doc
+    (o).unwrap();
+}
+
+pub fn after_a_question(o: Option<Option<u8>>) -> Option<u8> { //~ clippy::missing_panics_doc
+    Some(o?.unwrap())
+}
+
+pub async fn after_an_await(o: std::future::Ready<Option<u8>>) { //~ clippy::missing_panics_doc
+    o.await.unwrap();
+}
+
+pub fn with_a_made_message(o: Option<u8>) { //~ clippy::missing_panics_doc
+    o.expect(&format!("a"));
+}
+
+pub fn with_a_message_of_a_macro(o: Option<u8>) {
+    o.expect(concat!("a", "b"));
+}
+
+pub fn others(r: Result<u8, u8>, o: Option<u8>) {
+    o.unwrap_or(1);
+    Option::unwrap(o);
+    r.unwrap_err();
+}
+
+pub fn a_panic() { //~ clippy::missing_panics_doc
+    panic!("always");
+}
+
+pub fn by_a_path() { //~ clippy::missing_panics_doc
+    std::panic!();
+}
+
+pub fn an_assertion(a: u8, b: u8) { //~ clippy::missing_panics_doc
+    assert!(a == b);
+}
+
+pub fn an_equality(a: u8, b: u8) { //~ clippy::missing_panics_doc
+    assert_eq!(a, b);
+}
+
+pub fn an_inequality(a: u8, b: u8) { //~ clippy::missing_panics_doc
+    assert_ne!(a, b);
+}
+
+pub fn for_debug_builds(a: u8, b: u8) {
+    debug_assert!(a == b);
+    debug_assert_eq!(a, b);
+    debug_assert_ne!(a, b);
+}
+
+pub fn to_do(a: u8) {
+    match a {
+        0 => todo!(),
+        1 => unimplemented!(),
+        _ => unreachable!(),
+    }
+}
+
+pub fn in_an_argument(o: Option<u8>) { //~ clippy::missing_panics_doc
+    println!("{}", o.unwrap());
+}
+
+pub fn in_a_debug_assertion(o: Option<u8>) { //~ clippy::missing_panics_doc
+    debug_assert!(o.unwrap() == 1);
+}
+
+pub fn a_whole_argument() {
+    vec![panic!("always")];
+}
+
+pub fn a_part_of_an_argument() { //~ clippy::missing_panics_doc
+    vec![Some(panic!("always"))];
+}
+
+pub fn in_a_closure(o: Option<u8>) { //~ clippy::missing_panics_doc
+    let f = || o.unwrap();
+}
+
+pub fn in_an_async_block(o: Option<u8>) { //~ clippy::missing_panics_doc
+    let f = async { o.unwrap() };
+}
+
+pub fn in_an_item() {
+    fn inside(o: Option<u8>) {
+        o.unwrap();
+    }
+}
+
+pub fn in_a_constant<const N: usize>() {
+    const A: u8 = Some(1).unwrap();
+    let b = [0; Some(1).unwrap()];
+    const {
+        assert!(N > 5);
+    }
+    let c = const { NonZeroUsize::new(1).unwrap() };
+}
+
+pub const fn in_a_const_function(n: usize) { //~ clippy::missing_panics_doc
+    assert!(n > 1);
+}
+
+/// Docs.
+///
+/// # Panics
+///
+/// Always.
+pub fn with_a_section() {
+    panic!();
+}
+
+/// ## Panics
+pub fn with_a_lower_section() {
+    panic!();
+}
+
+/// # panics
+pub fn with_a_small_letter() { //~ clippy::missing_panics_doc
+    panic!();
+}
+
+/// # `Panics`
+pub fn with_code() { //~ clippy::missing_panics_doc
+    panic!();
+}
+
+/// # Errors
+pub fn with_another_section() { //~ clippy::missing_panics_doc
+    panic!();
+}
+
+#[doc(hidden)]
+pub fn hidden() {
+    panic!();
+}
+
+fn private() {
+    panic!();
+}
+
+mod inside {
+    pub fn not_exported() {
+        panic!();
+    }
+
+    pub fn exported() { //~ clippy::missing_panics_doc
+        panic!();
+    }
+}
+pub use inside::exported;
+
+#[doc(hidden)]
+pub mod in_a_hidden_module {
+    pub fn function() {
+        panic!();
+    }
+}
+
+pub struct S;
+
+impl S {
+    pub fn method(&self) { //~ clippy::missing_panics_doc
+        panic!();
+    }
+
+    fn private(&self) {
+        panic!();
+    }
+}
+
+struct Private;
+
+impl Private {
+    pub fn method(&self) {
+        panic!();
+    }
+}
+
+pub trait T {
+    fn provided(&self) {
+        panic!();
+    }
+
+    fn required(&self);
+}
+
+impl T for S {
+    fn required(&self) {
+        panic!();
+    }
+}
+
+pub fn allowed(o: Option<u8>) {
+    #[allow(clippy::missing_panics_doc)]
+    o.unwrap();
+    #[expect(clippy::missing_panics_doc)]
+    o.unwrap();
+    #[allow(clippy::missing_panics_doc)]
+    let a = o.unwrap();
+    #[allow(clippy::pedantic)]
+    {
+        assert!(a == 1);
+    }
+    match a {
+        #[allow(clippy::missing_panics_doc)]
+        1 => panic!(),
+        _ => {}
+    }
+}
+
+pub fn allowed_but_for_one(o: Option<u8>) { //~ clippy::missing_panics_doc
+    #[allow(clippy::missing_panics_doc)]
+    o.unwrap();
+    o.unwrap();
+}
+
+pub fn allowed_but_for_one_inside(o: Option<u8>) { //~ clippy::missing_panics_doc
+    #[allow(clippy::missing_panics_doc)]
+    {
+        #[warn(clippy::missing_panics_doc)]
+        o.unwrap();
+    }
+}
+
+#[allow(clippy::missing_panics_doc)]
+pub fn allowed_whole() {
+    panic!();
+}
+
+macro_rules! panics {
+    () => {
+        panic!()
+    };
+}
+
+pub fn by_a_macro_of_the_file() {
+    panics!();
+}
+
+macro_rules! given {
+    ($e:expr) => {
+        $e
+    };
+}
+
+pub fn given_to_a_macro_of_the_file(o: Option<u8>) { //~ clippy::missing_panics_doc
+    given!(o.unwrap());
+}
+
+#[test]
+fn a_test() {
+    panic!();
+}
