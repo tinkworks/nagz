@@ -1145,7 +1145,7 @@ impl Reader<'_> {
             within => within,
         };
         let whole = crate::source::compared_whole(lint, node, start);
-        let (_, start) = made.place(node, start, lint).filter(|_| made.has(whole.as_ref().unwrap_or(node), within))?;
+        let (_, start) = made.place(node, start, None, lint).filter(|_| made.has(whole.as_ref().unwrap_or(node), within))?;
         let (line, column) = lines.position(text, start);
         Some(At { line, column })
     }

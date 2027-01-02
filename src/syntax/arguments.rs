@@ -28,6 +28,8 @@ pub(super) struct Above {
     pub(super) attrs: Vec<String>,
     /// The one build that has the finding, as a [`super::BuildSink`] is told.
     pub(super) build: Option<bool>,
+    /// Where the node that the finding is on ends, when a lint gave one.
+    pub(super) end: Option<TextSize>,
     /// As [`crate::tokens::Scope::in_tests`].
     pub(super) in_tests: Option<bool>,
 }
@@ -729,7 +731,7 @@ pub(super) fn check(
             if let Some(start) = in_file(start) {
                 let attrs = attrs(at);
                 let in_tests = in_tests_within(lint, at, &attrs);
-                sink(lint, start, message, Above { attrs, build, in_tests });
+                sink(lint, start, message, Above { attrs, build, end: in_file(at.text_range().end()), in_tests });
             }
         });
         if unexpected && matches!(node.kind(), SyntaxKind::ATTR | SyntaxKind::MACRO_CALL) {
@@ -756,7 +758,7 @@ pub(super) fn check(
                     let mut attrs = attrs(&node);
                     let in_tests = inner.in_tests.map(|is| is || in_tests_within(lint, &node, &attrs) == Some(true));
                     attrs.extend(inner.attrs);
-                    sink(lint, start, message, Above { attrs, build: inner.build, in_tests });
+                    sink(lint, start, message, Above { attrs, build: inner.build, end: inner.end.and_then(in_file), in_tests });
                 }
             });
         }

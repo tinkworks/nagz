@@ -255,7 +255,7 @@ pub(crate) fn lint(
             let Scope { attrs: of_build, given, .. } = in_build(above.build);
             let mut attrs = above.attrs;
             attrs.extend(of_build.iter().cloned());
-            let scope = Scope { attrs: Rc::new(attrs), given, in_tests: above.in_tests, ..Scope::default() };
+            let scope = Scope { attrs: Rc::new(attrs), given, end: above.end, in_tests: above.in_tests, ..Scope::default() };
             report(lint, node, start, message.into_owned(), &scope);
         });
     }

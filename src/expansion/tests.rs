@@ -446,6 +446,18 @@ fn a_whole_value_in_arguments_is_found_before_an_operator() {
         let text = format!("macro_rules! m {{ ($e:expr) => {{ assert!($e {after}) }}; }}\nfn f() {{\n    m!({value});\n}}\n");
         assert_eq!(found(&[lint], &text), [], "{value} {after}");
     }
+    // Nor is an operator in the value that of a finding on the definition's own expression, which starts with the value: clippy has nothing of the
+    // first three, and the others at the `$e`.
+    for (lint, value, after) in [
+        (Lint::DoubleComparisons, "p || q", "== $x || $e < $x"),
+        (Lint::DoubleComparisons, "(p || q)", "== $x || $e < $x"),
+        (Lint::DoubleComparisons, "p && q", "<= $x && $e >= $x"),
+        (Lint::IntPlusOne, "(a <= c) as u8", "+ 1 <= $x"),
+        (Lint::VerboseBitMask, "(a == b) as u8", "& 15 == 0"),
+    ] {
+        let rules = format!("macro_rules! m {{ ($e:expr, $x:expr) => {{ assert!($e {after}) }}; }}\n");
+        assert_eq!(found(&[lint], &format!("{rules}fn f() {{\n    m!({value}, x);\n}}\n")), [], "{value} {after}");
+    }
     // The definition has the call of `dbg!` here, whatever gives it the name.
     let named = "macro_rules! m { ($n:ident) => { assert!($n!(a) == 1) }; }\nfn f() {\n    m!(dbg);\n}\n";
     assert_eq!(found(&[Lint::DbgMacro], named), []);
