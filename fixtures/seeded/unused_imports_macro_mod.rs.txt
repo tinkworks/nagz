@@ -1,0 +1,30 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, clippy::all)]
+#![warn(unused_imports)]
+
+// A file that only a macro's `mod` loads calls a module by another name: `uim_hidden.rs`.
+macro_rules! uim_load {
+    ($($i:ident)*) => {
+        $( pub mod $i; )*
+    };
+}
+
+uim_load!(uim_hidden);
+
+mod uim_renamed {
+    mod uim_parser {
+        pub struct UimParser;
+    }
+    pub(crate) use uim_parser::UimParser;
+}
+
+mod uim_not_renamed {
+    mod uim_lexer {
+        pub struct UimLexer;
+    }
+    pub(crate) use uim_lexer::UimLexer; //~ unused_imports
+}
+
+mod uim_other {
+    pub struct UimLexer;
+}
