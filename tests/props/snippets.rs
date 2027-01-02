@@ -157,6 +157,7 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
     ),
     ("clippy::str_to_string", "pub fn f_N(x: &str) {\n    let _ = x.to_string();\n}"),
     ("clippy::derive_partial_eq_without_eq", "#[derive(PartialEq)]\npub struct S_N(u8);"),
+    ("clippy::disallowed_script_idents", "pub fn имя_N() {}"),
     ("clippy::missing_panics_doc", "pub fn f_N(x: Option<u8>) {\n    x.unwrap();\n}"),
     ("clippy::uninhabited_references", "pub enum E_N {}\n---\npub fn f_N(x: &E_N) {\n    match *x {}\n}"),
     ("clippy::use_self", "pub struct S_N;\n---\nimpl S_N {\n    pub fn f_N(a: S_N) {}\n}"),

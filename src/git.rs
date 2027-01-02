@@ -376,6 +376,10 @@ impl Files for Worktree {
         let (real, ()) = self.store.get(path)?;
         std::fs::read(self.dir.join(real)).ok()
     }
+    fn size(&self, path: &Path) -> Option<u64> {
+        let (real, ()) = self.store.get(path)?;
+        std::fs::metadata(self.dir.join(real)).ok().filter(std::fs::Metadata::is_file).map(|m| m.len())
+    }
     fn link_to(&self, path: &Path) -> Option<PathBuf> {
         std::fs::read_link(self.dir.join(path)).ok()
     }

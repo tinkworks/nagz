@@ -1127,7 +1127,7 @@ fn any_placeholder(part: &<GreenNode as Deref>::Target, start: TextSize, format:
 }
 
 /// Which of the families that [`of_a_family`] asks are on, in its order.
-fn families_on(config: &Config) -> [bool; 22] {
+fn families_on(config: &Config) -> [bool; 23] {
     let any_on = |lints: &[Lint]| lints.iter().any(|lint| config.on.has(*lint));
     [
         super::restrictions::is_on(),
@@ -1148,6 +1148,7 @@ fn families_on(config: &Config) -> [bool; 22] {
         super::float_consts::is_on(),
         super::slice_asserts::is_on(),
         super::tuple_arrays::is_on(),
+        super::regexes::is_on(),
         any_on(super::cases::LINTS),
         any_on(super::leftovers::LINTS),
         any_on(super::unused::LINTS),
@@ -1156,7 +1157,7 @@ fn families_on(config: &Config) -> [bool; 22] {
 }
 
 /// May `token` matter to a family that is `on`? `last` is the token before it, and `solid` the one before that is no space.
-fn of_a_family(on: [bool; 22], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
+fn of_a_family(on: [bool; 23], token: &SyntaxToken, last: SyntaxKind, solid: SyntaxKind, config: &Config) -> bool {
     let (kind, text) = (token.kind(), token.text());
     let [
         restricted,
@@ -1177,6 +1178,7 @@ fn of_a_family(on: [bool; 22], token: &SyntaxToken, last: SyntaxKind, solid: Syn
         compared,
         slices,
         pairs,
+        regexes,
         cases,
         leftovers,
         unused,
@@ -1200,6 +1202,7 @@ fn of_a_family(on: [bool; 22], token: &SyntaxToken, last: SyntaxKind, solid: Syn
         || (compared && super::float_consts::may_matter(token, last))
         || (slices && super::slice_asserts::may_matter(token, solid))
         || (pairs && super::tuple_arrays::may_matter(token, solid))
+        || (regexes && super::regexes::may_matter(kind, text))
         || (cases && super::cases::may_matter(kind, text, solid))
         || (leftovers && super::leftovers::may_matter(kind, text, last, solid))
         || (unused && super::unused::may_matter(token, solid))

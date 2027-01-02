@@ -63,6 +63,7 @@ pub(crate) mod pointers;
 pub(crate) mod provided_methods;
 pub(crate) mod pushes;
 pub(crate) mod raw_strings;
+pub(crate) mod regexes;
 pub(crate) mod rest_patterns;
 pub(crate) mod restrictions;
 pub(crate) mod result_states;
@@ -543,6 +544,7 @@ static FAMILIES: &[Family] = {
         .of(eq_derives::LINTS),
         declared("uninhabited", uninhabited::wants, |node, at, sink| uninhabited::check(node, at.config, at.outside, sink))
             .of(uninhabited::LINTS),
+        declared("trivial_regex", regexes::wants, |node, at, sink| regexes::check(node, at.config, at.outside, sink)).of(regexes::LINTS),
         declared("groupings", groupings::wants, |node, at, sink| groupings::check(node, at.config, at.outside, sink)).of(groupings::LINTS),
         declared("cases", cases::wants, |node, at, sink| cases::check(node, at.config, at.own, at.outside, sink)).of(cases::LINTS),
         declared("leftovers", leftovers::wants, |node, at, sink| leftovers::check(node, at.config, sink)).of(leftovers::LINTS),

@@ -121,7 +121,11 @@ mod tests {
     /// The ported lints that no fixture has a finding of: `macro_use_imports` needs the macros of another crate, and nagz says
     /// nothing without them. `self_named_module_files` is about files that a module loads by its name, and here a fixture is the root of
     /// its crate, which finds the files beside it by a `#[path]` alone.
-    const NEVER_FOUND: &[Lint] = &[Lint::MacroUseImports, Lint::SelfNamedModuleFiles];
+    /// `large_include_file` is about the size of another file, which isn't there.
+    const NEVER_FOUND: &[Lint] = &[Lint::LargeIncludeFile, Lint::MacroUseImports, Lint::SelfNamedModuleFiles];
+
+    /// The lints that read a crate's files again, and only where something turns them on.
+    const OF_THE_FILES: [Lint; 2] = [Lint::DisallowedScriptIdents, Lint::LargeIncludeFile];
 
     #[derive(Debug, Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -171,7 +175,7 @@ mod tests {
     fn every_lint() -> Config {
         let mut config = Config::with_every_preview();
         // At allow, these look at nothing.
-        for lint in crate::syntax::scan::ON_DEMAND.iter().chain(&crate::cargo_metadata::LINTS) {
+        for lint in crate::syntax::scan::ON_DEMAND.iter().chain(&crate::cargo_metadata::LINTS).chain(&OF_THE_FILES) {
             config.set_on_command_line(lint.name(), crate::Level::Warn);
         }
         config

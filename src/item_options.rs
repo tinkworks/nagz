@@ -1,7 +1,7 @@
 //! The `clippy.toml` options of the lints that read the names of things: `absolute-paths-max-segments`, `absolute-paths-allowed-crates`, `disallowed-names`,
 //! `allowed-idents-below-min-chars` and the two beside it, `enum-variant-name-threshold`, `upper-case-acronyms-aggressive`, `avoid-breaking-exported-api`,
 //! `allow-private-module-inception`, `allow-renamed-params-for`, `missing-docs-in-crate-items`, `missing-docs-allow-unused`,
-//! `allow-exact-repetitions`, `allowed-prefixes`, `cargo-ignore-publish`, `inherent-impl-lint-scope`, `recursive-self-in-type-definitions`, `warn-unsafe-macro-metavars-in-private-macros` and `msrv`, read as clippy 1.100.1's `conf.rs` does.
+//! `allow-exact-repetitions`, `allowed-prefixes`, `allowed-scripts`, `cargo-ignore-publish`, `inherent-impl-lint-scope`, `max-include-file-size`, `recursive-self-in-type-definitions`, `warn-unsafe-macro-metavars-in-private-macros` and `msrv`, read as clippy 1.100.1's `conf.rs` does.
 
 use crate::private_items::ImplScope;
 
@@ -55,10 +55,14 @@ pub(crate) struct ItemOptions {
     pub(crate) allow_exact_repetitions: bool,
     /// `allowed-prefixes`: what may be before the name of its module in an item's.
     pub(crate) allowed_prefixes: Vec<String>,
+    /// `allowed-scripts`: the Unicode scripts that a name may have letters of.
+    pub(crate) allowed_scripts: Vec<String>,
     /// `cargo-ignore-publish`: `cargo_common_metadata` looks at packages that aren't published too.
     pub(crate) cargo_ignore_publish: bool,
     /// `inherent-impl-lint-scope`.
     pub(crate) inherent_impl_scope: ImplScope,
+    /// `max-include-file-size`: how many bytes a file that `include_str!` or `include_bytes!` has may have.
+    pub(crate) max_include_file_size: u64,
     /// `recursive-self-in-type-definitions`: `use_self` looks at what a struct or an enum says of itself too.
     pub(crate) recursive_self_in_type_definitions: bool,
     /// The options of `arbitrary_source_item_ordering`.
@@ -85,8 +89,10 @@ impl Default for ItemOptions {
             missing_docs_allow_unused: false,
             allow_exact_repetitions: true,
             allowed_prefixes: DEFAULT_ALLOWED_PREFIXES.iter().map(ToString::to_string).collect(),
+            allowed_scripts: vec!["Latin".to_string()],
             cargo_ignore_publish: false,
             inherent_impl_scope: ImplScope::Crate,
+            max_include_file_size: 1_000_000,
             recursive_self_in_type_definitions: true,
             order: crate::order_options::OrderOptions::default(),
         }
@@ -129,6 +135,12 @@ impl ItemOptions {
         let most = doc.get("absolute-paths-max-segments").and_then(toml::Value::as_integer);
         if let Some(count) = most.and_then(|i| u64::try_from(i).ok()) {
             self.absolute_paths_max_segments = count;
+        }
+        if let Some(words) = doc.get("allowed-scripts").and_then(toml::Value::as_array) {
+            self.allowed_scripts = with_defaults(words, &[]);
+        }
+        if let Some(count) = doc.get("max-include-file-size").and_then(toml::Value::as_integer).and_then(|i| u64::try_from(i).ok()) {
+            self.max_include_file_size = count;
         }
         if let Some(words) = doc.get("absolute-paths-allowed-crates").and_then(toml::Value::as_array) {
             self.absolute_paths_allowed_crates = with_defaults(words, &[]);
