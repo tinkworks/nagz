@@ -483,16 +483,22 @@ mod tests {
     fn a_result_of_the_file_s_own_is_no_std_s_in_what_a_macro_writes() {
         let mut config = crate::Config::default();
         config.check_private_items = true;
-        let of = |own: &str| {
-            let rule = "macro_rules! m { () => {\n fn a() -> Result<u8, u8> { b() }\n} }\nm!();\n";
+        let returning = |ty: &str, own: &str| {
+            let rule = format!("macro_rules! m {{ () => {{\n fn a() -> {ty} {{ b() }}\n}} }}\nm!();\n");
             let all = crate::lint_source(&format!("#![warn(clippy::missing_errors_doc)] {rule}{own}"), &config);
             all.iter().filter(|f| f.lint == Lint::MissingErrorsDoc).map(|f| f.line).collect::<Vec<_>>()
         };
+        let of = |own: &str| returning("Result<u8, u8>", own);
         assert_eq!(of(""), [2]);
         // As real clippy 1.100.1 has it (2027-01-02).
         assert_eq!(of("enum Result<T, E> { A(T), B(E) }\n"), [0; 0]);
         assert_eq!(of("use other::Result;\n"), [0; 0]);
         assert_eq!(of("mod c { type Result<T> = std::result::Result<T, u8>; }\n"), [2]);
+        // A path says by itself that it is std's.
+        for own in ["enum Result<T, E> { A(T), B(E) }\n", "use other::Result;\n"] {
+            assert_eq!(returning("std::result::Result<u8, u8>", own), [2]);
+            assert_eq!(returning("(std::io::Result<()>)", own), [2]);
+        }
     }
 
     #[test]

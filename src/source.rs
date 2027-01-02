@@ -1104,6 +1104,15 @@ fn has_a_function(root: &SyntaxNode, name: &str) -> bool {
     functions.any(|f| f.name().is_some_and(|n| n.text() == name))
 }
 
+/// Is what the function `node` returns named by a path of more than one name (`std::io::Result<()>`)? What the file calls `Result` says nothing of it.
+fn returns_a_path_with_a_qualifier(node: &SyntaxNode) -> bool {
+    let mut ty = ast::Fn::cast(node.clone()).and_then(|f| f.ret_type()).and_then(|r| r.ty());
+    while let Some(ast::Type::ParenType(inner)) = ty {
+        ty = inner.ty();
+    }
+    matches!(ty, Some(ast::Type::PathType(of)) if of.path().is_some_and(|p| p.qualifier().is_some()))
+}
+
 /// Give `found` what the lints find in `written`, the code that macros write in `file`, for the crates at `at` in `crates`: each with its
 /// place in the text that has it. One that two calls give is there twice.
 fn lint_expansions(
@@ -1165,7 +1174,7 @@ fn lint_expansions(
                 constant && is_allowed_in_consts(lint, config)
                     || is_not_for_consts && made.calls.iter().any(crate::syntax::is_in_const)
                     || lint == Lint::ExpectUsed && *has_expect
-                    || lint == Lint::MissingErrorsDoc && *has_another_result
+                    || lint == Lint::MissingErrorsDoc && *has_another_result && !returns_a_path_with_a_qualifier(node)
                     || lint == Lint::ManualCStrLiterals && made.calls.iter().any(is_for_from_ptr)
                     || is_the_file_s()
                     // Of `f(($e))` the parentheses around what the call gives are nobody's in the expansion.
