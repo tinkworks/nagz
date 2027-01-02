@@ -428,7 +428,7 @@ writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry 
 | `clippy::doc_lazy_continuation` | preview | gap |
 | `clippy::doc_link_code` | preview | a corpus compared without it; gap |
 | `clippy::doc_link_with_quotes` | preview | gap |
-| `clippy::doc_markdown` | preview | a difference on a corpus; gap |
+| `clippy::doc_markdown` | preview | a difference in the fixtures; a difference on a corpus; gap |
 | `clippy::doc_nested_refdefs` | preview | gap; nothing generated |
 | `clippy::doc_overindented_list_items` | preview | gap |
 | `clippy::doc_paragraphs_missing_punctuation` | preview | a corpus compared without it; a difference in the fixtures; gap |
