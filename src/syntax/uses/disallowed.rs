@@ -267,7 +267,7 @@ pub(super) fn binding(name: &str, node: &SyntaxNode, outside: Option<&Place<'_>>
         (at, place) = (p.call, p.outside);
     }
     let (file, arguments) = functions.split_last()?;
-    let of_arguments = arguments.iter().map(|f| (f, super::facts::of_arguments(f, file)));
+    let of_arguments = arguments.iter().map(|f| (f, super::facts::of_apart(f, file)));
     let mut named = of_arguments.chain([(file, super::facts::of(file))]).flat_map(|(f, facts)| {
         crate::work::counted(facts.bindings.get(&(f.text_range().start(), name.to_string())).cloned().unwrap_or_default().into_iter())
     });

@@ -191,7 +191,7 @@ fn has_where_lifetimes(sig: &Signature, scope: &Scope) -> bool {
             }
         }
         pred.bounds.iter().for_each(|b| refs.bound(b));
-        if refs.all().iter().any(|lt| matches!(&lt.name, Name::Named(n) if !pred.binder.contains(n))) {
+        if refs.unelided_dyn || refs.all().iter().any(|lt| matches!(&lt.name, Name::Named(n) if !pred.binder.contains(n))) {
             return true;
         }
     }

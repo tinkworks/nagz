@@ -16,7 +16,8 @@ OUT = pathlib.Path(__file__).resolve().parent.parent / "src/syntax/std-reexports
 LINTS = {"alloc_instead_of_core": "core", "std_instead_of_alloc": "alloc", "std_instead_of_core": "core"}
 # An item of `core` in each crate, which is beside the one that is asked about.
 BESIDE = {"std": "mem::drop", "alloc": "slice::from_ref"}
-HEAD = "#![allow(unused, deprecated)]\n#![warn(" + ", ".join(f"clippy::{lint}" for lint in LINTS) + ")]\nextern crate alloc;\n"
+# What `std::intrinsics` has by accident is refused by `unstable_imports` alone, and clippy has its finding there.
+HEAD = "#![allow(unused, deprecated, unstable_imports)]\n#![warn(" + ", ".join(f"clippy::{lint}" for lint in LINTS) + ")]\nextern crate alloc;\n"
 
 
 def output(*command):

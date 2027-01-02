@@ -68,3 +68,54 @@ fn not_this(x: &u8, xm: &mut u8, v: &[u8], t: &(u8, u8), r: R<'_>, u: &mut (u8, 
 fn allowed(x: &u8) {
     let &ref a = x;
 }
+
+struct M<'a> {
+    a: &'a mut u8,
+    b: u8,
+}
+
+// `&mut ref mut` of a variable that nothing uses after.
+fn mutable(first: Option<&mut u8>, b: Option<&mut u8>, c: M<'_>, d: Option<&mut u8>, e: Option<&mut u8>, go: bool) {
+    if let Some(&mut ref mut x) = first { //~ clippy::needless_borrowed_reference
+        *x = 1;
+    } else {
+        drop(first);
+    }
+    match b {
+        Some(&mut ref mut x) if *x == 1 => *x = 2, //~ clippy::needless_borrowed_reference
+        _ => {}
+    }
+    match c {
+        M { a: &mut ref mut x, .. } => *x = 1, //~ clippy::needless_borrowed_reference
+    }
+    if go && let Some(&mut ref mut x) = d { //~ clippy::needless_borrowed_reference
+        *x = 1;
+    }
+    loop {
+        let f = Some(&mut *Box::leak(Box::new(1)));
+        if let Some(&mut ref mut x) = f { //~ clippy::needless_borrowed_reference
+            *x = 1;
+        }
+    }
+}
+
+fn not_moved(a: Option<&mut u8>, b: Option<&mut u8>, c: (u8, Option<&mut u8>), d: &mut Option<&mut u8>, e: Option<&mut u8>, f: &mut u8) {
+    if let Some(&mut ref mut x) = a {
+        *x = 1;
+    }
+    println!("{a:?}");
+    if let Some(&mut ref mut x) = c.1 {
+        *x = 1;
+    }
+    match d {
+        &mut Some(&mut ref mut x) => *x = 1,
+        None => {}
+    }
+    let Some(&mut ref mut x) = e else { return };
+    let &mut ref mut y = f;
+    loop {
+        if let Some(&mut ref mut x) = b {
+            *x = 1;
+        }
+    }
+}

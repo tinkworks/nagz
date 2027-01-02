@@ -12,7 +12,7 @@
 mod doctests;
 pub(crate) mod exported;
 mod four_slashes;
-mod fragments;
+pub(super) mod fragments;
 mod paragraphs;
 
 use super::Sink;

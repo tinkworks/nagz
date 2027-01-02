@@ -374,7 +374,7 @@ fn hidden(text: &str, build: u8, edition: u16) -> Option<(BTreeSet<usize>, bool)
 fn exported(text: &str, edition: u16) -> [Vec<Vec<bool>>; 3] {
     let root = PathBuf::new();
     let outlines = HashMap::from([(root.clone(), outline(text, 2024))]);
-    let mut krate = Crate::walk(&root, &Attrs::default(), &outlines, &Memory::default());
+    let mut krate = Crate::walk(&root, &Attrs::default(), &outlines, &Memory::default(), &crate::krate::Cut::default());
     krate.edition_2015 = edition == 2015;
     let (this, plain, main) = (Names::new(&krate), Names::reading(&krate, false), main_rule::Names::new(&krate));
     let by = |at: &dyn Fn(usize, usize) -> bool| -> Vec<Vec<bool>> {
