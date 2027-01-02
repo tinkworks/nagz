@@ -1,3 +1,4 @@
+use crate::lints::Within;
 use crate::{Config, Level, Lint, lint_source};
 use std::time::{Duration, Instant};
 
@@ -1061,5 +1062,23 @@ fn a_lint_that_only_an_attribute_turns_on_is_found_in_what_a_macro_writes() {
         let of_the_macro =
             found.iter().filter(|f| f.lint == lint && text.lines().nth(f.line as usize - 1).is_some_and(|l| l.contains(item)));
         assert_eq!(of_the_macro.count(), count, "{text}");
+    }
+}
+
+/// These lints are run on what a macro writes, so their [`Lint::gap`] says that they miss only the macros that nagz can't expand (#367).
+#[test]
+fn a_gap_is_of_the_macros_that_are_not_expanded() {
+    for lint in [
+        Lint::DebugAssertWithMutCall,
+        Lint::ElidableLifetimeNames,
+        Lint::LetUnderscoreUntyped,
+        Lint::NeedlessLifetimes,
+        Lint::OptionOption,
+        Lint::SemicolonInsideBlock,
+        Lint::SemicolonOutsideBlock,
+        Lint::ZeroPtr,
+    ] {
+        assert_ne!(lint.within(), Within::Nothing, "{}", lint.name());
+        assert!(lint.gap().contains("a macro that nagz can't expand writes or gets"), "{}: {}", lint.name(), lint.gap());
     }
 }

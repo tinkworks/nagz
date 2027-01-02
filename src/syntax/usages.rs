@@ -463,8 +463,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::SemicolonInsideBlock | Lint::SemicolonOutsideBlock => {
             "a block under a `cfg` in its file that isn't known to be on here, or whose last statement or value is \
              under one of those, which is left alone, as is one with nothing after it but what may be off; one in a file whose `mod` has a `cfg` that nagz can't tell to be \
-             off here, which is reported; one that ends in the call of a macro that writes no expression, which is reported; one that a macro writes or \
-             that is in the arguments of a macro that isn't std's; with the unstable `stmt_expr_attributes`, a block that has an attribute"
+             off here, which is reported; one that ends in the call of a macro that writes no expression, which is reported; one that a macro that nagz can't \
+             expand writes or gets; with the unstable `stmt_expr_attributes`, a block that has an attribute"
         }
         _ => {
             "code under a `cfg` in its file that isn't known to be on here, which is left alone; code \
