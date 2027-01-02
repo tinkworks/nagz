@@ -105,5 +105,5 @@ fn hidden_lifetimes(a: &mut std::fmt::Formatter, b: std::str::Chars, c: std::sli
     let e: &dyn std::ops::Fn(u8) -> Vec<u8>; //~ clippy::absolute_paths
 }
 
-use {std::collections::HashMap, std::io}; //~ clippy::absolute_paths
+use {std::collections::HashMap, std::io};
 use std::{collections::hash_map::{Entry, Keys}, sync::Arc};

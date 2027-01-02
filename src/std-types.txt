@@ -1,4 +1,4 @@
-# The public types of std that share their name with no trait, from scripts/std-types.sh, with rustc 1.100.1 (20ddd0171 2026-11-25).
+# The public types of std that share their name with no trait, from scripts/std-types.sh, with rustc 1.101.0 (4fe83d837 2026-12-22).
 Abi
 AccessError
 AddrParseError
@@ -136,6 +136,8 @@ Dir
 DirBuilder
 DirEntry
 Discriminant
+DiscriminantOrd
+DisplaySeconds
 Drain
 DrainSorted
 DropGuard
@@ -156,6 +158,8 @@ EscapeUnicode
 ExitCode
 ExitStatus
 ExitStatusError
+ExtraHomeDirs
+ExtraMediaDirs
 ExtractIf
 FieldId
 FieldRepresentingType
@@ -166,6 +170,7 @@ Filter
 FilterMap
 FlatMap
 Flatten
+FloatErrorKind
 Formatted
 Formatter
 FormattingOptions
@@ -190,6 +195,7 @@ HandleOrInvalid
 HandleOrNull
 HashMap
 HashSet
+HomeDirs
 I32NotAllOnes
 I64NotAllOnes
 Incoming
@@ -222,6 +228,7 @@ JoinHandle
 JoinPathsError
 Keys
 Last
+LaunchError
 Layout
 LayoutErr
 LayoutError
@@ -247,6 +254,7 @@ MappedRwLockWriteGuard
 MaybeDangling
 MaybeDone
 MaybeUninit
+MediaDirs
 MemoryFlags
 Messages
 Metadata
@@ -353,6 +361,7 @@ RawFd
 RawHandle
 RawOsError
 RawPthread
+RawRegion
 RawSocket
 RawWaker
 RawWakerVTable
@@ -366,6 +375,7 @@ ReentrantLockGuard
 Ref
 RefCell
 RefMut
+Region
 Repeat
 RepeatN
 RepeatWith
@@ -419,6 +429,7 @@ SplitMut
 SplitN
 SplitNMut
 SplitPaths
+SplitPathsRef
 SplitWhitespace
 Stderr
 StderrLock
@@ -475,7 +486,6 @@ U64NotAllOnes
 UCred
 UdpSocket
 Union
-Unique
 UniqueArc
 UniqueRc
 UnixDatagram
@@ -514,6 +524,7 @@ WriterPanicked
 Wtf8
 Wtf8Buf
 Wtf8CodePoints
+XdgDirs
 Yeet
 ZeroedMmap
 Zip

@@ -17,6 +17,7 @@ use crate::outline::{At, Item, Meta, after_lines, attrs_between, attrs_of, metas
 use crate::source::{LineIndex, head_start};
 use crate::syntax::scope::{declares_parameter, segments};
 use crate::texts::Texts;
+use crate::trail::{Before, Trail};
 use crate::{Config, Finding, Lint, nesting};
 use ra_ap_syntax::ast::{self, HasGenericArgs, HasName};
 use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
@@ -185,7 +186,7 @@ struct Definition {
 #[derive(Default)]
 struct Block {
     names: HashSet<String>,
-    imports: HashMap<String, Vec<String>>,
+    imports: HashMap<String, Trail>,
     has_a_glob: bool,
 }
 
@@ -529,7 +530,9 @@ impl<'c, 'k> Reader<'c, 'k> {
             // An import of a variant leads to nothing that the outline has.
             let uses = self.krate.modules[m].items.iter().filter_map(|item| if let Item::Use(u) = item { Some(u) } else { None });
             let u = one(uses.filter(|u| u.name.as_ref() == Some(name)))?;
-            return self.find(m, &u.path, value, true, depth + 1).filter(|d| d.node.kind() == SyntaxKind::VARIANT);
+            return self
+                .find(m, &u.path.iter().cloned().collect::<Vec<_>>(), value, true, depth + 1)
+                .filter(|d| d.node.kind() == SyntaxKind::VARIANT);
         }
         let (last, before) = path.split_last()?;
         let of = self.find(m, before, false, import, depth + 1)?;
@@ -589,7 +592,7 @@ impl<'c, 'k> Reader<'c, 'k> {
         if let Some(known) = self.blocks.borrow().get(list) {
             return known.clone();
         }
-        let mut block = Block::default();
+        let (mut block, mut before) = (Block::default(), Before::default());
         for child in list.children() {
             if let Some(u) = ast::Use::cast(child.clone()) {
                 for tree in u.syntax().descendants().filter_map(ast::UseTree::cast).filter(|t| t.use_tree_list().is_none()) {
@@ -597,7 +600,7 @@ impl<'c, 'k> Reader<'c, 'k> {
                     match name {
                         None => block.has_a_glob = true,
                         Some(name) if block.imports.contains_key(&name) => _ = block.names.insert(name),
-                        Some(name) => _ = block.imports.insert(name, path),
+                        Some(name) => _ = block.imports.insert(name, before.but_last(path)),
                     }
                 }
                 continue;
@@ -729,7 +732,7 @@ impl<'c, 'k> Reader<'c, 'k> {
     /// Whether every build that has the module `of` has the module `module` too, as far as each `cfg` of that is one of `of`'s.
     fn is_wherever(&self, module: usize, of: usize) -> bool {
         let [cfgs, known] = [module, of].map(|m| &self.krate.modules[m].attrs.cfg);
-        cfgs.iter().all(|cfg| known.contains(cfg))
+        cfgs == known || cfgs.iter().all(|cfg| known.iter().any(|of| of == cfg))
     }
 
     fn type_of_impl(&self, imp: &SyntaxNode, module: usize) -> Option<Definition> {

@@ -59,9 +59,9 @@ impl<'a> Paths<'a> {
         for (file, summary) in summaries {
             let ways: BTreeSet<bool> = tree.views(file).iter().map(|(_, view)| view.mod_rs).collect();
             for (mod_rs, decl) in ways.iter().flat_map(|mod_rs| summary.mods.iter().map(move |decl| (*mod_rs, decl))) {
-                let name: String = decl.inline.iter().chain([&decl.name]).map(|name| format!("{}::", raw(name))).collect();
                 for (child, _) in may_load(file, mod_rs, decl, files) {
-                    loaded.entry(child).or_default().insert((file, name.clone()));
+                    let name = decl.inline.iter().map(|one| &one.name).chain([&decl.name]).map(|name| format!("{}::", raw(name))).collect();
+                    loaded.entry(child).or_default().insert((file, name));
                 }
             }
         }

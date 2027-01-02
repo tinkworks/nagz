@@ -543,10 +543,12 @@ fn is_never(ty: Option<ast::Type>) -> bool {
 /// The functions of std's that return `!`.
 const ENDING_NAMES: &[&str] = &["abort", "exit", "handle_alloc_error", "panic_any", "resume_unwind", "unreachable_unchecked"];
 
-/// Each of them after its module.
+/// Each of them after its module, and `libc`'s.
 const ENDING: &[(&str, &str)] = &[
     ("alloc", "handle_alloc_error"),
     ("hint", "unreachable_unchecked"),
+    ("libc", "abort"),
+    ("libc", "exit"),
     ("panic", "panic_any"),
     ("panic", "resume_unwind"),
     ("process", "abort"),
@@ -1096,6 +1098,57 @@ mod tests {
             assert_eq!(count(Lint::InfiniteLoop, text), 0, "{text}");
         }
         assert_eq!(count(Lint::ImplicitReturn, "pub fn b() -> u8 { use std::process::abort as quit; quit() }"), 0);
+    }
+
+    #[test]
+    fn an_import_in_a_body_is_followed_through_the_modules_of_the_file() {
+        let own = "pub mod m { pub fn exit(_a: i32) {} pub fn abort() -> u8 { return 1; } }\n";
+        let count = |lint: Lint, text: &str| places(lint, &format!("{own}{text}")).len();
+        let body = "loop { quit(1); } }";
+        for (around, import) in [
+            ("use std::process; pub mod a {", "super::process::exit"),
+            ("pub mod a { use std::process;", "self::process::exit"),
+            ("pub mod a { pub mod b { pub use std::process as p; }", "self::b::p::exit"),
+            ("use std::process::exit as ends; pub mod a {", "super::ends"),
+            ("use std::process; pub mod a { use super::process as p;", "p::exit"),
+            ("use std::process; pub mod a { use super::process as p; pub mod b {} ", "self::p::exit"),
+            ("pub mod a {", "libc::exit"),
+            ("extern crate libc as c; pub mod a {", "super::c::exit"),
+        ] {
+            let text = format!("{around} pub fn f() {{ use {import} as quit; {body} }}");
+            assert_eq!(count(Lint::InfiniteLoop, &text), 0, "{text}");
+            let text = format!("{around} pub fn quit() {{}} pub fn f() {{ use {import} as quit; {body} }}");
+            assert_eq!(count(Lint::InfiniteLoop, &text), 0, "{text}");
+        }
+        let text =
+            "use std::process; pub mod a { pub mod b { pub fn f() { use super::super::process::exit as quit; loop { quit(1); } } } }";
+        assert_eq!(count(Lint::InfiniteLoop, text), 0);
+        for (around, import) in [
+            ("pub mod a {", "super::m::exit"),
+            ("use m as process; pub mod a {", "super::process::exit"),
+            ("use std::mem::drop as exit; pub mod a {", "super::exit"),
+            ("use std::process; pub mod a { pub mod process { pub fn exit(_a: i32) {} }", "self::process::exit"),
+            ("pub mod a { pub mod libc { pub fn exit(_a: i32) {} }", "self::libc::exit"),
+            ("pub mod a { use self::c as b; use self::b as c;", "self::b::exit"),
+        ] {
+            let text = format!("{around} pub fn f() {{ use {import} as quit; {body} }}");
+            assert_eq!(count(Lint::InfiniteLoop, &text), 1, "{text}");
+        }
+        for (import, want) in [("super::process::abort", 0), ("libc::abort", 0), ("super::m::abort", 1)] {
+            let text = format!("use std::process; pub mod a {{ pub fn f() -> u8 {{ use {import} as quit; quit() }} }}");
+            assert_eq!(count(Lint::ImplicitReturn, &text), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn crate_is_the_file_only_where_it_is_a_root() {
+        let text = "use std::process; pub mod a { pub fn f() { use crate::process::exit as quit; loop { quit(1); } } }";
+        let root = ra_ap_syntax::SourceFile::parse(text, ra_ap_syntax::Edition::Edition2024).tree();
+        let at = ra_ap_syntax::AstNode::syntax(&root).descendants().find(|n| n.kind() == super::SyntaxKind::LOOP_EXPR).expect("a loop");
+        for (has_a_mod, want) in [(false, true), (true, false)] {
+            crate::syntax::scan::enter(&at.ancestors().last().expect("a file"), (true, has_a_mod), |_| true);
+            assert_eq!(super::renames_here(&at, "quit", super::ENDING_NAMES), want);
+        }
     }
 
     #[test]

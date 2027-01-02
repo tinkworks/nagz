@@ -321,7 +321,7 @@ pub(crate) fn clippy_toml(text: &str) -> Result<(Table, Vec<String>), String> {
                 "msrv" => (value.as_str().is_some_and(is_version), "a version such as \"1.85\""),
                 // Where a file keeps what other tools read.
                 "third-party" => (true, ""),
-                _ => return Err(format!("clippy 1.100.1 has no key `{key}`")),
+                _ => return Err(format!("clippy {} has no key `{key}`", crate::toolchain::CLIPPY)),
             }
         };
         if !right {

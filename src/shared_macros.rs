@@ -10,6 +10,7 @@
 pub(crate) mod paths;
 
 use crate::files::Files;
+use crate::krate::Cut;
 use crate::modtree::{Scoped, Scopes, Summary, may_load};
 use crate::work::step;
 use paths::Paths;
@@ -50,6 +51,7 @@ pub(crate) fn shared<'a>(
     roots: &[PathBuf],
     summaries: &'a HashMap<PathBuf, Summary>,
     source: &dyn Files,
+    cut: &Cut,
 ) -> (HashMap<&'a Path, Vec<Shared<'a>>>, Paths<'a>) {
     let has_rules = |s: &Summary| s.scopes.items.iter().any(|item| matches!(item, Scoped::Rules { .. }));
     if !summaries.values().any(has_rules) {
@@ -105,7 +107,7 @@ pub(crate) fn shared<'a>(
             out.insert(node.0, found);
         }
     }
-    let paths = Paths::of(&roots, &paths::Read { files: &walk.files, summaries, below: &walk.below, named: &walk.named });
+    let paths = Paths::of(&roots, &paths::Read { files: &walk.files, summaries, below: &walk.below, named: &walk.named }, cut);
     (out, paths)
 }
 
@@ -249,7 +251,7 @@ impl<'a> Walk<'a, '_> {
                     Rc::make_mut(&mut names).insert(name, of);
                 }
                 Scoped::Use { path, name, .. } => {
-                    if let ([own], Some(_)) = (path.as_slice(), name) {
+                    if let ([own], Some(_)) = (path.names().as_slice(), name) {
                         each(Passed::Use(place, own), &names);
                     }
                 }

@@ -5,8 +5,8 @@
 // A definition that is called, twice: each finding is there once.
 macro_rules! constants {
     ($name:ident) => {
-        #[allow(dead_code)] //~ clippy::allow_attributes
-        //~^ clippy::allow_attributes_without_reason
+        #[allow(dead_code)] //~ clippy::allow_attributes_without_reason
+        // No `allow_attributes`: clippy says nothing of an `#[allow]` that a macro writes.
         pub(self) const $name: u32 = 0777; //~ clippy::needless_pub_self
         //~^ clippy::pub_with_shorthand
         //~^^ clippy::zero_prefixed_literal
@@ -37,9 +37,9 @@ two_rules!(two);
 // An attribute that the call gives, in the brackets of the definition: clippy's `allow_attributes` takes it for a proc macro's.
 macro_rules! getters {
     ($($(#[$meta:meta])* $vis:vis $name:ident: $ty:ty),* $(,)?) => {
-        $($(#[$meta])* #[allow(dead_code)] $vis fn $name(o: Option<$ty>) -> $ty { o.unwrap() })* //~ clippy::allow_attributes
-        //~^ clippy::allow_attributes_without_reason
-        //~^^ clippy::ignore_without_reason
+        $($(#[$meta])* #[allow(dead_code)] $vis fn $name(o: Option<$ty>) -> $ty { o.unwrap() })* //~ clippy::allow_attributes_without_reason
+        //~^ clippy::ignore_without_reason
+        // No `allow_attributes`: clippy says nothing of an `#[allow]` that a macro writes.
     };
 }
 getters! {
@@ -186,8 +186,8 @@ fn scopes() {
 macro_rules! numbers {
     ($n:ident, $m:ident) => {
         const $n: u32 = 06;
-        #[allow(clippy::zero_prefixed_literal)] //~ clippy::allow_attributes
-        //~^ clippy::allow_attributes_without_reason
+        #[allow(clippy::zero_prefixed_literal)] //~ clippy::allow_attributes_without_reason
+        // No `allow_attributes`: clippy says nothing of an `#[allow]` that a macro writes.
         const $m: u32 = 07;
     };
 }
@@ -199,7 +199,7 @@ mod allowed {
 macro_rules! more_numbers {
     ($n:ident, $m:ident) => {
         const $n: u32 = 010; //~ clippy::zero_prefixed_literal
-        #[allow(clippy::zero_prefixed_literal, reason = "a test")] //~ clippy::allow_attributes
+        #[allow(clippy::zero_prefixed_literal, reason = "a test")]
         const $m: u32 = 011;
     };
 }

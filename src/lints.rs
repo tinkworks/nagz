@@ -2108,7 +2108,7 @@ impl Lint {
             Lint::EquatableIfLet | Lint::OptionOption | Lint::RefOptionRef | Lint::ReturnAndThen | Lint::SingleOptionMap => &["Option"],
             Lint::Exit => &["std"],
             Lint::FromOverInto => &["Into"],
-            Lint::InherentToStringShadowDisplay => &["Display", "String"],
+            Lint::InherentToString | Lint::InherentToStringShadowDisplay => &["Display", "String"],
             Lint::ErrorImplError | Lint::FloatCmpConst | Lint::LegacyNumericConstants => &["core", "std"],
             Lint::RcBuffer | Lint::RcMutex => &["String", "Vec", "alloc", "std"],
             Lint::ManualCStrLiterals => &["CStr"],
@@ -2133,8 +2133,7 @@ impl Lint {
     #[expect(clippy::too_many_lines, reason = "one line for each lint")]
     pub(crate) fn within(self) -> Within {
         match self {
-            Lint::AllowAttributes
-            | Lint::AllowAttributesWithoutReason
+            Lint::AllowAttributesWithoutReason
             | Lint::CheckedConversions
             | Lint::EnumVariantNames
             | Lint::ExplicitWrite
@@ -2270,11 +2269,14 @@ impl Lint {
             | Lint::UnusedLabels
             | Lint::UnusedResultOk
             | Lint::UnusedRounding
+            | Lint::UselessAttribute
             | Lint::UselessLetIfSeq
             | Lint::VerboseBitMask
             | Lint::ZeroPrefixedLiteral
             | Lint::ZeroPtr => Within::Written,
             Lint::AbsolutePaths
+            // clippy says nothing of an `#[allow]` that a macro writes, and `Given` is what the call gave.
+            | Lint::AllowAttributes
             | Lint::AsConversions
             | Lint::BlocksInConditions
             | Lint::BorrowedBox
@@ -2314,6 +2316,7 @@ impl Lint {
             | Lint::IneffectiveOpenOptions
             | Lint::InfallibleDestructuringMatch
             | Lint::InfiniteLoop
+            | Lint::InherentToString
             | Lint::InherentToStringShadowDisplay
             | Lint::InitNumberedFields
             | Lint::InlineAlways
@@ -2334,6 +2337,7 @@ impl Lint {
             | Lint::MapWithUnusedArgumentOverRanges
             | Lint::MatchSingleBinding
             | Lint::MixedAttributesStyle
+            | Lint::ModuleInception
             | Lint::ModuloArithmetic
             | Lint::MustUseUnit
             | Lint::MutexAtomic
@@ -2657,9 +2661,13 @@ impl Lint {
                 "an attribute in a file that rustc doesn't read as a module here, which is reported: its `mod` is under a `cfg` that nagz can't \
                  tell to be off here, only an `include!` loads it, or nothing is seen to load it"
             }
-            Lint::DeprecatedSemver | Lint::UselessAttribute => {
+            Lint::DeprecatedSemver => {
                 "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a \
                  `cfg_attr` of which nagz can't tell whether the run here has it"
+            }
+            Lint::UselessAttribute => {
+                "an attribute that a `cfg_attr` in a `macro_rules!` body gives, and any beside what a library's macro writes; a `cfg_attr` of which nagz can't tell whether the run here \
+                 has it"
             }
             Lint::DocSuspiciousFootnotes | Lint::NeedlessDoctestMain | Lint::TestAttrInDoctest => {
                 "docs that a `macro_rules!` body writes, and docs from `include_str!` or from a `cfg_attr` of which nagz can't tell whether the run here has it, \
@@ -2722,7 +2730,11 @@ impl Lint {
                 "a name with a capital letter in the arm, which is taken for a constant and not a binding"
             }
             Lint::ManualNoopWaker => "a `Wake` that a glob of another crate gives; an `impl` that a macro writes",
-            Lint::ManualRangePatterns | Lint::NeedlessBorrowedReference => "a pattern that a macro writes",
+            Lint::ManualRangePatterns => "a pattern that a macro writes",
+            Lint::NeedlessBorrowedReference => {
+                "a pattern that a macro writes; a `&mut ref mut` in a closure that is called once or in the arguments of a macro, or of a variable whose name, or a string with \
+                 it, comes again after the `match` or `if let` and means something else"
+            }
             Lint::MatchSingleBinding => {
                 "a pattern of a struct that the file doesn't have or that a path names by an import or `crate`, and a name with a capital letter \
                  in one, which clippy resolves to a struct, a constant or a variant to tell whether the pattern can fail; an array's pattern \

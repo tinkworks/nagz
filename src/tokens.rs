@@ -276,7 +276,8 @@ const BORROWS_ARGUMENTS: &[&str] = &[
 ];
 
 /// Does the macro `name` hand on each value that it is given as one of its own expressions, as those of std's and the usual loggers do?
-/// clippy then finds no `panic!` or the like that is the whole of one: `vec![todo!()]`, but not `vec![Some(todo!())]`. It does find a `dbg!`.
+/// clippy's `panic_in_result_fn` then finds no `assert!` or the like that is the whole of one: `vec![assert!(a)]`, but not
+/// `vec![{ assert!(a); 1 }]`. It does find a `dbg!`, a `todo!` or a `panic!` there.
 fn hands_on_values(name: &str) -> bool {
     BORROWS_ARGUMENTS.contains(&name) || takes_a_pattern(name) || matches!(name, "dbg" | "try" | "vec")
 }
@@ -298,8 +299,8 @@ pub(crate) struct Scope {
     pub(crate) written: bool,
     /// The finding is on an attribute that a `cfg_attr` gives: a build that its last predicate leaves out has no such attribute.
     pub(crate) given: bool,
-    /// Whether clippy takes the place for test code by what is around it in what a macro writes, where all of that is known. What the macro may
-    /// make of it isn't asked then, but for `unexpanded`.
+    /// Whether clippy takes the place for test code by what is around it in what a macro writes, or in the arguments of one of std's, where all of that
+    /// is known. What the macro may make of it isn't asked then, but for `unexpanded`.
     pub(crate) in_tests: Option<bool>,
     /// The macros whose calls, in what another macro writes, have the finding in their arguments and aren't expanded there: what they make of it isn't
     /// shown.
@@ -316,6 +317,8 @@ pub(crate) struct Scope {
     pub(crate) of_what_loads: bool,
     /// The macro call that has the finding, where the levels are asked at another: the call in the file that writes it.
     pub(crate) by: Option<SyntaxNode>,
+    /// Where the node of a finding in the arguments of a macro of std's ends, in the text that has the call.
+    pub(crate) end: Option<TextSize>,
     /// The finding is only one where clippy has this lint at allow.
     #[cfg(feature = "types")]
     pub(crate) allowing: Option<crate::config::Aside>,
@@ -849,7 +852,7 @@ impl Arguments {
                     Parsed::Body => false,
                     Parsed::WithErrors => is_before_an_arrow(&node) || (borrows && node.kind() == SyntaxKind::ARRAY_EXPR),
                 },
-                Lint::Panic | Lint::PanicInResultFn | Lint::Todo | Lint::Unimplemented | Lint::Unreachable => {
+                Lint::PanicInResultFn => {
                     let expression = node.parent().filter(|p| p.kind() == SyntaxKind::MACRO_EXPR);
                     hands_on_values(&self.name) && expression.is_some_and(|e| is_whole_argument(&e))
                 }

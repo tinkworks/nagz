@@ -6,7 +6,7 @@
 //! passes over a module where all three are allowed, and what is in it is then as if that one weren't there ([`is_seen`]).
 
 use crate::cfg;
-use crate::gated::{builds_of, levels_in, levels_of};
+use crate::gated::{above, builds_of, levels_in, levels_of};
 use crate::krate::{Crate, Load, Module};
 use crate::names::Names;
 use crate::nesting;
@@ -75,6 +75,8 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, root:
     // The files that load one by its name, with the modules they load, and in which of the two builds.
     let mut holders: HashMap<usize, Vec<(usize, bool)>> = HashMap::new();
     let of_style = OF_STYLE.into_iter().any(on);
+    // What the levels of the last inline module are, and what they go by: the next one is often beside it.
+    let mut last = None;
     for (i, module) in krate.modules.iter().enumerate() {
         let outer = module.parent.map_or_default(|parent| around[parent]);
         let found = module.parent.and_then(|parent| {
@@ -111,11 +113,32 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, root:
                     let outer = outer[usize::from(test)];
                     !of_tests[usize::from(test)] && !outer.tests && !outer.by_path
                 };
-                let levels = levels_in(krate, config, Lint::InlineModules, module, &Attrs::default(), &is_found);
+                let key = (above(krate, module), [false, true].map(is_found));
+                let levels = match &last {
+                    Some((known, levels)) if *known == key => BTreeSet::clone(levels),
+                    _ => levels_in(krate, config, Lint::InlineModules, module, &Attrs::default(), &is_found),
+                };
+                last = Some((key, levels.clone()));
                 add(module.file, Lint::InlineModules, m.head, "inline module found", levels);
             }
         }
     }
+    styles(krate, config, root, &holders, &mut add);
+    if on(Lint::TooLongFirstDocParagraph) {
+        long_docs(krate, config, &mut add);
+    }
+    if on(Lint::DuplicatedAttributes) {
+        duplicated(krate, config, texts, &mut add);
+    }
+    if on(Lint::DefinitionInModuleRoot) {
+        definitions(krate, config, texts, &mut add);
+    }
+}
+
+/// `mod_module_files` and `self_named_module_files`. `holders` are the files that load one by its name, with the modules they load, and in which of
+/// the two builds.
+fn styles(krate: &Crate<'_>, config: &Config, root: &Path, holders: &HashMap<usize, Vec<(usize, bool)>>, add: &mut Add<'_>) {
+    let on = |lint| config.on.has(lint);
     let top = At { line: 1, column: 1 };
     let own = Attrs::default();
     for load in krate.loads.iter().filter(|load| !load.by_path) {
@@ -136,15 +159,6 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, root:
             let message = format!("`mod.rs` files are required, found `{}`", shown.display());
             add(&load.file, Lint::SelfNamedModuleFiles, top, &message, levels);
         }
-    }
-    if on(Lint::TooLongFirstDocParagraph) {
-        long_docs(krate, config, &mut add);
-    }
-    if on(Lint::DuplicatedAttributes) {
-        duplicated(krate, config, texts, &mut add);
-    }
-    if on(Lint::DefinitionInModuleRoot) {
-        definitions(krate, config, texts, &mut add);
     }
 }
 
@@ -228,9 +242,9 @@ fn duplicated(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, add: &mut A
         let Some(Item::Mod(m)) = item.filter(|item| matches!(item, Item::Mod(m) if !m.attrs.levels.is_empty())) else { continue };
         let cfgs: Vec<String> = module.attrs.cfg.iter().map(|cfg| format!("cfg({cfg})")).collect();
         let config = &*config.under(std::iter::once(cfgs.iter()));
-        let own = &load.attrs.levels[load.attrs.levels.len() - load.own_levels..];
+        let own = || load.attrs.levels.iter().skip(load.attrs.levels.len() - load.own_levels);
         let repeated = [false, true].map(|test| {
-            let (on_mod, in_file) = (levels_set(&m.attrs.levels, test, config), levels_set(own, test, config));
+            let (on_mod, in_file) = (levels_set(m.attrs.levels.iter(), test, config), levels_set(own(), test, config));
             on_mod.intersection(&in_file).cloned().collect::<BTreeSet<_>>()
         });
         if repeated.iter().all(BTreeSet::is_empty) || levels_of(krate, config, lint, module, &Attrs::default()).is_empty() {
@@ -257,7 +271,7 @@ fn duplicated(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, add: &mut A
 }
 
 /// What the attributes `levels` of an outline set in the build that `test` says, as [`levels_of_file`] has it.
-fn levels_set(levels: &[String], test: bool, config: &Config) -> BTreeSet<String> {
+fn levels_set<'t>(levels: impl Iterator<Item = &'t String>, test: bool, config: &Config) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for text in levels {
         let given = match cfg_attr(text) {
