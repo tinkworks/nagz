@@ -550,7 +550,7 @@ static FAMILIES: &[Family] = {
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
                 crate::gated::direct(node, at.config, at.own, &mut |lint, at, start, message| sink(lint, at, start, message.into()));
-                impls::to_string(node, at.config, &at.one_build, sink);
+                impls::here(node, at.config, &at.one_build, sink);
             }
         })
         .of(crate::gated::OF_ONE_FILE),
