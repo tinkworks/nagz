@@ -3,7 +3,7 @@
 
 use super::super::std_items::Std;
 use super::super::{OneBuild, Said, Sink};
-use super::types::{aliased_adt_in, derives, parameters, std_type, unparen};
+use super::types::{derives, imported_adt_in, parameters, single, std_type, unparen};
 use super::{built_in, implements, may_be_rewritten, trait_argument};
 use crate::modtree::squeeze;
 use crate::source::{head_start, own_attrs};
@@ -28,7 +28,7 @@ pub(super) fn check(imp: &ast::Impl, config: &Config, one_build: &OneBuild, sink
 
 /// The type `ty` that `imp` is for, in each build here that is known to have both: the one without `cfg(test)`, and the one with it.
 fn types_in_the_builds_of(imp: &ast::Impl, ty: &ast::Type, config: &Config) -> [Option<SyntaxNode>; 2] {
-    let [without, with] = aliased_adt_in(ty, config);
+    let [without, with] = imported_adt_in(ty, config);
     if without.is_none() && with.is_none() {
         return [None, None];
     }
@@ -50,7 +50,7 @@ fn those_the_trait_is_of(imp: &ast::Impl, ty: &ast::Type, types: [Option<SyntaxN
         return types;
     }
     let [without, with] = types;
-    let [of_others, of_tests] = aliased_adt_in(&argument, config);
+    let [of_others, of_tests] = imported_adt_in(&argument, config);
     let is_the_type = |adt: &SyntaxNode, of: Option<SyntaxNode>| of.as_ref() == Some(adt) && parameters(adt).is_empty();
     [without.filter(|adt| is_the_type(adt, of_others)), with.filter(|adt| is_the_type(adt, of_tests))]
 }
@@ -107,7 +107,17 @@ pub(super) fn hash_and_borrow(imp: &ast::Impl, config: &Config, one_build: &OneB
         let adt = types[build].as_ref().filter(|a| parameters(a).is_empty() && !may_be_rewritten(a))?;
         let name = ast::AnyHasName::cast(adt.clone()).and_then(|n| ast::HasName::name(&n))?;
         let is_there = |other: &ast::Impl| built_in(other.syntax(), config)[build] == Some(true);
-        let others = |of| super::scope::impls(imp.syntax(), of, super::bare(name.text())).into_iter().filter(is_there);
+        // By an import, the type may be one of another module, beside another with its name here.
+        let is_of_it = |other: &ast::Impl| {
+            other.self_ty().is_some_and(|ty| {
+                super::types::path_of(&ty).is_some_and(|p| single(&p).is_none())
+                    || imported_adt_in(&ty, config)[build].as_ref() == Some(adt)
+            })
+        };
+        let others = |of| {
+            let named = super::scope::impls(imp.syntax(), of, super::bare(name.text()));
+            named.into_iter().filter(is_there).filter(is_of_it)
+        };
         if !others("Borrow").any(|i| borrows(&i, "str")) {
             return None;
         }

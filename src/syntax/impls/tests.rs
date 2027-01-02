@@ -223,6 +223,62 @@ fn the_argument_of_the_trait_may_be_another_name_of_the_type() {
 }
 
 #[test]
+fn an_import_that_renames_the_type_is_another_name_of_it() {
+    let of = |imports: &str, head: &str| {
+        let hash = format!("#[derive(Hash)]\npub struct A;\n{imports}\nimpl PartialEq{head} {{}}\n");
+        let ord = hash.replace("Hash", "Ord").replace("PartialEq", "PartialOrd");
+        let found = places(Lint::DerivedHashWithManualEq, &hash).len();
+        assert_eq!(places(Lint::DeriveOrdXorPartialOrd, &ord).len(), found, "{imports} {head}");
+        found
+    };
+    for imports in [
+        "use self::A as B;",
+        "use self::{A as B};",
+        "use self::A as C;\nuse self::C as B;",
+        "type C = A;\nuse self::C as B;",
+        "use self::A as C;\ntype B = C;",
+    ] {
+        for head in ["<B> for A", "<A> for B", "<B> for B", " for B", "<(B)> for A"] {
+            assert_eq!(of(imports, head), 1, "{imports} {head}");
+        }
+    }
+    // Another type, what the file doesn't have, a parameter with the name, and a circle.
+    for imports in ["pub struct D;\nuse self::D as B;", "use a::A as B;", "use self::m::A as B;", "use self::B as C;\nuse self::C as B;"] {
+        assert_eq!(of(imports, "<B> for A"), 0, "{imports}");
+    }
+    assert_eq!(of("use self::A as B;", "<B> for A where A: Sized"), 1);
+    assert_eq!(
+        places(Lint::DerivedHashWithManualEq, "#[derive(Hash)]\npub struct A;\nuse self::A as B;\nimpl<B> PartialEq<B> for A {}\n"),
+        []
+    );
+    // A build without the import may have another type by the name.
+    for (cfg, want) in [("test", 1), ("not(test)", 1), ("target_os = \"none\"", 0), ("target_feature = \"avx\"", 0)] {
+        assert_eq!(of(&format!("#[cfg({cfg})]\nuse self::A as B;"), "<B> for A"), want, "{cfg}");
+    }
+    assert_eq!(of("#[cfg(not(test))]\nuse self::A as B;\n#[cfg(test)]", "<B> for A"), 0);
+    // From a module inside, and from a body.
+    let inside = |within: &str| places(Lint::DerivedHashWithManualEq, &format!("#[derive(Hash)]\npub struct A;\n{within}\n"));
+    assert_eq!(inside("mod i { use super::A as B; impl PartialEq<B> for B {} }"), [(1, 10)]);
+    assert_eq!(inside("mod i { use super::A; impl PartialEq for A {} }"), [(1, 10)]);
+    assert_eq!(inside("fn f() { use self::A as B; impl PartialEq<B> for A {} }"), [(1, 10)]);
+    assert_eq!(inside("mod i { pub struct A; use self::A as B; impl PartialEq<B> for A {} }"), []);
+}
+
+#[test]
+fn the_borrows_of_an_imported_type_are_not_those_of_another_with_its_name() {
+    let of = |import: &str, slice: &str| {
+        let text = format!(
+            "use std::borrow::Borrow;\n#[derive(Hash)]\npub struct A;\nmod i {{\n    use std::borrow::Borrow;\n    {import}\n    \
+             impl Borrow<str> for A {{}}\n    impl Borrow<[u8]> for {slice} {{}}\n}}\n"
+        );
+        places(Lint::ImplHashBorrowWithStrAndBytes, &text).len()
+    };
+    assert_eq!(of("use super::A;", "A"), 1);
+    assert_eq!(of("use super::A; use super::A as B;", "B"), 1);
+    assert_eq!(of("pub struct A; use super::A as B;", "B"), 0);
+}
+
+#[test]
 fn a_to_string_is_compared_with_the_display_that_each_build_has() {
     let with = |cfg: &str| DISPLAY.replace("impl", &format!("#[cfg({cfg})]\nimpl")).replace("crate::S", "S");
     // The `cfg` of the `Display`, and whether each lint has a finding.
