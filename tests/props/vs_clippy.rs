@@ -2583,6 +2583,8 @@ fn a_to_string_on_a_type_of_another_module_is_found_in_the_builds_that_clippy_fi
             "pub mod g {{ {given} }}\nuse g::*;\npub struct ZZ;\nimpl ZZ {{\npub fn to_string(&self) -> String {{ todo!() }}\n}}\n"
         );
         shapes.push(text.clone());
+        // #394: whether it has parameters says nothing of the name.
+        shapes.push(text.replace("struct ZZ;", "struct ZZ<T>(T);").replace("impl ZZ {", "impl<T> ZZ<T> {"));
         if is_found {
             shapes.push(text + &display("ZZ"));
         }

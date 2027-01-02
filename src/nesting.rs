@@ -295,10 +295,10 @@ mod tests {
         }
     }
     use crate::crate_lints::lint_alone;
-    use crate::modtree::View;
+    use crate::modtree::{Inherited, View};
     use crate::source::{Crates, lint_syntax};
     use crate::targets::Builds;
-    use crate::{Config, Inherited, Level, Lint, StdNames, items_at, lint_source, summarize};
+    use crate::{Config, Level, Lint, StdNames, items_at, lint_source, summarize};
     use std::collections::BTreeMap;
 
     /// Whether `text` is refused, after every lint and every other walk on it, on a thread with three quarters of the stack

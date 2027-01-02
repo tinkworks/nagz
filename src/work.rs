@@ -102,6 +102,13 @@ mod tests {
             ("loops over calls in functions that return unit", |n| {
                 (0..n).map(|i| format!("pub fn f{i}() -> () {{ for x in g({i}) {{}} }}\n")).collect()
             }),
+            ("async functions that a call each writes", |n| {
+                let rule = "macro_rules! m { ($($t:tt)*) => { $($t)* } }\n";
+                format!(
+                    "#![warn(clippy::unused_async)]\n{rule}{}",
+                    (0..n).map(|i| format!("m! {{ async fn f{i}() {{}} }}\n")).collect::<String>()
+                )
+            }),
             ("doc comments with a tab", |n| format!("{}fn f() {{}}\n", "/// a\tb\n".repeat(n))),
             ("items on one line under a comment of four slashes", |n| format!("//// c\n{}\n", "fn f() {} ".repeat(n))),
             ("attributes of one item", |n| format!("{}fn f() {{}}\n", "#[allow(dead_code)]\n#[inline]\n".repeat(n))),

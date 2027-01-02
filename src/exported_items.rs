@@ -5,8 +5,8 @@
 //! turns one of the lints on has its files outlined again, with them ([`crate::outline::demanded`]).
 
 use crate::expansion::{self, Expanded, HandedOn, defined};
-use crate::gated::{Candidate, Via, When, exportable_method, reports_one};
-use crate::krate::Crate;
+use crate::gated::{Candidate, Via, When, above, exportable_method, reports_one};
+use crate::krate::{Crate, Module};
 use crate::nesting;
 use crate::outline::{Demand, Outline, demanded, may_need_safety_docs, type_path};
 use crate::private_items;
@@ -19,7 +19,7 @@ use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// The lints that such an outline is for: those of this file, and `absolute_paths`, which asks of the crate's types ([`crate::syntax::absolute_paths`]).
@@ -39,6 +39,7 @@ pub(crate) const OF_CALLS: &[Lint] = &[
     Lint::MissingSafetyDoc,
     Lint::TooLongFirstDocParagraph,
     Lint::UnnecessarySafetyDoc,
+    Lint::UnusedAsync,
     Lint::UpperCaseAcronyms,
 ];
 
@@ -52,6 +53,7 @@ pub(crate) fn may_write_one(text: &str, on: &[Lint]) -> bool {
             Lint::MissingSafetyDoc => may_need_safety_docs(text),
             Lint::TooLongFirstDocParagraph => text.contains("//") || text.contains("doc"),
             Lint::UnnecessarySafetyDoc => crate::safety_doc::names_safety(text),
+            Lint::UnusedAsync => text.contains("async"),
             _ => true,
         })
 }
@@ -71,7 +73,10 @@ pub(crate) fn outlines(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, pl
     let is_on = |lint: &Lint| config.on.has(*lint);
     let on: Vec<Lint> = every().filter(is_on).collect();
     let files: BTreeSet<&Path> = krate.modules.iter().map(|m| m.file).collect();
-    let is_reported = |on: &[Lint]| !on.is_empty() && krate.modules.iter().any(|m| reports_one(krate, config, on, m));
+    // Modules with the same above them have one answer.
+    let mut asked = HashSet::new();
+    let mut is_new = |m: &Module<'_>| asked.insert(above(krate, m));
+    let mut is_reported = |on: &[Lint]| !on.is_empty() && krate.modules.iter().any(|m| is_new(m) && reports_one(krate, config, on, m));
     let is_named = || files.iter().any(|file| texts.read(file).is_some_and(|text| names_one(&text, config)));
     let exported = !on.is_empty() && (is_reported(&on) || is_named());
     let on: Vec<Lint> = OF_CALLS.iter().copied().filter(is_on).collect();
@@ -137,16 +142,18 @@ fn handed_on<'a>(files: &BTreeSet<&'a Path>, texts: &Texts<'_>) -> HashMap<&'a P
 
 /// Whether an attribute of `text` may set the level of one of the lints: it names one, or their group, and not in a string or a comment of that line.
 pub(crate) fn may_name_one(text: &str) -> bool {
-    text.match_indices("clippy::").any(|(at, tool)| {
-        let name = &text[at + tool.len()..];
-        let end = name.find(|c: char| c != '_' && !c.is_ascii_alphanumeric()).unwrap_or(name.len());
-        let line = text[..at].rsplit('\n').next().unwrap_or("");
-        let is_quoted =
-            line.ends_with('`') || line.trim_start().starts_with("//") || line.replace("\\\"", "").matches('"').count() % 2 == 1;
-        !is_quoted
-            && (["nursery", "restriction"].contains(&&name[..end])
-                || every().any(|lint| lint.name().strip_prefix("clippy::") == Some(&name[..end])))
-    })
+    // Most files have none, and that is quicker to ask than where one is.
+    text.contains("clippy::")
+        && text.match_indices("clippy::").any(|(at, tool)| {
+            let name = &text[at + tool.len()..];
+            let end = name.find(|c: char| c != '_' && !c.is_ascii_alphanumeric()).unwrap_or(name.len());
+            let line = text[..at].rsplit('\n').next().unwrap_or("");
+            let is_quoted =
+                line.ends_with('`') || line.trim_start().starts_with("//") || line.replace("\\\"", "").matches('"').count() % 2 == 1;
+            !is_quoted
+                && (["nursery", "restriction"].contains(&&name[..end])
+                    || every().any(|lint| lint.name().strip_prefix("clippy::") == Some(&name[..end])))
+        })
 }
 
 /// [`may_name_one`], for sure: a string or a comment may have what looks like one, and the file is parsed only then.
@@ -452,6 +459,46 @@ mod tests {
         let method =
             "macro_rules! m { ($($t:tt)*) => { $($t)* } }\nstruct A;\nimpl A { m! {\n async fn a() {}\n} }\nfn b() { let _ = A::a; }\n";
         assert_eq!(lines(method, Lint::UnusedAsync), at(&[4]));
+    }
+
+    #[test]
+    fn a_macro_of_another_file_may_name_an_async_function_that_a_call_gives() {
+        // As real clippy 1.100.1 has it (2027-01-02).
+        let wraps = "macro_rules! w { ($($t:tt)*) => { $($t)* } }\n";
+        let of = |b: &str, a: &str| {
+            let lib = "#![warn(clippy::unused_async)]\n#[macro_use]\nmod b;\nmod a;\n";
+            found(&[("src/lib.rs", lib), ("src/b.rs", b), ("src/a.rs", &format!("{wraps}{a}"))], Lint::UnusedAsync)
+        };
+        let macros = "macro_rules! names { () => { let _ = f; } }\nmacro_rules! calls { () => { let _ = f(); } }\n";
+        let with = |call: &str| of(macros, &format!("w! {{\n async fn f() {{}}\n}}\nfn g() {{ {call} }}\n"));
+        assert_eq!(with("names!();"), [""; 0]);
+        assert_eq!(with("calls!();"), ["src/a.rs:3"]);
+        assert_eq!(with("f();"), ["src/a.rs:3"]);
+        // One that the file writes itself and one that a call gives are asked for together.
+        let both = of(macros, "w! {\n async fn f() {}\n}\nasync fn h() {}\nfn g() { names!(); }\n");
+        assert_eq!(both, ["src/a.rs:5"]);
+    }
+
+    #[test]
+    fn a_result_of_the_file_s_own_is_no_std_s_in_what_a_macro_writes() {
+        let mut config = crate::Config::default();
+        config.check_private_items = true;
+        let returning = |ty: &str, own: &str| {
+            let rule = format!("macro_rules! m {{ () => {{\n fn a() -> {ty} {{ b() }}\n}} }}\nm!();\n");
+            let all = crate::lint_source(&format!("#![warn(clippy::missing_errors_doc)] {rule}{own}"), &config);
+            all.iter().filter(|f| f.lint == Lint::MissingErrorsDoc).map(|f| f.line).collect::<Vec<_>>()
+        };
+        let of = |own: &str| returning("Result<u8, u8>", own);
+        assert_eq!(of(""), [2]);
+        // As real clippy 1.100.1 has it (2027-01-02).
+        assert_eq!(of("enum Result<T, E> { A(T), B(E) }\n"), [0; 0]);
+        assert_eq!(of("use other::Result;\n"), [0; 0]);
+        assert_eq!(of("mod c { type Result<T> = std::result::Result<T, u8>; }\n"), [2]);
+        // A path says by itself that it is std's.
+        for own in ["enum Result<T, E> { A(T), B(E) }\n", "use other::Result;\n"] {
+            assert_eq!(returning("std::result::Result<u8, u8>", own), [2]);
+            assert_eq!(returning("(std::io::Result<()>)", own), [2]);
+        }
     }
 
     #[test]

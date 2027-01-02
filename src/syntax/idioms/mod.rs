@@ -187,10 +187,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
             "a literal that a macro writes or that is in the arguments of a macro that isn't std's, which `--types` finds; a \
              `#[clippy::msrv]` on a `mod` of another file isn't applied in that file"
         }
-        Lint::ZeroPtr => {
-            "code that a macro writes, such as the body of a `macro_rules!` that clippy reports where it is written, and in the arguments \
-             of a macro that isn't std's, which `--types` finds"
-        }
+        Lint::ZeroPtr => "code that a macro that nagz can't expand writes or gets, which `--types` finds",
         Lint::NeedlessParensOnRangeLiterals => {
             "code that a macro writes, such as the body of a `macro_rules!`, and in the arguments of a macro that isn't std's, which \
              `--types` finds, but not a bound that is all a macro's call (`five!()..9`)"

@@ -1449,6 +1449,7 @@ Seven more wait for the same and are in `Lint::within` too: `enum_variant_names`
 (`OF_CALLS` in `src/exported_items.rs`). Such an outline is made for them only of the files that define a macro and have a word that one of these lints is about, and the crate is asked again only where a macro
 wrote something that may be a finding. So what a crate may export is looked at when a macro of the same file writes it, and not when one of another file or a library does.
 `unused_async` is silent on a function that a call gives when something beside the call names it as a value, or when a module of a file of its own, or a macro that may load one, is beside the call.
+It is in `OF_CALLS` too, for the crate to take the finding back when a macro of another file that the file calls may name the function: one in the place of an item, of a macro of the same file.
 
 The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-31, 4 vCPU on Linux, clippy 1.100.1): 254 of the fixtures, each with all its
 code in a macro's definition, in the arguments of one that takes `$($t:tt)*` and in those of one that takes `$($i:item)*`, with the macro in the file of its call, in another one and in a library. nagz gives no finding there that clippy doesn't, by
@@ -1476,7 +1477,7 @@ a `missing_safety_doc` on a function that two globs of a module give, where a ma
 What is outside of a call isn't in what it writes, so three things are asked of most lints where the call is, and where each call around it is: whether that is in a constant, for the lints that say nothing there; whether the file has a name that a lint takes for
 std's, such as an `Option` of its own (`Lint::names_of_std`); and whether it has the function or the constant that `let_underscore_untyped` and `non_snake_case` find named there. Some ask one thing more there (`src/syntax/around_calls.rs`): what a path starts at
 (`absolute_paths`), whether a call in a loop returns and whether the function around the loop does (`infinite_loop`), whether a pattern is a constant's name (`shadow_*`), whether a type of the file may have no value (`unused_async_trait_impl`), whether an `impl Debug` is around it (`use_debug`),
-which items are beside it (`items_after_test_module`), whether its module is `pub` or needs the import (`single_component_path_imports`), whether the file may have another trait of the name (`missing_trait_methods`), whether a `;` comes after it (`unused_parens`, `unused_braces`), and
+which items are beside it, as far as the module that it is in goes (`items_after_test_module`, which is at the first in the file of the test module and the items after it, as rustc sorts them), whether its module is `pub` or needs the import (`single_component_path_imports`), whether the file may have another trait of the name (`missing_trait_methods`), whether a `;` comes after it (`unused_parens`, `unused_braces`), and
 whether what looks like a function is a method (`exit`, `only_used_in_recursion`, and the lints on a `Box`, an `Rc` or an `Arc` of a collection). The doc lints
 look at no docs that a call gives, though some agree on the fixtures: on real crates clippy reads docs of several lines that a macro is given in another way. The script takes each `clippy::msrv` out
 of the fixtures, as nagz expands nothing in a file that has one.
@@ -2101,7 +2102,7 @@ The 11 lints of the third batch of #43 (`derive_ord_xor_partial_ord`, `derived_h
 `manual_async_fn`, `must_use_unit`, `new_ret_no_self`, `self_named_constructors`) are in `src/syntax/impls/`.
 `scoreboard/census.json` has them in tier `types`, since clippy asks the compiler for a type in each; what they ask is mostly
 written in the head of an `impl` or in a signature, so they are ported as far as the file's own items and `use`s say what the
-names there mean. An alias, but of the type that an `impl` is for, an import that isn't std's, `impl Trait` in a result or an attribute that may be a macro is no
+names there mean. An alias, but of the type that an `impl` is for or that `PartialEq` and `PartialOrd` are given there, an import that isn't std's, `impl Trait` in a result or an attribute that may be a macro is no
 finding. `from_over_into` and `inherent_to_string` ask that the crate has no `impl<T> From<T>` or `Display` for the type: each
 file's outline has those, and the crate's pass gives the finding if no file has one for a type of that name, no macro called
 in the place of an item names it, and every file of the crate was found (`src/gated.rs`, `Gate::Lacks`). The outlines leave out what is
@@ -2425,7 +2426,7 @@ for most of them on this noisy machine; the most memory held rises by 0.5 to 1.1
 `iter_on_empty_collections` and `iter_on_single_items` of its `nursery`, ported from clippy's source at its `rust-1.100.0` tag. They are off, as clippy's are, until something turns one on, and in preview.
 
 - `infinite_loop` (`src/syntax/values.rs`) is clippy's walk over a loop's body: a `break` of an outer loop from a loop in this one doesn't end it, and a `continue` of an outer loop does. A function that returns `!`
-  is known when it is in the file or has the name of one of std's. Where a `cfg` leaves what ends the loop out of one of the two builds, with `cfg(test)` or without it, the loop is found in that one. A loop, or the block of an `if_then_some_else_none`, that calls a macro which is neither std's nor one that logs is left alone.
+  is known when it is in the file, has the name of one of std's, or is one of std's or `libc`'s (`abort`, `exit`) that a `use` gives another name, by a path through the modules that the file writes out too. Where a `cfg` leaves what ends the loop out of one of the two builds, with `cfg(test)` or without it, the loop is found in that one. A loop, or the block of an `if_then_some_else_none`, that calls a macro which is neither std's nor one that logs is left alone.
   A loop that a macro's call gives whole goes by the function, the closure or the `async` block around the call, or around what the call is given to in the definition. One that a definition has a part in, a `$b:block` among them, is none to clippy.
 - `if_then_some_else_none` says `then` or `then_some` as clippy does by what is written. Where only a type decides that, the message may have the other word.
 - `iter_on_*` leave an iterator alone whose type is set by what is around it: an argument of a function, a branch, what is returned.
@@ -3249,6 +3250,9 @@ unused when nothing in reach of it has its name.
   A primitive type's name in the place of a type (`x: f32`, `f32::MAX`) is a use only of an import that gives a type or a module: the crate's pass says whether `use self::a::f32;` is of a function.
 - **By a path**: `crate::path::Path` names the `use std::path::Path;` of a module `path`, and in edition 2015 every `use` and each `::name` starts at the crate's root, so both name an import there.
   A module that a `use` calls so counts as one of the name: after `use a as parser;`, `parser::Parser` names the `pub use parser::Parser;` of `a`. Only the name is compared, so another module `a` that is imported so keeps nagz silent too.
+  The `use` may be in a body, in a macro's arguments or in a file that only a macro's `mod` loads.
+  Three such names aren't read, so an import that only they reach is taken for unused: one in a macro's arguments after something else on its line than a bracket, a `;` or `pub` (`m!(x, use a as parser; ..)`),
+  one that a macro of another crate writes, and one that a macro's call has (`use a as $name`).
 - **In the crate**: the outline of a file keeps the names that nothing in it asks for. Of those the crate's pass asks the modules below, all of the crate for a `pub(crate) use`, the macros whose bodies have the name and that the module may
   call, and the files that a macro may load: none for a call of the file's own `macro_rules!` that writes no `mod`, no other call and no attribute. A name that stands alone in another file is the import only where
   a glob there leads to the import's module, by itself or through another module's: one of std's or of an enum gives nothing of the crate's. One that isn't seen, in a body around the name, in a macro's arguments or from another crate, may.

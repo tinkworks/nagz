@@ -1,3 +1,4 @@
+use crate::lints::Within;
 use crate::{Config, Level, Lint, lint_source};
 use std::time::{Duration, Instant};
 
@@ -445,6 +446,18 @@ fn a_whole_value_in_arguments_is_found_before_an_operator() {
         let text = format!("macro_rules! m {{ ($e:expr) => {{ assert!($e {after}) }}; }}\nfn f() {{\n    m!({value});\n}}\n");
         assert_eq!(found(&[lint], &text), [], "{value} {after}");
     }
+    // Nor is an operator in the value that of a finding on the definition's own expression, which starts with the value: clippy has nothing of the
+    // first three, and the others at the `$e`.
+    for (lint, value, after) in [
+        (Lint::DoubleComparisons, "p || q", "== $x || $e < $x"),
+        (Lint::DoubleComparisons, "(p || q)", "== $x || $e < $x"),
+        (Lint::DoubleComparisons, "p && q", "<= $x && $e >= $x"),
+        (Lint::IntPlusOne, "(a <= c) as u8", "+ 1 <= $x"),
+        (Lint::VerboseBitMask, "(a == b) as u8", "& 15 == 0"),
+    ] {
+        let rules = format!("macro_rules! m {{ ($e:expr, $x:expr) => {{ assert!($e {after}) }}; }}\n");
+        assert_eq!(found(&[lint], &format!("{rules}fn f() {{\n    m!({value}, x);\n}}\n")), [], "{value} {after}");
+    }
     // The definition has the call of `dbg!` here, whatever gives it the name.
     let named = "macro_rules! m { ($n:ident) => { assert!($n!(a) == 1) }; }\nfn f() {\n    m!(dbg);\n}\n";
     assert_eq!(found(&[Lint::DbgMacro], named), []);
@@ -700,6 +713,17 @@ fn what_a_macro_writes_is_test_code_by_what_is_around_it_there() {
     }
     assert_eq!(count(&format!("macro_rules! m {{ () => {{ {item} }} }}\n#[cfg(test)]\nm!();\n")), [1, 1]);
     assert_eq!(count(&format!("macro_rules! m {{ () => {{ {item} }} }}\n#[cfg(test)]\nmod a {{ m!(); }}\n")), [0, 0]);
+    // The function that a call is in is around what it writes (#384).
+    let gives = "macro_rules! m { ($($t:tt)*) => { $($t)* } }\n";
+    assert_eq!(count(&format!("{gives}#[cfg(test)]\nfn g() {{ m! {{ {item} }} }}\n")), [0, 0]);
+    // So is the module that a call is given, and a build that alone has the parameter says nothing of it.
+    let part = "pub fn f(#[cfg(test)] a: impl T) {}";
+    for (around, want) in [(["", ""], 1), (["#[cfg(test)] ", ""], 1), (["#[cfg(test)] mod m { ", " }"], 0)] {
+        let [open, close] = around;
+        assert_eq!(count(&format!("{gives}m! {{ {open}{part}{close} }}\n")), [0, want], "{around:?}");
+        let printed = format!("{gives}m! {{ fn g() {{ println!(\"{{}}\", {{ {open}{part}{close} 1 }}); }} }}\n");
+        assert_eq!(count(&printed), [0, want], "{around:?}");
+    }
     // What a call that isn't expanded makes of its arguments isn't known: only code for tests may have a macro that makes a test.
     for (around, want) in [("all(test, unix)", 0), ("unix", 1)] {
         for call in ["quickcheck! { fn p(a: $t) -> bool { dbg!(a); true } }", "n! { quickcheck! { fn p(a: $t) { dbg!(a); } } }"] {
@@ -964,6 +988,56 @@ macro_rules! in_a_module { ($($i:item)*) => { mod a { all! { $($i)* } } } }";
     }
 }
 
+/// What is after a module that a definition writes around the call isn't after what is in the module (#403).
+#[test]
+fn a_definition_s_module_between_a_test_module_and_an_item_keeps_them_apart() {
+    let rules = "macro_rules! in_a_module { ($($i:item)*) => { mod a { all! { $($i)* } } } }
+macro_rules! both { ($($i:item)*) => { in_a_module! { $($i)* } fn more() {} } }
+macro_rules! and_a_module { ($($i:item)*) => { in_a_module! { $($i)* } mod z {} } }
+macro_rules! after_a_first { ($($i:item)*) => { #[cfg(test)] mod first {} in_a_module! { $($i)* } } }
+macro_rules! in_both { ($($i:item)*) => { mod a { all! { $($i)* } fn more() {} } } }
+macro_rules! deep { ($($i:item)*) => { mod b { in_a_module! { $($i)* } fn more() {} } fn more() {} } }
+macro_rules! in_both_deep { ($($i:item)*) => { mod b { in_both! { $($i)* } } } }";
+    let tests = "#[cfg(test)] mod tests {} fn after() {}";
+    for (code, count) in [
+        (format!("both! {{ {tests} }}"), 1),
+        (format!("and_a_module! {{ {tests} }}"), 1),
+        (format!("after_a_first! {{ {tests} }}"), 1),
+        (format!("deep! {{ {tests} }}"), 1),
+        (format!("in_a_module! {{ {tests} }} mod q {{}}"), 1),
+        (format!("all! {{ in_a_module! {{ {tests} }} mod q {{}} }}"), 1),
+        (format!("in_both! {{ {tests} }}"), 0),
+        (format!("in_both_deep! {{ {tests} }}"), 0),
+        (format!("all! {{ all! {{ {tests} }} mod q {{}} }}"), 0),
+    ] {
+        assert_eq!(beside(Lint::ItemsAfterTestModule, &format!("{rules}\n{code}")), count, "{code}");
+    }
+}
+
+/// rustc has the finding at the first in the file of the test module and the items after it, in whatever order a definition puts them (#403).
+#[test]
+fn an_item_that_a_definition_moves_after_a_test_module_has_the_finding() {
+    let rules = "macro_rules! items { ($($i:item)*) => { $($i)* } }
+macro_rules! first_last { ($first:item $($i:item)*) => { $($i)* $first } }
+macro_rules! in_a_module { ($($i:item)*) => { mod a { items! { $($i)* } } } }\n";
+    let at = |code: &str| {
+        let text = format!("{rules}{code}\n");
+        let found = found(&[Lint::ItemsAfterTestModule], &text);
+        found.iter().map(|&(_, line, column)| (line - 3, column)).collect::<Vec<_>>()
+    };
+    let tests = "#[cfg(test)]\nmod tests {}";
+    assert_eq!(at(&format!("first_last! {{\nfn moved() {{}}\n{tests}\n}}")), [(2, 1)]);
+    assert_eq!(at(&format!("first_last! {{\n/// Docs.\n#[inline]\npub fn moved() {{}}\n{tests}\nfn after() {{}}\n}}")), [(4, 1)]);
+    // An import is at what it names.
+    assert_eq!(at(&format!("first_last! {{\npub\nuse std::fmt;\n{tests}\n}}")), [(3, 5)]);
+    // One that the build with tests doesn't have isn't there.
+    assert_eq!(at(&format!("first_last! {{\n#[cfg(not(test))]\nfn moved() {{}}\n{tests}\nfn after() {{}}\n}}")), [(5, 1)]);
+    // The item is beside a call that gives the test module.
+    assert_eq!(at(&format!("first_last! {{\nfn moved() {{}}\nitems! {{\n{tests}\nfn after() {{}}\n}}\n}}")), [(2, 1)]);
+    assert_eq!(at(&format!("first_last! {{\nfn moved() {{}}\nin_a_module! {{\n{tests}\nfn after() {{}}\n}}\n}}")), [(5, 1)]);
+    assert_eq!(at(&format!("items! {{\nfn before() {{}}\n{tests}\nfn after() {{}}\n}}")), [(4, 1)]);
+}
+
 /// An import that the file needs, one in a `pub` module and one in a module of the definition's are no findings.
 #[test]
 fn an_import_is_judged_in_its_module() {
@@ -1050,5 +1124,23 @@ fn a_lint_that_only_an_attribute_turns_on_is_found_in_what_a_macro_writes() {
         let of_the_macro =
             found.iter().filter(|f| f.lint == lint && text.lines().nth(f.line as usize - 1).is_some_and(|l| l.contains(item)));
         assert_eq!(of_the_macro.count(), count, "{text}");
+    }
+}
+
+/// These lints are run on what a macro writes, so their [`Lint::gap`] says that they miss only the macros that nagz can't expand (#367).
+#[test]
+fn a_gap_is_of_the_macros_that_are_not_expanded() {
+    for lint in [
+        Lint::DebugAssertWithMutCall,
+        Lint::ElidableLifetimeNames,
+        Lint::LetUnderscoreUntyped,
+        Lint::NeedlessLifetimes,
+        Lint::OptionOption,
+        Lint::SemicolonInsideBlock,
+        Lint::SemicolonOutsideBlock,
+        Lint::ZeroPtr,
+    ] {
+        assert_ne!(lint.within(), Within::Nothing, "{}", lint.name());
+        assert!(lint.gap().contains("a macro that nagz can't expand writes or gets"), "{}: {}", lint.name(), lint.gap());
     }
 }
