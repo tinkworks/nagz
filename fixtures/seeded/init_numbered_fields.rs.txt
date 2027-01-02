@@ -46,6 +46,7 @@ pub fn without_side_effects(x: u8, t: (u8, u8), mut m: u8) {
     let _ = S { 1: 1, 0: x as u8 }; //~ clippy::init_numbered_fields
     let _ = S { 1: 1, 0: [x][0] }; //~ clippy::init_numbered_fields
     let _ = S { 1: 1, 0: (x, 1).0 }; //~ clippy::init_numbered_fields
+
     let _ = S { 1: 1, 0: *&x }; //~ clippy::init_numbered_fields
     let _ = S { 1: 1, 0: !true as u8 }; //~ clippy::init_numbered_fields
     let _ = S { 1: 1, 0: [x; 2][0] }; //~ clippy::init_numbered_fields
@@ -53,6 +54,7 @@ pub fn without_side_effects(x: u8, t: (u8, u8), mut m: u8) {
     let _ = S { 1: 1, 0: u8::MAX }; //~ clippy::init_numbered_fields
     let _ = S { 1: 1, 0: <S as Tr>::C }; //~ clippy::init_numbered_fields
     let _ = S { 1: 1, 0: S(1, 2).0 }; //~ clippy::init_numbered_fields
+
     let _ = S { 1: 1, 0: x << 1 }; //~ clippy::init_numbered_fields
     let _ = S { 1: 1, 0: x & 1 }; //~ clippy::init_numbered_fields
     let _ = S { 1: 1, 0: t.0 }; //~ clippy::init_numbered_fields
@@ -60,11 +62,13 @@ pub fn without_side_effects(x: u8, t: (u8, u8), mut m: u8) {
     let _ = G { 1: 1, 0: &mut m }; //~ clippy::init_numbered_fields
     let _ = G { 1: 1, 0: 1..2 }; //~ clippy::init_numbered_fields
     let _ = G { 1: 1, 0: Some(1) }; //~ clippy::init_numbered_fields
+
     let _ = G { 1: 1, 0: E::V(1, 2) }; //~ clippy::init_numbered_fields
     let _ = G { 1: 1, 0: S(1, 2) }; //~ clippy::init_numbered_fields
     let _ = G { 1: 1, 0: f as fn() -> u8 }; //~ clippy::init_numbered_fields
     let _ = G { 1: 1, 0: P { a: 1 } }; //~ clippy::init_numbered_fields
     let _ = G { 1: 1, 0: (1,) }; //~ clippy::init_numbered_fields
+
     let _ = G { 1: 1, 0: "a" }; //~ clippy::init_numbered_fields
     let _ = G { 1: 1, 0: x == 1 || true }; //~ clippy::init_numbered_fields
     let _ = G { 1: 1, 0: x as u32 as u8 }; //~ clippy::init_numbered_fields
@@ -78,6 +82,7 @@ pub fn with_side_effects(x: u8) {
     let _ = S { 1: 1, 0: if x > 1 { 1 } else { 2 } };
     let _ = S { 1: 1, 0: Some(1).unwrap() };
     let _ = S { 1: 1, 0: (|| 1)() };
+
     let _ = S { 1: 1, 0: 1 + f() };
     let _ = S { 1: 1, 0: match x { _ => 1 } };
     let _ = S { 1: 1, 0: loop { break 1; } };
@@ -85,6 +90,7 @@ pub fn with_side_effects(x: u8) {
     let _ = S { 1: 1, 0: const { 1 } };
     let _ = S { 1: 1, 0: std::mem::size_of::<u8>() as u8 };
     let _ = S { 1: 1, 0: x.min(1) };
+
     let _ = S { 1: 1, 0: if let Some(_) = Some(1) { 1 } else { 2 } };
     let _ = S { 1: 1, 0: (x, f()).0 };
     let _ = S { 1: 1, 0: [f()][0] };
@@ -92,6 +98,7 @@ pub fn with_side_effects(x: u8) {
     let _ = G { 1: 1, 0: || 1 };
     let _ = G { 1: 1, 0: 1..=2 };
     let _ = G { 1: 1, 0: vec![1] };
+
     let _ = G { 1: 1, 0: S(f(), 2) };
     let _ = G { 1: 1, 0: P { a: f() } };
     let _ = G { 1: 1, 0: Box::new(1) };
