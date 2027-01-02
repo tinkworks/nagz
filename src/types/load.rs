@@ -124,13 +124,15 @@ pub(crate) fn workspace(root: &Path, build: &Build<'_>) -> Result<Workspace, Str
 
 impl Workspace {
     /// The names by which only the tests, examples and benches of a package know a crate, by the package's directory. rust-analyzer gives these
-    /// dependencies to its library and its binaries too, in every build.
+    /// dependencies to its library and its binaries too, in every build. A package's dependency on itself, by which its tests turn a feature on, isn't
+    /// among them: its binaries have its library in every build.
     pub(crate) fn dev_only(&self) -> HashMap<PathBuf, HashSet<String>> {
         let ProjectWorkspaceKind::Cargo { cargo, .. } = &self.project.kind else { return HashMap::new() };
         // `DepKind` is public in a private module, so only its name can be compared; `tests/types.rs` fails without a `Dev`.
         let is = |d: &PackageDependency, kind: &str| format!("{:?}", d.kind) == kind;
         let of = |package: Package| {
-            let (dev, others): (Vec<_>, Vec<_>) = cargo[package].dependencies.iter().partition(|d| is(d, "Dev"));
+            let (dev, others): (Vec<_>, Vec<_>) =
+                cargo[package].dependencies.iter().filter(|d| d.pkg != package).partition(|d| is(d, "Dev"));
             let is_dev_alone = |name: &String| !others.iter().any(|d| is(d, "Normal") && d.name == *name);
             let names: HashSet<String> = dev.into_iter().map(|d| d.name.clone()).filter(is_dev_alone).collect();
             let dir: &Path = cargo[package].manifest.parent().as_ref();
