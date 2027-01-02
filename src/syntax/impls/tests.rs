@@ -519,6 +519,16 @@ fn what_a_test_function_has_takes_the_finding_away_in_the_build_with_tests_alone
 }
 
 #[test]
+fn a_method_in_a_test_function_is_not_in_the_build_without_tests() {
+    let rules = "macro_rules! d { ($t:ty) => { impl std::fmt::Display for $t {} }; }\n";
+    let method = "struct S;\nimpl S { pub fn to_string(&self) -> String { String::new() } }\n";
+    for test in ["#[test]", "#[cfg_attr(all(), test)]", "#[cfg_attr(all(), cfg_attr(all(), test))]"] {
+        let lib = format!("{rules}{test}\nfn t() {{\n{method}d!(S);\n}}\n");
+        assert_eq!(in_crate(&[("src/lib.rs", &lib)], Lint::InherentToString).len(), 0, "{test}");
+    }
+}
+
+#[test]
 fn names_that_the_file_does_not_settle_are_silent() {
     // A glob may give another `Hash` to the derive, or another `u8`.
     let hash = |uses: &str| {

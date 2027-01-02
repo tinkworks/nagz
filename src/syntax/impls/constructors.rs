@@ -11,7 +11,7 @@ use super::types::{
 use super::{bare, built_in, implements, may_be_rewritten, scope};
 use crate::gated::{Asks, Candidate, Elsewhere, Implemented, TYPE, Via, When, in_modules};
 use crate::modtree::squeeze;
-use crate::source::{cfg_attr, head_start, is_test, own_attrs};
+use crate::source::{head_start, own_attrs};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
@@ -218,9 +218,8 @@ pub(super) fn to_string(imp: &ast::Impl, out: &mut Vec<Candidate>) {
 /// [`built_in`], where a `#[test]` on `node` or around it counts as a `cfg(test)`: rustc leaves such a function out of any other build.
 fn built_with_tests(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
     let [without, with] = built_in(node, config);
-    let may_give_a_test = |a: &str| is_test(a) || cfg_attr(a).is_some_and(|(_, given)| given.into_iter().any(is_test));
     // Whether a `cfg_attr` gives it isn't asked: then the build without tests isn't known to have it.
-    let in_a_test = without == Some(true) && node.ancestors().any(|n| own_attrs(&n).any(|a| may_give_a_test(&a)));
+    let in_a_test = without == Some(true) && node.ancestors().any(|n| own_attrs(&n).any(|a| super::test_when(&a).is_some()));
     [without.filter(|_| !in_a_test), with]
 }
 
