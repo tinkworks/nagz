@@ -297,9 +297,12 @@ fn a_display_in_another_module_or_a_body_is_shadowed() {
     ] {
         for (allowed_in, want) in [("test", without), ("not(test)", with)] {
             let allow = format!("#![cfg_attr({allowed_in}, allow(clippy::inherent_to_string_shadow_display))]\n");
-            let lib = format!("{allow}{TO_STRING}{}", in_a_test(test));
-            let found = in_crate(&[("src/lib.rs", &lib)], Lint::InherentToStringShadowDisplay).len();
-            assert_eq!(found, want, "{test}: allowed with {allowed_in}");
+            // The outline of a file with an `unsafe fn` has what is in bodies too.
+            for more in ["", "pub unsafe fn raw() {}\n"] {
+                let lib = format!("{allow}{more}{TO_STRING}{}", in_a_test(test));
+                let found = in_crate(&[("src/lib.rs", &lib)], Lint::InherentToStringShadowDisplay).len();
+                assert_eq!(found, want, "{test}: allowed with {allowed_in}: {more}");
+            }
         }
         assert_eq!(of(&in_a_test(test), ""), [method.as_str()], "{test}");
     }
@@ -391,6 +394,43 @@ fn a_macro_s_call_takes_the_finding_away_in_the_builds_that_have_it() {
     assert_eq!(of("#[cfg(test)]\nd!(S);\n#[cfg(not(test))]\nd!(S);"), 0);
     // A macro may keep it.
     assert_eq!(of("#[a::b]\n#[cfg(target_os = \"none\")]\nd!(S);"), 0);
+}
+
+#[test]
+fn what_a_test_function_has_takes_the_finding_away_in_the_build_with_tests_alone() {
+    let rules = "macro_rules! d { ($t:ty) => { impl std::fmt::Display for $t {} }; }\n";
+    let from = "impl<T> From<T> for S { fn from(_: T) -> S { S } }";
+    for (test, without, with) in [
+        ("", 0, 0),
+        ("#[test]", 1, 0),
+        ("#[test]\n#[ignore]", 1, 0),
+        ("#[cfg_attr(all(), test)]", 1, 0),
+        ("#[cfg_attr(all(), cfg_attr(all(), test))]", 1, 0),
+        // These give no `#[test]` to the build without tests, or may not.
+        ("#[cfg_attr(any(), test)]", 0, 0),
+        ("#[cfg_attr(test, test)]", 0, 0),
+        ("#[cfg_attr(target_feature = \"avx\", test)]", 0, 0),
+        ("#[cfg_attr(all(), ignore)]", 0, 0),
+    ] {
+        for (allowed_in, want) in [("test", without), ("not(test)", with)] {
+            let of = |lint: Lint, lib: &str| {
+                let allow = format!("#![cfg_attr({allowed_in}, allow({}))]\n", lint.name());
+                // The outline of a file with an `unsafe fn` has what is in bodies too.
+                let [found, with_unsafe] =
+                    ["", "pub unsafe fn raw() {}\n"].map(|more| in_crate(&[("src/lib.rs", &format!("{allow}{more}{lib}"))], lint).len());
+                assert_eq!(found, with_unsafe, "{test}: allowed with {allowed_in}: {lib}");
+                found
+            };
+            let said = format!("{test}: allowed with {allowed_in}");
+            let to_string =
+                |body: &str| of(Lint::InherentToString, &format!("{rules}{TO_STRING}{test}\nfn t() {{ if true {{\n{body}}} }}\n"));
+            assert_eq!(to_string(DISPLAY), want, "{said}: an `impl`");
+            assert_eq!(to_string("d!(crate::S);\n"), want, "{said}: a macro's call");
+            assert_eq!(to_string("include!(\"a.in\");\n"), want, "{said}: an `include!`");
+            let into = of(Lint::FromOverInto, &format!("{INTO}{test}\nfn t() {{ {from} }}\n"));
+            assert_eq!(into, want, "{said}: a `From`");
+        }
+    }
 }
 
 #[test]
