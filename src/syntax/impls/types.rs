@@ -92,6 +92,25 @@ pub(super) fn aliased_adts(imp: &ast::Impl, ty: ast::Type) -> (Vec<SyntaxNode>, 
     (own_adts(imp, &ty), ty)
 }
 
+/// Is `item`, which is beside `imp`, there whenever `imp` is, as far as the `cfg`s are written alike?
+fn is_with(imp: &ast::Impl, item: &SyntaxNode) -> bool {
+    let around = super::cfgs_around(imp.syntax());
+    super::cfgs(item).iter().all(|cfg| around.contains(cfg))
+}
+
+/// Whether what [`aliased_adts`] gives for `ty` is one type that is there whenever `imp` is, by aliases that are there too: no build has
+/// another of the name, such as a glob's.
+pub(super) fn is_one_with(imp: &ast::Impl, ty: &ast::Type) -> bool {
+    let mut ty = ty.clone();
+    for _ in 0..=MOST_ALIASES {
+        let all = named(imp, &ty);
+        let Some(one) = all.first().filter(|one| all.len() == 1 && is_with(imp, one)) else { return false };
+        let Some(of) = aliased(one) else { return is_adt(one) };
+        ty = of;
+    }
+    false
+}
+
 /// What `item` is an alias of, if it is one with no parameters.
 fn aliased(item: &SyntaxNode) -> Option<ast::Type> {
     let alias = ast::TypeAlias::cast(item.clone())?;
@@ -105,9 +124,7 @@ fn named(imp: &ast::Impl, ty: &ast::Type) -> Vec<SyntaxNode> {
         Own::Item(item) => vec![item],
         Own::Unclear => {
             // One that is there whenever the `impl` is leaves none for an import or an alias of another build.
-            let around = super::cfgs_around(imp.syntax());
-            let is_with_it = |item: &SyntaxNode| super::cfgs(item).iter().all(|cfg| around.contains(cfg));
-            let sure = scope::items_of(&name, path.syntax()).into_iter().find(is_with_it);
+            let sure = scope::items_of(&name, path.syntax()).into_iter().find(|item| is_with(imp, item));
             sure.map_or_else(|| scope::picked_by_cfg(&name, path.syntax()), |item| vec![item])
         }
         _ => Vec::new(),
