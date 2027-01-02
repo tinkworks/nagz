@@ -11,7 +11,7 @@ pub(crate) mod arithmetic;
 pub(crate) mod around_calls;
 pub(crate) mod asm;
 pub(crate) mod assertions;
-mod attributes;
+pub(crate) mod attributes;
 mod binders;
 mod bindings;
 mod bit_masks;
@@ -82,7 +82,7 @@ pub(crate) mod std_crates;
 mod std_items;
 pub(crate) mod std_values;
 pub(crate) mod tails;
-mod test_module;
+pub(crate) mod test_module;
 mod trait_impls;
 pub(crate) mod trait_names;
 pub(crate) mod tuple_arrays;
@@ -209,7 +209,7 @@ pub(crate) fn lint(
     }
     if attributes::wants(node.kind()) || walk::every_kind() {
         metered("attributes", || {
-            attributes::check(node, config, &mut |owner, (lint, start, message), cfg| {
+            attributes::check(node, config, own.is_within(), &mut |owner, (lint, start, message), cfg| {
                 report(lint, owner, start, message.into_owned(), &under(cfg));
             });
         });
@@ -257,7 +257,7 @@ pub(crate) fn lint(
             let Scope { attrs: of_build, given, .. } = in_build(above.build);
             let mut attrs = above.attrs;
             attrs.extend(of_build.iter().cloned());
-            let scope = Scope { attrs: Rc::new(attrs), given, ..Scope::default() };
+            let scope = Scope { attrs: Rc::new(attrs), given, end: above.end, in_tests: above.in_tests, ..Scope::default() };
             report(lint, node, start, message.into_owned(), &scope);
         });
     }
@@ -750,6 +750,11 @@ fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, out
 pub(crate) fn declared_in(root: &SyntaxNode) -> impl Fn(&str) -> bool + use<> {
     let facts = options::facts::facts(root, None);
     move |name| facts.declares(name)
+}
+
+/// Does the file `root` give the name `Result` to something else than std's, or an alias of it? An expansion doesn't show that.
+pub(crate) fn has_another_result(root: &SyntaxNode) -> bool {
+    panics::result_fn::is_another_s("Result", &options::facts::facts(root, None))
 }
 
 /// Is `node` where a constant is computed, a `const fn` too?

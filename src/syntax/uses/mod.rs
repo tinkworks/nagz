@@ -287,8 +287,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              macro that may take it apart or give it on to one that does (`m!(f ())`) and one that words beside each other in a call make, where they meet with a `_` \
              (`cat!(load_ a)`), whether the macro puts them together or not; a crate is silent too when it lacks the file of a `mod`, under a `cfg` that is off as well; not seen, and the function is reported: a name that a macro \
              puts together in another way (`cat!(load a)`), a string elsewhere that a macro makes a path of, what a macro writes by itself when its package isn't in the \
-             tree, is in a directory that isn't listed or is none that `path = ..` names, when it is in a file outside of the directory of that package's `lib.rs` (by a `#[path]` or an `include!`), or when it is called under another name (`use ext::m as n`); for a private function in a body, what a macro \
-             of another file writes there; a function that a macro or an attribute such as `#[tokio::main]` \
+             tree, is in a directory that isn't listed or is none that `path = ..` names, when it is in a file outside of the directory of that package's `lib.rs` (by a `#[path]` or an `include!`), or when it is called under another name (`use ext::m as n`); for a private function in a body, or one that a macro \
+             of another file or a library writes, what a macro of another file writes beside it; a function that a macro or an attribute such as `#[tokio::main]` \
              rewrites; the `.await` in the tokens of a macro counts, wherever the macro puts it"
         }
         Lint::UnusedAsyncTraitImpl => {

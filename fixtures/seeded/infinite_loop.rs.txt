@@ -218,3 +218,14 @@ mod of_std_by_another_name_in_a_body {
     mod own { pub fn exit() {} }
     fn of_the_crate() { use self::own::exit as stops; loop { stops(); } } //~ clippy::infinite_loop
 }
+
+mod of_std_through_the_modules_of_the_file {
+    use std::process;
+    mod inner {
+        fn ends() { use super::process::abort as quit; loop { quit(); } }
+        fn ends_in_a_macro() { use super::process::abort as quit; loop { println!("{:?}", quit()); } }
+        fn of_the_crate() { use super::own::exit as quit; loop { quit(1); } } //~ clippy::infinite_loop
+    }
+    mod own { pub fn exit(a: i32) {} }
+    fn by_itself() { use self::process::abort as quit; loop { quit(); } }
+}

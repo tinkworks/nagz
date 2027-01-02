@@ -430,6 +430,14 @@ fn year_of(edition: &toml::Value) -> Option<u16> {
     edition.as_str()?.parse().ok()
 }
 
+/// May `text` name `lint`, by itself, by an old name or by one of its groups? It may say yes for nothing.
+pub(crate) fn may_name(lint: Lint, text: &str) -> bool {
+    let bare = lint.name().trim_start_matches("clippy::");
+    text.contains(bare)
+        || crate::old_names::old_names(lint.name()).any(|old| text.contains(old))
+        || lint.groups().iter().any(|g| text.contains(g.trim_start_matches("clippy::")))
+}
+
 /// Whether `name` names `lint`: by itself (false) or by one of its groups (true). A lint's old name is its own.
 fn names(lint: Lint, name: &str) -> Option<bool> {
     let name = crate::old_names::current(name);
@@ -466,17 +474,11 @@ impl Config {
     /// May `lint`, which is off by default, be reported under this and under `attrs`, the attributes above a file as
     /// [`crate::modtree::attr_text`] gives them? It may say yes for nothing.
     pub(crate) fn may_report<'a>(&'a self, lint: Lint, attrs: impl Iterator<Item = &'a String>) -> bool {
-        let named = |text: &str| {
-            let bare = lint.name().trim_start_matches("clippy::");
-            text.contains(bare)
-                || crate::old_names::old_names(lint.name()).any(|old| text.contains(old))
-                || lint.groups().iter().any(|g| text.contains(g.trim_start_matches("clippy::")))
-        };
         self.on.has(lint)
             && (self.level(lint) > Level::Allow
                 || self.force_warn.contains(&lint)
                 || self.command_line.iter().any(|(name, level)| *level > Level::Allow && names(lint, name).is_some())
-                || self.crate_levels.iter().chain(attrs).any(|text| named(text)))
+                || self.crate_levels.iter().chain(attrs).any(|text| may_name(lint, text)))
     }
 
     /// These with only the lints on that are in `lints` too.

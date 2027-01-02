@@ -149,6 +149,7 @@ fn of_list(list: &List, node: &SyntaxNode, edition: u16) -> Vec<Found> {
         return found;
     }
     gives_nothing(node, list, &mut found);
+    let mut says_none = Vec::new();
     let mut add = |at, message: Cow<'static, str>| found.push(Found { at, message, of_crate: false });
     let attrs = list.entries.iter().enumerate().filter_map(|(i, entry)| match entry {
         Entry::Attr { inner, start, meta, .. } => {
@@ -172,20 +173,19 @@ fn of_list(list: &List, node: &SyntaxNode, edition: u16) -> Vec<Found> {
     }
     if is_call(node) {
         for attr in &attrs {
-            let on_docs = list.entries.get(attr.place + 1).is_some_and(is_docs);
-            if is_level(attr.name) && !on_docs {
-                add(attr.start, format!("unused attribute `{}`", attr.name).into());
+            if is_level(attr.name) {
+                add(attr.meta.range.start(), format!("the `{}` attribute cannot be used on macro calls", attr.name).into());
             }
+            says_none.extend(of_no_lint(attr));
             empty(attr, node, &mut add);
             repeated_aliases(std::slice::from_ref(attr), &mut add);
         }
+        found.append(&mut says_none);
         return found;
     }
     for attr in &attrs {
         empty(attr, node, &mut add);
-        if is_level(attr.name) && says_no_lint(attr.meta) && !is_of_no_body(node) {
-            add(attr.start, "unused attribute".into());
-        }
+        says_none.extend(of_no_lint(attr));
     }
     repeated(&attrs, &mut add);
     macro_uses(&attrs, &mut add);
@@ -194,6 +194,7 @@ fn of_list(list: &List, node: &SyntaxNode, edition: u16) -> Vec<Found> {
         of_a_crate(&attrs, &mut add);
     }
     on_an_item(&attrs, node, edition, &mut add);
+    found.append(&mut says_none);
     found
 }
 
@@ -214,21 +215,15 @@ fn is_level(name: &str) -> bool {
     matches!(name, "allow" | "deny" | "expect" | "forbid" | "warn")
 }
 
-/// Docs: a comment or `doc = ".."`.
-fn is_docs(entry: &Entry) -> bool {
-    match entry {
-        Entry::Doc { .. } => true,
-        Entry::Attr { meta, .. } => meta.has_name("doc") && meta.value_str().is_some(),
-        Entry::CfgTrace { .. } | Entry::CfgAttrTrace { .. } => false,
-    }
-}
-
-/// Is `node` a parameter of what has no body? rustc keeps no attribute of one.
-fn is_of_no_body(node: &SyntaxNode) -> bool {
-    use SyntaxKind as K;
-    let is_param = matches!(node.kind(), K::PARAM | K::SELF_PARAM);
-    let of = node.parent().and_then(|list| list.parent()).filter(|_| is_param);
-    of.is_some_and(|of| of.kind() != K::CLOSURE_EXPR && !of.children().any(|n| n.kind() == K::BLOCK_EXPR))
+/// What is found of an `allow` that says no lint. rustc finds it as it reads the attribute: of one that is written, only the levels
+/// of the crate's root hold there, not those of a module or an item around it. One that a `cfg_attr` gives has all of them.
+fn of_no_lint(attr: &Attr<'_>) -> Option<Found> {
+    let written = attr.start != attr.meta.range.start();
+    (is_level(attr.name) && says_no_lint(attr.meta)).then(|| Found {
+        at: attr.start,
+        message: "unused attribute".into(),
+        of_crate: written,
+    })
 }
 
 /// `allow()`, or a reason alone.
@@ -676,13 +671,14 @@ mod tests {
             messages("#[repr(C, align(8))]\nm! {}"),
             ["the `repr(C)` attribute cannot be used on macro calls", "the `repr(align(...))` attribute cannot be used on macro calls"]
         );
-        assert_eq!(messages("fn f() {\n#[allow(a)]\nm!(); }"), ["unused attribute `allow`"]);
-        // The docs after it have the finding, which is another lint's.
-        assert_eq!(of("#[allow(a)]\n/// b\nm! {}"), []);
-        assert_eq!(of("#[allow(a)]\n#[doc = \"b\"]\nm! {}"), []);
-        assert_eq!(of("#[allow(a)]\n#[doc(hidden)]\nm! {}"), [(1, 1)]);
+        assert_eq!(messages("fn f() {\n#[allow(a)]\nm!(); }"), ["the `allow` attribute cannot be used on macro calls"]);
+        // Whatever comes after it.
+        for after in ["/// b", "#[doc = \"b\"]", "#[doc(hidden)]"] {
+            assert_eq!(of(&format!("#[allow(a)]\n{after}\nm! {{}}")), [(1, 3)], "{after}");
+        }
+        assert_eq!(of("#[allow()]\nm! {}"), [(1, 1), (1, 3)]);
         // Its own `allow` is gone with it.
-        assert_eq!(of("#[allow(unused_attributes)]\nm! {}"), [(1, 1)]);
+        assert_eq!(of("#[allow(unused_attributes)]\nm! {}"), [(1, 3)]);
         assert_eq!(of("#[allow(unused_attributes)]\nmod n {\n#[allow(a)]\nm! {}\n}"), []);
     }
 
@@ -702,7 +698,7 @@ mod tests {
             }
         }
         for on in ["test", "not(test)", "not(target_os = \"none\")"] {
-            assert_eq!(with(&format!("#[cfg({on})]\n#[deny(a)]\nm!();"), true), [(2, 1)], "{on}");
+            assert_eq!(with(&format!("#[cfg({on})]\n#[deny(a)]\nm!();"), true), [(2, 3)], "{on}");
         }
         assert_eq!(with("#[cfg(test)]\n#[cfg_attr(not(test), deny(a))]\nm!();", true), []);
     }
@@ -746,7 +742,7 @@ mod tests {
         assert_eq!(of("#[bridge]\nmod m {\n#[cold]\nstruct S;\n}"), []);
         assert_eq!(of("#[object]\nimpl S {\n#[must_use]\nconst A: u8 = 1;\n}"), []);
         // It keeps the body of a function.
-        assert_eq!(of("#[tokio::main]\nasync fn main() {\n#[allow(unused)]\nprintln!();\n}"), [(3, 1)]);
+        assert_eq!(of("#[tokio::main]\nasync fn main() {\n#[allow(unused)]\nprintln!();\n}"), [(3, 3)]);
     }
 
     #[test]
@@ -775,8 +771,7 @@ mod tests {
         assert_eq!(on(here, "cold", "struct S;"), 1);
         assert_eq!(on(here, &format!("cfg_attr({here}, cold)"), "struct S;"), 1);
         assert_eq!(on(here, "cfg(target_os = \"none\"), cold", "struct S;"), 0);
-        // Docs after it have the finding.
-        assert_eq!(on(here, "allow(a), doc = \"b\"", "m!();"), 0);
+        assert_eq!(on(here, "allow(a), doc = \"b\"", "m!();"), 1);
         // No build here has what is around it.
         let mut built = Config::default();
         built.only_built = true;

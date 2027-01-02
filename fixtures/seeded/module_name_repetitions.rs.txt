@@ -73,7 +73,7 @@ pub mod foo {
     pub use std::mem::swap as foo_swap; //~ clippy::module_name_repetitions
     pub use std::mem::take;
     pub use super::other::FooUsed; //~ clippy::module_name_repetitions
-    pub use super::other::{FooListed, Listed as FooRenamed};
+    pub use super::other::{FooListed, Listed as FooRenamed}; //~ clippy::module_name_repetitions
     pub use super::other::Unused as _;
     pub extern crate core as foo_core; //~ clippy::module_name_repetitions
 
@@ -156,4 +156,24 @@ fn body() {
     pub mod inside {
         pub fn inside_a() {}
     }
+}
+
+pub mod sources {
+    pub struct NestA;
+    pub struct BNest;
+    pub struct Nest;
+    pub mod nest_c {}
+}
+
+// Each name in the braces of a `use` is one.
+pub mod nest {
+    pub use super::sources::{
+        NestA, //~ clippy::module_name_repetitions
+        BNest as Other,
+        BNest, //~ clippy::module_name_repetitions
+        Nest,
+    };
+    pub use super::sources::nest_c::{self};
+    pub use super::{sources::{nest_c as nest_d, *}}; //~ clippy::module_name_repetitions
+    pub(crate) use super::sources::{NestA as NestE};
 }

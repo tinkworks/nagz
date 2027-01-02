@@ -1,0 +1,7 @@
+use super::uim_other as uim_lexer;
+use super::uim_renamed as uim_parser;
+
+pub fn uim_f() {
+    drop(uim_parser::UimParser);
+    drop(uim_lexer::UimLexer);
+}
