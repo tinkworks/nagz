@@ -707,6 +707,28 @@ fn a_to_string_on_a_type_with_parameters_beside_a_glob_waits_for_the_crate() {
     assert_eq!(of("", "", &format!("#[cfg(test)]\n{display}")), [1, 0]);
 }
 
+/// #460: clippy has a finding on each of these methods (2027-01-02), and nagz on none where only the alias or the type is under the `cfg`.
+#[test]
+fn a_to_string_beside_a_glob_on_what_only_some_builds_have_is_a_gap() {
+    let of = |types: &str, on_impl: &str| {
+        let m = format!("use super::*;\n{types}{on_impl}impl S {{\n    pub fn to_string(&self) -> String {{ String::new() }}\n}}\n");
+        in_crate(&[("src/lib.rs", "mod m;\n"), ("src/m.rs", &m)], Lint::InherentToString).len()
+    };
+    let unix = "#[cfg(unix)]\n";
+    for types in [
+        "pub struct V<T>(T);\n#[cfg(unix)]\ntype S = V<u8>;\n",
+        "pub struct V<T>(T);\n#[cfg(unix)]\ntype R = V<u8>;\ntype S = R;\n",
+        "#[cfg(unix)]\npub struct V<T>(T);\ntype S = V<u8>;\n",
+    ] {
+        assert_eq!(of(types, ""), 0, "{types}");
+        assert_eq!(of(types, unix), 1, "{types}");
+        assert_eq!(of(&types.replace(unix, ""), ""), 1, "{types}");
+    }
+    let gap =
+        "a type with parameters beside such a glob, where it or an alias that leads to it is under a `cfg` that the `impl` isn't under";
+    assert!(Lint::InherentToString.gap().contains(gap), "{}", Lint::InherentToString.gap());
+}
+
 /// #394: each build is asked which type it has, beside a glob that may give the name `String` and the type's too.
 #[test]
 fn a_to_string_beside_a_glob_is_on_the_type_that_each_build_has() {
