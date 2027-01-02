@@ -84,11 +84,15 @@ pub(crate) fn to_string_by_a_call(item: &SyntaxNode, out: &mut Vec<Candidate>) {
     }
 }
 
-/// The methods of `item`, an inherent `impl`, that are a `to_string`, as far as its file says in which builds the type has a `Display`.
-/// What waits for the crate is a candidate.
-pub(super) fn to_string(item: &SyntaxNode, config: &Config, one_build: &OneBuild, sink: &mut Sink<'_>) {
-    if let Some(imp) = ast::Impl::cast(item.clone()).filter(|i| i.trait_().is_none()) {
+/// The findings of `item` as far as its file says in which builds the type has the `impl` that takes them away, or makes them: the methods
+/// of an inherent `impl` that are a `to_string`, and an `impl` of `Into` in a body. What waits for the crate is a candidate.
+pub(super) fn here(item: &SyntaxNode, config: &Config, one_build: &OneBuild, sink: &mut Sink<'_>) {
+    let Some(imp) = ast::Impl::cast(item.clone()) else { return };
+    if imp.trait_().is_none() {
         constructors::to_string_here(&imp, config, one_build, sink);
+    } else if !gated::in_modules(item) && trait_name(&imp).is_some_and(|n| n == "Into") && !may_be_rewritten(item) {
+        // Where the `impl` is comes first: most are in a module, and a name costs more.
+        conversions::from_over_into_here(&imp, config, one_build, sink);
     }
 }
 

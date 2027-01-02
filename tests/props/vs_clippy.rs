@@ -2494,6 +2494,10 @@ fn an_impl_under_a_cfg_takes_a_finding_away_in_the_builds_that_have_it() {
                 format!("pub fn f() {{\npub struct ZZ;\n{to_string}#[cfg({cfg})]\nconst _: () = {{\n{display}}};\nZZ.to_string();\n}}\n"),
                 format!("pub struct P;\npub struct ZZ<T>(pub T);\n{into}#[cfg({cfg})]\n{from}"),
                 format!("pub struct P;\npub struct ZZ<T>(pub T);\n{into}pub fn f() {{\n#[cfg({cfg})]\n{from}}}\n"),
+                format!(
+                    "pub fn f() {{\npub struct P;\npub struct ZZ<T>(pub T);\n{into}#[cfg({cfg})]\n{from}let _: P = ZZ(1u8).into();\n}}\n"
+                ),
+                format!("pub fn f() {{\npub struct P;\npub struct ZZ<T>(pub T);\n#[cfg({cfg})]\n{into}#[cfg(test)]\n{from}}}\n"),
                 format!("pub struct ZZ;\n{to_string}#[cfg({cfg})]\n{by_macro}!(ZZ);\n"),
                 format!("pub struct ZZ;\n{to_string}pub fn f() {{\n#[cfg({cfg})]\n{by_macro}!(ZZ);\n}}\n"),
                 format!(
@@ -2543,7 +2547,7 @@ fn an_impl_under_a_cfg_takes_a_finding_away_in_the_builds_that_have_it() {
         let (theirs, ours) = (of(&theirs), of(&ours));
         assert_eq!(ours.difference(&theirs).collect::<Vec<_>>(), Vec::<&Found>::new(), "{lint}: nagz only");
         let missed: BTreeSet<usize> = theirs.difference(&ours).map(shape_of).collect();
-        let gap = if lint == "inherent_to_string_shadow_display" { BTreeSet::from([11, 12, 14]) } else { BTreeSet::new() };
+        let gap = if lint == "inherent_to_string_shadow_display" { BTreeSet::from([13, 14, 16]) } else { BTreeSet::new() };
         assert_eq!(missed, gap, "{lint}: the shapes that clippy only finds");
         for file in ["src/lib.rs", "src/by_tests.rs", "src/by_others.rs", "src/main.rs", "tests/it.rs", "examples/ex.rs"] {
             assert!(ours.iter().any(|f| f.0 == file), "{lint} in {file}");
