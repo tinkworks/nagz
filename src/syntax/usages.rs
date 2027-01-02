@@ -748,6 +748,33 @@ mod tests {
         assert_eq!(places(Lint::ImplTraitInParams, within).len(), 1);
     }
 
+    /// clippy 1.100.1 says the same of each (`cargo clippy --all-targets`, 2027-01-02).
+    #[test]
+    fn what_is_around_a_function_in_a_macro_s_arguments_makes_its_parameters_test_code() {
+        for param in ["a: impl A", "#[cfg(test)] a: impl A"] {
+            let item = format!("pub fn f({param}) {{}}");
+            let count = |before: &str, [open, close]: [&str; 2]| {
+                let text = format!("{before} fn g() {{ println!(\"{{}}\", {{ {open} {item} {close} 1 }}); }}");
+                places(Lint::ImplTraitInParams, &text).len()
+            };
+            let inner = ["println!(\"{}\", {", "1 });"];
+            let nested = ["#[cfg(test)] fn h() { println!(\"{}\", {", "1 }); }"];
+            for (before, around, want) in [
+                ("", ["", ""], 1),
+                ("", ["#[cfg(test)]", ""], 1),
+                ("", inner, 1),
+                ("", ["#[test] fn t() {}", ""], 1),
+                ("", ["#[cfg(test)] mod m {", "}"], 0),
+                ("", ["#[test] fn t() {", "}"], 0),
+                ("", nested, 0),
+                ("#[cfg(test)]", ["", ""], 0),
+                ("#[cfg(test)]", ["#[cfg(test)]", ""], 0),
+            ] {
+                assert_eq!(count(before, around), want, "{before} {around:?} {item}");
+            }
+        }
+    }
+
     #[test]
     fn a_whole_float_needs_no_rounding() {
         let text =

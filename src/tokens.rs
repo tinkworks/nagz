@@ -298,8 +298,8 @@ pub(crate) struct Scope {
     pub(crate) written: bool,
     /// The finding is on an attribute that a `cfg_attr` gives: a build that its last predicate leaves out has no such attribute.
     pub(crate) given: bool,
-    /// Whether clippy takes the place for test code by what is around it in what a macro writes, where all of that is known. What the macro may
-    /// make of it isn't asked then, but for `unexpanded`.
+    /// Whether clippy takes the place for test code by what is around it in what a macro writes, or in the arguments of one of std's, where all of that
+    /// is known. What the macro may make of it isn't asked then, but for `unexpanded`.
     pub(crate) in_tests: Option<bool>,
     /// The macros whose calls, in what another macro writes, have the finding in their arguments and aren't expanded there: what they make of it isn't
     /// shown.

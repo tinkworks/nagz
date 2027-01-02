@@ -17,7 +17,8 @@ pub(super) fn check(imp: &ast::Impl, config: &Config, one_build: &OneBuild, sink
         return;
     }
     let Some(ty) = imp.self_ty() else { return };
-    let [without, with] = types_in_the_builds_of(imp, &ty, config);
+    let types = types_in_the_builds_of(imp, &ty, config);
+    let [without, with] = those_the_trait_is_of(imp, &ty, types, config);
     let says = |adt: &SyntaxNode| disagreement(imp, adt);
     // Nearly always the two have one type.
     let of_tests = if with == without { None } else { Some(with.as_ref().and_then(says)) };
@@ -33,6 +34,25 @@ fn types_in_the_builds_of(imp: &ast::Impl, ty: &ast::Type, config: &Config) -> [
     }
     let is_there = built_in(imp.syntax(), config).map(|has| has == Some(true));
     [without.filter(|_| is_there[0]), with.filter(|_| is_there[1])]
+}
+
+/// `types`, what `ty` is in each build here, without those that the trait of `imp` isn't of: it is of the type itself as `PartialEq`,
+/// `PartialEq<Self>`, `PartialEq<S> for S`, or with another name of a type that has no parameters, which a build may give to another one.
+fn those_the_trait_is_of(imp: &ast::Impl, ty: &ast::Type, types: [Option<SyntaxNode>; 2], config: &Config) -> [Option<SyntaxNode>; 2] {
+    let has_argument = matches!(imp.trait_(), Some(ast::Type::PathType(t))
+        if t.path().and_then(|p| p.segment()).is_some_and(|s| s.generic_arg_list().is_some()));
+    if !has_argument || types == [None, None] {
+        return types;
+    }
+    let Some(argument) = trait_argument(imp).map(unparen) else { return [None, None] };
+    let written = squeeze(argument.syntax());
+    if written == "Self" || written == squeeze(unparen(ty.clone()).syntax()) {
+        return types;
+    }
+    let [without, with] = types;
+    let [of_others, of_tests] = aliased_adt_in(&argument, config);
+    let is_the_type = |adt: &SyntaxNode, of: Option<SyntaxNode>| of.as_ref() == Some(adt) && parameters(adt).is_empty();
+    [without.filter(|adt| is_the_type(adt, of_others)), with.filter(|adt| is_the_type(adt, of_tests))]
 }
 
 /// What a lint says of `imp` for the type `adt`, where a build has both.
@@ -55,22 +75,14 @@ fn disagreement(imp: &ast::Impl, adt: &SyntaxNode) -> Option<Said> {
     None
 }
 
-/// Is `imp` for `adt` as the derives are, with the same parameters, and of the trait for the type itself: `PartialEq`,
-/// `PartialEq<Self>` or `PartialEq<S> for S`?
+/// Is `imp` for `adt` as the derives are, with the same parameters?
 fn is_of_the_whole_type(imp: &ast::Impl, adt: &SyntaxNode) -> bool {
-    let Some(self_ty) = imp.self_ty().map(unparen) else { return false };
-    let written = squeeze(self_ty.syntax());
-    let has_argument = matches!(imp.trait_(), Some(ast::Type::PathType(t))
-        if t.path().and_then(|p| p.segment()).is_some_and(|s| s.generic_arg_list().is_some()));
-    if has_argument && !trait_argument(imp).is_some_and(|a| matches!(squeeze(unparen(a).syntax()), a if a == "Self" || a == written)) {
-        return false;
-    }
     let of_type = parameters(adt);
     if of_type.is_empty() {
         return true;
     }
     // The compiler tells two parameters apart by their place and their name.
-    let ast::Type::PathType(path) = self_ty else { return false };
+    let Some(ast::Type::PathType(path)) = imp.self_ty().map(unparen) else { return false };
     let args = path.path().map_or_default(|p| super::types::args_of(&p));
     parameters(imp.syntax()) == of_type && args.iter().map(|a| squeeze(a.syntax())).eq(of_type)
 }
