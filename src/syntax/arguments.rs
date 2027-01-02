@@ -28,11 +28,13 @@ pub(super) struct Above {
     pub(super) attrs: Vec<String>,
     /// The one build that has the finding, as a [`super::BuildSink`] is told.
     pub(super) build: Option<bool>,
+    /// Where the node that the finding is on ends, when a lint gave one.
+    pub(super) end: Option<TextSize>,
 }
 
 impl From<Vec<String>> for Above {
     fn from(attrs: Vec<String>) -> Above {
-        Above { attrs, build: None }
+        Above { attrs, ..Above::default() }
     }
 }
 
@@ -725,7 +727,7 @@ pub(super) fn check(
     for node in super::walk::nodes(&root, super::wants_in_arguments) {
         super::check(&node, config, own, Some(&place), &mut |lint, at, start, message, build| {
             if let Some(start) = in_file(start) {
-                sink(lint, start, message, Above { attrs: attrs(at), build });
+                sink(lint, start, message, Above { attrs: attrs(at), build, end: in_file(at.text_range().end()) });
             }
         });
         if unexpected && matches!(node.kind(), SyntaxKind::ATTR | SyntaxKind::MACRO_CALL) {
@@ -751,7 +753,7 @@ pub(super) fn check(
                 if let Some(start) = in_file(start) {
                     let mut above = attrs(&node);
                     above.extend(inner.attrs);
-                    sink(lint, start, message, Above { attrs: above, build: inner.build });
+                    sink(lint, start, message, Above { attrs: above, build: inner.build, end: inner.end.and_then(in_file) });
                 }
             });
         }

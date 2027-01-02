@@ -1151,7 +1151,7 @@ fn lint_expansions(
                 return;
             }
             let inside = start;
-            let Some(start) = place_in(file, made, node, start, lint) else { return };
+            let Some(start) = place_in(file, made, node, (start, inner.end), lint) else { return };
             if lint == Lint::UndocumentedUnsafeBlocks && is_explained(start) {
                 return;
             }
@@ -1231,12 +1231,12 @@ fn place_in(
     file: &SourceFile,
     made: &crate::expansion::Expanded,
     node: &SyntaxNode,
-    start: TextSize,
+    (start, end): (TextSize, Option<TextSize>),
     lint: Lint,
 ) -> Option<(crate::expansion::Source, TextSize)> {
     let text = &made.text[usize::from(start)..];
     let space = if lint == Lint::UnusedUnit { text.len() - text.trim_start().len() } else { 0 };
-    let (of, at) = made.place(node, start + TextSize::try_from(space).ok()?, lint)?;
+    let (of, at) = made.place(node, start + TextSize::try_from(space).ok()?, end, lint)?;
     if space == 0 || of != 0 {
         return Some((of, at));
     }

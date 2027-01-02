@@ -316,6 +316,8 @@ pub(crate) struct Scope {
     pub(crate) of_what_loads: bool,
     /// The macro call that has the finding, where the levels are asked at another: the call in the file that writes it.
     pub(crate) by: Option<SyntaxNode>,
+    /// Where the node of a finding in the arguments of a macro of std's ends, in the text that has the call.
+    pub(crate) end: Option<TextSize>,
     /// The finding is only one where clippy has this lint at allow.
     #[cfg(feature = "types")]
     pub(crate) allowing: Option<crate::config::Aside>,
