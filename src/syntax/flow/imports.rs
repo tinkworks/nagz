@@ -50,6 +50,24 @@ thread_local! {
     static LAST: RefCell<Option<(SyntaxNode, Rc<Imports>)>> = const { RefCell::new(None) };
 }
 
+/// How much of a path is kept: one that is longer is none of std's.
+const LONGEST: usize = 1024;
+
+/// The names of `path` with `::` between them, up to [`LONGEST`].
+fn joined(path: &[String]) -> String {
+    let mut out = String::new();
+    for name in path {
+        if out.len() > LONGEST {
+            break;
+        }
+        if !out.is_empty() {
+            out.push_str("::");
+        }
+        out.push_str(&name[..name.floor_char_boundary(LONGEST)]);
+    }
+    out
+}
+
 /// What a name can be.
 enum Way<'a> {
     /// Nothing the module gives: the prelude's, or another crate's.
@@ -159,7 +177,7 @@ impl Imports {
             } else {
                 self.modules[here].others = true;
             }
-            self.modules[here].globs.insert(prefix.join("::"));
+            self.modules[here].globs.insert(joined(prefix));
         } else {
             let last = prefix.last().cloned().unwrap_or_default();
             // `use a::b::{self}` brings in `b`, and a rename brings in another name.
@@ -167,9 +185,9 @@ impl Imports {
                 let mut p = prefix.clone();
                 p.pop();
                 let n = p.last().cloned().unwrap_or_default();
-                (p.join("::"), n)
+                (joined(&p), n)
             } else {
-                (prefix.join("::"), last)
+                (joined(prefix), last)
             };
             let name = match tree.rename() {
                 Some(r) => r.name().map_or_else(|| "_".to_string(), |n| n.text().to_string()),

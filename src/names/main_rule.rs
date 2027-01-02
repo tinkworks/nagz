@@ -22,6 +22,11 @@ const SPACES: [Space; 2] = [Space::Type, Space::Value];
 /// An item, by its module and its place in it.
 type Place = (usize, usize);
 
+/// The path of a `use`, as it was kept then.
+fn whole(path: &crate::trail::Trail) -> Vec<String> {
+    path.iter().cloned().collect()
+}
+
 /// What a name is.
 #[derive(Clone, Debug, Default)]
 struct Found {
@@ -159,7 +164,7 @@ impl<'c, 'a> Names<'c, 'a> {
             let mut more = false;
             self.imports.get_mut().clear();
             for (m, u, found) in &mut globs {
-                for target in self.modules_at(*m, &u.path) {
+                for target in self.modules_at(*m, &whole(&u.path)) {
                     let globs = &mut self.globs[*m];
                     if !*found {
                         *found = true;
@@ -264,7 +269,7 @@ impl<'c, 'a> Names<'c, 'a> {
         self.imports.borrow_mut().insert((m, i), None);
         self.depth.set(self.depth.get() + 1);
         let found = SPACES.map(|space| {
-            let mut found = self.resolve(m, &u.path, space, true);
+            let mut found = self.resolve(m, &whole(&u.path), space, true);
             if u.vis == Vis::Public {
                 // What isn't `pub` itself isn't exported, and still takes the name.
                 let all = found.places.len();

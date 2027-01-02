@@ -141,20 +141,33 @@ pub(super) fn passes_over_a_module(test_module: &SyntaxNode, config: &Config) ->
     after.any(|i| !left_out(&i, &config.features) && a_module_left_out_here(&i, config)) || before.any(|i| is_passed_over(&i, config))
 }
 
+/// The `calls` whose neighbors are in the module that `test_module` is in, innermost first. Each of `calls` is in what the one before it writes, and the
+/// last one writes `test_module`. Past a module that one of them writes around the next there is nothing of those.
+pub(crate) fn calls_in_its_module<'a>(test_module: &SyntaxNode, calls: &'a [SyntaxNode]) -> impl Iterator<Item = &'a SyntaxNode> + use<'a> {
+    let is_in_a_module = |node: &SyntaxNode| node.ancestors().skip(1).any(|n| n.kind() == SyntaxKind::MODULE);
+    let mut is_past_it = is_in_a_module(test_module);
+    calls.iter().rev().take_while(move |call| !std::mem::replace(&mut is_past_it, is_in_a_module(call)))
+}
+
+/// The items after `test_module` in its list that are there in clippy's build here, where [`check`] has a finding on it.
+pub(crate) fn items_after(test_module: &SyntaxNode, config: &Config) -> impl Iterator<Item = SyntaxNode> {
+    let after = crate::work::counted(test_module.siblings(Direction::Next).skip(1)).filter_map(ast::Item::cast);
+    // The modules among them are left out, or there is no finding.
+    let is_there =
+        |item: &ast::Item| !matches!(item, ast::Item::Module(_)) && !left_out(item, &config.features) && !left_out_here(item, config);
+    after.filter(is_there).map(|item| item.syntax().clone())
+}
+
 /// May what is around one of `calls`, each in what the one before it writes, take the finding on `test_module` away? That may be a test module before
-/// it, or an item after it that makes clippy say nothing: any but one without an attribute that is neither a module nor a macro's. In a module that
-/// the call writes too there is nothing of those.
+/// it, or an item after it that makes clippy say nothing: any but one without an attribute that is neither a module nor a macro's.
 pub(super) fn depends_on_what_is_around(test_module: &SyntaxNode, calls: &[SyntaxNode]) -> bool {
-    if test_module.ancestors().skip(1).any(|n| n.kind() == SyntaxKind::MODULE) {
-        return false;
-    }
     let is_plain = |item: &ast::Item| match item {
         ast::Item::Module(_) | ast::Item::MacroCall(_) | ast::Item::ExternBlock(_) => false,
         _ => own_attrs(item.syntax()).next().is_none(),
     };
     let may_be_one =
         |item: &ast::Item| matches!(item, ast::Item::Module(m) if m.item_list().is_some() && own_attrs(item.syntax()).next().is_some());
-    calls.iter().any(|call| {
+    calls_in_its_module(test_module, calls).any(|call| {
         let mut after = crate::work::counted(call.siblings(Direction::Next).skip(1)).filter_map(ast::Item::cast);
         let mut before = crate::work::counted(call.siblings(Direction::Prev).skip(1)).filter_map(ast::Item::cast);
         !after.all(|i| is_plain(&i)) || before.any(|i| may_be_one(&i))
