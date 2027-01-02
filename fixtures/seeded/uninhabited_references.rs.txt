@@ -1,0 +1,163 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unreachable_code, unconditional_recursion, clippy::all)]
+#![warn(clippy::uninhabited_references)]
+
+use std::convert::Infallible;
+use std::fmt;
+
+pub enum Empty {}
+
+pub struct Holds {
+    a: u8,
+    b: Empty,
+}
+
+pub enum OnlyEmpty {
+    A(Empty),
+    B { a: u8, b: Infallible },
+}
+
+pub enum NotEmpty {
+    A(Empty),
+    B,
+}
+
+type Alias = Empty;
+
+pub fn of_infallible() -> &'static Infallible { //~ clippy::uninhabited_references
+    loop {}
+}
+
+pub fn of_never() -> &'static ! { //~ clippy::uninhabited_references
+    loop {}
+}
+
+pub fn of_an_enum() -> &'static mut Empty { //~ clippy::uninhabited_references
+    loop {}
+}
+
+pub fn of_an_alias() -> &'static Alias { //~ clippy::uninhabited_references
+    loop {}
+}
+
+pub fn of_a_struct() -> &'static Holds { //~ clippy::uninhabited_references
+    loop {}
+}
+
+pub fn of_variants() -> &'static OnlyEmpty { //~ clippy::uninhabited_references
+    loop {}
+}
+
+pub fn of_one_that_has_values() -> &'static NotEmpty {
+    loop {}
+}
+
+pub fn of_a_tuple() -> &'static (u8, Empty) { //~ clippy::uninhabited_references
+    loop {}
+}
+
+pub fn of_an_array() -> &'static [Empty; 2] { //~ clippy::uninhabited_references
+    loop {}
+}
+
+pub fn of_an_array_of_none() -> &'static [Empty; 0] {
+    loop {}
+}
+
+pub fn of_a_slice() -> &'static [Empty] {
+    loop {}
+}
+
+pub fn of_a_result() -> &'static Result<Empty, Infallible> { //~ clippy::uninhabited_references
+    loop {}
+}
+
+pub fn of_an_option() -> &'static Option<Empty> {
+    loop {}
+}
+
+pub fn of_a_reference() -> &'static &'static Empty {
+    loop {}
+}
+
+pub fn inside() -> Option<&'static Empty> {
+    loop {}
+}
+
+pub trait Trait {
+    fn required(&self) -> &Empty;
+
+    fn provided(&self) -> &Empty { //~ clippy::uninhabited_references
+        loop {}
+    }
+
+    fn of_self(&self) -> &Self;
+}
+
+impl Trait for Empty {
+    fn required(&self) -> &Empty { //~ clippy::uninhabited_references
+        self
+    }
+
+    fn of_self(&self) -> &Self { //~ clippy::uninhabited_references
+        self
+    }
+}
+
+impl fmt::Display for Empty {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {} //~ clippy::uninhabited_references
+    }
+}
+
+impl fmt::Display for NotEmpty {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            _ => Ok(()),
+        }
+    }
+}
+
+pub fn without_a_read(a: &Empty) {
+    match a {
+        _ => {}
+    }
+}
+
+pub fn a_read(a: &Empty, b: &&Empty, c: Box<Empty>) {
+    match 1 {
+        0 => match *a {}, //~ clippy::uninhabited_references
+        1 => match **b {}, //~ clippy::uninhabited_references
+        2 => match *c {}, //~ clippy::uninhabited_references
+        _ => {
+            let _ = &*a; //~ clippy::uninhabited_references
+        }
+    }
+}
+
+pub fn a_read_of_infallible(a: &Infallible, b: &!) {
+    match 1 {
+        0 => match *a {}, //~ clippy::uninhabited_references
+        1 => match (*b) {}, //~ clippy::uninhabited_references
+        _ => {
+            let _ = *b; //~ clippy::uninhabited_references
+        }
+    }
+}
+
+pub fn a_read_as_another_type(a: &Infallible) -> u8 {
+    *a
+}
+
+pub fn in_an_argument(a: &Empty) {
+    println!("{}", match *a {}); //~ clippy::uninhabited_references
+}
+
+pub fn in_a_closure() {
+    let f = |a: &Empty| -> u8 { match *a {} }; //~ clippy::uninhabited_references
+}
+
+#[allow(clippy::uninhabited_references)]
+pub fn allowed(a: &Empty) -> &Empty {
+    match *a {}
+}
