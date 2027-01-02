@@ -293,7 +293,7 @@ pub(crate) fn is_no_macro(attribute: &str) -> bool {
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::DerivedHashWithManualEq | Lint::DeriveOrdXorPartialOrd => {
-            "a type that another file has, or an alias of one, or one with parameters by an alias; a type or the trait's argument by a path (`self::A`); a derive in a `cfg_attr`; a type or an `impl` under a `cfg` \
+            "a type that another file has, or an alias of one, or one with parameters by an alias; a type or the trait's argument by a path (`self::A`), or by an import that leads through a module (`use m::A as B`), has no `self`, `super` or `crate` in front, or shares its name with another item under a `cfg`; a derive in a `cfg_attr`; a type or an `impl` under a `cfg` \
              that isn't known to be on or off here; a type with the name of the derive (`struct Hash`); an \
              `impl` whose generic parameters aren't named as the type's are; an `impl` that a macro writes; either under an attribute that may be a macro"
         }
