@@ -1,0 +1,81 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::unnecessary_rest_pattern)]
+
+mod inner {
+    pub struct Mixed {
+        pub a: u8,
+        b: u8,
+    }
+
+    pub struct Open {
+        pub a: u8,
+        pub(super) b: u8,
+    }
+
+    fn sees(mixed: Mixed) {
+        let Mixed { a, b, .. } = mixed; //~ clippy::unnecessary_rest_pattern
+    }
+
+    mod deep {
+        fn sees(mixed: super::Mixed) {
+            let super::Mixed { a, b: _, .. } = mixed; //~ clippy::unnecessary_rest_pattern
+        }
+    }
+}
+
+struct Unit;
+
+struct Empty {}
+
+struct Tuple(u8, u8);
+
+#[non_exhaustive]
+struct Own {
+    a: u8,
+    b: u8,
+}
+
+enum Kind {
+    Named { a: u8 },
+    Tuple(u8),
+    Unit,
+}
+
+impl Own {
+    fn all(&self) {
+        let Self { a, b, .. } = self; //~ clippy::unnecessary_rest_pattern
+        let Self { a, .. } = self;
+    }
+}
+
+fn structs(mixed: inner::Mixed, open: inner::Open, own: Own) {
+    let inner::Mixed { a, .. } = mixed;
+    let inner::Open { a, b, .. } = open; //~ clippy::unnecessary_rest_pattern
+    let Own { a, b: 1, .. } = own else { return }; //~ clippy::unnecessary_rest_pattern
+    let Own { a, b } = own;
+    let Own { ref a, mut b, .. } = own; //~ clippy::unnecessary_rest_pattern
+    let Unit { .. } = Unit; //~ clippy::unnecessary_rest_pattern
+    let Empty { .. } = Empty {}; //~ clippy::unnecessary_rest_pattern
+    let Tuple { 0: a, 1: b, .. } = Tuple(1, 2); //~ clippy::unnecessary_rest_pattern
+    let Tuple(a, b, ..) = Tuple(1, 2);
+}
+
+fn variants(kind: &Kind) -> bool {
+    match kind {
+        Kind::Named { a: 1, .. } => true, //~ clippy::unnecessary_rest_pattern
+        Kind::Named { .. } => true,
+        Kind::Tuple { 0: a, .. } => false, //~ clippy::unnecessary_rest_pattern
+        Kind::Unit { .. } => false, //~ clippy::unnecessary_rest_pattern
+    }
+}
+
+fn elsewhere(own: Own) {
+    assert!(matches!(own, Own { a: 1, b: 2, .. })); //~ clippy::unnecessary_rest_pattern
+    let f = |Own { a, b, .. }: Own| a + b; //~ clippy::unnecessary_rest_pattern
+}
+
+#[expect(clippy::unnecessary_rest_pattern)]
+fn expected(own: Own) {
+    let Own { a, b, .. } = own;
+}

@@ -5,7 +5,8 @@
 //! This follows no module: each `pub use`, `pub extern crate` and `pub type` of a file counts, in a macro's tokens too, with
 //! whatever path leads to it. One of another library's asks that one, in the tree or outside of it ([`mod@crate::outside`]).
 
-use crate::files::{Files, lexical};
+use crate::files::{Files, named_in};
+use crate::krate::Cut;
 use crate::macros::{library, rust_files_in};
 use crate::manifest::dependency_tables;
 use crate::modtree::inside;
@@ -91,7 +92,8 @@ impl<'a> Dependencies<'a> {
         self.lock.get_or_init(|| self.tree.text(&self.tree.root().join("Cargo.lock")).map_or_default(|text| Lock::of(&text)))
     }
 
-    fn source(&mut self, package: usize) -> Option<Arc<Source>> {
+    /// The source of `package`, one of the lock, when cargo put it there.
+    pub(crate) fn source(&mut self, package: usize) -> Option<Arc<Source>> {
         if !self.sources.contains_key(&package) {
             let found = self.home.as_deref().and_then(|home| source(self.lock(), package, home));
             self.sources.insert(package, found.map(Arc::new));
@@ -144,18 +146,18 @@ impl<'a> Dependencies<'a> {
     fn named(&self, of: &Library, doc: &Table, key: &str, manifests: &mut Manifests<'_>) -> Vec<(bool, Named)> {
         let root = self.tree.root();
         let workspace = match of {
-            Library::Tree(_) => manifests.of(root).get("workspace").and_then(|w| w.get("dependencies")).cloned(),
-            Library::Outside(package) => self.sources.get(package).cloned().flatten().and_then(|source| source.shared.clone()),
+            Library::Tree(_) => manifests.of(root).get("workspace").and_then(|w| w.get("dependencies")?.get(key)).cloned(),
+            Library::Outside(package) => self.sources.get(package).and_then(|source| source.as_ref()?.shared.as_ref()?.get(key)).cloned(),
         };
         let mut out = Vec::new();
         for (_, _, own) in dependency_tables(doc).filter(|(_, name, _)| *name == key) {
             let inherits = own.get("workspace").and_then(Value::as_bool) == Some(true);
-            let says = if inherits { workspace.as_ref().and_then(|w| w.get(key)) } else { Some(own) };
+            let says = if inherits { workspace.as_ref() } else { Some(own) };
             let text = |name: &str| says.and_then(|s| s.get(name)).and_then(Value::as_str);
             let package = text("package").unwrap_or(key);
             let mut named = Named::default();
             if let (Library::Tree(dir), Some(path)) = (of, text("path")) {
-                let to = lexical(&if inherits { root } else { dir }.join(path));
+                let to = named_in(if inherits { root } else { dir }, path);
                 named.add_of_tree(self.tree, Some(to));
             } else {
                 self.locked(of, package, manifests, &mut named);
@@ -180,7 +182,7 @@ impl<'a> Dependencies<'a> {
         named.missing |= found.is_empty() && matches!(of, Library::Tree(_));
         for to in found {
             if self.lock().is_by_path(to) {
-                named.add_of_tree(self.tree, patched(manifests.of(root), package).map(|path| lexical(&root.join(path))));
+                named.add_of_tree(self.tree, patched(manifests.of(root), package).map(|path| named_in(root, path)));
             } else {
                 named.all.insert(Library::Outside(to));
             }
@@ -271,8 +273,8 @@ impl<'a> Dependencies<'a> {
         of_library.into_iter().zip(found).filter(|(_, given)| !given.is_empty()).collect()
     }
 
-    /// What a library outside of the tree hands on, as far as its source tells; `None` without one.
-    pub(crate) fn exports(&mut self, package: usize, suspects: &Suspects) -> Option<Arc<Exports>> {
+    /// What a library outside of the tree hands on, as far as its source tells; `None` without one. What of it isn't walked is in `cut`.
+    pub(crate) fn exports(&mut self, package: usize, suspects: &Suspects, cut: &Cut) -> Option<Arc<Exports>> {
         if let Some(found) = self.exports.get(&package) {
             return Some(Arc::clone(found));
         }
@@ -280,7 +282,7 @@ impl<'a> Dependencies<'a> {
         let (dir, files, on) = (&source.dir, source.files()?, &source.on);
         let outlined = |_: &Path, text: &str| -> Outline { nesting::watch(|| outline(text, 2024)).0 };
         // On a worker, whose stack is deep enough for a parse.
-        let read = |(): &()| exports(dir, files, on, &|path| files.text(path), &outlined, suspects);
+        let read = |(): &()| exports(dir, (files, cut), on, &|path| files.text(path), &outlined, suspects);
         let found = Arc::new(on_threads(&[()], 1, read).pop().unwrap_or_default());
         self.exports.insert(package, Arc::clone(&found));
         Some(found)
@@ -396,13 +398,15 @@ pub(crate) fn given_by(text: &str, names: &BTreeSet<&str>) -> Vec<Given> {
     let read = || -> HashMap<String, Vec<String>> {
         let all = imports(text).flat_map(|import| outline(&format!("use{import};"), 2024).items);
         let named = all.filter_map(|item| match item {
-            Item::Use(Use { name: Some(name), path, .. }) if path != [name.as_str()] => Some((name, path)),
+            Item::Use(Use { name: Some(name), path, .. }) if path.names() != [name.as_str()] => {
+                Some((name, path.iter().cloned().collect()))
+            }
             _ => None,
         });
         named.collect()
     };
     let given = found.into_iter().filter_map(|item| match item {
-        Item::Use(Use { name, path, .. }) => Some((name, path)),
+        Item::Use(Use { name, path, .. }) => Some((name, path.iter().cloned().collect())),
         Item::Type { name, alias, .. } => Some((Some(name), alias)),
         _ => None,
     });

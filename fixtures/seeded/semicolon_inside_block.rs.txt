@@ -78,3 +78,12 @@ fn gone() {
     { g() };
     g()
 }
+
+fn ends_by_a_cfg() {
+    { #[cfg(test)] g() }; //~ clippy::semicolon_inside_block
+    { if true {} #[cfg(any())] g(); }; //~ clippy::semicolon_inside_block
+    { if true {} #[cfg(test)] fn h() {} }; //~ clippy::semicolon_inside_block
+    { g(); #[cfg(any())] g() };
+    println!("{:?}", { { #[cfg(test)] g() }; 1 }); //~ clippy::semicolon_inside_block
+    g()
+}

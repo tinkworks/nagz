@@ -471,7 +471,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
             "a value whose type only its function's file shows: one of an `async fn` or with an `impl Trait` in what it returns is reported unless the file has the \
              function; a macro's value, which is left alone (clippy looks at that of a macro of the crate's own); a value that starts with a call of a macro that isn't std's, which clippy leaves alone when the macro gives its argument back, is left alone; a method such as `map` on a value that isn't \
              seen to be an `Option` or a `Result`, which is left alone, as it may be an iterator's; a local that a pattern or a macro binds, whose type may be a \
-             closure's; a statement that a macro writes or that is in the arguments of one that isn't std's"
+             closure's; a statement that a macro that nagz can't expand writes or gets, one that a `macro_rules!` and its call write together (`let _ = $e;`), and one that any macro \
+             writes or gets and that has a name that the file declares or imports from another crate than std (`let _ = g();`)"
         }
     }
 }
@@ -492,6 +493,16 @@ mod tests {
         let mut config = Config::default();
         config.apply_clippy_toml(options).expect("a valid file");
         places_with(Lint::MinIdentChars, text, config)
+    }
+
+    /// The weekly run's, on the way to #275: only the file of the module turns the lint on, for the `mod` too.
+    #[test]
+    fn a_module_s_file_turns_the_lint_on_for_its_mod() {
+        let of = |lib: &str, b: &str| crate::crate_lints::tests::found(&[("src/lib.rs", lib), ("src/b.rs", b)], Lint::MinIdentChars);
+        let on = "#![warn(clippy::min_ident_chars)]\nmod c {}";
+        assert_eq!(of("mod a {}\nmod b;", on), ["src/b.rs:2", "src/lib.rs:2"]);
+        assert_eq!(of("#[path = \"b.rs\"]\nmod d;", "#![deny(clippy::restriction)]"), ["src/lib.rs:2"]);
+        assert_eq!(of("mod b;", ""), Vec::<String>::new());
     }
 
     #[test]
@@ -557,6 +568,7 @@ mod tests {
         assert_eq!(short_with("allowed-idents-below-min-chars = [\"..\", \"a\"]", "fn a(b: u8, x: u8) {}"), [(1, 6)]);
         assert_eq!(short_with("min-ident-chars-lint-trait-impl = true", "impl Other for S1 { fn c(&self, d: u8) {} }"), [(1, 24), (1, 33)]);
         let mut config = Config::default();
+        config.set(Lint::DeadCode, crate::Level::Allow);
         config.apply_clippy_toml("min-ident-chars-threshold = 3").expect("a valid file");
         config.set(Lint::MinIdentChars, crate::Level::Warn);
         let said: Vec<_> = crate::lint_source("fn a() {} fn abc() {} fn abcd() {}", &config).into_iter().map(|f| f.message).collect();

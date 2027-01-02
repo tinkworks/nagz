@@ -8,15 +8,20 @@ use crate::cfg::MaybeSet;
 use crate::files::{Files, Memory, normalize};
 use crate::gated::ByMacro;
 use crate::hidden::Tree;
-use crate::krate::Crate;
+use crate::krate::{Crate, Cut};
 use crate::modtree::{Inherited, ModDecl};
+use crate::needed::Whole;
 use crate::outline::{Attrs, Item, Mod, Outline, Vis, may_have_path, may_need_safety_docs, outline_in};
 use crate::safety_doc::Site;
 use crate::source::predicate;
-use crate::targets::{Target, built};
+use crate::targets::{Kind, Target, built};
 use crate::texts::{Texts, Wanted};
+use crate::trail::Trail;
 use crate::tree::on_threads;
-use crate::{Cache, Config, Finding, duplicate_mod, gated, item_names, metavars, module_files, nesting, safety_doc};
+use crate::{
+    Cache, Config, Finding, deprecated, duplicate_mod, exported_items, gated, item_names, metavars, module_files, nesting, private_items,
+    safety_doc, unused_imports,
+};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -97,29 +102,31 @@ struct Root {
 }
 
 impl Root {
-    fn walk<'a>(&'a self, outlines: &'a Outlines, files: &dyn Files) -> Crate<'a> {
-        let mut krate = Crate::walk(&self.target.root, &start(&self.target, &self.config), outlines.of(self.package), files);
+    fn walk<'a>(&'a self, outlines: &'a Outlines, files: &Whole<'_>) -> Crate<'a> {
+        let mut krate = Crate::walk(&self.target.root, &start(&self.target, &self.config), outlines.of(self.package), files, &files.cut);
         krate.may_be_set = outlines.sets[outlines.of[self.package]].0.clone();
         krate.edition_2015 = self.target.edition_2015;
         krate.builds = self.target.builds;
         krate.entry = self.target.entry;
+        krate.harness = self.target.harness;
+        krate.proc_macro = self.target.host && self.target.kind == Kind::Lib;
         krate
     }
 }
 
 /// The findings in every crate of `packages`, each once, by file. `sources` are the packages' files; one that a
 /// `#[path]` loads from elsewhere is read. `made` has the outlines that this run made already, by the files' keys:
-/// the cache gets the ones that are used, and `too_deep` the files that nest too deep for one. With the findings, the files that a crate has below more modules than a walk follows,
-/// and the places of the files' own `unused_async` and `single_element_loop` findings that a macro of their crates takes back.
+/// the cache gets the ones that are used, and `too_deep` the files that nest too deep for one. With the findings,
+/// the places of the files' own `unused_async` and `single_element_loop` findings that a macro of their crates takes back.
 pub(crate) fn lint_packages(
     packages: &[Package<'_>],
     sources: &[Source<'_>],
     made: HashMap<&str, Outline>,
-    files: &dyn Files,
+    files: &Whole<'_>,
     cache: &mut Cache,
     threads: usize,
     too_deep: &mut BTreeSet<PathBuf>,
-) -> (Vec<(PathBuf, Finding)>, BTreeSet<PathBuf>, HashSet<Place>) {
+) -> (Vec<(PathBuf, Finding)>, HashSet<Place>) {
     let scans = on_threads(sources, threads, |s| {
         std::str::from_utf8(s.bytes).map_or((false, false), |text| (may_need_safety_docs(text), may_have_path(text)))
     });
@@ -157,7 +164,7 @@ pub(crate) fn lint_packages(
         })
         .collect();
     // Each round reads the files that the one before found to be loaded, until every crate is whole.
-    let crates = loop {
+    let mut crates = loop {
         let mut crates: Vec<Crate<'_>> = roots.iter().map(|root| root.walk(&outlines, files)).collect();
         for krate in &mut crates {
             krate.elsewhere = krate.modules.iter().map(|m| m.file).filter(|f| by_path.get(f).is_some_and(|s| s.elsewhere)).collect();
@@ -169,6 +176,14 @@ pub(crate) fn lint_packages(
         }
         outlines.load(missing.into_iter(), &mut load);
     };
+    // A crate may call the macros that its package's library exports.
+    let mut own_macros: HashMap<usize, BTreeSet<&str>> = HashMap::new();
+    for (root, krate) in roots.iter().zip(&crates).filter(|(_, krate)| !krate.own_macros.is_empty()) {
+        own_macros.entry(root.package).or_default().extend(&krate.own_macros);
+    }
+    for (root, krate) in roots.iter().zip(&mut crates) {
+        krate.own_macros.extend(own_macros.get(&root.package).into_iter().flatten());
+    }
     let texts = Texts::new(files, Some((&by_path, &*cache)));
     let tree = Tree::new(files, &texts);
     // The names that each package's files are searched for: one set for all its crates, so that a file is scanned once.
@@ -180,12 +195,19 @@ pub(crate) fn lint_packages(
     let both: Vec<(&Root, &Crate<'_>)> = roots.iter().zip(&crates).collect();
     let found = on_threads(&both, threads, |(root, krate)| {
         let wanted = || names[root.package].get_or_init(|| of_package(root.package));
-        lint_crate(krate, &root.config, &texts, &tree, &wanted)
+        let above = start(&root.target, &root.config);
+        lint_crate(
+            krate,
+            &root.config,
+            &Start { root: &root.target.root, above: &above, files, cut: &files.cut, outlines: outlines.of(root.package) },
+            &texts,
+            &tree,
+            &wanted,
+        )
     });
     for (key, of, scan) in texts.new_scans() {
         cache.insert_scan(key, of, scan);
     }
-    let cut = crates.into_iter().flat_map(|c| c.cut).collect();
     let (mut sites, mut duplicates) = (Vec::new(), Vec::new());
     let mut by_macro = ByMacro::new();
     for (of_one, found, more) in found {
@@ -199,11 +221,13 @@ pub(crate) fn lint_packages(
     // Two crates that share a file find the same thing in it, perhaps at two levels.
     let mut known = BTreeSet::new();
     for (path, f) in safety_doc::settle(sites).into_iter().chain(duplicates) {
-        if known.insert((path.clone(), f.line, f.column, f.lint, f.level)) {
+        // The names in this one's message are those that a build doesn't use, which another may use some of.
+        let says = (f.lint == crate::Lint::UnusedImports).then(|| f.message.clone());
+        if known.insert((path.clone(), f.line, f.column, f.lint, f.level, says)) {
             out.push((path, f));
         }
     }
-    (out, cut, by_macro.into_iter().filter(|(_, taken)| *taken).map(|(place, _)| place).collect())
+    (out, by_macro.into_iter().filter(|(_, taken)| *taken).map(|(place, _)| place).collect())
 }
 
 /// Which of `candidates` are loaded by a crate of edition 2018 or later without a `pub mod` on the way: those where
@@ -213,7 +237,7 @@ pub(crate) fn not_in_pub_modules(
     packages: &[Package<'_>],
     sources: &[Source<'_>],
     made: &HashMap<&str, Outline>,
-    files: &dyn Files,
+    files: &Whole<'_>,
     cache: &mut Cache,
     threads: usize,
 ) -> (HashSet<PathBuf>, Vec<PathBuf>) {
@@ -226,7 +250,7 @@ pub(crate) fn not_in_pub_modules(
     let (mut outlines, mut too_deep) = (Outlines::new(packages), Vec::new());
     let year_of = |file: &Path| package_of(file).map_or(2024, |p| packages[p].1.edition);
     loop {
-        let walks = roots.iter().map(|(package, t)| Crate::walk(&t.root, &Attrs::default(), outlines.of(*package), files));
+        let walks = roots.iter().map(|(package, t)| Crate::walk(&t.root, &Attrs::default(), outlines.of(*package), files, &files.cut));
         let crates: Vec<Crate<'_>> = walks.collect();
         let of_each = roots.iter().zip(&crates).flat_map(|((package, _), c)| c.missing.iter().map(|file| (*package, file.clone())));
         let missing: Vec<(usize, PathBuf)> = of_each.filter(|(package, file)| !outlines.of(*package).contains_key(file)).collect();
@@ -262,41 +286,60 @@ fn private_files(krate: &Crate<'_>) -> HashSet<PathBuf> {
     out
 }
 
-/// The findings of a file that is a whole crate, `file` its parse.
-pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &Config, above: &Inherited) -> Vec<Finding> {
+/// The findings of a file that is a whole crate, `file` its parse. `None` where not all of its modules are walked.
+pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &Config, above: &Inherited) -> Option<Vec<Finding>> {
     let root = PathBuf::from("lib.rs");
     let may = MaybeSet::of(&config.features);
     let one = crate::outline::outline_of(text, file, &may);
-    if !may_need_safety_docs(text) && !waits_for_the_crate(&one.items) {
-        return Vec::new();
+    let demands = || {
+        exported_items::every().any(|lint| config.on.has(lint) && config.may_report(lint, above.attrs.iter()))
+            || exported_items::may_name_one(text)
+            || exported_items::may_write_one(text, exported_items::OF_CALLS)
+    };
+    if !may_need_safety_docs(text) && !waits_for_the_crate(&one.items) && !one.deprecates && !demands() {
+        return Some(Vec::new());
     }
     let outlines = HashMap::from([(root.clone(), one)]);
     let files = Memory::new([(root.clone(), text.as_bytes().to_vec())]);
     let (cfgs, levels): (Vec<_>, Vec<_>) = above.attrs.iter().partition(|a| predicate(a).is_some());
     let cfg = cfgs.into_iter().filter_map(|a| predicate(a)).map(String::from).collect();
     let above = Attrs { levels: levels.into_iter().cloned().collect(), cfg, test: above.test, hidden: false };
-    let mut krate = Crate::walk(&root, &above, &outlines, &files);
+    let cut = Cut::default();
+    let mut krate = Crate::walk(&root, &above, &outlines, &files, &cut);
     krate.may_be_set = may;
     let (texts, wanted) = (Texts::new(&files, None), OnceLock::new());
     let wanted = || wanted.get_or_init(|| Wanted::new(gated::unnamed(&krate, config)));
-    let (sites, duplicates, _) = lint_crate(&krate, config, &texts, &Tree::new(&files, &texts), &wanted);
-    safety_doc::settle(sites).into_iter().chain(duplicates).map(|(_, f)| f).collect()
+    let start = Start { root: &root, above: &above, files: &files, cut: &cut, outlines: &outlines };
+    let (sites, duplicates, _) = lint_crate(&krate, config, &start, &texts, &Tree::new(&files, &texts), &wanted);
+    cut.files().is_empty().then(|| safety_doc::settle(sites).into_iter().chain(duplicates).map(|(_, f)| f).collect())
 }
 
 /// Whether `items` have a finding that waits for what the crate exports, or a module (`module_inception`, `inline_modules`):
 /// without them and without a place for safety docs, a crate of one file has no finding of its own.
 fn waits_for_the_crate(items: &[Item]) -> bool {
     items.iter().any(|item| match item {
-        Item::Gated(_) | Item::Mod(_) => true,
+        Item::Gated(_) | Item::Mod(_) | Item::Unused(_) => true,
         Item::Block { items, .. } => waits_for_the_crate(items),
         _ => false,
     })
+}
+
+/// How a crate is walked.
+struct Start<'a> {
+    root: &'a Path,
+    /// What its root inherits.
+    above: &'a Attrs,
+    files: &'a dyn Files,
+    cut: &'a Cut,
+    /// The outlines that it was walked by.
+    outlines: &'a HashMap<PathBuf, Outline>,
 }
 
 /// The places that may lack safety docs, and the modules that are loaded twice.
 fn lint_crate<'w>(
     krate: &Crate<'_>,
     config: &Config,
+    start: &Start<'_>,
     texts: &Texts<'_>,
     tree: &Tree<'_>,
     wanted: &dyn Fn() -> &'w Wanted,
@@ -305,11 +348,39 @@ fn lint_crate<'w>(
     safety_doc::check(krate, config, &|path| texts.read(path).map(Cow::into_owned), &mut sites);
     duplicate_mod::check(krate, config, tree.root(), &mut duplicates);
     crate::work::metered("exports", || {
-        gated::check(krate, config, texts, tree, wanted, &mut duplicates, &mut by_macro);
+        gated::check(krate, config, texts, tree, wanted, None, &mut duplicates, &mut by_macro);
         item_names::module_inception(krate, config, &mut duplicates);
+    });
+    crate::work::metered("exported_items", || {
+        let Some(made) = exported_items::outlines(krate, config, texts, start.outlines) else { return };
+        let mut again = Crate::walk(start.root, start.above, &made.outlines, start.files, start.cut);
+        again.edition_2015 = krate.edition_2015;
+        again.builds = krate.builds;
+        again.entry = krate.entry;
+        again.harness = krate.harness;
+        again.proc_macro = krate.proc_macro;
+        again.may_be_set = krate.may_be_set.clone();
+        again.elsewhere = again.modules.iter().map(|m| m.file).filter(|file| krate.elsewhere.contains(file)).collect();
+        if made.of_calls {
+            // `wanted` has the names of what the files write themselves.
+            let of_calls = OnceLock::new();
+            let wanted = || of_calls.get_or_init(|| Wanted::new(gated::unnamed(&again, config)));
+            crate::work::metered("exports", || {
+                gated::check(&again, config, texts, tree, &wanted, Some(exported_items::OF_CALLS), &mut duplicates, &mut by_macro);
+            });
+            crate::work::metered("crate_lints", || {
+                safety_doc::check(&again, config, &|path| texts.read(path).map(Cow::into_owned), &mut sites);
+            });
+        }
+        if made.exported {
+            gated::check(&again, config, texts, tree, wanted, Some(exported_items::LINTS), &mut duplicates, &mut by_macro);
+            crate::work::metered("private_items", || private_items::check(&again, config, texts, &mut duplicates));
+        }
     });
     crate::work::metered("module_files", || module_files::check(krate, config, texts, tree.root(), &mut duplicates));
     crate::work::metered("macro_metavars", || metavars::check(krate, config, texts, &mut duplicates));
+    crate::work::metered("deprecated", || deprecated::check(krate, config, texts, &mut duplicates));
+    crate::work::metered("unused_imports", || unused_imports::check(krate, config, texts, tree, &mut duplicates));
     (sites, duplicates, by_macro)
 }
 
@@ -376,7 +447,7 @@ fn may_load_twice(
         for decl in s.mods.iter().filter(|d| d.path.is_none() && names.contains(OsStr::new(d.name.trim_start_matches("r#")))) {
             let name = decl.name.trim_start_matches("r#");
             for dir in dirs_of(s.path) {
-                let dir = decl.inline.iter().fold(dir, |d, m| d.join(m));
+                let dir = decl.inline.iter().fold(dir, |d, m| d.join(&m.name));
                 for file in [dir.join(format!("{name}.rs")), dir.join(name).join("mod.rs")] {
                     if let Some(&other) = loaded.get(&normalize(&file, files)) {
                         chosen.insert(other);
@@ -391,7 +462,7 @@ fn may_load_twice(
 
 /// What a target's root inherits: an integration test is test code, and a target that cargo leaves out is in no build.
 fn start(target: &Target, config: &Config) -> Attrs {
-    let cfg = if target.is_built(&config.features) { Vec::new() } else { vec![NEVER.to_string()] };
+    let cfg = if target.is_built(&config.features) { Trail::new() } else { vec![NEVER.to_string()].into() };
     Attrs { test: target.test, cfg, ..Attrs::default() }
 }
 
@@ -467,7 +538,7 @@ fn load(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use crate::{Cache, Config, Level, Lint, Memory, lint_files};
+    use crate::{Cache, Config, Finding, Level, Lint, Memory, lint_files};
     use std::path::PathBuf;
 
     /// `lint`'s findings in a package of `files`, as `path:line`, on every machine: also in code that a `cfg` leaves out here.
@@ -485,7 +556,16 @@ pub(crate) mod tests {
         found_in(files, links, lint, true)
     }
 
+    /// What the findings of [`found_here`] say.
+    pub(crate) fn messages_here(files: &[(&str, &str)], lint: Lint) -> Vec<String> {
+        findings_in(files, &[], lint, false).into_iter().map(|(_, f)| f.message).collect()
+    }
+
     fn found_in(files: &[(&str, &str)], links: &[(&str, &str)], lint: Lint, check_cfg_off: bool) -> Vec<String> {
+        findings_in(files, links, lint, check_cfg_off).into_iter().map(|(path, f)| format!("{path}:{}", f.line)).collect()
+    }
+
+    fn findings_in(files: &[(&str, &str)], links: &[(&str, &str)], lint: Lint, check_cfg_off: bool) -> Vec<(String, Finding)> {
         let manifest = ("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n");
         let all = files.iter().chain(if files.iter().any(|f| f.0 == "Cargo.toml") { None } else { Some(&manifest) });
         let links = links.iter().map(|(p, to)| (PathBuf::from(p), PathBuf::from(to)));
@@ -498,7 +578,7 @@ pub(crate) mod tests {
         let again = lint_files(&memory, &config, &mut Cache::from_bytes(&cache.to_bytes()), 1);
         assert_eq!(first.findings, again.findings);
         assert_eq!(again.hits, again.files);
-        first.findings.into_iter().filter(|(_, f)| f.lint == lint).map(|(path, f)| format!("{path}:{}", f.line)).collect()
+        first.findings.into_iter().filter(|(_, f)| f.lint == lint).collect()
     }
 
     #[test]

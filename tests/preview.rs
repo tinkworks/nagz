@@ -165,14 +165,14 @@ fn a_name_that_nagz_does_not_know_is_refused() {
 
 #[test]
 fn what_is_named_and_not_checked_is_said_and_fails_at_deny() {
-    // `large_futures` isn't ported; `dead_code` is rustc's to check, and a group names no lint.
-    let lints = "[lints.rust]\ndead_code = \"deny\"\n[lints.clippy]\nall = { level = \"deny\", priority = -1 }\ntodo = \"deny\"\nlarge_futures = \"deny\"\nunwrap_used = \"warn\"\ndbg_macro = \"allow\"\n";
+    // `large_futures` isn't ported; `unused_variables` is rustc's to check, and a group names no lint.
+    let lints = "[lints.rust]\nunused_variables = \"deny\"\n[lints.clippy]\nall = { level = \"deny\", priority = -1 }\ntodo = \"deny\"\nlarge_futures = \"deny\"\nunwrap_used = \"warn\"\ndbg_macro = \"allow\"\n";
     let report = run(lints, LIB, &with(&["clippy::exit"]));
     let why = reasons(&report);
     assert_eq!(report.unchecked().len(), 1, "{why}");
     assert!(why.starts_with("Cargo.toml: ") && why.contains("`clippy::todo` (preview)"), "{why}");
     assert!(why.contains("`clippy::large_futures` (not ported)"), "{why}");
-    assert!(!why.contains("unwrap_used") && !why.contains("dead_code") && !why.contains("dbg_macro"), "{why}");
+    assert!(!why.contains("unwrap_used") && !why.contains("unused_variables") && !why.contains("dbg_macro"), "{why}");
     let notes = report.lints.notes();
     assert!(notes[0].starts_with("3 of the lints") && notes[0].contains("`clippy::unwrap_used` (preview)"), "{notes:?}");
     assert!(notes[1].contains("more lints that are on for clippy") && report.lints.by_group.contains(&Lint::NeedlessReturn), "{notes:?}");
@@ -218,9 +218,9 @@ fn an_old_name_is_the_lint_s_everywhere() {
     let not_checked = checked("preview = [\"clippy::todo\"]", &Config::default());
     assert!(reasons(&not_checked).contains("`clippy::unwrap_used` (preview)"), "{}", reasons(&not_checked));
     // So is one that nagz doesn't port.
-    let manifest = "[lints.clippy]\nstutter = \"deny\"\n[package.metadata.nagz]\npreview = [\"clippy::todo\"]\n";
+    let manifest = "[lints.clippy]\nidentity_conversion = \"deny\"\n[package.metadata.nagz]\npreview = [\"clippy::todo\"]\n";
     let not_ported = run(manifest, LIB, &Config::default());
-    assert!(reasons(&not_ported).contains("`clippy::module_name_repetitions` (not ported)"), "{}", reasons(&not_ported));
+    assert!(reasons(&not_ported).contains("`clippy::useless_conversion` (not ported)"), "{}", reasons(&not_ported));
 
     // `off` takes it, and it is off by its new name.
     for off in ["clippy::option_unwrap_used", "clippy::unwrap_used", "clippy::result_unwrap_used"] {

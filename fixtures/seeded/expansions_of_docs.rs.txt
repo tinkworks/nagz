@@ -1,0 +1,216 @@
+// What a file's own macros write, for the lints on docs, on `// SAFETY:` comments and on names that `Lint::within` got after `expansions_of_functions.rs.txt`.
+#![allow(dead_code, unused, clippy::all, clippy::nursery, clippy::pedantic, clippy::restriction)]
+#![warn(clippy::cfg_not_test, clippy::doc_lazy_continuation, clippy::doc_link_code, clippy::from_over_into, clippy::inherent_to_string_shadow_display, clippy::mixed_read_write_in_expression, clippy::needless_doctest_main, clippy::needless_type_cast, clippy::pointer_format, clippy::pointers_in_nomem_asm_block, clippy::redundant_type_annotations, clippy::same_name_method, clippy::suspicious_doc_comments, clippy::undocumented_unsafe_blocks, clippy::unnecessary_struct_initialization, clippy::unused_peekable, clippy::wildcard_enum_match_arm)]
+
+macro_rules! plain { ($($t:tt)*) => { $($t)* } }
+macro_rules! value { ($e:expr) => { $e } }
+
+// The docs of a definition, once for its calls.
+macro_rules! documented {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        /// See [`u8`]`s`. //~ clippy::doc_link_code
+        ///
+        /// - a
+        /// lazy //~ clippy::doc_lazy_continuation
+        pub struct $name;
+
+        impl $name {
+            /// ```
+            /// fn main() {} //~ clippy::needless_doctest_main
+            /// ```
+            pub fn method(&self) {}
+        }
+    };
+}
+documented!(First);
+documented!(#[derive(Debug)] Second);
+
+macro_rules! inside {
+    () => {
+        ///! Not inside. //~ clippy::suspicious_doc_comments
+        pub fn outside() {}
+
+        pub mod inside {
+            //! - a
+            //! lazy //~ clippy::doc_lazy_continuation
+        }
+    };
+}
+inside!();
+
+// Docs of two are left alone.
+macro_rules! of_two {
+    ($(#[$meta:meta])* $name:ident) => {
+        /// Docs.
+        $(#[$meta])*
+        pub struct $name;
+    };
+}
+of_two!(
+    /// More docs.
+    OfTwo
+);
+
+unsafe fn danger() -> u8 {
+    1
+}
+
+macro_rules! explained {
+    ($e:expr) => {
+        // SAFETY: the caller says so.
+        unsafe { $e }
+    };
+}
+macro_rules! unexplained {
+    ($e:expr) => {
+        unsafe { $e } //~ clippy::undocumented_unsafe_blocks
+    };
+}
+macro_rules! sends {
+    ($name:ident) => {
+        struct $name;
+        unsafe impl Send for $name {} //~ clippy::undocumented_unsafe_blocks
+        // SAFETY: it has nothing.
+        unsafe impl Sync for $name {}
+    };
+}
+sends!(Sent);
+
+fn comments() {
+    explained!(danger());
+    unexplained!(danger());
+    // SAFETY: this is about the call, and the block is in the definition.
+    unexplained!(danger());
+    plain!(unsafe { danger() }); //~ clippy::undocumented_unsafe_blocks
+    // SAFETY: above the call that gives it.
+    plain!(unsafe { danger() });
+    plain! {
+        // SAFETY: in the call.
+        let a = unsafe { danger() };
+        let b = unsafe { danger() }; //~ clippy::undocumented_unsafe_blocks
+        // SAFETY: over the statement.
+        let c = 1 + unsafe { danger() };
+        // SAFETY: over a type with a `;`.
+        let a: [u8; 1] = unsafe { [danger()] };
+        // SAFETY: over two on a line.
+        let b = [unsafe { danger() }, unsafe { danger() }];
+        // SAFETY: over a struct and a block.
+        let c = (Wrapped(1), Point { x: 1, name: String::new() }, || { 1 }, unsafe { danger() });
+        // SAFETY: over a statement of more lines.
+        let d: [u8; 1] =
+            unsafe { [danger()] };
+        // SAFETY: over the statement before.
+        let e: [u8; 1] = [1];
+        let f = unsafe { danger() }; //~ clippy::undocumented_unsafe_blocks
+    }
+}
+
+// The same in a definition.
+macro_rules! brackets {
+    ($name:ident) => {
+        fn $name() {
+            // SAFETY: over a type with a `;`.
+            let a: [u8; 1] = unsafe { [danger()] };
+            // SAFETY: over two on a line.
+            let b = [unsafe { danger() }, unsafe { danger() }];
+            // SAFETY: over a struct and a block.
+            let c = (Wrapped(1), Point { x: 1, name: String::new() }, || { 1 }, unsafe { danger() });
+            // SAFETY: over the statement before.
+            let e: [u8; 1] = [1];
+            let f = unsafe { danger() }; //~ clippy::undocumented_unsafe_blocks
+        }
+    };
+}
+brackets!(bracketed);
+
+macro_rules! untested {
+    ($name:ident) => {
+        #[cfg(not(test))] //~ clippy::cfg_not_test
+        fn $name() {}
+    };
+}
+untested!(one_build);
+
+trait Go {
+    fn go(&self);
+}
+macro_rules! goes {
+    ($name:ident) => {
+        struct $name;
+        impl $name {
+            fn go(&self) {} //~ clippy::same_name_method
+        }
+        impl Go for $name {
+            fn go(&self) {}
+        }
+    };
+}
+goes!(Goes);
+
+struct Wrapped(u8);
+macro_rules! turns {
+    ($name:ident) => {
+        impl Into<$name> for u8 { //~ clippy::from_over_into
+            fn into(self) -> $name { $name(self) }
+        }
+    };
+}
+turns!(Wrapped);
+
+macro_rules! mixes {
+    ($e:expr) => {{
+        let mut x = 0;
+        let own = { x = 1; 1 } + x; //~ clippy::mixed_read_write_in_expression
+        // The `x` of a call is another one.
+        let other = { x = 1; 1 } + $e;
+        own + other
+    }};
+}
+fn mixed(x: i32) -> i32 {
+    mixes!(x)
+}
+
+plain! {
+    struct Point { x: u8, name: String }
+
+    fn given(p: Point, r: std::ops::Range<u8>, v: Vec<u8>, at: *const u8) {
+        let q = Point { ..p }; //~ clippy::unnecessary_struct_initialization
+        let all = &(r.start..r.end); //~ clippy::unnecessary_struct_initialization
+        let peeks = v.iter().peekable(); //~ clippy::unused_peekable
+        for a in peeks {}
+        let small: u8 = 5; //~ clippy::needless_type_cast
+        let big = small as u32;
+        let text: String = String::new(); //~ clippy::redundant_type_annotations
+        println!("{:p}", at); //~ clippy::pointer_format
+    }
+
+    enum Three { A, B, C }
+    fn which(of: Three) -> u8 {
+        match of {
+            Three::A => 1,
+            _ => 2, //~ clippy::wildcard_enum_match_arm
+        }
+    }
+}
+
+// Of these clippy says nothing in what a definition writes.
+macro_rules! silent {
+    ($name:ident) => {
+        fn $name(v: Vec<u8>, at: *const u8) {
+            let peeks = v.iter().peekable();
+            for a in peeks {}
+            let small: u8 = 5;
+            let big = small as u32;
+            let text: String = String::new();
+            println!("{:p}", at);
+        }
+    };
+}
+silent!(quiet);
+
+// What comes after the call may peek.
+fn after(v: Vec<u8>) {
+    plain! { let mut peeks = v.iter().peekable(); }
+    peeks.peek();
+}

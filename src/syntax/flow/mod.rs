@@ -12,7 +12,7 @@ pub(crate) mod loops;
 mod matches;
 mod nesting;
 pub(crate) mod options;
-mod patterns;
+pub(crate) mod patterns;
 mod pure_macros;
 pub(in crate::syntax) mod spanless;
 mod units;
@@ -22,7 +22,7 @@ pub(crate) use branches::peel_blocks_with_stmt;
 pub(crate) use options::Flow;
 pub(crate) use patterns::peel_blocks;
 
-use super::{Place, Sink};
+use super::{OneBuild, Place, Sink};
 use crate::Config;
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
@@ -53,7 +53,7 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
 }
 
 /// Run the lints of this module on `node` itself.
-pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, one_build: &OneBuild, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
     match node.kind() {
         K::SOURCE_FILE if outside.is_none() => crate::work::metered("excessive_nesting", || nesting::check(node, config, sink)),
@@ -94,7 +94,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
             branches::block_scrutinee(node, config, outside, sink);
         }
         K::LET_EXPR => branches::block_scrutinee(node, config, outside, sink),
-        K::LOOP_EXPR => loops::empty_loop(node, sink),
+        K::LOOP_EXPR => loops::empty_loop(node, config, one_build, sink),
         K::FOR_EXPR => loops::single_element_loop(node, config, sink),
         K::FN => units::return_type(node, config, sink),
         K::RETURN_EXPR | K::BREAK_EXPR => units::returned_unit(node, sink),
@@ -220,12 +220,104 @@ mod tests {
 
     // Each answer below is real clippy 1.100.1's (2026-12-20), by `scripts/scoreboard.py fixtures` or by hand.
 
+    // Real clippy 1.101.0 (2027-01-02), by hand, on each body, except where silence is said to be ours.
+    #[test]
+    fn a_mutable_reference_is_needless_where_it_may_move() {
+        let found = |body: &str| {
+            let text = format!("fn f(v: Option<&mut u8>, w: (u8, Option<&mut u8>), go: bool) {{ {body} }}\n");
+            places(Lint::NeedlessBorrowedReference, &text).len()
+        };
+        for body in [
+            "if let Some(&mut ref mut x) = v { *x = 1; } else { drop(v); }",
+            "if go && let Some(&mut ref mut x) = (v) { *x = 1; }",
+            "let n = match v { Some(&mut ref mut x) if *x == 1 => *x, _ => 0 };",
+            "for u in [v] { if let Some(&mut ref mut x) = u { *x = 1; } }",
+            "let mut all = vec![v]; while let Some(u) = all.pop() { match u { Some(&mut ref mut x) => *x = 1, None => {} } }",
+            "loop { let u = Some(&mut *Box::new(1)); if let Some(&mut ref mut x) = u { *x = 1; } }",
+        ] {
+            assert_eq!(found(body), 1, "{body}");
+        }
+        for body in [
+            "if let Some(&mut ref mut x) = v { *x = 1; } drop(v);",
+            "if let Some(&mut ref mut x) = v { *x = 1; } println!(\"{v:?}\");",
+            "loop { if let Some(&mut ref mut x) = v { *x = 1; } break; }",
+            "while let Some(&mut ref mut x) = v { *x = 1; }",
+            "if let Some(&mut ref mut x) = w.1 { *x = 1; }",
+            "let Some(&mut ref mut x) = v else { return };",
+            "if let Some(&mut ref mut x @ _) = v { *x = 1; }",
+            "if let Some(&mut ref x) = v {}",
+            "match v { Some(&mut ref mut x) | Some(&mut ref mut x) => {} None => {} }",
+            "let u = &mut { v }; match u { &mut Some(&mut ref mut x) => {} _ => {} }",
+            "let mut g = move || { if let Some(&mut ref mut x) = v { *x = 1; } }; g();",
+            // Ours: another variable, the arguments of a macro, and a closure that is called once.
+            "if let Some(&mut ref mut x) = v { *x = 1; } let v = 1;",
+            "assert!(match v { Some(&mut ref mut x) => *x == 1, None => true });",
+            "std::thread::spawn(move || { if let Some(&mut ref mut x) = v { *x = 1; } });",
+        ] {
+            assert_eq!(found(body), 0, "{body}");
+        }
+    }
+
     #[test]
     fn a_cfg_attr_may_give_the_panic_handler_attribute() {
         // Real clippy, with the condition on, reports none; a function with no such attribute has the finding.
         let handler = "#[cfg_attr(not(test), panic_handler)]\nfn p() -> ! { loop {} }\n";
         assert_eq!(places(Lint::EmptyLoop, handler), []);
         assert_eq!(places(Lint::EmptyLoop, "#[cfg_attr(not(test), inline)]\nfn p() -> ! { loop {} }\n"), [(2, 15)]);
+    }
+
+    #[test]
+    fn a_loop_is_empty_where_a_build_has_nothing_of_it() {
+        let count = |body: &str| places(Lint::EmptyLoop, &format!("fn f() {{ loop {{ {body} }} }}\n")).len();
+        for body in [
+            "",
+            ";",
+            "#[cfg(target_os = \"none\")] a();",
+            "#[cfg(target_os = \"none\")] a()",
+            "#[cfg(test)] a();",
+            "#[cfg(not(test))] let _a = 1;",
+            "; #[cfg(test)] println!(); /* a */ #[cfg(target_os = \"none\")] fn b() {}",
+        ] {
+            assert_eq!(count(body), 1, "{body}");
+        }
+        for body in [
+            "a();",
+            "#[allow(unused)] a();",
+            "#[cfg(not(target_os = \"none\"))] a();",
+            "#[cfg(test)] a(); #[cfg(not(test))] b();",
+            "#[cfg(target_os = \"none\")] a(); b();",
+            // A build may have it.
+            "#[cfg(target_feature = \"avx\")] a();",
+        ] {
+            assert_eq!(count(body), 0, "{body}");
+        }
+        // In a macro's arguments too, unless the build that has the finding hasn't the macro's call.
+        for (around, cfg, want) in
+            [("", "target_os = \"none\"", 1), ("", "test", 1), ("#[cfg(test)]", "test", 0), ("#[cfg(test)]", "not(test)", 1)]
+        {
+            let text = format!("fn f() {{ {around} println!(\"{{}}\", {{ loop {{ #[cfg({cfg})] a(); }} }}); }}\n");
+            assert_eq!(places(Lint::EmptyLoop, &text).len(), want, "{around} {cfg}");
+        }
+    }
+
+    /// clippy 1.100.1 has the `cfg` that a `cfg_attr` gives a macro's call, and no level that it gives (`cargo clippy --all-targets`, 2027-01-01).
+    #[test]
+    fn a_cfg_that_a_cfg_attr_gives_a_macro_s_call_leaves_it_out() {
+        let count = |attribute: &str| {
+            let text = format!("fn f() {{ #[cfg_attr(not(any()), {attribute})] println!(\"{{}}\", {{ loop {{}} }}); }}\n");
+            places_with(Lint::EmptyLoop, &text, |c| c.only_built = true).len()
+        };
+        for (attribute, want) in [
+            ("cfg(any())", 0),
+            ("cfg(target_os = \"none\")", 0),
+            ("cfg_attr(not(any()), cfg(any()))", 0),
+            ("allow(clippy::empty_loop), cfg(any())", 0),
+            ("cfg(test)", 1),
+            ("allow(clippy::empty_loop)", 1),
+            ("allow(clippy::empty_loop), cfg(test)", 1),
+        ] {
+            assert_eq!(count(attribute), want, "{attribute}");
+        }
     }
 
     #[test]

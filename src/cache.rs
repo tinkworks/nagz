@@ -9,8 +9,10 @@
 //! (seconds since 1970) and its length; its JSON follows. The sets of another nagz are never parsed, only carried or dropped.
 //! Sets are dropped ([`Limits`]) as the bytes are made, so nothing goes that the run at hand still asks for.
 
-use crate::modtree::Summary;
+use crate::expansion::{Given, HandedOn};
+use crate::modtree::{Summary, plain};
 use crate::outline::Outline;
+use crate::source::ByShared;
 use crate::syntax::uses::mentions::Scan;
 use crate::{Config, Finding, nesting};
 use ra_ap_syntax::{AstNode, GreenNode, SourceFile, SyntaxNode};
@@ -18,14 +20,13 @@ use ring::digest;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fmt::Write as _;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 /// Bumped when a lint's answer changes without its name or the configuration changing.
-const ALGORITHM: u32 = 91;
+const ALGORITHM: u32 = 190;
 
 /// SHA-256 of `head` then `bytes`, in hex.
 fn hex(head: &[u8], bytes: &[u8]) -> String {
@@ -34,7 +35,7 @@ fn hex(head: &[u8], bytes: &[u8]) -> String {
     ctx.update(bytes);
     let mut hex = String::with_capacity(64);
     for byte in ctx.finish().as_ref() {
-        let _ = write!(hex, "{byte:02x}");
+        hex.extend([byte >> 4, byte & 15].map(|digit| char::from(b"0123456789abcdef"[usize::from(digit)])));
     }
     hex
 }
@@ -185,12 +186,35 @@ impl<T> DerefMut for Kept<T> {
     }
 }
 
+/// A summary, with what a caller of the library that asks for it gets.
+#[derive(Clone, Debug)]
+struct Module {
+    summary: Summary,
+    whole: OnceLock<Box<plain::Summary>>,
+}
+
+impl Module {
+    fn of(summary: Summary) -> Module {
+        Module { summary, whole: OnceLock::new() }
+    }
+}
+
+impl PartialEq for Module {
+    fn eq(&self, other: &Module) -> bool {
+        self.summary == other.summary
+    }
+}
+
+impl Eq for Module {}
+
 /// Findings by key. Two caches that hold the same are equal, whenever it was used.
 #[derive(Clone, Debug, Default)]
 pub struct Cache {
     entries: BTreeMap<String, Kept<Vec<Finding>>>,
+    /// What files have by the macros of others, by their keys with those macros.
+    shared: BTreeMap<String, Kept<Vec<ByShared>>>,
     /// Module-tree summaries, by the hash of the file's bytes alone.
-    modules: BTreeMap<String, Kept<Summary>>,
+    modules: BTreeMap<String, Kept<Module>>,
     /// File outlines, by the hash of the file's bytes alone.
     outlines: BTreeMap<String, Kept<Outline>>,
     /// Which names of a crate's `async fn`s a file uses as a value, by the hash of the file's bytes and that of the names.
@@ -210,8 +234,8 @@ type Trees = HashMap<(String, u16), GreenNode>;
 
 impl PartialEq for Cache {
     fn eq(&self, other: &Cache) -> bool {
-        (&self.entries, &self.modules, &self.outlines, &self.scans, &self.others)
-            == (&other.entries, &other.modules, &other.outlines, &other.scans, &other.others)
+        (&self.entries, &self.shared, &self.modules, &self.outlines, &self.scans, &self.others)
+            == (&other.entries, &other.shared, &other.modules, &other.outlines, &other.scans, &other.others)
     }
 }
 
@@ -230,6 +254,7 @@ struct Other {
 #[serde(default, deny_unknown_fields)]
 struct Set {
     entries: BTreeMap<String, Vec<Finding>>,
+    shared: BTreeMap<String, Vec<ByShared>>,
     modules: BTreeMap<String, Summary>,
     outlines: BTreeMap<String, Outline>,
     scans: BTreeMap<String, BTreeMap<String, Scan>>,
@@ -240,6 +265,8 @@ struct Set {
 struct SetOf<'a> {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     entries: BTreeMap<&'a str, &'a Vec<Finding>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    shared: BTreeMap<&'a str, &'a Vec<ByShared>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     modules: BTreeMap<&'a str, &'a Summary>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -361,10 +388,37 @@ impl Cache {
         self.entries.insert(key, Kept::new(findings));
     }
 
+    /// What the file under `key` has by the macros of others, which the key names too.
+    pub(crate) fn shared(&self, key: &str) -> Option<&[ByShared]> {
+        self.shared.get(key).map(|kept| kept.touch().as_slice())
+    }
+
+    /// Keep what [`Cache::shared`] gives.
+    pub(crate) fn insert_shared(&mut self, key: String, found: Vec<ByShared>) {
+        self.added = true;
+        self.shared.insert(key, Kept::new(found));
+    }
+
+    /// `key`, a file's, with a hash of the macros of others that it may call, and with `libraries`, the hash of what it may call of those. Most
+    /// files have no macro of others, and that needs no hash.
+    pub(crate) fn key_with(key: &str, given: &[Given<'_>], libraries: &str) -> String {
+        if given.is_empty() {
+            return format!("{key}{libraries}");
+        }
+        let levels = key.get(..LEVELS).unwrap_or_default().to_owned();
+        levels + &hex(format!("{key}{libraries}\n{given:?}").as_bytes(), &[])
+    }
+
     /// The key of `bytes` alone, for what doesn't depend on the levels: a module summary.
     #[must_use]
     pub fn bytes_key(bytes: &[u8]) -> String {
         hex(format!("nagz {ALGORITHM} {}\n", env!("CARGO_PKG_VERSION")).as_bytes(), bytes)
+    }
+
+    /// The key of the summary of the file under the [`Cache::bytes_key`] `key`, read in the edition `year`, with what its calls of the
+    /// macros of others write.
+    pub(crate) fn written_key(key: &str, year: u16, (given, handed): (&[Given<'_>], &[HandedOn])) -> String {
+        hex(format!("{key} {year}\n{given:?}{handed:?}").as_bytes(), &[])
     }
 
     /// The key of a set of names, for [`Cache::scan`].
@@ -375,14 +429,29 @@ impl Cache {
 
     /// The module summary kept under `key`.
     #[must_use]
-    pub fn summary(&self, key: &str) -> Option<&Summary> {
-        self.modules.get(key).map(Kept::touch)
+    pub fn summary(&self, key: &str) -> Option<&plain::Summary> {
+        self.modules.get(key).map(|kept| {
+            let kept = kept.touch();
+            kept.whole.get_or_init(|| Box::new(kept.summary.clone().into())).as_ref()
+        })
     }
 
-    /// Keep a module summary under `key`.
-    pub fn insert_summary(&mut self, key: String, summary: Summary) {
-        self.added = true;
-        self.modules.insert(key, Kept::new(summary));
+    /// Keep a module summary under `key`, unless it is [cut](plain::Summary::cut): that one has to be made, and said, again.
+    pub fn insert_summary(&mut self, key: String, summary: plain::Summary) {
+        self.keep_summary(key, summary.into());
+    }
+
+    /// [`Cache::summary`], for the crate itself.
+    pub(crate) fn kept_summary(&self, key: &str) -> Option<&Summary> {
+        self.modules.get(key).map(|kept| &kept.touch().summary)
+    }
+
+    /// [`Cache::insert_summary`], for the crate itself. One that can't be kept is made again by each run.
+    pub(crate) fn keep_summary(&mut self, key: String, summary: Summary) {
+        if summary.can_be_kept() {
+            self.added = true;
+            self.modules.insert(key, Kept::new(Module::of(summary)));
+        }
     }
 
     /// The outline kept under `key`.
@@ -469,7 +538,8 @@ impl Cache {
                 cache.others.push(Other { key: key.to_owned(), used, json: json.to_vec() });
             } else if let Ok(set) = serde_json::from_slice::<Set>(json) {
                 put(&mut cache.entries, set.entries, used);
-                put(&mut cache.modules, set.modules, used);
+                put(&mut cache.shared, set.shared, used);
+                put(&mut cache.modules, set.modules.into_iter().map(|(key, summary)| (key, Module::of(summary))).collect(), used);
                 put(&mut cache.outlines, set.outlines, used);
                 put(&mut cache.scans, set.scans, used);
             }
@@ -498,8 +568,11 @@ impl Cache {
         for (key, kept) in &self.entries {
             mine.entry((levels_of(key), kept.used_at(now))).or_default().entries.insert(key, kept);
         }
+        for (key, kept) in &self.shared {
+            mine.entry((levels_of(key), kept.used_at(now))).or_default().shared.insert(key, kept);
+        }
         for (key, kept) in &self.modules {
-            mine.entry(("files", kept.used_at(now))).or_default().modules.insert(key, kept);
+            mine.entry(("files", kept.used_at(now))).or_default().modules.insert(key, &kept.summary);
         }
         for (key, kept) in &self.outlines {
             mine.entry(("files", kept.used_at(now))).or_default().outlines.insert(key, kept);
@@ -539,6 +612,7 @@ impl Cache {
         let mut lines: Vec<SetLine<'_>> = self.lines.iter().map(|(key, used, len)| SetLine { key, used: *used, len: *len }).collect();
         if self.added
             || stale(&self.entries, before, now)
+            || stale(&self.shared, before, now)
             || stale(&self.modules, before, now)
             || stale(&self.outlines, before, now)
             || stale(&self.scans, before, now)
@@ -551,6 +625,7 @@ impl Cache {
         // Perhaps only what this run used, which stays: a run that is over the limit by itself would write the file every time.
         let (own, mut used) = (own(), HashSet::new());
         mark(&self.entries, levels_of, &mut used);
+        mark(&self.shared, levels_of, &mut used);
         mark(&self.modules, |_| "files", &mut used);
         mark(&self.outlines, |_| "files", &mut used);
         mark(&self.scans, |_| "files", &mut used);
@@ -568,6 +643,7 @@ impl Cache {
             all.extend(run.into_iter().filter(|(_, kept)| kept.is_touched()));
         }
         put(&mut self.entries, run.entries);
+        put(&mut self.shared, run.shared);
         put(&mut self.modules, run.modules);
         put(&mut self.outlines, run.outlines);
         for (key, mut kept) in run.scans.into_iter().filter(|(_, kept)| kept.is_touched()) {
@@ -613,7 +689,7 @@ mod tests {
         let text =
             "#![cfg(unix)]\n#[cfg_attr(unix, path = \"v\")]\nmod a {\n    #[cfg(test)]\n    mod b;\n}\n#[path = \"c.rs\"]\npub mod c;\n";
         let summary = serde_json::to_string(&summarize(text)).expect("a summary serializes");
-        assert_eq!((ALGORITHM, summary.as_str()), (91, PINNED), "raise ALGORITHM, then pin the new summary");
+        assert_eq!((ALGORITHM, summary.as_str()), (190, PINNED), "raise ALGORITHM, then pin the new summary");
     }
 
     /// As [`a_summary_of_another_shape_has_another_algorithm`], for what the crate's pass reads: #254 added the place of a module's odd name
@@ -621,7 +697,7 @@ mod tests {
     #[test]
     fn an_outline_of_another_shape_has_another_algorithm() {
         let outline = serde_json::to_string(&outline("mod oddName;\n", 2024)).expect("an outline serializes");
-        assert_eq!((ALGORITHM, outline.as_str()), (91, PINNED_OUTLINE), "raise ALGORITHM, then pin the new outline");
+        assert_eq!((ALGORITHM, outline.as_str()), (190, PINNED_OUTLINE), "raise ALGORITHM, then pin the new outline");
     }
 
     /// The day `n` of the tests' clock.
@@ -866,7 +942,9 @@ mod tests {
     const PINNED: &str = concat!(
         r#"{"inner":{"attrs":["cfg(unix)"],"test":false,"test_code":false,"cfg_test":false},"cfgs":["unix"],"mods":[{"inline":["a"],"inline_paths":["v"],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true,"test_code":true,"cfg_test":true},"own":0,"public":false,"macro_use":false,"cfgs":["unix","test"],"open":false,"hidden":false},"#,
         r#"{"inline":["a"],"inline_paths":[],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true,"test_code":true,"cfg_test":true},"own":0,"public":false,"macro_use":false,"cfgs":["not(unix)","test"],"open":false,"hidden":false},"#,
-        r#"{"inline":[],"inline_paths":[],"name":"c","path":"c.rs","cfg_paths":[],"above":{"attrs":[],"test":false,"test_code":false,"cfg_test":false},"own":0,"public":true,"macro_use":false,"cfgs":[],"open":true,"hidden":false}],"in_macros":[],"made":[],"macros":{"open":[],"by_attribute":[],"exported":false,"others":false},"loaders":{"paths":[],"names":[],"made":false,"any":false},"has_rules":false}"#,
+        r#"{"inline":[],"inline_paths":[],"name":"c","path":"c.rs","cfg_paths":[],"above":{"attrs":[],"test":false,"test_code":false,"cfg_test":false},"own":0,"public":true,"macro_use":false,"cfgs":[],"open":true,"hidden":false}],"in_macros":[],"made":[],"macros":{"open":[],"by_attribute":[],"exported":false,"others":false},"loaders":{"paths":[],"names":[],"made":false,"any":false},"has_rules":false,"#,
+        r#""scopes":{"macro_use":false,"items":[{"Open":{"name":"a","macro_use":false,"sure":false}},{"File":{"module":0,"end":79,"macro_use":false,"sure":false}},{"Close":{"end":81}},"#,
+        r#"{"Open":{"name":"a","macro_use":false,"sure":false}},{"File":{"module":1,"end":79,"macro_use":false,"sure":false}},{"Close":{"end":81}},{"File":{"module":2,"end":109,"macro_use":false,"sure":true}}]}}"#,
     );
 
     const PINNED_OUTLINE: &str = r#"{"attrs":{"levels":[],"cfg":[],"hidden":false,"test":false},"items":[{"Mod":{"name":"oddName","vis":"Private","attrs":{"levels":[],"cfg":[],"hidden":false,"test":false},"start":{"line":1,"column":1},"head":{"line":1,"column":1},"odd_name":{"line":1,"column":5},"paths":[],"items":null}}]}"#;

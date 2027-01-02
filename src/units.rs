@@ -13,10 +13,10 @@
 
 use crate::builds::{Features, asked_by_patches, configured, is_proc_macro, workspace};
 use crate::cfg::{self, ANY_NAME, asked_for, of_cfg};
-use crate::files::{Files, lexical, normalize};
+use crate::files::{Files, named_in, normalize};
 use crate::manifest;
 use crate::needed::{Whole, expand, fits, listed};
-use crate::setters::{by_profiles, by_table, in_packages, in_profile, is_of_a_profile};
+use crate::setters::Assertions;
 use crate::targets::{Builds, Kind, Target, scripts, targets};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -203,7 +203,7 @@ impl<'a> Package<'a> {
             dependencies.push(Dependency {
                 key,
                 package: text("package").unwrap_or(key),
-                to: text("path").and_then(|path| places.get(lexical(&from.join(path)).as_path()).copied()),
+                to: text("path").and_then(|path| places.get(named_in(from, path).as_path()).copied()),
                 features: features.filter_map(Value::as_str).collect(),
                 default: match of_workspace {
                     // A package can't turn off what the workspace has on.
@@ -349,6 +349,12 @@ impl Graph<'_> {
         }
         let Some((key, feature)) = value.split_once('/') else { return self.feature(of, value, out) };
         let (key, weak) = key.strip_suffix('?').map_or((key, false), |key| (key, true));
+        // Cargo looks for it whether the dependency is there or not: one for another target or for tests, and by a `?`.
+        let package = &self.packages[of.0];
+        let named = package.dependencies.iter().filter(|d| d.key == key && (!d.dev || package.member));
+        for to in named.filter_map(|d| d.to).filter(|to| !self.packages[*to].has_feature(feature)) {
+            self.lose(to, feature, out);
+        }
         for (d, host) in self.dependencies(of).filter(|(d, _)| d.key == key) {
             if d.optional {
                 let id = (of.0, of.1, key.to_string());
@@ -365,11 +371,15 @@ impl Graph<'_> {
         }
     }
 
+    /// Something asks the package `at` for the feature `name`, which it doesn't have.
+    fn lose(&self, at: usize, name: &str, out: &mut Resolved) {
+        out.lost
+            .get_or_insert_with(|| format!("the package `{}` has no feature `{name}`, and something asks for it", self.packages[at].name));
+    }
+
     fn feature(&self, of: For, name: &str, out: &mut Resolved) {
         if !self.packages[of.0].has_feature(name) {
-            out.lost.get_or_insert_with(|| {
-                format!("the package `{}` has no feature `{name}`, and something asks for it", self.packages[of.0].name)
-            });
+            self.lose(of.0, name, out);
         }
         if out.on.entry(of).or_default().insert(name.to_string()) {
             for value in self.packages[of.0].features.get(name).into_iter().flatten() {
@@ -596,22 +606,7 @@ struct Common {
     names: Features,
     /// Something from outside of the tree may ask them for a feature.
     patched: BTreeSet<PathBuf>,
-    /// A profile may say otherwise of `debug_assertions` for what is built for this machine: its `build-override`.
-    host_differs: bool,
-    /// The packages for which one may, as it names them.
-    differ: Vec<String>,
-}
-
-/// Whether the package id specification `spec`, as a profile has it, is of a package named `package`, in some version: `name`,
-/// `name@1.2`, `name:1.2`, `url#name@1.2`, or `url` and `url#1.2`, which name it by the end of the path. `*` is of no member.
-fn is_named(spec: &str, package: &str) -> bool {
-    let (url, name) = match spec.split_once('#') {
-        Some((url, name)) => (url, Some(name).filter(|name| !name.starts_with(|c: char| c.is_ascii_digit()))),
-        None if spec.contains("://") => (spec, None),
-        None => ("", Some(spec)),
-    };
-    let last = || url.split('?').next().unwrap_or(url).trim_end_matches('/').rsplit('/').next().unwrap_or_default();
-    name.map_or_else(last, |name| name.split(['@', ':']).next().unwrap_or(name)) == package
+    assertions: Assertions,
 }
 
 impl Common {
@@ -619,56 +614,10 @@ impl Common {
         let mut names = configured(files);
         names.retain(|name| !cfg::names_a_target(name));
         names.insert(cfg::EXACT.to_string());
-        // Cargo's configuration and the environment go before the manifest.
-        let outside: Features = names.iter().filter(|name| is_of_a_profile(name)).cloned().collect();
-        names.retain(|name| !is_of_a_profile(name));
         let profiles = root.get("profile").and_then(Value::as_table);
-        let mut name = profile;
-        let (mut debug, mut seen, mut chain) = (None, BTreeSet::new(), Vec::new());
-        // Whether they have a profile inherit another than the manifest does.
-        let mut inherits_other = false;
-        let has_debug = loop {
-            let table = profiles.and_then(|p| p.get(name));
-            debug = debug.or_else(|| table?.get("debug-assertions")?.as_bool());
-            for (key, may_be) in [("overflow-checks", of_cfg("overflow_checks")), ("panic", cfg::PANIC_OF_PROFILE.to_string())] {
-                if table.is_some_and(|t| t.get(key).is_some()) || in_profile(&outside, name, key).next().is_some() {
-                    names.insert(may_be);
-                }
-            }
-            let inherits = table.and_then(|t| t.get("inherits")).and_then(Value::as_str);
-            inherits_other |= in_profile(&outside, name, "inherits").any(|other| Some(other) != inherits);
-            chain.push(name);
-            name = match (name, inherits) {
-                ("dev", _) => break debug.unwrap_or(true),
-                ("release", _) => break debug.unwrap_or(false),
-                (_, Some(from)) if seen.insert(name) => from,
-                ("test", _) => "dev",
-                ("bench", _) => "release",
-                _ => return Err(format!("--profile {profile}: the root's `Cargo.toml` has no such profile that inherits one")),
-            };
-        };
-        if !has_debug {
-            names.insert(cfg::NO_DEBUG_ASSERTIONS.to_string());
-        }
-        if let Some(profiles) = profiles {
-            by_table(profiles, &mut names);
-        }
-        // Where all that say something of it say the same, it doesn't matter which one cargo takes.
-        let differs = |value: &str| value != if has_debug { "true" } else { "false" };
-        let key = "debug-assertions";
-        if inherits_other || chain.iter().any(|name| in_profile(&outside, name, key).any(differs)) {
-            names.insert(of_cfg("debug_assertions"));
-        }
-        names.extend(inherits_other.then(|| cfg::PANIC_OF_PROFILE.to_string()));
-        // A wrapper, a file of flags or a configuration that isn't read may set these too.
-        if names.contains(ANY_NAME) {
-            names.extend(["debug_assertions", "overflow_checks", "panic", "target_feature"].map(of_cfg));
-        }
-        let said: Features = profiles.map(by_profiles).into_iter().flatten().chain(outside).collect();
-        let host_differs = chain.iter().any(|name| in_profile(&said, name, "build-override:debug-assertions").any(differs));
-        let of_packages = chain.iter().flat_map(|name| in_packages(&said, name, key));
-        let differ = of_packages.filter(|(_, value)| differs(value)).map(|(spec, _)| spec.to_string()).collect();
-        Ok(Common { names, patched: asked_by_patches(files, docs), host_differs, differ })
+        let no_such = || format!("--profile {profile}: the root's `Cargo.toml` has no such profile that inherits one");
+        let assertions = Assertions::of(profiles, profile, &mut names).ok_or_else(no_such)?;
+        Ok(Common { names, patched: asked_by_patches(files, docs), assertions })
     }
 
     /// The names for one package.
@@ -689,7 +638,7 @@ impl Common {
         if self.patched.contains(package.dir) {
             out.insert(asked_for("*"));
         }
-        if self.differ.iter().any(|spec| is_named(spec, package.name)) {
+        if self.assertions.differ_in(package.name, package.member) {
             out.insert(of_cfg("debug_assertions"));
         }
         out
@@ -875,7 +824,7 @@ impl Graph<'_> {
             }
             let names = common.of_package(package, files);
             let mut names_on_host = names.clone();
-            names_on_host.extend(common.host_differs.then(|| of_cfg("debug_assertions")));
+            names_on_host.extend(common.assertions.host_differs.then(|| of_cfg("debug_assertions")));
             let [other, host] = sets.map(|sets| sets.into_iter().collect::<Vec<_>>());
             for part in 0..other.len().max(host.len()) {
                 if out.len() == part {
@@ -1101,6 +1050,31 @@ mod tests {
         let files = workspace("2", a, "[features]\nx = []\n");
         assert_eq!(of(&files, "-p a --features weak"), ["a Lib Plain weak"]);
         assert_eq!(of(&files, "-p a --features weak,on"), ["a Lib Plain on,weak", "b Lib Plain x"]);
+    }
+
+    /// The weekly run's, at seed 12789399047349626848 (#275). Each as `cargo check` 1.100.1 has it, with either resolver (2026-12-30).
+    #[test]
+    fn a_feature_that_a_dependency_lacks_is_refused_where_the_dependency_is_not_built_too() {
+        // One that no machine is, so that the test says the same on each.
+        let other = "target.'cfg(target_os = \"none\")'.dependencies";
+        let ask = |resolver: &str, table: &str, optional: bool, b: &str, feature: &str| {
+            let files = workspace(resolver, &format!("[{table}]\nb = {{ path = \"../b\", optional = {optional} }}\n"), b);
+            let memory = Memory::new(files.into_iter().map(|(path, text)| (PathBuf::from(path), text.into_bytes())));
+            let build = Build::from_args(["-p", "a", "--features", feature].map(String::from)).expect("flags");
+            Units::of_build(&Whole::new(&memory), &build, None).map(|_| ())
+        };
+        for resolver in ["1", "2"] {
+            for (table, optional) in [(other, true), (other, false), ("dev-dependencies", false), ("dependencies", true)] {
+                for feature in ["b/x", "b?/x"].into_iter().filter(|f| optional || !f.contains('?')) {
+                    let why = ask(resolver, table, optional, "", feature).expect_err("cargo refuses it");
+                    assert_eq!(why, "the package `b` has no feature `x`, and something asks for it", "{resolver} {table} {feature}");
+                    assert_eq!(ask(resolver, table, optional, "[features]\nx = []\n", feature), Ok(()), "{resolver} {table} {feature}");
+                }
+            }
+        }
+        // It is looked for, and nothing is turned on or built by that.
+        let files = workspace("2", &format!("[{other}]\nb = {{ path = \"../b\", optional = true }}\n"), "[features]\nx = []\n");
+        assert_eq!(of(&files, "-p a --features b/x"), ["a Lib Plain"]);
     }
 
     #[test]

@@ -8,12 +8,14 @@
 use crate::Lint;
 use crate::modtree::attr_text;
 use crate::nesting;
+use crate::returns;
 use crate::source::{self, head_start};
 use crate::syntax::scan::wanted;
+use crate::work::metered;
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, Direction, Edition, NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, WalkEvent};
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// What `unwrap_used` or `expect_used` says of a call of `method`, for the methods they cover.
@@ -274,9 +276,16 @@ const BORROWS_ARGUMENTS: &[&str] = &[
 ];
 
 /// Does the macro `name` hand on each value that it is given as one of its own expressions, as those of std's and the usual loggers do?
-/// clippy then finds no `panic!` or the like that is the whole of one: `vec![todo!()]`, but not `vec![Some(todo!())]`. It does find a `dbg!`.
+/// clippy's `panic_in_result_fn` then finds no `assert!` or the like that is the whole of one: `vec![assert!(a)]`, but not
+/// `vec![{ assert!(a); 1 }]`. It does find a `dbg!`, a `todo!` or a `panic!` there.
 fn hands_on_values(name: &str) -> bool {
     BORROWS_ARGUMENTS.contains(&name) || takes_a_pattern(name) || matches!(name, "dbg" | "try" | "vec")
+}
+
+/// Does the macro `name` hand on the items that it is given as they are? Clippy is silent on a function that a macro writes with a
+/// `$body:block` in it, as libc's `f!` does, and a call doesn't show which it is.
+fn hands_on_items(name: &str) -> bool {
+    name == "cfg_if"
 }
 
 /// What is around a place inside a macro's arguments, within the macro call.
@@ -290,6 +299,12 @@ pub(crate) struct Scope {
     pub(crate) written: bool,
     /// The finding is on an attribute that a `cfg_attr` gives: a build that its last predicate leaves out has no such attribute.
     pub(crate) given: bool,
+    /// Whether clippy takes the place for test code by what is around it in what a macro writes, or in the arguments of one of std's, where all of that
+    /// is known. What the macro may make of it isn't asked then, but for `unexpanded`.
+    pub(crate) in_tests: Option<bool>,
+    /// The macros whose calls, in what another macro writes, have the finding in their arguments and aren't expanded there: what they make of it isn't
+    /// shown.
+    pub(crate) unexpanded: Vec<String>,
     /// The finding is only one where the build with `cfg(test)` that clippy makes here is known to have the place.
     pub(crate) sure: bool,
     /// The finding is only one where clippy has this lint, which found something at the same place, at allow.
@@ -300,6 +315,10 @@ pub(crate) struct Scope {
     pub(crate) of_crate: bool,
     /// The finding is on an attribute of the file itself, and has the levels of what loads the file.
     pub(crate) of_what_loads: bool,
+    /// The macro call that has the finding, where the levels are asked at another: the call in the file that writes it.
+    pub(crate) by: Option<SyntaxNode>,
+    /// Where the node of a finding in the arguments of a macro of std's ends, in the text that has the call.
+    pub(crate) end: Option<TextSize>,
     /// The finding is only one where clippy has this lint at allow.
     #[cfg(feature = "types")]
     pub(crate) allowing: Option<crate::config::Aside>,
@@ -323,11 +342,19 @@ pub(crate) struct Found {
 
 /// The findings in the arguments of `call`, in source order; `names` are its file's.
 pub(crate) fn macro_arguments(call: &ast::MacroCall, names: &Names) -> Vec<Found> {
-    findings_in(call, names, is_candidate, finding)
+    findings_in(call, names, is_candidate, Finder { of: finding, returns: true })
 }
 
 /// What a lint says of a node, and where. The other node is the macro call in the file.
-type Finder = fn(&SyntaxNode, &SyntaxNode, &Names) -> Option<(Lint, TextSize, &'static str)>;
+type OfNode = fn(&SyntaxNode, &SyntaxNode, &Names) -> Option<(Lint, TextSize, &'static str)>;
+
+/// What is looked for in the arguments.
+#[derive(Clone, Copy)]
+struct Finder {
+    of: OfNode,
+    /// Whether `needless_return` looks at the functions, closures and `async` blocks there.
+    returns: bool,
+}
 
 /// What `finder` finds in the arguments of `call`, in source order. They are parsed when one of their tokens is a
 /// `candidate`.
@@ -362,7 +389,9 @@ fn findings_in(call: &ast::MacroCall, names: &Names, candidate: impl Fn(&SyntaxT
 /// `own` says whether a macro's name, called at a place, is that of one of the file's own.
 pub(crate) fn panics_in_arguments(call: &ast::MacroCall, names: &Names, own: impl Fn(&str, TextSize) -> bool) -> bool {
     let may_be = |t: &SyntaxToken| t.kind() == SyntaxKind::IDENT && panics(t.text()).is_some();
-    findings_in(call, names, may_be, panic_or_assertion).iter().any(|f| !f.scope.constant && !own(f.message, f.start))
+    findings_in(call, names, may_be, Finder { of: panic_or_assertion, returns: false })
+        .iter()
+        .any(|f| !f.scope.constant && !own(f.message, f.start))
 }
 
 /// `name` when it is that of a macro that `panic_in_result_fn` looks for.
@@ -379,10 +408,63 @@ fn panic_or_assertion(node: &SyntaxNode, _: &SyntaxNode, _: &Names) -> Option<(L
     own.then(|| (Lint::PanicInResultFn, head_start(node), name))
 }
 
+/// Does the macro call `call` have a `panic!` of std's or an `unwrap()` in its arguments, in code of the function around it? `own` says whether a name, called
+/// at a place, is that of something of the file's own.
+pub(crate) fn failures_in_arguments(call: &ast::MacroCall, names: &Names, own: impl Fn(&str, TextSize) -> bool) -> bool {
+    let may_be = |t: &SyntaxToken| t.kind() == SyntaxKind::IDENT && matches!(t.text(), "panic" | "unwrap");
+    findings_in(call, names, may_be, Finder { of: failure, returns: false }).iter().any(|f| !f.scope.constant && !own(f.message, f.start))
+}
+
+/// [`finding`] for [`failures_in_arguments`], with the name as the message.
+fn failure(node: &SyntaxNode, _: &SyntaxNode, _: &Names) -> Option<(Lint, TextSize, &'static str)> {
+    let name = if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+        let is_unwrap = call.name_ref()?.text() == "unwrap" && call.arg_list()?.args().next().is_none();
+        // Clippy leaves alone what a macro gives.
+        let is_made = matches!(inside_parens(call.receiver()?)?, ast::Expr::MacroExpr(_));
+        (is_unwrap && !is_made).then_some("unwrap")?
+    } else {
+        let path = ast::MacroCall::cast(node.clone())?.path()?;
+        (path.segment()?.name_ref()?.text() == "panic" && source::is_std_path(&path)).then_some("panic")?
+    };
+    let is_apart = |n: &SyntaxNode| {
+        n.kind() == SyntaxKind::CLOSURE_EXPR
+            || ast::BlockExpr::cast(n.clone()).is_some_and(|b| b.async_token().is_some() || b.gen_token().is_some())
+    };
+    // The first function is the one around the arguments.
+    let own = node.ancestors().filter(|n| n.kind() == SyntaxKind::FN).count() < 2 && !node.ancestors().any(|n| is_apart(&n));
+    own.then(|| (Lint::FallibleImplFrom, head_start(node), name))
+}
+
+/// Has the macro call `call` in its arguments what the docs of the function around it have to say something of: a `panic!` or an assertion of std's, or an
+/// `unwrap()` or `expect("..")`, a closure's and an `async` block's too? `own` is as in [`failures_in_arguments`].
+pub(crate) fn documented_panics(call: &ast::MacroCall, names: &Names, own: impl Fn(&str, TextSize) -> bool) -> bool {
+    let is_one = |name: &str| matches!(name, "expect" | "unwrap") || panics(name).is_some();
+    let may_be = |t: &SyntaxToken| t.kind() == SyntaxKind::IDENT && is_one(t.text());
+    findings_in(call, names, may_be, Finder { of: documented, returns: false })
+        .iter()
+        .any(|f| !f.scope.constant && !own(f.message, f.start))
+}
+
+/// [`finding`] for [`documented_panics`], with the name as the message.
+fn documented(node: &SyntaxNode, outer: &SyntaxNode, names: &Names) -> Option<(Lint, TextSize, &'static str)> {
+    let Some(call) = ast::MethodCallExpr::cast(node.clone()) else { return panic_or_assertion(node, outer, names) };
+    // Clippy leaves alone what a macro gives.
+    let is_made = |e: ast::Expr| matches!(inside_parens(e), Some(ast::Expr::MacroExpr(_)) | None);
+    let argument = call.arg_list()?.args().next();
+    let name = match call.name_ref()?.text() {
+        "unwrap" if argument.is_none() => "unwrap",
+        "expect" if !argument.is_none_or(is_made) && crate::syntax::panics::expects(&call, Some(outer)) => "expect",
+        _ => return None,
+    };
+    // The first function is the one around the arguments.
+    let own = node.ancestors().filter(|n| n.kind() == SyntaxKind::FN).count() < 2;
+    (own && !is_made(call.receiver()?)).then(|| (Lint::MissingPanicsDoc, head_start(node), name))
+}
+
 /// Can `token` be part of a finding?
 fn is_candidate(token: &SyntaxToken) -> bool {
     match token.kind() {
-        SyntaxKind::BYTE => true,
+        SyntaxKind::BYTE | SyntaxKind::RETURN_KW => true,
         SyntaxKind::IDENT => match token.text() {
             "dbg" | "todo" => true,
             "panic" => wanted(Lint::Panic),
@@ -752,6 +834,8 @@ impl Arguments {
         let Some(tree) = self.parse(names.year) else { return };
         let (shift, parsed) = (tree.shift, tree.parsed);
         let mut scopes: Vec<(SyntaxNode, Scope)> = Vec::new();
+        // Of the bodies that the walk is in, the `return`s that aren't needed and that it hasn't come to.
+        let mut returns: HashSet<SyntaxNode> = HashSet::new();
         let mut nested = std::mem::take(&mut self.nested).into_iter().peekable();
         for event in tree.root.preorder_with_tokens() {
             let node = match event {
@@ -777,7 +861,16 @@ impl Arguments {
             if let Some(scope) = self.scope_of(&node, scope) {
                 scopes.push((node.clone(), scope));
             }
-            let Some((lint, start, message)) = finder(&node, call, names) else { continue };
+            let is_body = returns::is_a_body(&node) || (node.kind() == SyntaxKind::FN && hands_on_items(&self.name));
+            if finder.returns && is_body && tree.is_sound(&node) {
+                metered("needless_return", || returns::in_any_body(&node, &mut |_, at, _| _ = returns.insert(at.clone())));
+            }
+            let found = if returns.remove(&node) {
+                Some((Lint::NeedlessReturn, head_start(&node), returns::MESSAGE))
+            } else {
+                (finder.of)(&node, call, names)
+            };
+            let Some((lint, start, message)) = found else { continue };
             let borrows = BORROWS_ARGUMENTS.contains(&self.name.as_str());
             let skipped = match lint {
                 Lint::ByteCharSlices => match parsed {
@@ -785,7 +878,7 @@ impl Arguments {
                     Parsed::Body => false,
                     Parsed::WithErrors => is_before_an_arrow(&node) || (borrows && node.kind() == SyntaxKind::ARRAY_EXPR),
                 },
-                Lint::Panic | Lint::PanicInResultFn | Lint::Todo | Lint::Unimplemented | Lint::Unreachable => {
+                Lint::PanicInResultFn => {
                     let expression = node.parent().filter(|p| p.kind() == SyntaxKind::MACRO_EXPR);
                     hands_on_values(&self.name) && expression.is_some_and(|e| is_whole_argument(&e))
                 }
@@ -847,6 +940,13 @@ struct Tree {
 }
 
 impl Tree {
+    /// Did the parser read `node` without an error, so that what is last in it is?
+    fn is_sound(&self, node: &SyntaxNode) -> bool {
+        let range = node.text_range();
+        let error = self.errors.get(self.errors.partition_point(|e| *e < range.start()));
+        error.is_none_or(|e| *e >= range.end())
+    }
+
     /// Whether the tree says what the attribute `i` of the arguments' `attrs` is on: the `{ .. }` it is in, with statements,
     /// arms or items, has no error. Other errors may be the macro's own syntax around it, as in `cfg_if!`'s `if #[cfg(a)]`.
     fn knows(&self, attrs: &[Attribute], i: usize) -> bool {
@@ -1209,6 +1309,7 @@ mod tests {
     #[test]
     fn a_constant_s_unwrap_counts_when_clippy_toml_says_so() {
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         config.set(Lint::UnwrapUsed, Level::Warn);
         let src = "const A: u8 = O.unwrap();\nid! { const B: u8 = O.unwrap(); }\nstatic C: [u8; O.unwrap()] = [O.unwrap()];\nid! { enum E { A = O.unwrap() } }\n";
         let lines = |config: &Config| lint_source(src, config).iter().map(|f| f.line).collect::<Vec<_>>();

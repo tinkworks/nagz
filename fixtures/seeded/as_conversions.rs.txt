@@ -90,6 +90,20 @@ fn gone(x: u8) -> u16 {
     x as u16
 }
 
+#[cfg_attr(unix, cfg(not(windows)))]
+fn given(x: u8) -> u16 {
+    #[cfg_attr(unix, cfg(windows))]
+    let a = x as u16;
+    #[cfg_attr(windows, cfg(any()))]
+    let a = x as u16; //~ clippy::as_conversions
+    a
+}
+
+#[cfg_attr(all(), cfg_attr(unix, cfg(any())))]
+fn given_and_gone(x: u8) -> u16 {
+    x as u16
+}
+
 #[cfg(test)]
 mod tests {
     fn helper(x: u8) -> u16 {

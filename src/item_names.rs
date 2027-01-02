@@ -14,7 +14,7 @@ use crate::syntax::uses::mentions::includes;
 use crate::texts::Texts;
 use crate::{Config, Finding, Lint};
 use ra_ap_syntax::ast::{self, HasName, HasVisibility, VisibilityKind};
-use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -141,6 +141,7 @@ fn enum_variant_names(e: &ast::Enum, out: &mut Vec<Candidate>) {
                 via: Via::Item,
                 traits: Vec::new(),
                 hides: Vec::new(),
+                asks: None,
                 unbuilt: None,
                 spare: true,
             });
@@ -156,6 +157,7 @@ fn enum_variant_names(e: &ast::Enum, out: &mut Vec<Candidate>) {
                 via: Via::Item,
                 traits: Vec::new(),
                 hides: Vec::new(),
+                asks: None,
                 unbuilt: None,
                 spare: true,
             });
@@ -171,6 +173,7 @@ fn enum_variant_names(e: &ast::Enum, out: &mut Vec<Candidate>) {
             via: Via::Item,
             traits: Vec::new(),
             hides: Vec::new(),
+            asks: None,
             unbuilt: None,
             spare: true,
         });
@@ -254,6 +257,7 @@ fn upper_case_name(node: &SyntaxNode, name: &ast::Name, out: &mut Vec<Candidate>
         via: Via::Item,
         traits: Vec::new(),
         hides: Vec::new(),
+        asks: None,
         unbuilt: None,
         spare: true,
     });
@@ -300,6 +304,7 @@ fn manual_non_exhaustive(s: &ast::Struct, out: &mut Vec<Candidate>) {
             via: Via::Item,
             traits: Vec::new(),
             hides: Vec::new(),
+            asks: None,
             unbuilt: None,
             spare: false,
         });
@@ -349,6 +354,7 @@ fn manual_non_exhaustive_enum(e: &ast::Enum, out: &mut Vec<Candidate>) {
         via: Via::Item,
         traits: Vec::new(),
         hides: Vec::new(),
+        asks: None,
         unbuilt: Some((bare(name.text()).to_string(), bare(variant_name.text()).to_string())),
         spare: false,
     });
@@ -395,7 +401,7 @@ pub(crate) fn built_in<'p>(files: impl IntoIterator<Item = &'p Path>, variant: &
         if !text.contains(variant) && !includes(&text) {
             continue;
         }
-        let file = SourceFile::parse(&text, Edition::Edition2024).tree();
+        let Some(file) = crate::nesting::tree(&text) else { return Built { any: true, ..built } };
         for token in file.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| t.kind() == SyntaxKind::IDENT) {
             match (bare(token.text()) == variant).then(|| builds(&token)).flatten() {
                 Some(Builds::Of(enumeration)) => drop(built.enums.insert(enumeration)),
@@ -460,11 +466,39 @@ fn is_pub(field: &impl HasVisibility) -> bool {
 
 // --- module_inception ---
 
+const INCEPTION: &str = "module has the same name as its containing module";
+
+/// Is a module `name` a finding in the module `parent`?
+pub(crate) fn is_a_finding_in(krate: &Crate<'_>, parent: usize, name: &str, config: &Config) -> bool {
+    let module = &krate.modules[parent];
+    let may_be = parent != 0 && !module.block && module.name == name;
+    may_be && (!config.items.allow_private_module_inception || is_public(krate, parent))
+}
+
+/// The module `node` that a macro's call gives: a finding where the module that it is in has its name, which only the crate knows.
+pub(crate) fn inception_by_a_call(node: &SyntaxNode, out: &mut Vec<Candidate>) {
+    let Some(name) = ast::Module::cast(node.clone()).and_then(|m| m.name()) else { return };
+    let via = Via::InOneNamed(bare(name.text()).to_string());
+    out.push(Candidate {
+        lint: Lint::ModuleInception,
+        node: node.clone(),
+        start: head_start(node),
+        message: INCEPTION.into(),
+        when: When::Always,
+        via,
+        traits: Vec::new(),
+        hides: Vec::new(),
+        asks: None,
+        unbuilt: None,
+        spare: true,
+    });
+}
+
 /// Every `mod a { mod a {} }` of a crate: a module that has the name of the one it is in. The outer one is not the root
 /// and not a block, and is `pub` unless `allow-private-module-inception` says a private one is fine.
 pub(crate) fn module_inception(krate: &Crate<'_>, config: &Config, out: &mut Vec<(PathBuf, Finding)>) {
     for (parent, module) in krate.modules.iter().enumerate() {
-        if parent == 0 || module.block || module.name.is_empty() {
+        if module.name.is_empty() || !is_a_finding_in(krate, parent, module.name, config) {
             continue;
         }
         for (i, item) in module.items.iter().enumerate() {
@@ -472,20 +506,15 @@ pub(crate) fn module_inception(krate: &Crate<'_>, config: &Config, out: &mut Vec
             if bare(&m.name) != module.name {
                 continue;
             }
-            let private_ok = config.items.allow_private_module_inception && !is_public(krate, parent);
-            if private_ok {
-                continue;
-            }
             for &child in module.children.get(&i).into_iter().flatten() {
                 let child = &krate.modules[child];
                 let levels = crate::gated::levels_of(krate, config, Lint::ModuleInception, child, &Attrs::default());
                 let At { line, column } = m.head;
-                let message = "module has the same name as its containing module";
                 crate::work::found(Lint::ModuleInception);
                 out.extend(levels.into_iter().map(|level| {
                     (
                         module.file.to_path_buf(),
-                        Finding { lint: Lint::ModuleInception, level, line, column, message: message.into(), suggestion: None },
+                        Finding { lint: Lint::ModuleInception, level, line, column, message: INCEPTION.into(), suggestion: None },
                     )
                 }));
             }
@@ -503,12 +532,12 @@ pub(crate) fn inception_in_a_body(node: &SyntaxNode, config: &Config, sink: &mut
     let (Some(a), Some(b)) = (inner.name(), outer.name()) else { return };
     let private_ok = config.items.allow_private_module_inception && !is_pub(&outer);
     if bare(a.text()) == bare(b.text()) && !private_ok {
-        sink(Lint::ModuleInception, node, head_start(node), "module has the same name as its containing module".into());
+        sink(Lint::ModuleInception, node, head_start(node), INCEPTION.into());
     }
 }
 
 /// Is the module `m` declared `pub`? The root is.
-fn is_public(krate: &Crate<'_>, m: usize) -> bool {
+pub(crate) fn is_public(krate: &Crate<'_>, m: usize) -> bool {
     let Some(parent) = krate.modules[m].parent else { return true };
     krate.modules[parent]
         .children

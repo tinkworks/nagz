@@ -1,0 +1,142 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::renamed_function_params)]
+
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::ops::{Add, AddAssign, Index};
+
+struct A(u8);
+
+impl fmt::Display for A {
+    fn fmt(&self, fmt: &mut fmt::Formatter) -> fmt::Result { Ok(()) } //~ clippy::renamed_function_params
+}
+
+impl fmt::Debug for A {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { Ok(()) }
+}
+
+impl PartialEq for A {
+    fn eq(&self, rhs: &Self) -> bool { true } //~ clippy::renamed_function_params
+    fn ne(&self, other: &Self) -> bool { true }
+}
+
+impl Hash for A {
+    fn hash<H: Hasher>(&self, hasher: &mut H) {} //~ clippy::renamed_function_params
+    fn hash_slice<H: Hasher>(
+        a: &[Self], //~ clippy::renamed_function_params
+        b: &mut H,
+    ) {}
+}
+
+impl Add for A {
+    type Output = A;
+    fn add(self, other: A) -> A { other } //~ clippy::renamed_function_params
+}
+
+impl AddAssign<u8> for A {
+    fn add_assign(&mut self, mut other: u8) {} //~ clippy::renamed_function_params
+}
+
+impl Index<usize> for A {
+    type Output = u8;
+    fn index(&self, i: usize) -> &u8 { &self.0 } //~ clippy::renamed_function_params
+}
+
+impl std::io::Write for A {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> { Ok(1) } //~ clippy::renamed_function_params
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+impl std::io::Read for A {
+    fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> { Ok(1) }
+}
+
+impl Iterator for A {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> { None }
+    fn nth(&mut self, count: usize) -> Option<u8> { None } //~ clippy::renamed_function_params
+}
+
+impl Extend<u8> for A {
+    fn extend<I: IntoIterator<Item = u8>>(&mut self, items: I) {} //~ clippy::renamed_function_params
+}
+
+impl FromIterator<u8> for A {
+    fn from_iter<I: IntoIterator<Item = u8>>(_: I) -> A { A(1) }
+}
+
+impl Clone for A {
+    fn clone(&self) -> A { A(1) }
+    fn clone_from(&mut self, a: &A) {} //~ clippy::renamed_function_params
+}
+
+impl From<u8> for A {
+    fn from(a: u8) -> A { A(a) }
+}
+
+impl std::str::FromStr for A {
+    type Err = ();
+    fn from_str(text: &str) -> Result<A, ()> { Err(()) }
+}
+
+impl TryFrom<&str> for A {
+    type Error = ();
+    fn try_from(text: &str) -> Result<A, ()> { Err(()) }
+}
+
+trait Own {
+    fn one(&self, a: u8, b: u8);
+    fn two(a: u8, _b: u8, _: u8) {}
+    fn three(&self, (a, b): (u8, u8), c: u8) {}
+    fn four(self: Box<Self>, a: u8);
+}
+
+impl Own for A {
+    fn one(&self, c: u8, d: u8) {} //~ clippy::renamed_function_params
+    fn two(b: u8, c: u8, d: u8) {} //~ clippy::renamed_function_params
+    fn three(&self, x: (u8, u8), y: u8) {} //~ clippy::renamed_function_params
+    fn four(self: Box<Self>, _a: u8) {}
+}
+
+impl Own for u8 {
+    fn one(&self, a: u8, c: u8) {} //~ clippy::renamed_function_params
+    fn two(_c: u8, b: u8, _: u8) {}
+    fn three(&self, (x, y): (u8, u8), c: u8) {}
+    fn four(self: Box<Self>, (b): u8) {} //~ clippy::renamed_function_params
+}
+
+impl<T: Copy> Own for Vec<T> {
+    fn one(&self, a: u8, b: u8) {}
+    fn four(self: Box<Self>, a: u8) {}
+}
+
+impl A {
+    fn one(&self, c: u8, d: u8) {}
+}
+
+mod own {
+    pub trait Display {
+        fn fmt(&self, a: u8);
+    }
+    impl Display for u8 {
+        fn fmt(&self, a: u8) {}
+    }
+    impl Display for u16 {
+        fn fmt(&self, f: u8) {} //~ clippy::renamed_function_params
+    }
+    impl super::Own for u16 {
+        fn one(&self, x: u8, b: u8) {} //~ clippy::renamed_function_params
+        fn four(self: Box<Self>, a: u8) {}
+    }
+}
+
+fn in_a_body() {
+    struct B;
+    impl PartialOrd<B> for B {
+        fn partial_cmp(&self, b: &B) -> Option<std::cmp::Ordering> { None } //~ clippy::renamed_function_params
+    }
+    impl PartialEq for B {
+        fn eq(&self, other: &B) -> bool { true }
+    }
+}

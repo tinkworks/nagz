@@ -19,7 +19,9 @@ mod recursion;
 mod renames;
 mod under;
 pub(crate) mod unused_async;
-mod unused_self;
+pub(crate) mod unused_self;
+
+pub(crate) use paths::is_primitive;
 
 #[cfg(feature = "types")]
 pub(crate) use disallowed::say as say_disallowed;
@@ -33,12 +35,35 @@ use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
+/// The lints of [`functions`].
+pub(super) const OF_FUNCTIONS: &[Lint] = &[
+    Lint::Exit,
+    Lint::OnlyUsedInRecursion,
+    Lint::SelfOnlyUsedInRecursion,
+    Lint::UnusedAsync,
+    Lint::UnusedAsyncTraitImpl,
+    Lint::UnusedSelf,
+];
+
+/// The lints of [`check`].
+pub(super) const OF_LISTS: &[Lint] = &[
+    Lint::AwaitHoldingInvalidType,
+    Lint::DisallowedFields,
+    Lint::DisallowedMethods,
+    Lint::DisallowedTypes,
+    Lint::MissingEnforcedImportRenames,
+];
+
+/// The kinds of node that [`functions`] is for.
+pub(super) fn wants_functions(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::CALL_EXPR | SyntaxKind::FN)
+}
+
 /// The kinds of node that [`check`] is for.
 pub(super) fn wants(kind: SyntaxKind) -> bool {
     matches!(
         kind,
-        SyntaxKind::CALL_EXPR
-            | SyntaxKind::PATH_EXPR
+        SyntaxKind::PATH_EXPR
             | SyntaxKind::METHOD_CALL_EXPR
             | SyntaxKind::PATH_TYPE
             | SyntaxKind::USE
@@ -47,14 +72,25 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
             | SyntaxKind::RECORD_PAT
             | SyntaxKind::LET_STMT
             | SyntaxKind::PARAM
-            | SyntaxKind::FN
     )
 }
 
-/// Run every lint of this module on `node` itself. `outside` is the macro call whose arguments `node` is in.
-pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+/// Run the lints on functions and what they do on `node` itself. `outside` is the macro call whose arguments `node` is in.
+pub(super) fn functions(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     match node.kind() {
         SyntaxKind::CALL_EXPR => metered("exit", || exit::check(node, outside, sink)),
+        SyntaxKind::FN if outside.is_none() => {
+            metered("unused_async", || unused_async::check(node, sink));
+            metered("unused_self", || unused_self::check(node, config, sink));
+            metered("only_used_in_recursion", || recursion::check(node, sink));
+        }
+        _ => {}
+    }
+}
+
+/// Run the lints on what a list of clippy.toml's names on `node` itself. `outside` is the macro call whose arguments `node` is in.
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    match node.kind() {
         SyntaxKind::PATH_EXPR | SyntaxKind::METHOD_CALL_EXPR => {
             metered("disallowed_methods", || disallowed::check(node, config, outside, sink));
             metered("disallowed_types", || listed::types(node, config, outside, sink));
@@ -64,11 +100,6 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         SyntaxKind::FIELD_EXPR | SyntaxKind::RECORD_PAT => metered("disallowed_fields", || listed::fields(node, config, outside, sink)),
         SyntaxKind::LET_STMT | SyntaxKind::PARAM => {
             metered("await_holding_invalid_type", || awaits::check(node, config, outside, sink));
-        }
-        SyntaxKind::FN if outside.is_none() => {
-            metered("unused_async", || unused_async::check(node, sink));
-            metered("unused_self", || unused_self::check(node, config, sink));
-            metered("only_used_in_recursion", || recursion::check(node, sink));
         }
         _ => {}
     }
@@ -241,7 +272,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              parameter that isn't a tuple; a function with a `cfg` in it"
         }
         Lint::Exit => {
-            "a call in code that a macro writes, such as the body of a `macro_rules!`, and a path through a type alias or a glob that isn't std's"
+            "a call that a macro that nagz can't expand writes, or that a macro writes without the function around it, and a path through a type alias or a glob that isn't std's"
         }
         Lint::UnusedAsync => {
             "a function that another file may name: any word of its name that is no call in a file of the crate counts as a use \
@@ -256,8 +287,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              macro that may take it apart or give it on to one that does (`m!(f ())`) and one that words beside each other in a call make, where they meet with a `_` \
              (`cat!(load_ a)`), whether the macro puts them together or not; a crate is silent too when it lacks the file of a `mod`, under a `cfg` that is off as well; not seen, and the function is reported: a name that a macro \
              puts together in another way (`cat!(load a)`), a string elsewhere that a macro makes a path of, what a macro writes by itself when its package isn't in the \
-             tree, is in a directory that isn't listed or is none that `path = ..` names, when it is in a file outside of the directory of that package's `lib.rs` (by a `#[path]` or an `include!`), or when it is called under another name (`use ext::m as n`); for a private function in a body, what a macro \
-             of another file writes there; a function that a macro or an attribute such as `#[tokio::main]` \
+             tree, is in a directory that isn't listed or is none that `path = ..` names, when it is in a file outside of the directory of that package's `lib.rs` (by a `#[path]` or an `include!`), or when it is called under another name (`use ext::m as n`); for a private function in a body, or one that a macro \
+             of another file or a library writes, what a macro of another file writes beside it; a function that a macro or an attribute such as `#[tokio::main]` \
              rewrites; the `.await` in the tokens of a macro counts, wherever the macro puts it"
         }
         Lint::UnusedAsyncTraitImpl => {
@@ -266,8 +297,9 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              the macro puts it"
         }
         Lint::UnusedSelf => {
-            "a `pub` method of a `pub` type, or of a type that isn't declared in the file, which is silent where clippy knows the type \
-             isn't exported; a use of `self` that is only in the tokens of a macro, which counts as a use"
+            "a `pub` method of a type that a macro may export, that isn't found in the crate or of another file than its `impl` in \
+             a body, or in a file that no `mod` reaches; a use of `self` that is only in the tokens of a macro, which counts \
+             as a use"
         }
         _ => "",
     }

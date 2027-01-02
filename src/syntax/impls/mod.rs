@@ -10,18 +10,20 @@ mod conversions;
 mod derives;
 mod functions;
 mod names;
-mod types;
+pub(super) mod types;
 mod written;
 
 #[cfg(test)]
 mod tests;
 
+pub(crate) use constructors::{Told, Types};
 pub(crate) use names::{HERE, raw, type_name};
 pub(crate) use written::{Renamed, Written, names_of};
 
+use super::restrictions::may_leave_out;
 use super::scope;
-use super::{Place, Sink, bare};
-use crate::gated::{Candidate, Implemented};
+use super::{OneBuild, Place, Sink, bare};
+use crate::gated::{self, Candidate, Implemented};
 use crate::source::own_attrs;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasGenericArgs};
@@ -33,7 +35,7 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
 }
 
 /// Run the lints of this module on `node`.
-pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, one_build: &OneBuild, sink: &mut Sink<'_>) {
     if outside.is_some() || !matches!(node.kind(), SyntaxKind::IMPL | SyntaxKind::FN) {
         return;
     }
@@ -48,8 +50,8 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
             return;
         }
         match name {
-            "PartialEq" | "PartialOrd" | "Ord" => derives::check(&imp, config, &mut sink),
-            "Borrow" => derives::hash_and_borrow(&imp, config, &mut sink),
+            "PartialEq" | "PartialOrd" | "Ord" => derives::check(&imp, config, one_build, &mut sink),
+            "Borrow" => derives::hash_and_borrow(&imp, config, one_build, &mut sink),
             "TryFrom" => conversions::infallible_try_from(&imp, &mut sink),
             _ => {}
         }
@@ -59,7 +61,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     }
 }
 
-/// The findings of `item` that wait for the crate: those that an `impl` in another file takes away.
+/// The findings of `item` that wait for the crate: those that an `impl` in another file takes away, or makes.
 pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
     let Some(imp) = ast::Impl::cast(item.clone()) else { return };
     if imp.trait_().is_some() {
@@ -69,6 +71,34 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
     } else {
         constructors::to_string(&imp, out);
     }
+}
+
+/// The methods of `item`, an inherent `impl`, that are a `to_string` and that a macro's call gives. What that writes doesn't show whether the `String` is
+/// the prelude's, so the crate says.
+pub(crate) fn to_string_by_a_call(item: &SyntaxNode, out: &mut Vec<Candidate>) {
+    let Some(imp) = ast::Impl::cast(item.clone()).filter(|i| i.trait_().is_none()) else { return };
+    let before = out.len();
+    constructors::to_string(&imp, out);
+    for candidate in &mut out[before..] {
+        candidate.asks = Some(Box::new(gated::Asks::Prelude("String".to_string())));
+    }
+}
+
+/// The findings of `item` as far as its file says in which builds the type has the `impl` that takes them away, or makes them: the methods
+/// of an inherent `impl` that are a `to_string`, and an `impl` of `Into` in a body. What waits for the crate is a candidate.
+pub(super) fn here(item: &SyntaxNode, config: &Config, one_build: &OneBuild, sink: &mut Sink<'_>) {
+    let Some(imp) = ast::Impl::cast(item.clone()) else { return };
+    if imp.trait_().is_none() {
+        constructors::to_string_here(&imp, config, one_build, sink);
+    } else if !gated::in_modules(item) && trait_name(&imp).is_some_and(|n| n == "Into") && !may_be_rewritten(item) {
+        // Where the `impl` is comes first: most are in a module, and a name costs more.
+        conversions::from_over_into_here(&imp, config, one_build, sink);
+    }
+}
+
+/// The name of the type that `imp`, which is for no trait, is for: that of the type itself where it is written as an alias.
+pub(crate) fn implementing(imp: &ast::Impl) -> Option<String> {
+    type_name(&types::aliased_adts(imp, types::unparen(imp.self_ty()?)).1)
 }
 
 /// Is `lint` one that [`candidates`] gives?
@@ -85,6 +115,18 @@ pub(crate) fn implemented(imp: &ast::Impl) -> Option<Implemented> {
     }
     let ty = crate::outline::type_path(imp.self_ty()).pop()?;
     Some(Implemented { of: of.to_string(), ty })
+}
+
+/// The path of the type that `imp`, in a module, is surely an `impl` of std's `Display` for, from that module. Empty where that isn't sure, and
+/// for one beside its type, which the file sees by itself.
+pub(crate) fn displayed(imp: &ast::Impl) -> Vec<String> {
+    let path = crate::outline::type_path(imp.self_ty().map(types::unparen));
+    // This is first: most are beside it, and what a name means is read of the whole scope.
+    let is_beside = matches!(path.as_slice(), [name] if types::has_adt_beside(imp.syntax(), name));
+    if is_beside || !gated::in_modules(imp.syntax()) || !implements(imp, super::Std::Display) || may_be_rewritten(imp.syntax()) {
+        return Vec::new();
+    }
+    path
 }
 
 /// The types that a `macro_rules!` may implement `Display` or `From` for by itself: the names after a `for`.
@@ -189,30 +231,89 @@ fn cfgs(node: &SyntaxNode) -> Vec<String> {
     own_attrs(node).filter_map(|a| crate::source::predicate(&a).map(str::to_string)).collect()
 }
 
-/// Is `node` in a build with the package's features, whatever its target is? What is under a `cfg` that is off, or that the
-/// target decides, may be code that clippy doesn't see.
-pub(crate) fn is_built(node: &SyntaxNode, config: &Config) -> bool {
-    let cfgs: Vec<String> = node.ancestors().flat_map(|n| cfgs(&n)).collect();
-    crate::cfg::surely_built(cfgs.iter(), &config.features)
+/// Those of `node` and of what it is in, in its file.
+fn cfgs_around(node: &SyntaxNode) -> Vec<String> {
+    node.ancestors().flat_map(|n| cfgs(&n)).collect()
 }
 
-/// Is what `other` is always there when `node` is? Its own `cfg`s, and those of what holds it and not `node`, are on.
-pub(super) fn is_there_with(other: &SyntaxNode, node: &SyntaxNode, config: &Config) -> bool {
+/// [`cfgs_around`], with a `test` for each `#[test]` on `node` or around it: rustc leaves such a function out of any other build.
+fn builds_around(node: &SyntaxNode) -> Vec<String> {
+    let of = |a: String| crate::source::predicate(&a).map(str::to_string).or_else(|| test_when(&a));
+    node.ancestors().flat_map(|n| own_attrs(&n)).filter_map(of).collect()
+}
+
+/// The predicate that `attribute` puts what it is on under by a `#[test]`, which a `cfg_attr` may give: only where its own predicate holds.
+fn test_when(attribute: &str) -> Option<String> {
+    if crate::source::is_test(attribute) {
+        return Some("test".to_string());
+    }
+    let (when, given) = crate::source::cfg_attr(attribute)?;
+    let test = given.into_iter().find_map(test_when)?;
+    Some(format!("any({test},not({when}))"))
+}
+
+/// May the build here with `cfg(test)`, or without it, as `test` says, have what is under all of `cfgs`? A feature or a name that something
+/// else may set is one that it may have.
+pub(crate) fn may_be_there(cfgs: &[String], test: bool, config: &Config) -> bool {
+    cfgs.iter().all(|when| config.surely_here(when, test) != Some(false))
+}
+
+/// Is `node` known to be in a build here? What is under a `cfg` that is off, or that isn't known, may be code that clippy doesn't
+/// see.
+pub(crate) fn is_built(node: &SyntaxNode, config: &Config) -> bool {
+    built_in(node, config).contains(&Some(true))
+}
+
+/// Is `node` in the build here without `cfg(test)`, and in the one with it, as far as its file says? `None` where that isn't known.
+pub(super) fn built_in(node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
+    built_under(std::iter::once(node), config)
+}
+
+/// [`built_in`], of what is in all of `nodes`, which may be of more than one tree.
+pub(super) fn built_under<'a>(nodes: impl Iterator<Item = &'a SyntaxNode>, config: &Config) -> [Option<bool>; 2] {
+    let attrs = nodes.flat_map(SyntaxNode::ancestors).flat_map(|n| own_attrs(&n));
+    kept_by(&attrs.filter(|a| may_leave_out(a)).collect::<Vec<_>>(), config)
+}
+
+/// Do the attributes of `nodes` themselves leave what is under all of them in those builds?
+pub(super) fn kept_by_its_own<'a>(nodes: impl Iterator<Item = &'a SyntaxNode>, config: &Config) -> [Option<bool>; 2] {
+    kept_by(&nodes.flat_map(own_attrs).filter(|a| may_leave_out(a)).collect::<Vec<_>>(), config)
+}
+
+/// Do the attributes `cfgs` leave what is under all of them in the build here without `cfg(test)`, and in the one with it?
+fn kept_by(cfgs: &[String], config: &Config) -> [Option<bool>; 2] {
+    [false, true].map(|test| {
+        let mut is_known = true;
+        for kept in cfgs.iter().map(|a| config.keeps(a, test)) {
+            if kept == Some(false) {
+                return kept;
+            }
+            is_known &= kept.is_some();
+        }
+        is_known.then_some(true)
+    })
+}
+
+/// Has the build here without `cfg(test)` `other` where it has `node`, and has the one with it? `None` where that isn't known.
+pub(super) fn there_with_in(other: &SyntaxNode, node: &SyntaxNode, config: &Config) -> [Option<bool>; 2] {
     let shared = other.ancestors().find(|a| a.text_range().contains_range(node.text_range()));
     let apart = other.ancestors().take_while(|a| Some(a) != shared.as_ref());
-    let on = |c: &String| [false, true].iter().all(|t| crate::cfg::holds_with(c, *t, &config.features) == Some(true));
-    apart.flat_map(|n| cfgs(&n)).all(|c| on(&c))
+    kept_by(&apart.flat_map(|n| own_attrs(&n)).filter(|a| may_leave_out(a)).collect::<Vec<_>>(), config)
 }
 
 /// Can an attribute on `node` or around it be a macro that writes other code than the file has? One of a file's own is no
 /// macro: `#![no_std]`, `#![feature(..)]`.
-fn may_be_rewritten(node: &SyntaxNode) -> bool {
-    let around = node.ancestors().filter(|n| n.kind() != SyntaxKind::SOURCE_FILE);
-    around.flat_map(|n| own_attrs(&n).collect::<Vec<_>>()).any(|a| !is_no_macro(&a))
+pub(crate) fn may_be_rewritten(node: &SyntaxNode) -> bool {
+    node.ancestors().filter(|n| n.kind() != SyntaxKind::SOURCE_FILE).any(|n| has_a_macro(&n))
+}
+
+/// Can an attribute on `node` itself be such a macro?
+pub(crate) fn has_a_macro(node: &SyntaxNode) -> bool {
+    own_attrs(node).any(|a| !is_no_macro(&a))
 }
 
 /// Is `attribute` one of the compiler's or a tool's, or what a derive of serde's reads? `#[unsafe(..)]` holds only the compiler's.
-fn is_no_macro(attribute: &str) -> bool {
+pub(crate) fn is_no_macro(attribute: &str) -> bool {
     let name = attribute.split(['(', '=']).next().unwrap_or_default();
     matches!(name, "derive" | "repr" | "serde" | "macro_use" | "path" | "unsafe")
         || ["clippy::", "rustfmt::", "diagnostic::"].iter().any(|tool| name.starts_with(tool))
@@ -223,28 +324,28 @@ fn is_no_macro(attribute: &str) -> bool {
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::DerivedHashWithManualEq | Lint::DeriveOrdXorPartialOrd => {
-            "a type that another file has, or an alias of one; a derive in a `cfg_attr`; a type and an `impl` of which a `cfg` may take \
-             one away; a type with the name of the derive (`struct Hash`); an \
+            "a type that another file has, or an alias of one, or one with parameters by an alias; a type or the trait's argument by a path (`self::A`), or by an import that leads through a module (`use m::A as B`), has no `self`, `super` or `crate` in front, or shares its name with another item under a `cfg`; a derive in a `cfg_attr`; a type or an `impl` under a `cfg` \
+             that isn't known to be on or off here; a type with the name of the derive (`struct Hash`); an \
              `impl` whose generic parameters aren't named as the type's are; an `impl` that a macro writes; either under an attribute that may be a macro"
         }
         Lint::ImplHashBorrowWithStrAndBytes => {
             "the `impl`s of `Borrow<str>`, `Borrow<[u8]>` and `Hash` have to be in one module of a file with the type, which has no \
-             generic parameters; an `impl` that a macro writes"
+             generic parameters; one of them or the type under a `cfg` that isn't known to be on or off here; an `impl` that a macro writes"
         }
         Lint::FromOverInto => {
             "an `impl` for a type that isn't a primitive, a reference, a tuple, an array, `String`, `Vec` or a type of the file; one with a \
              macro among its items; one that a macro writes; a type with the last name of one that has an `impl<T> From<T>`, or that a \
-             macro of the crate names, which is left alone; a name that a glob of another file of the crate may give (`use super::*`); a crate with a file that isn't found, or whose macros may load one from anywhere"
+             macro of the crate names, which is left alone, as is one whose `impl<T> From<T>` is under a `cfg` that isn't known to be on or off here; a name that a glob of another file of the crate may give (`use super::*`); a crate with a file that isn't found, or whose macros may load one from anywhere"
         }
         Lint::InfallibleTryFrom => {
             "an `impl` that an attribute may rewrite; an error that has no value but isn't written as `Infallible`, `!` or an `enum` of the file with no variants: an alias, a `struct` \
-             with such a field, a tuple; an `impl` under a `cfg` that a feature or a target decides; an `impl` that a macro writes"
+             with such a field, a tuple; an `impl` under a `cfg` that isn't known to be on here; an `impl` that a macro writes"
         }
         Lint::InherentToString | Lint::InherentToStringShadowDisplay => {
-            "a type that another file has, or an alias of `String`; a `String` where a glob of another file of the crate may give the name \
-             (`use super::*`); a type with a derive that isn't std's or serde's, or an attribute that may \
-             be a macro, which may give it a `Display`; a type whose `Display` is in another module or in a body, or that has generic parameters and a \
-             `Display`; a type with the last name of one that has a `Display` elsewhere in the crate, or that a call of a macro names; a crate with a \
+            "a type of another module that has parameters, that a macro writes, or of whose name its file has an alias too; an alias of `String`; a \
+             `String` where a glob may give the name: one of another crate, or of a module that has one or calls a macro in the place of an item, but for a `macro_rules!` of its file that is seen to write no type and no `use`; a type with a derive that isn't std's or serde's, or an attribute that may \
+             be a macro, which may give it a `Display`; a type whose `Display` is in a body of another module, or is written by a macro; a method in an `impl` for an alias that has parameters; an `impl` in a body for a type outside of it; one in a body where a glob may give the name `String`, whatever it gives; a type with parameters beside such a glob, where it or an alias that leads to it is under a `cfg` that the `impl` isn't under; a type under a `cfg` whose name an import has too, with the `Display` beside it; one that has generic \
+             parameters and a `Display`; a type or a `Display` under a `cfg` that isn't known to be on or off here; a type with the last name of one that has a `Display` elsewhere in the crate, or that a call of a macro names, but for a `macro_rules!` of its file where neither that nor the call names the trait or calls another macro; a method that a call gives a macro of another file or crate; a crate with a \
              file that isn't found, or whose macros may load one from anywhere"
         }
         Lint::ManualAsyncFn => {
@@ -252,11 +353,11 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              a function that an attribute may rewrite or a macro writes"
         }
         Lint::MustUseUnit => {
-            "a `must_use` in a `cfg_attr`; a function under a `cfg` that a feature or a target decides; a function that an attribute may rewrite or a macro writes"
+            "a `must_use` in a `cfg_attr`; a function under a `cfg` that isn't known to be on here; a function that an attribute may rewrite or a macro writes"
         }
         Lint::NewRetNoSelf => {
             "a result with a type in it that the file doesn't settle: an import that isn't of std, an alias, `impl Trait`, `dyn Trait`, \
-             an associated type, what an `async fn` gives; a type of the file whose parameter is left out for its default; an `impl` for a type that another file or module has, or for an alias of it; one under a `cfg` that a feature or a target decides; a function that an attribute may rewrite \
+             an associated type, what an `async fn` gives; a type of the file whose parameter is left out for its default; an `impl` for a type that another file or module has, or for an alias of it; one under a `cfg` that isn't known to be on here; a function that an attribute may rewrite \
              or a macro writes"
         }
         _ => {

@@ -9,9 +9,12 @@ use super::cfg_attrs::is_lint_level;
 use super::list::{Class, Entry, List};
 use super::meta::{Args, Inner, Meta};
 use crate::Lint;
+use crate::expansion::Expanded;
+use crate::lints::Within;
+use crate::source::head_start;
 use crate::syntax::Sink;
 use crate::work::counted;
-use ra_ap_syntax::{SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 
 /// The lints that read a lint attribute's list, on every item.
 pub(super) fn check(list: &List, owner: &SyntaxNode, sink: &mut Sink<'_>) {
@@ -78,46 +81,69 @@ fn is_semver(text: &str) -> bool {
         && build.is_none_or(|b| identifiers(b, true))
 }
 
-/// `#[allow(..)]` on a `use` or an `extern crate`, where it does nothing for the lints it doesn't name.
-pub(super) fn useless(list: &List, owner: &SyntaxNode, is_use: bool, sink: &mut Sink<'_>) {
-    let skip_unused_imports = list.entries.iter().any(|e| matches!(e, Entry::Attr { meta, .. } if meta.has_name("macro_use")));
-    for entry in &list.entries {
+/// `#[allow(..)]` on a `use` or an `extern crate`, where it does nothing for the lints it doesn't name. In what a macro writes, as `within` says, the finding
+/// is at the attribute, and [`place_of_a_useless_one`] says where the file has it.
+pub(super) fn useless(list: &List, owner: &SyntaxNode, (is_use, within): (bool, bool), sink: &mut Sink<'_>) {
+    let is_macro_use = |meta: &Meta| meta.has_name("macro_use");
+    let skip_unused_imports = list.entries.iter().any(|e| matches!(e, Entry::Attr { meta, .. } if is_macro_use(meta)))
+        || list.undecided.iter().any(|(_, meta)| is_macro_use(meta));
+    // Clippy stops at the first that an item like this may have, so nothing is said after one that may be there.
+    let ends = |meta: &Meta| ends_the_check(meta, is_use, skip_unused_imports);
+    let sure = list.undecided.iter().find(|(_, meta)| ends(meta)).map_or(list.entries.len(), |(before, _)| *before);
+    for entry in &list.entries[..sure] {
         let Entry::Attr { start, meta, class: Class::Kept, .. } = entry else { continue };
-        let Some(lints) = meta.list() else { continue };
-        if !meta.ident().is_some_and(is_lint_level) {
+        if meta.list().is_none() || !meta.ident().is_some_and(is_lint_level) {
             continue;
         }
-        for lint in lints {
-            if is_use {
-                let (namespace, name) = match lint {
-                    Inner::Meta(m) => match m.path.as_slice() {
-                        [name] => (None, Some(name.as_str())),
-                        [namespace, name] => (Some(namespace.as_str()), Some(name.as_str())),
-                        _ => (None, None),
-                    },
-                    Inner::Lit(_) => (None, None),
-                };
-                let (None | Some("clippy"), Some(name)) = (namespace, name) else { return };
-                let allowed = match namespace {
-                    None => USE_RUSTC.contains(&name),
-                    _ => USE_CLIPPY.contains(&name),
-                };
-                if allowed {
-                    return;
-                }
-            } else {
-                let word = |name: &str| matches!(lint, Inner::Meta(m) if is_word(m, name));
-                if (word("unused_imports") && skip_unused_imports) || word("unused_extern_crates") {
-                    return;
-                }
-            }
+        if ends(meta) {
+            return;
         }
-        if let Some(line) = first_line(owner, *start)
+        if within {
+            sink(Lint::UselessAttribute, owner, *start, "useless lint attribute".into());
+        } else if let Some(line) = first_line(owner, *start)
             && line.text.contains("#[")
         {
             sink(Lint::UselessAttribute, owner, line.start, "useless lint attribute".into());
         }
     }
+}
+
+/// Where the file `root` has the finding on a useless attribute that a macro writes: `start` is its place in what `made` has.
+///
+/// Of one that the call gives that is its line, like anywhere. Clippy looks for the line of one that the definition has at the call, so its finding is on the
+/// text between the two: it starts where the attribute ends, and is there only when that text has another attribute.
+pub(crate) fn place_of_a_useless_one(root: &SyntaxNode, made: &Expanded, start: TextSize) -> Option<TextSize> {
+    let token = made.root.token_at_offset(start).right_biased()?;
+    let attr = token.parent_ancestors().find(|n| n.kind() == SyntaxKind::ATTR)?;
+    let has_one = |text: &str| text.contains("#[");
+    if made.has(&attr, Within::Given) {
+        return first_line(root, made.in_file(start)?).filter(|line| has_one(&line.text)).map(|line| line.start);
+    }
+    // What a `cfg_attr` gives ends before that does.
+    let end = made.end_in_the_definition(&attr).filter(|_| start == attr.text_range().start())?;
+    let call = first_line(root, head_start(&made.call))?.start;
+    let between = TextRange::new(end.min(call), end.max(call));
+    has_one(&root.text().slice(between).to_string()).then(|| between.start())
+}
+
+/// Does the attribute `meta` set the level of a lint that a `use`, or an `extern crate`, may have for itself?
+fn ends_the_check(meta: &Meta, is_use: bool, skip_unused_imports: bool) -> bool {
+    if !meta.ident().is_some_and(is_lint_level) {
+        return false;
+    }
+    meta.list().into_iter().flatten().any(|lint| {
+        if !is_use {
+            let word = |name: &str| matches!(lint, Inner::Meta(m) if is_word(m, name));
+            return (word("unused_imports") && skip_unused_imports) || word("unused_extern_crates");
+        }
+        // A name that clippy doesn't read as a lint's ends it too.
+        let Inner::Meta(m) = lint else { return true };
+        match m.path.as_slice() {
+            [name] => USE_RUSTC.contains(&name.as_str()),
+            [namespace, name] => namespace != "clippy" || USE_CLIPPY.contains(&name.as_str()),
+            _ => true,
+        }
+    })
 }
 
 fn is_word(meta: &Meta, name: &str) -> bool {
@@ -149,6 +175,7 @@ const USE_CLIPPY: &[&str] = &[
     "single_component_path_imports",
     "disallowed_types",
     "unused_trait_names",
+    "allow_attributes",
 ];
 
 /// A line of the file without its indentation.

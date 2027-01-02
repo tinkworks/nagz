@@ -291,14 +291,14 @@ fn a_crate_root_s_forbid_beats_an_allow_on_an_item() {
 fn a_group_in_the_manifest_sets_its_lints_in_priority_order() {
     // clippy::restriction holds unwrap_used: the group turns it on, and the lint's own entry, later by priority, off.
     // clippy tells of the group on the command line too, once for each crate: `blanket_clippy_restriction_lints` is allowed, and
-    // so is `min_ident_chars`, which the code has findings of too.
+    // so are `implicit_return`, `min_ident_chars` and `missing_inline_in_public_items`, which the code has findings of too.
     let d = one_package(
-        "restriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\nmin_ident_chars = \"allow\"\n",
+        "restriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\nimplicit_return = \"allow\"\nmin_ident_chars = \"allow\"\nmissing_inline_in_public_items = \"allow\"\n",
     );
     d.write("a/src/lib.rs", UNWRAP);
     assert_eq!(found(&d), [("a/src/lib.rs".to_string(), Lint::UnwrapUsed)]);
     let d = one_package(
-        "restriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\nmin_ident_chars = \"allow\"\nunwrap_used = \"allow\"\n",
+        "restriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\nimplicit_return = \"allow\"\nmin_ident_chars = \"allow\"\nmissing_inline_in_public_items = \"allow\"\nunwrap_used = \"allow\"\n",
     );
     d.write("a/src/lib.rs", UNWRAP);
     assert_eq!(found(&d), []);
@@ -310,7 +310,7 @@ fn allow_unwrap_in_tests_in_clippy_toml_spares_test_code_only() {
     d.write("clippy.toml", "allow-unwrap-in-tests = true\n");
     d.write(
         "a/src/lib.rs",
-        "#[test]\nfn t() { Some(1u8).unwrap(); }\nfn helper() { Some(1u8).unwrap(); }\n#[cfg(test)]\nmod tests { fn h() { Some(1u8).unwrap(); } }\n",
+        "#[test]\nfn t() { Some(1u8).unwrap(); }\npub fn helper() { Some(1u8).unwrap(); }\n#[cfg(test)]\nmod tests { pub fn h() { Some(1u8).unwrap(); } }\n",
     );
     let report = lint_tree(d.path(), &Config::with_every_preview(), &mut Cache::default(), 2);
     let lines: Vec<u32> = report.findings.iter().map(|(_, f)| f.line).collect();
@@ -472,7 +472,7 @@ fn the_rust_version_is_the_members_own_or_the_workspaces_only_when_it_says_so() 
 #[test]
 fn lint_groups_priority_is_a_finding_of_each_crate_with_the_attributes_of_its_own_root() {
     let d = Dir::new();
-    d.write("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2021\"\n[lints.clippy]\nbyte_char_slices = \"warn\"\nall = { level = \"allow\", priority = 0 }\n");
+    d.write("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2021\"\n[lints.rust]\nunused = \"warn\"\ndead_code = \"allow\"\n[lints.clippy]\nall = { level = \"allow\", priority = 0 }\n");
     d.write("src/lib.rs", "");
     // The group allows the lint in the only crate: nothing is said.
     assert!(found(&d).is_empty(), "{:?}", found(&d));
@@ -482,11 +482,31 @@ fn lint_groups_priority_is_a_finding_of_each_crate_with_the_attributes_of_its_ow
 }
 
 #[test]
+fn what_is_said_of_a_package_is_in_its_own_manifest_and_wildcards_are_of_the_first_member() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[workspace]\nmembers = [\"z\", \"a\"]\n[workspace.dependencies]\nx = \"*\"\n");
+    for name in ["a", "z"] {
+        let manifest = format!("[package]\nname = \"{name}\"\n[features]\nno-{name} = []\n[dependencies]\nx.workspace = true\n");
+        d.write(&format!("{name}/Cargo.toml"), &manifest);
+        d.write(&format!("{name}/src/lib.rs"), "");
+    }
+    assert!(found(&d).is_empty(), "off by default: {:?}", found(&d));
+    d.write("a/src/lib.rs", "#![warn(clippy::cargo)]\n");
+    let at = |path: &str, lint| (path.to_string(), lint);
+    let want = [
+        at("a/Cargo.toml", Lint::NegativeFeatureNames),
+        at("z/Cargo.toml", Lint::NegativeFeatureNames),
+        at("z/Cargo.toml", Lint::WildcardDependencies),
+    ];
+    assert_eq!(found(&d), want);
+}
+
+#[test]
 fn a_target_that_needs_a_feature_that_is_off_is_not_a_crate_for_lint_groups_priority() {
     let d = Dir::new();
     let manifest = |default: &str| {
         format!(
-            "[package]\nname = \"a\"\nedition = \"2021\"\n[features]\nextra = []\ndefault = [{default}]\n[[bin]]\nname = \"b\"\npath = \"src/main.rs\"\nrequired-features = [\"extra\"]\n[lints.clippy]\nbyte_char_slices = \"warn\"\nall = {{ level = \"allow\", priority = 0 }}\n"
+            "[package]\nname = \"a\"\nedition = \"2021\"\n[features]\nextra = []\ndefault = [{default}]\n[[bin]]\nname = \"b\"\npath = \"src/main.rs\"\nrequired-features = [\"extra\"]\n[lints.rust]\nunused = \"warn\"\ndead_code = \"allow\"\n[lints.clippy]\nall = {{ level = \"allow\", priority = 0 }}\n"
         )
     };
     d.write("src/lib.rs", "");

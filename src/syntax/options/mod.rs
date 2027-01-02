@@ -47,7 +47,7 @@ pub(crate) fn keeps_its_type(node: &SyntaxNode, arg: &ast::Expr) -> bool {
     matches!(arg, ast::Expr::Literal(_))
         || matches!(
             ty::Cx::new(node, None).expr(arg),
-            Ty::Prim | Ty::Option(_) | Ty::Result(_) | Ty::Sure(_) | Ty::String | Ty::Vec(_) | Ty::Keyed(_) | Ty::Adt(_)
+            Ty::Prim | Ty::Option(_) | Ty::Result(_) | Ty::Sure(_) | Ty::String | Ty::Vec(_) | Ty::Keyed(..) | Ty::Adt(_)
         )
 }
 
@@ -113,6 +113,10 @@ mod tests {
             "fn f(x: Option<u32>) { x.and_then(|x| Some(x + 1)).unwrap_or(0); }",
             "struct Option<T>(T);\nfn f(x: Option<u32>) { x.map(|x| x + 1).unwrap_or(0); }",
             "macro_rules! m { () => { Some(1) } }\nfn f() { m!().map(|x| x + 1).unwrap_or(0); }",
+            // An `Option` where the type is `ignore`'s, and a `Result` where it is std's.
+            "use ignore::DirEntry;\nfn f(e: DirEntry) { e.file_type().map(|t| t.is_dir()).unwrap_or(false); }",
+            "fn f() { let e = g(); let t = e.file_type(); t.map(|t| t.is_dir()).unwrap_or(false); }",
+            "fn f(e: &Foo) -> Vec<u8> { e.file_type().map(g).unwrap_or_default() }",
         ] {
             assert_eq!(count(Lint::MapUnwrapOr, src), 0, "{src}");
         }

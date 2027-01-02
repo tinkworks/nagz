@@ -235,7 +235,8 @@ type Scopes = (SyntaxNode, HashMap<SyntaxNode, Rc<Scope>>);
 /// taken for new where a constant wouldn't compile, as after `let`, and where it is written `likeThis`, but for `kLikeThis`, which is how
 /// constants of C libraries are written.
 fn reading(node: &SyntaxNode, name: &str, own: &OwnMacros<'_>, outside: Option<&Place<'_>>) -> Reading {
-    let mut any = false;
+    // What is around the call of a macro isn't in what that writes.
+    let mut any = own.is_within();
     // What is in a macro's arguments is in a tree of its own, and then where the call is.
     let calls = std::iter::successors(outside, |p| p.outside).map(|p| p.call);
     for tree in std::iter::once(node).chain(calls) {
@@ -413,7 +414,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              associated type of an inherent `impl`, which is unstable; an item under a `cfg` that nagz can't tell to be off here, which is reported"
         }
         Lint::NonSnakeCase => {
-            "a name that a macro writes or that is in another macro's arguments; the crate's own name; a name alone in a pattern that can fail and that a glob of another module than the one around it, \
+            "a name that a macro that nagz can't expand writes or gets; the crate's own name; a name alone in a pattern that can fail and that a glob of another module than the one around it, \
              a macro or a `use` may give, which is left alone unless it is written `likeThis`; a unit struct of another module that `let` names by a glob, which \
              is taken for a variable; a name in capitals in a pattern of a file that an `include!` loads, which is left alone; a `no_mangle` in a `cfg_attr`, which counts whatever its predicate; an item under a `cfg` that nagz can't tell to be off here, which is reported"
         }

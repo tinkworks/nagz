@@ -1,0 +1,55 @@
+# A line ending in a mark is what real clippy is about: it gives no place for these, so the scoreboard finds the line by the message.
+[workspace]
+members = ["."]
+
+[workspace.package]
+repository = "https://example.com"
+keywords = []
+
+[workspace.dependencies]
+ryu = "*"
+
+[package] #~ clippy::cargo_common_metadata
+name = "manifest"
+version = "0.0.0"
+edition = "2024"
+description = "" #~ clippy::cargo_common_metadata
+repository.workspace = true
+keywords.workspace = true #~ clippy::cargo_common_metadata
+categories = [""] #~ clippy::cargo_common_metadata
+
+[features]
+default = []
+no-std = [] #~ clippy::negative_feature_names
+no_alloc = [] #~ clippy::negative_feature_names
+not-here = [] #~ clippy::negative_feature_names
+not_there = [] #~ clippy::negative_feature_names
+use-it = [] #~ clippy::redundant_feature_names
+use_them = [] #~ clippy::redundant_feature_names
+with-that = [] #~ clippy::redundant_feature_names
+with_this = [] #~ clippy::redundant_feature_names
+async-support = [] #~ clippy::redundant_feature_names
+sync_support = [] #~ clippy::redundant_feature_names
+"no-" = []
+"_support" = []
+north = []
+support = []
+nostd = []
+asked = ["dep:no-asked"]
+
+[dependencies]
+no-memchr = { package = "memchr", version = "2", optional = true } #~ clippy::negative_feature_names
+no-asked = { package = "scopeguard", version = "1", optional = true }
+itoa = "*" #~ clippy::wildcard_dependencies
+ryu = { workspace = true } #~ clippy::wildcard_dependencies
+fast = { package = "cfg-if", version = " x ", default-features = false } #~ clippy::wildcard_dependencies
+
+[dev-dependencies]
+itoa = "*"
+either = ">=1"
+
+[target.'cfg(unix)'.build-dependencies]
+autocfg = "X" #~ clippy::wildcard_dependencies
+
+[lints.clippy]
+cargo = "warn"

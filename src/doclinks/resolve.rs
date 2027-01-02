@@ -300,7 +300,7 @@ impl<'db> Resolver<'db> {
         // What another crate keeps private, rustc doesn't know about; rust-analyzer does.
         for len in 1..=segments.len() {
             let foreign = |m: hir::Module| m.krate(self.db) != module.krate(self.db);
-            let inside = len.checked_sub(1).map(&lookup).and_then(|p| p.types).map(|t| t.def);
+            let inside = len.checked_sub(1).map(lookup).and_then(|p| p.types).map(|t| t.def);
             if let Some(ModuleDefId::ModuleId(m)) = inside.filter(|_| len > 1 || kind != hir::PathKind::Plain)
                 && foreign(m.into())
                 && !public(&lookup(len), if len == segments.len() { ns } else { Ns::Types })

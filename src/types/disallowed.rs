@@ -33,7 +33,7 @@ use ra_ap_hir_ty::method_resolution::{CandidateId, InherentImpls, with_incoheren
 use ra_ap_hir_ty::next_solver::{Mutability, SimplifiedType, TyKind};
 use ra_ap_hir_ty::primitive::{FloatTy, IntTy, UintTy};
 use ra_ap_ide_db::RootDatabase;
-use ra_ap_ide_db::base_db::{Crate, CrateOrigin, LangCrateOrigin, SourceDatabase, all_crates};
+use ra_ap_ide_db::base_db::{Crate, CrateOrigin, LangCrateOrigin, SourceDatabase, TargetKind, all_crates};
 use ra_ap_syntax::ast::HasName;
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
 use std::collections::{HashMap, HashSet};
@@ -179,6 +179,9 @@ pub(crate) fn last(path: &str) -> &str {
     path.rsplit("::").next().unwrap_or(path)
 }
 
+/// The names by which a crate's package has its dev-dependencies, for the crates whose package has any: see [`super::load::Workspace::dev_only`].
+pub(super) type DevOnly = HashMap<Crate, HashSet<String>>;
+
 /// What the configured paths name, for each crate that is linted.
 #[derive(Default)]
 pub(super) struct Items(HashMap<Crate, Known>);
@@ -215,13 +218,15 @@ impl Items {
     }
 
     /// Looks up the paths of `wanted` for `crates`, and puts the other names of their items in it, and those of the proc macros.
-    pub(super) fn of(db: &RootDatabase, crates: &[Crate], wanted: &mut Wanted) -> Items {
+    pub(super) fn of(db: &RootDatabase, crates: &[Crate], dev_only: &DevOnly, wanted: &mut Wanted) -> Items {
         let mut out = Items::default();
-        if wanted.has_no_list() {
+        if wanted.is_empty() {
             return out;
         }
-        for &krate in crates {
-            let loaded = loaded(db, krate);
+        // Without a list only the names of the proc macros are asked for: they may write what any lint looks for.
+        let listing = if wanted.has_no_list() { &[] } else { crates };
+        for &krate in listing {
+            let loaded = loaded(db, krate, dev_only);
             let mut items: HashMap<CallableDefId, Vec<Arc<str>>> = HashMap::new();
             let mut names: HashMap<String, HashSet<Option<AdtId>>> = HashMap::new();
             let lookup = Lookup { db, krate, loaded: &loaded };
@@ -326,10 +331,11 @@ fn callable(db: &RootDatabase, item: ModuleDefId) -> Option<CallableDefId> {
 }
 
 /// The crates that rustc has loaded when it builds `krate`, which is the first.
-fn loaded(db: &RootDatabase, krate: Crate) -> Vec<Crate> {
+fn loaded(db: &RootDatabase, krate: Crate, dev_only: &DevOnly) -> Vec<Crate> {
     let is_lang = |k: Crate| k.data(db).origin.is_lang();
     // rust-analyzer gives each crate all of std's.
-    let mut names_std = krate.cfg_options(db).check(&ra_ap_cfg::CfgExpr::Atom(super::flag("test"))) == Some(true);
+    let is_test = krate.cfg_options(db).check(&ra_ap_cfg::CfgExpr::Atom(super::flag("test"))) == Some(true);
+    let mut names_std = is_test;
     let (mut out, mut lang) = (vec![krate], Vec::new());
     let mut next = 0;
     while let Some(&one) = out.get(next) {
@@ -340,7 +346,10 @@ fn loaded(db: &RootDatabase, krate: Crate) -> Vec<Crate> {
             continue;
         }
         names_std |= links_std(db, one);
-        for dep in &data.dependencies {
+        // A dependency is built without its tests, and only tests, examples and benches have the dev-dependencies.
+        let is_plain = next > 1 || (!is_test && matches!(data.target_kind, TargetKind::Lib { .. } | TargetKind::Bin));
+        let dev = dev_only.get(&one).filter(|_| is_plain);
+        for dep in data.dependencies.iter().filter(|dep| !dev.is_some_and(|dev| dev.contains(dep.name.as_str()))) {
             let to = if is_lang(dep.crate_id) { &mut lang } else { &mut out };
             if !to.contains(&dep.crate_id) {
                 to.push(dep.crate_id);
@@ -762,9 +771,9 @@ fn of_path(of: &Of<'_>, known: &Known, id: ExprId, path: &HirPath, out: &mut Fou
     }
 }
 
-/// Whether the `macro_rules!` `definition` of a crate that isn't linted may write one of the names.
+/// Whether a `macro_rules!` of a crate that isn't linted may write one of the names, or call a proc macro, which any lint may have something to say of.
 pub(super) fn is_named_by_others(db: &RootDatabase, crates: &[Crate], wanted: &Wanted) -> bool {
-    if wanted.has_no_list() {
+    if wanted.is_empty() {
         return false;
     }
     let is_definition = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF);

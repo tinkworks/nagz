@@ -1,0 +1,106 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::integer_division)]
+
+use std::num::NonZeroU32;
+use std::ops::Div;
+use std::time::Duration;
+
+const LIMIT: u32 = 10 / 3; //~ clippy::integer_division
+const COUNT: usize = 4;
+
+struct S {
+    a: u32,
+    all: Vec<i64>,
+}
+
+struct Own(u32);
+
+impl Div<u32> for Own {
+    type Output = Own;
+    fn div(self, by: u32) -> Own {
+        Own(self.0 / by) //~ clippy::integer_division
+    }
+}
+
+fn given(a: u8) -> usize {
+    a.into()
+}
+
+fn found(mut a: u32, b: i32, s: &S, all: &[u8]) {
+    a / 2; //~ clippy::integer_division
+    a / a; //~ clippy::integer_division
+    10 / 3; //~ clippy::integer_division
+    b / -2; //~ clippy::integer_division
+    (a) / (2); //~ clippy::integer_division
+    s.a / 2; //~ clippy::integer_division
+    s.all[0] / 2; //~ clippy::integer_division
+    s.all[s.all.len() / 2] / 2; //~ clippy::integer_division
+    a as u64 / 2; //~ clippy::integer_division
+    all.len() / 2; //~ clippy::integer_division
+    all.len() / COUNT; //~ clippy::integer_division
+    given(1) / 2; //~ clippy::integer_division
+    u32::MAX / a; //~ clippy::integer_division
+    (a + 1) / 2; //~ clippy::integer_division
+    a / 2 / 2; //~ clippy::integer_division
+    (a / 2) * 2; //~ clippy::integer_division
+    a.pow(2) / 2; //~ clippy::integer_division
+    a.min(3) / 2; //~ clippy::integer_division
+    LIMIT / 2; //~ clippy::integer_division
+    u32::from(1u8) / 2; //~ clippy::integer_division
+    (a << 1) / 2; //~ clippy::integer_division
+    1 / a; //~ clippy::integer_division
+    for i in 0..a {
+        i / 2; //~ clippy::integer_division
+    }
+    for i in (0..all.len()).rev() {
+        i / 2; //~ clippy::integer_division
+    }
+    let c = a;
+    c / 2; //~ clippy::integer_division
+    let d = 5;
+    d / 2; //~ clippy::integer_division
+    println!("{}", a / 2); //~ clippy::integer_division
+    assert_eq!(a / 2, 1); //~ clippy::integer_division
+    let e = |x: u8| x / 2; //~ clippy::integer_division
+    s.all.capacity() / 2; //~ clippy::integer_division
+    size_of::<S>() / 4; //~ clippy::integer_division
+    std::mem::align_of_val(&a) / 2; //~ clippy::integer_division
+    let f = &a;
+    (0..a).filter(|x| x / 2 == 0).map(|x| x / 3); //~ clippy::integer_division
+    (0..a).rev().any(|x| x / 3 == 1); //~ clippy::integer_division
+    *f / 2; //~ clippy::integer_division
+    #[allow(clippy::integer_division, clippy::integer_division_remainder_used)]
+    {
+        a / 2;
+    }
+}
+
+fn on_references(a: &u32, b: &mut u32, c: u32) {
+    a / 2;
+    a / a;
+    c / a;
+    c / &2;
+    *a / c; //~ clippy::integer_division
+    *b / c; //~ clippy::integer_division
+}
+
+fn remainders_and_assignments(mut a: u32, b: i32, c: &u32) {
+    a % 2;
+    b % 2;
+    a /= 2;
+    a %= 2;
+    a % c;
+    a % 2 == 0;
+}
+
+fn not_found(a: f32, b: Own, c: Duration, d: u32, e: NonZeroU32) {
+    a / 2.0;
+    b / 2;
+    c / 2;
+    c / d;
+    d * 2;
+    a % 2.0;
+    d as f32 / 2.0;
+    d.div_ceil(2);
+}

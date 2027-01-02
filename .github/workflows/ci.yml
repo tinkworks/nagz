@@ -82,12 +82,12 @@ jobs:
     steps:
       # The code, the pinned toolchain and the dependencies, at the same time. If only a cache fails, it
       # warns and the job goes on. The last steps save what it didn't find.
-      - uses: tinkworks/ci-setup@942d9da9bed2000b5e47b93f2f5128263db4f200 # v0.3.12
+      - uses: tinkworks/ci-setup@47f33f4cd833715c1a190d3557bb2b83438dd289 # v0.5.0
         id: setup
         with:
           sha: ${{ inputs.ref }}
           fetch-depth: 2 # a pull request's merge commit, and the main it was merged into
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: cargo-nextest@0.9.152
       - if: ${{ !inputs.test }}
@@ -139,16 +139,28 @@ jobs:
     # Without a cache it builds most of a rust-analyzer twice, for clippy and for the tests.
     timeout-minutes: 20
     steps:
-      - uses: tinkworks/ci-setup@942d9da9bed2000b5e47b93f2f5128263db4f200 # v0.3.12
+      - uses: tinkworks/ci-setup@47f33f4cd833715c1a190d3557bb2b83438dd289 # v0.5.0
         id: setup
         with:
           sha: ${{ inputs.ref }}
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: cargo-nextest@0.9.152
       - run: rustup component add rust-src
       - run: cargo clippy --locked --all-targets --features types --profile ci -- -D warnings
       - run: cargo nextest run --locked --features types --cargo-profile ci --profile ci -E 'binary(doclinks) + binary(types) + test(doclinks::) + test(types::)'
+      # nagz on its own source with types, by the binary that the tests above ran, in a target directory that the cache doesn't
+      # have. It fails as the step of the same name in `fixtures` does, and when it had no lint on types to answer.
+      - name: nagz --types on its own source
+        run: |
+          code=0
+          target/ci/nagz . --types -D warnings 2>"$RUNNER_TEMP/nagz.txt" || code=$?
+          cat "$RUNNER_TEMP/nagz.txt"
+          types=$(grep '^types: ' "$RUNNER_TEMP/nagz.txt") || { echo "::error::nagz loaded no types"; exit 1; }
+          echo "nagz --types on its own source: exit code $code, \`$types\`" >>"$GITHUB_STEP_SUMMARY"
+          exit "$code"
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/types
       # What tests left behind (ci-setup refuses an entry with a symlink that leads out of `target`), and the crates that
       # the job's builds no longer use: the builds above, named again, compile nothing.
       - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
@@ -171,12 +183,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: tinkworks/ci-setup@942d9da9bed2000b5e47b93f2f5128263db4f200 # v0.3.12
+      - uses: tinkworks/ci-setup@47f33f4cd833715c1a190d3557bb2b83438dd289 # v0.5.0
         id: setup
         with:
           sha: ${{ inputs.ref }}
           fetch-depth: 2 # a pull request's merge commit, and the main it was merged into
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: cargo-nextest@0.9.152
       # The stack limits of src/nesting.rs are for a debug build, where a call takes the most stack. The `ci` profile
@@ -241,7 +253,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: tinkworks/ci-setup@942d9da9bed2000b5e47b93f2f5128263db4f200 # v0.3.12
+      - uses: tinkworks/ci-setup@47f33f4cd833715c1a190d3557bb2b83438dd289 # v0.5.0
         id: setup
         with:
           sha: ${{ inputs.ref }}
@@ -281,7 +293,7 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref }}
           fetch-depth: 2 # a pull request's merge commit, and the main it was merged into
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: cargo-deny@0.22.2,cargo-shear@1.14.1,shellcheck@0.11.0,typos@1.53.0,zizmor@1.33.1
       - name: Install actionlint
@@ -328,7 +340,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: tinkworks/ci-verdict@4bb40437b427968cd2a293a695e306f2c0616395 # 0.4.3
+      - uses: tinkworks/ci-verdict@3e4dd8fd63238231b60cc9783d2bfa1ca71d59ba # v0.5.1
       - run: ci-verdict gate
         env:
           NEEDS: ${{ toJSON(needs) }}

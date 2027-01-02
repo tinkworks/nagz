@@ -89,7 +89,7 @@ pub(super) fn is_on() -> bool {
 
 /// Does `ask` say yes to the text of the last token in `node` that is no space or comment, or in its first child of the kind `within`? It reads the
 /// green tree: most nodes are looked at for nothing, and this makes none.
-fn ends_in(node: &SyntaxNode, within: Option<SyntaxKind>, ask: impl FnOnce(&str) -> bool) -> bool {
+pub(super) fn ends_in(node: &SyntaxNode, within: Option<SyntaxKind>, ask: impl FnOnce(&str) -> bool) -> bool {
     let mut at = node.green();
     if let Some(kind) = within {
         let Some(inner) = at.children().find(|c| SyntaxKind::from(c.kind().0) == kind).and_then(NodeOrToken::into_node) else {
@@ -107,7 +107,7 @@ fn ends_in(node: &SyntaxNode, within: Option<SyntaxKind>, ask: impl FnOnce(&str)
 }
 
 /// Has `node` a child of the kind `kind`?
-fn has_a(node: &SyntaxNode, kind: SyntaxKind) -> bool {
+pub(super) fn has_a(node: &SyntaxNode, kind: SyntaxKind) -> bool {
     node.green().children().any(|c| SyntaxKind::from(c.kind().0) == kind)
 }
 
@@ -217,7 +217,7 @@ fn on_a_number(call: &ast::MethodCallExpr, name: &str, outside: Option<&Place<'_
     let Some(receiver) = call.receiver() else { return false };
     let cx = Cx::new(call.syntax(), outside);
     let mut ty = cx.expr(&receiver).peeled();
-    while let Ty::Owner(inner) = ty {
+    while let Ty::Owner(inner, _) = ty {
         ty = inner.peeled();
     }
     match ty {
@@ -431,7 +431,7 @@ pub(super) fn debugs(call: &SyntaxNode, wrapper: &ast::CallExpr, place: &Place<'
 pub(super) const DEBUG: &str = "use of `Debug`-based formatting";
 
 /// Is there an `impl Debug` around `node`? One whose trait the file doesn't show is by its name.
-fn is_in_debug(node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
+pub(super) fn is_in_debug(node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
     around(node, outside).into_iter().filter_map(ast::Impl::cast).any(|imp| {
         let Some(ast::Type::PathType(of)) = imp.trait_() else { return false };
         let Some(path) = of.path() else { return false };
@@ -448,26 +448,23 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::BigEndianBytes | Lint::HostEndianBytes | Lint::LittleEndianBytes => {
             "a method of this name of a type that isn't a number, which is reported where nothing in the file shows the type; a number's where the file \
              has a function of this name and doesn't show the type, and a function of a number by a path (`core::primitive::u32`) or an alias that another file or crate has \
-             (`c_int::from_le_bytes`), which aren't; code under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` \
-             gives, which is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
+             (`c_int::from_le_bytes`), which aren't; code under a `cfg` in its file that isn't known to be on here, which is left alone; code that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         Lint::CreateDir => {
             "a call by a name that a glob of the crate's own gives, or by another name that a `use` in a body gives, or one in the arguments of a macro; code under a `cfg` in \
-             its file that is off or that the target decides, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in \
+             its file that isn't known to be on here, which is left alone; code that a macro writes or that is in \
              the arguments of a macro that isn't std's"
         }
         Lint::MapWithUnusedArgumentOverRanges => {
             "a closure that has the name of its parameter for something else, or in a string, which is left alone; code under a `cfg` in its file that \
-             is off or that the target decides, or that a `cfg_attr` gives, which is left alone; code that a macro writes or that is in the arguments \
-             of a macro that isn't std's"
+             isn't known to be on here, which is left alone; code that a macro that nagz can't expand writes or gets"
         }
         Lint::UseDebug => {
-            "a format string that a macro writes, such as `concat!`; a call that a macro writes or that is in the arguments of a macro that isn't std's; \
-             with `allow-print-in-tests`, one of a test in the arguments of another macro; code under a `cfg` in its file that is off or that the \
-             target decides, or that a `cfg_attr` gives, which is left alone"
+            "a format string that a macro writes, such as `concat!`; a call that a definition writes, or one of a macro that nagz can't expand; \
+             with `allow-print-in-tests`, one of a test in the arguments of another macro; code under a `cfg` in its file that isn't known to be on here, which is left alone"
         }
         _ => {
-            "code under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, which is left alone; code that a macro \
+            "code under a `cfg` in its file that isn't known to be on here, which is left alone; code that a macro \
              writes or that is in the arguments of a macro that isn't std's"
         }
     }

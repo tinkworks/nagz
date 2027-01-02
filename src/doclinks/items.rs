@@ -224,7 +224,7 @@ impl Seen {
         }
         let used = with_those_behind(db, used);
         let private_items = private_items || bin;
-        let tree = Tree::of(db, krate, |d| private_items || exported.contains(&d));
+        let tree = Tree::of(db, krate, private_items, |d| private_items || exported.contains(&d));
         Some(Seen { krate, exported, tree, used, private_items })
     }
 

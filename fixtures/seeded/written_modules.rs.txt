@@ -1,0 +1,36 @@
+// The `mod`s that a macro of the crate writes: their files have the levels and the `cfg`s of the place of the call, and those that the
+// macro writes around them (`write_modules` in src/tree.rs).
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::restriction)]
+#![warn(clippy::zero_prefixed_literal)]
+
+macro_rules! wm_as_given {
+    ($($i:item)*) => { $($i)* };
+}
+macro_rules! wm_quiet {
+    ($($i:item)*) => { $(#[allow(clippy::zero_prefixed_literal)] $i)* };
+}
+macro_rules! wm_nowhere {
+    ($($i:item)*) => { $(#[cfg(any())] $i)* };
+}
+// For the modules below.
+macro_rules! wm_const {
+    ($name:ident) => {
+        pub const $name: u32 = 0123; //~ clippy::zero_prefixed_literal
+    };
+}
+
+wm_as_given! {
+    pub mod wm_plain;
+}
+wm_quiet! {
+    pub mod wm_allowed;
+}
+// One in another, and the same the other way around.
+wm_nowhere! {
+    wm_as_given! { pub mod wm_switched_off; }
+}
+#[cfg(any())]
+wm_as_given! {
+    pub mod wm_off_by_the_call;
+}
+mod wm_calls;

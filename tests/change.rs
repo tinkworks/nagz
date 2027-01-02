@@ -58,6 +58,25 @@ const BODIES: &[&str] = &[
     "pub struct Instant;\nimpl Instant {\n    pub fn now() {}\n}\n",
     "pub mod p { pub struct Instant; }\n",
     "pub fn t() { p::Instant::now(); println!(\"{:?}\", p::x::Instant::now()); }\n",
+    // What one file defines and another calls by the name alone: a finding in the first.
+    "macro_rules! lead { ($($t:tt)*) => { pub const Z: u8 = 01; $($t)* } }\n",
+    "macro_rules! lead { ($($t:tt)*) => { pub const Z: u8 = 1; $($t)* } }\n",
+    "lead! { pub fn l(o: Option<u8>) -> u8 { return o.unwrap(); } }\n",
+    // And by a path.
+    "macro_rules! lead { ($($t:tt)*) => { pub const Z: u8 = 03; $($t)* } }\npub(crate) use lead;\n",
+    "macro_rules! lead { ($($t:tt)*) => { pub const Z: u8 = 3; $($t)* } }\npub(crate) use lead;\n",
+    "crate::x::lead! { pub fn l(o: Option<u8>) -> u8 { return o.unwrap(); } }\n",
+    "use crate::x::*;\nlead! { pub fn l(o: Option<u8>) -> u8 { return o.unwrap(); } }\n",
+    "#[macro_export]\nmacro_rules! tail { () => { pub const Y: u8 = 04; } }\n",
+    "crate::tail!();\n",
+    // What the first package's library does with what the second gives it.
+    "#[macro_export]\nmacro_rules! pass { ($($t:tt)*) => { $($t)* } }\n",
+    "#[macro_export]\nmacro_rules! pass { ($($t:tt)*) => {} }\n",
+    "p::pass! { pub const X: u8 = 05; }\n",
+    // What writes a `mod`, for this file or another: what the file below inherits hangs on the definition.
+    "macro_rules! hand { ($($i:item)*) => { $(#[allow(clippy::unwrap_used)] $i)* }; }\nmacro_rules! name { ($n:ident) => { mod $n; }; }\n",
+    "macro_rules! hand { ($($i:item)*) => { $(#[cfg(test)] $i)* }; }\nmacro_rules! name { ($n:ident) => { #[allow(clippy::todo)] mod $n; }; }\n",
+    "macro_rules! hand { ($($i:item)*) => { $($i)* }; }\npub(crate) use hand;\n",
     // What a build script may turn on, for a lint that says nothing where it doesn't.
     OLD,
     "#[cfg(docsrs)]\npub mod d {\n    pub mod d {}\n    pub unsafe fn u() {}\n    pub async fn rest() {}\n}\n",
@@ -71,6 +90,9 @@ const HEADS: &[&str] = &[
     "#![allow(clippy::unwrap_used)]\n",
     "#![warn(clippy::todo)]\n",
     "#![warn(clippy::unused_async)]\n",
+    "#![warn(clippy::cargo)]\n",
+    "#![allow(clippy::lint_groups_priority)]\n",
+    "#![warn(clippy::lint_groups_priority)]\n",
     "#![deny(clippy::dbg_macro)]\n",
     "#![cfg(test)]\n",
     "#![cfg_attr(test, allow(clippy::unwrap_used))]\n",
@@ -87,6 +109,14 @@ const MODS: &[&str] = &[
     "mod x;\npub use x::*;\n",
     "mod x;\n#[path = \"x.rs\"]\nmod again;\n",
     "mod common;\n",
+    "macro_rules! lead { ($($t:tt)*) => { pub const Z: u8 = 02; $($t)* } }\nmod x;\nmod y;\n",
+    "#[macro_use]\nmod x;\nmod y;\n",
+    // By a macro of this file, of one before it, or by a path.
+    "macro_rules! hand { ($($i:item)*) => { $(#[allow(clippy::unwrap_used)] $i)* }; }\nhand! { mod x; mod y; }\n",
+    "#[macro_use]\nmod x;\nhand! { mod y; }\n",
+    "#[macro_use]\nmod y;\nname!(x);\n",
+    "hand! { mod x; }\n",
+    "mod y;\ncrate::y::hand! { mod x; }\n",
     "#[path = \"../../src/y/x.rs\"]\nmod up;\n",
     "#[path = \"../src/p.rs\"]\nmod p;\n",
     "#[cfg(unix)]\nmod x;\n",
@@ -112,6 +142,8 @@ const SCRIPTS: &[&str] = &[
 const SCRIPT_PATHS: &[&str] = &["a/build.rs", "a/b/s.rs"];
 
 const ROOTS: &[&str] = &[
+    BY_PATTERN,
+    ONE_PRIORITY,
     "[workspace]\nmembers = [\"a\", \"b\"]\n[workspace.lints.clippy]\nunwrap_used = \"warn\"\ntodo = \"warn\"\n",
     "[workspace]\nmembers = [\"a\", \"b\"]\n[workspace.lints.clippy]\nunwrap_used = \"warn\"\ntodo = \"deny\"\n",
     "[workspace]\nmembers = [\"a\", \"b\"]\n",
@@ -119,7 +151,16 @@ const ROOTS: &[&str] = &[
      [workspace.metadata.nagz]\nskip = [\"a/src/x\", \"a/src/p.rs\", \"a/tests\"]\n",
 ];
 
+/// The members come by a pattern, and what is said of one manifest is a finding of each crate that turns it on.
+const BY_PATTERN: &str = "[workspace]\nmembers = [\"*\"]\n[workspace.lints.clippy]\ncargo = { level = \"warn\", priority = -1 }\n";
+
+/// One of [`BY_PATTERN`] with a finding of its own, by the levels of every crate.
+const ONE_PRIORITY: &str =
+    "[workspace]\nmembers = [\"*\"]\n[workspace.lints.clippy]\ncargo = \"warn\"\ntodo = \"allow\"\nunwrap_used = \"warn\"\n";
+
 const PACKAGES: &[&str] = &[
+    "[package]\nname = \"r\"\nversion = \"1.0.0\"\n[features]\nno-x = []\n[dependencies]\nw = \"*\"\n",
+    "[package]\nname = \"s\"\n[features]\nuse-y = []\n[lints]\nworkspace = true\n",
     "[package]\nname = \"p\"\nedition = \"2021\"\n[lints]\nworkspace = true\n",
     "[package]\nname = \"p\"\n[lints]\nworkspace = true\n",
     "[package]\nname = \"p\"\n[lints.clippy]\nunwrap_used = \"allow\"\ntodo = \"warn\"\n",
@@ -428,6 +469,90 @@ fn a_change_adds_what_the_full_runs_differ_by_when_only_a_build_script_changes()
     }
 }
 
+/// What is said of the manifests is a finding of every crate that turns it on, also of one that the change doesn't reach. A third package
+/// comes and goes by the pattern in the root's manifest, which doesn't change.
+#[test]
+fn a_change_adds_what_the_full_runs_differ_by_when_members_come_and_go() {
+    let (cases, seed) = cases_and_seed();
+    let cases = cases / 2;
+    eprintln!("change test, members: {cases} cases, PBT_SEED={seed}");
+    let (mut rng, config) = (Rng(seed), Config::with_every_preview());
+    let third = |rng: &mut Rng, files: &mut BTreeMap<PathBuf, String>| {
+        files.retain(|path, _| !path.starts_with("c"));
+        if rng.chance(60) {
+            files.insert(PathBuf::from("c/Cargo.toml"), rng.pick(PACKAGES).replace("name = \"", "name = \"c"));
+            files.insert(PathBuf::from(rng.pick(&["c/src/lib.rs", "c/tests/t.rs"])), rng.pick(HEADS).to_string());
+        }
+    };
+    for case in 0..cases {
+        let mut base = workspace(&mut rng);
+        base.insert(PathBuf::from("Cargo.toml"), rng.pick(&[BY_PATTERN, ONE_PRIORITY, "[workspace]\nmembers = [\"*\"]\n"]).to_string());
+        third(&mut rng, &mut base);
+        let mut head = if rng.chance(50) { edit(&mut rng, &base) } else { base.clone() };
+        third(&mut rng, &mut head);
+        let [scoped, full] = scoped_and_full(&config, &base, &head);
+        assert_eq!(scoped, full, "seed {seed}, case {case}\nbase {base:#?}\nhead {head:#?}");
+    }
+}
+
+/// A new member has the old findings of the others too, which were there before it.
+#[test]
+fn a_new_member_adds_what_is_said_of_its_own_manifest_alone() {
+    let package =
+        |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\n[features]\nno-{name} = []\n[lints]\nworkspace = true\n");
+    let mut was = BTreeMap::from([(PathBuf::from("Cargo.toml"), BY_PATTERN.replace('*', "crates/*"))]);
+    for name in ["a", "c"] {
+        was.insert(PathBuf::from(format!("crates/{name}/Cargo.toml")), package(name));
+        was.insert(PathBuf::from(format!("crates/{name}/src/lib.rs")), String::new());
+    }
+    let mut now = was.clone();
+    now.insert(PathBuf::from("crates/new/Cargo.toml"), package("new"));
+    now.insert(PathBuf::from("crates/new/src/lib.rs"), String::new());
+    let [scoped, full] = both_ways(&was, &now);
+    assert_eq!(scoped, full);
+    assert!(!scoped.is_empty() && scoped.iter().all(|at| at.starts_with("crates/new/Cargo.toml:")), "{scoped:?}");
+}
+
+/// A group in the root's manifest with the priority of a lint is there before a member that comes by the pattern (#435), and is new when
+/// the new member has it at another level: then it is shown at both, as a change says how many a place has and not which.
+#[test]
+fn a_new_member_adds_what_is_said_of_the_root_s_manifest_only_at_a_level_of_its_own() {
+    let root = "[workspace]\nmembers = [\"crates/*\"]\n[workspace.lints.rust]\nunused = \"warn\"\ndead_code = \"allow\"\n";
+    let package = |name: &str| {
+        let manifest = format!("[package]\nname = \"{name}\"\n[lints]\nworkspace = true\n");
+        (PathBuf::from(format!("crates/{name}/Cargo.toml")), manifest)
+    };
+    let was = BTreeMap::from([
+        (PathBuf::from("Cargo.toml"), root.to_string()),
+        package("a"),
+        (PathBuf::from("crates/a/src/lib.rs"), String::new()),
+    ]);
+    let full = lint_located(&memory(&was), &Config::with_every_preview(), &mut Cache::default(), 1);
+    assert_eq!(full.len(), 1, "the finding is there before the change");
+    for (head, want) in [("", vec![]), ("#![warn(clippy::lint_groups_priority)]\n", vec!["Cargo.toml:clippy::lint_groups_priority"; 2])] {
+        let mut now = was.clone();
+        now.extend([package("new"), (PathBuf::from("crates/new/src/lib.rs"), head.to_string())]);
+        assert_eq!(both_ways(&was, &now), [want.clone(), want], "{head}");
+    }
+}
+
+/// Only a crate that the change doesn't reach turns the lint on.
+#[test]
+fn a_feature_is_a_finding_of_a_crate_of_another_package() {
+    let manifest = |name: &str, more: &str| (PathBuf::from(format!("{name}/Cargo.toml")), format!("[package]\nname = \"{name}\"\n{more}"));
+    let was = BTreeMap::from([
+        (PathBuf::from("Cargo.toml"), "[workspace]\nmembers = [\"a\", \"b\"]\n".to_string()),
+        manifest("a", ""),
+        (PathBuf::from("a/src/lib.rs"), "#![warn(clippy::negative_feature_names)]\n".to_string()),
+        manifest("b", ""),
+        (PathBuf::from("b/src/lib.rs"), String::new()),
+    ]);
+    let mut now = was.clone();
+    now.extend([manifest("b", "[features]\nno-x = []\n")]);
+    let want = ["b/Cargo.toml:clippy::negative_feature_names".to_string()];
+    assert_eq!(both_ways(&was, &now), [want.clone(), want]);
+}
+
 /// Each of `cases` edits, linted as a change and by two full runs, with `skip` left out.
 fn changes_and_full_runs(cases: usize, seed: u64, skip: &[&str]) {
     // Shown when a lint panics too, where no assert message carries it: `PBT_SEED={seed}` replays the run.
@@ -676,7 +801,7 @@ fn with_macros(files: &[(&str, &str)]) -> BTreeMap<PathBuf, String> {
     let mut all: BTreeMap<PathBuf, String> = [
         (
             "a/Cargo.toml",
-            package("a", "[dependencies]\next.path = \"../ext\"\npm.path = \"../pm\"\n[lints.clippy]\nunused_async = \"warn\"\n"),
+            package("a", "[dependencies]\next.path = \"../ext\"\npm.path = \"../pm\"\n[lints.clippy]\nunused_async = \"warn\"\n[lints.rust]\ndead_code = \"allow\"\n"),
         ),
         ("ext/Cargo.toml", package("ext", "[dependencies]\ninner.path = \"../inner\"\n")),
         ("inner/Cargo.toml", package("inner", "")),
@@ -733,6 +858,17 @@ fn a_macro_that_changes_adds_a_finding_in_the_files_that_call_it() {
         ])
     };
     assert_eq!(both_ways(&of(uses), &of(empty)), [["a/src/x.rs:clippy::unused_async"]; 2]);
+}
+
+/// A library's macro that keeps what it is given, and didn't, adds a finding in the file of another package that calls it.
+#[test]
+fn a_library_s_macro_that_changes_adds_a_finding_in_its_callers() {
+    let of = |rule: &str| {
+        let library = format!("#[macro_export] macro_rules! m {{ ($($t:tt)*) => {{ {rule} }} }}\n");
+        with_macros(&[("a/src/lib.rs", "mod x;\n"), ("a/src/x.rs", "ext::m! { pub const A: u8 = 01; }\n"), ("ext/src/lib.rs", &library)])
+    };
+    assert_eq!(both_ways(&of(""), &of("$($t)*")), [["a/src/x.rs:clippy::zero_prefixed_literal"]; 2]);
+    assert_eq!(both_ways(&of("$($t)*"), &of("")), [[""; 0]; 2]);
 }
 
 /// Which macros there are to call depends on the manifests too, and on which package has a library.
@@ -965,5 +1101,91 @@ fn the_levels_in_a_module_s_file_reach_the_file_of_its_mod() {
         };
         assert_eq!(both_ways(&of(allow), &of("")), [["src/lib.rs:clippy::allow_attributes"]; 2], "{path}");
         assert_eq!(both_ways(&of(""), &of(allow)), [[""; 0]; 2], "{path}, back");
+    }
+}
+
+/// A macro of another file that writes something else adds a finding in its own file, or in the one that calls it, which didn't change.
+#[test]
+fn a_macro_of_another_file_that_changes_adds_the_findings_of_its_calls() {
+    let package = "[package]\nname = \"p\"\nedition = \"2024\"\n";
+    let macros = |rules: &str| format!("macro_rules! m {{ {rules} }}\n");
+    let of = |rules: &str, calls: &str| -> BTreeMap<PathBuf, String> {
+        let lib = "#[macro_use]\nmod macros;\nmod calls;\nmod quiet;\n".to_string();
+        let files = [
+            ("Cargo.toml", package.to_string()),
+            ("src/lib.rs", lib),
+            ("src/macros.rs", macros(rules)),
+            ("src/calls.rs", calls.to_string()),
+            ("src/quiet.rs", "#![allow(clippy::zero_prefixed_literal)]\nm!();\n".to_string()),
+        ];
+        files.into_iter().map(|(path, text)| (PathBuf::from(path), text)).collect()
+    };
+    let (clean, writes, drops) =
+        ("($($t:tt)*) => { $($t)* };", "($($t:tt)*) => { const A: u8 = 01; $($t)* };", "($($t:tt)*) => { const A: u8 = 1; };");
+    let call = "m!(fn f(a: u8) -> u8 { return a; });\n";
+    let none: [&str; 0] = [];
+    for (was, now, added) in [
+        ((clean, "m!();\n"), (writes, "m!();\n"), &["src/macros.rs:clippy::zero_prefixed_literal"][..]),
+        ((drops, call), (clean, call), &["src/calls.rs:clippy::needless_return"]),
+        ((writes, ""), (writes, call), &["src/calls.rs:clippy::needless_return", "src/macros.rs:clippy::zero_prefixed_literal"]),
+        // It had that finding by a call that is gone, or has it by one that didn't change.
+        ((writes, call), (writes, ""), &none),
+        ((writes, "m!();\n"), (writes, "m!();\nm!();\n"), &none),
+    ] {
+        let [scoped, full] = both_ways(&of(was.0, was.1), &of(now.0, now.1));
+        assert_eq!(scoped, full, "{was:?} {now:?}");
+        assert_eq!(full, added, "{was:?} {now:?}");
+    }
+}
+
+/// #291: the file of a `mod` decides whether a call after it is still of the definition before it, in a file that doesn't change.
+#[test]
+fn a_module_that_no_longer_hands_on_a_macro_adds_the_findings_of_the_calls_after_it() {
+    let of = |hands: &str| -> BTreeMap<PathBuf, String> {
+        let lib = "macro_rules! m { () => { pub const A: u8 = 01; }; }\nmod b;\nm!();\n";
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"p\"\nedition = \"2024\"\n".to_string()),
+            ("src/lib.rs", lib.to_string()),
+            ("src/b.rs", format!("{hands}macro_rules! m {{ () => {{ pub const A: u8 = 2; }}; }}\n")),
+        ];
+        files.into_iter().map(|(path, text)| (PathBuf::from(path), text)).collect()
+    };
+    let hands = "#![macro_use]\n";
+    for (was, now, added) in [(hands, "", &["src/lib.rs:clippy::zero_prefixed_literal"][..]), ("", hands, &[])] {
+        let [scoped, full] = both_ways(&of(was), &of(now));
+        assert_eq!(scoped, full, "{was:?} {now:?}");
+        let literals: Vec<&String> = full.iter().filter(|found| found.ends_with("zero_prefixed_literal")).collect();
+        assert_eq!(literals, added, "{was:?} {now:?}");
+    }
+}
+
+/// A macro that writes a `mod` decides what the module's file inherits, which neither that file nor the one with the call shows.
+#[test]
+fn a_macro_that_hands_down_something_else_adds_the_findings_of_the_modules_it_writes() {
+    let of = |hands: &str, call: &str| -> BTreeMap<PathBuf, String> {
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"p\"\nedition = \"2024\"\n".to_string()),
+            ("src/lib.rs", "#[macro_use]\nmod macros;\nmod calls;\n".to_string()),
+            ("src/macros.rs", format!("macro_rules! hand {{ ($($n:ident)*) => {{ $({hands} mod $n;)* }}; }}\n")),
+            ("src/calls.rs", call.to_string()),
+            ("src/calls/a.rs", "mod b;\nconst A: u8 = 01;\n".to_string()),
+            ("src/calls/a/b.rs", "const B: u8 = 02;\n".to_string()),
+        ];
+        files.into_iter().map(|(path, text)| (PathBuf::from(path), text)).collect()
+    };
+    let (allows, call) = ("#[allow(clippy::zero_prefixed_literal)]", "hand!(a);\n");
+    let both = ["src/calls/a.rs:clippy::zero_prefixed_literal", "src/calls/a/b.rs:clippy::zero_prefixed_literal"];
+    for (was, now, added) in [
+        ((allows, call), ("", call), &both[..]),
+        (("", call), (allows, call), &[]),
+        // The call is by another name, of a plain `mod` or of none.
+        ((allows, call), (allows, "mod a;\n"), &both),
+        (("", "mod a;\n"), ("", call), &[]),
+    ] {
+        let [scoped, full] = both_ways(&of(was.0, was.1), &of(now.0, now.1));
+        assert_eq!(scoped, full, "{was:?} {now:?}");
+        // Others hang on what the crate has now, such as `dead_code`.
+        let literals: Vec<&String> = full.iter().filter(|found| found.ends_with("zero_prefixed_literal")).collect();
+        assert_eq!(literals, added, "{was:?} {now:?}");
     }
 }

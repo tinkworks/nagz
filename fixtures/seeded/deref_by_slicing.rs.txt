@@ -1,0 +1,77 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::deref_by_slicing)]
+
+use std::borrow::Cow;
+use std::io::Read;
+use std::rc::Rc;
+
+struct S {
+    bytes: Vec<u8>,
+    text: String,
+    part: &'static [u8],
+    array: [u8; 4],
+}
+
+impl S {
+    fn found(&mut self) {
+        let _ = &self.bytes[..]; //~ clippy::deref_by_slicing
+        let _ = &mut self.bytes[..]; //~ clippy::deref_by_slicing
+        let _ = &self.text[..]; //~ clippy::deref_by_slicing
+        let _ = &self.part[..];
+        let _ = &self.array[..];
+        let _ = &self.array[..][..];
+    }
+}
+
+fn found(mut a: Vec<u8>, b: &Vec<u8>, c: String, d: &mut String, e: Box<[u8]>, f: Rc<str>, g: Cow<'_, str>, h: &&str, i: &mut [u8]) {
+    let _ = &a[..]; //~ clippy::deref_by_slicing
+    let _ = &(a[..]); //~ clippy::deref_by_slicing
+    let _ = (&a[..]).len(); //~ clippy::deref_by_slicing
+    let _ = &mut a[..]; //~ clippy::deref_by_slicing
+    let _ = &b[..]; //~ clippy::deref_by_slicing
+    let _ = &c[..]; //~ clippy::deref_by_slicing
+    let _ = &d[..]; //~ clippy::deref_by_slicing
+    let _ = &mut d[..]; //~ clippy::deref_by_slicing
+    let _ = &e[..]; //~ clippy::deref_by_slicing
+    let _ = &f[..]; //~ clippy::deref_by_slicing
+    let _ = &g[..]; //~ clippy::deref_by_slicing
+    let _ = &h[..]; //~ clippy::deref_by_slicing
+    let _ = &i[..]; //~ clippy::deref_by_slicing
+    let _ = &mut i[..]; //~ clippy::deref_by_slicing
+    let _ = &a [ .. ]; //~ clippy::deref_by_slicing
+}
+
+fn found_in_a_variable(bytes: &[u8]) {
+    let a = vec![0];
+    let _ = &a[..]; //~ clippy::deref_by_slicing
+    let b = String::from("a");
+    println!("{}", &b[..]); //~ clippy::deref_by_slicing
+    let c = format!("a");
+    let _ = &c[..]; //~ clippy::deref_by_slicing
+    let d = &bytes;
+    let _ = &d[..]; //~ clippy::deref_by_slicing
+    let _ = &mut &bytes[..]; //~ clippy::deref_by_slicing
+    let _ = (&bytes[..]).read_to_end(&mut vec![]); //~ clippy::deref_by_slicing
+    let e = Vec::with_capacity(1);
+    let _: &[u8] = &e[..]; //~ clippy::deref_by_slicing
+    let f = "a".to_string();
+    let _ = &f[..]; //~ clippy::deref_by_slicing
+    #[allow(clippy::deref_by_slicing)]
+    let _ = &f[..];
+}
+
+fn not_found(a: Vec<u8>, b: [u8; 4], c: &[u8], d: &str, e: Box<Vec<u8>>, mut f: [u8; 4], g: Rc<String>) {
+    let _ = &a[1..];
+    let _ = &a[..2];
+    let _ = &a[0];
+    let _ = a[..].len();
+    let _ = &b[..];
+    let _ = &mut f[..];
+    let _ = &c[..];
+    let _ = &d[..];
+    let _ = &e[..];
+    let _ = &g[..];
+    let _ = &"a"[..];
+    let _ = &*a;
+}

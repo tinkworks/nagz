@@ -1,0 +1,106 @@
+//! The proc macros that `placed.rs.txt` calls: each puts code at a place of its own choice.
+use proc_macro::{Delimiter, Group, Span, TokenStream, TokenTree};
+
+/// `code`, all of it at `span`.
+fn at(code: &str, span: Span) -> TokenStream {
+    fn put(ts: TokenStream, span: Span) -> TokenStream {
+        ts.into_iter().map(|t| match t {
+            TokenTree::Group(g) => { let mut n = Group::new(g.delimiter(), put(g.stream(), span)); n.set_span(span); TokenTree::Group(n) }
+            mut t => { t.set_span(span); t }
+        }).collect()
+    }
+    put(code.parse().unwrap(), span)
+}
+/// Something for each lint.
+const EACH: &str = r#"let o = Some(1); let s = "a"; let v = [1, 2]; let n = 5u8; let _ = Some(1).expect("a"); let _ = Some(1).unwrap(); let _ = 7 % 1; let _ = 3.14159; let _ = 3 + 0; let _ = n * 0; let _ = 0 as *const u8; let p = &n as *const u8; let _ = p == std::ptr::null(); let _ = match o { Some(x) => Some(x + 1), None => None }; let _ = v.iter().skip(0); let _ = s.chars().next() == Some('a'); let _ = n >= 1 && n < 4; let _ = n > 255; let _ = n & 0 == 1; let _ = (1).min(3).max(9); let _ = 0.0 / 0.0; let _ = s.repeat(1); let _ = 'a'.is_digit(10); let _ = o.map(|x| x + 1).unwrap_or(3); for _ in 5..1 {} let _ = (1)..3; let _ = concat!("a"); let _ = std::iter::Empty::<u8>::default(); println!("{}", "a"); println!(""); let _ = s.splitn(1, 'a'); match o { None {} => {} _ => {} }"#;
+
+/// As `tokio::test`: what follows the body has the place of the last statement's last token.
+#[proc_macro_attribute]
+pub fn run(_: TokenStream, item: TokenStream) -> TokenStream {
+    let mut all: Vec<TokenTree> = item.into_iter().collect();
+    let Some(TokenTree::Group(body)) = all.pop() else { panic!() };
+    let last: Vec<TokenTree> = body.stream().into_iter().collect();
+    let (start, end) = {
+        let stmt_end = last.last().unwrap().span();
+        let mut from = last.len() - 1;
+        while from > 0 && !matches!(&last[from - 1], TokenTree::Punct(p) if p.as_char() == ';') { from -= 1; }
+        (last[from].span(), stmt_end)
+    };
+    let mut inner: TokenStream = at("let body = ", start);
+    inner.extend([TokenTree::Group(body)]);
+    inner.extend(at(";", start));
+    inner.extend(at("{ let _ = Some(1).map(|x| x + 1).unwrap_or(3); let _ = 3 + 0; let _ = 0 as *const u8; return Some(body).expect(\"Failed\"); }", end));
+    all.push(TokenTree::Group(Group::new(Delimiter::Brace, inner)));
+    all.into_iter().collect()
+}
+fn whole(item: TokenStream, span: fn(Span) -> Span) -> TokenStream {
+    let first = item.into_iter().next().unwrap().span();
+    at(&format!("{{ {EACH} }}"), span(first))
+}
+#[proc_macro] pub fn given(i: TokenStream) -> TokenStream { whole(i, |s| s) }
+#[proc_macro] pub fn located(i: TokenStream) -> TokenStream { whole(i, |s| Span::call_site().located_at(s)) }
+#[proc_macro] pub fn resolved(i: TokenStream) -> TokenStream { whole(i, |s| s.resolved_at(Span::call_site())) }
+#[proc_macro] pub fn there(i: TokenStream) -> TokenStream { whole(i, |s| Span::call_site().resolved_at(s)) }
+#[proc_macro] pub fn mixed(i: TokenStream) -> TokenStream { whole(i, |_| Span::mixed_site()) }
+#[proc_macro] pub fn site(i: TokenStream) -> TokenStream { whole(i, |_| Span::call_site()) }
+/// The argument, then `.unwrap()` of the macro's.
+#[proc_macro] pub fn unwrap(i: TokenStream) -> TokenStream { let mut o = i; o.extend(".unwrap()".parse::<TokenStream>().unwrap()); o }
+/// `.unwrap()` at the argument's last token.
+#[proc_macro] pub fn unwrap_at(i: TokenStream) -> TokenStream { let s = i.clone().into_iter().last().unwrap().span(); let mut o = i; o.extend(at(".unwrap()", s)); o }
+/// `#[derive(Get)]`: a method that unwraps the field at its name.
+#[proc_macro_derive(Get)]
+pub fn get(i: TokenStream) -> TokenStream {
+    let all: Vec<TokenTree> = i.into_iter().collect();
+    let name = all.iter().skip_while(|t| t.to_string() != "struct").nth(1).unwrap().clone();
+    let Some(TokenTree::Group(f)) = all.last() else { panic!() };
+    let field = f.stream().into_iter().next().unwrap();
+    let mut o: TokenStream = "impl".parse().unwrap();
+    o.extend([name]);
+    let mut inner: TokenStream = "fn get(&self) -> u8 ".parse().unwrap();
+    inner.extend([TokenTree::Group(Group::new(Delimiter::Brace, at(&format!("self.{field}.unwrap()"), field.span())))]);
+    o.extend([TokenTree::Group(Group::new(Delimiter::Brace, inner))]);
+    o
+}
+/// `n % 1`, `n * 0`, `n + 0` with the first of the arguments and the rest of the macro's; `1..n`-like ranges too.
+#[proc_macro] pub fn mix(i: TokenStream) -> TokenStream {
+    let all: Vec<TokenTree> = i.into_iter().collect();
+    let (n, o) = (all[0].clone(), all[2].clone());
+    let mut out = TokenStream::new();
+    for (code, of) in [("% 1", &n), ("+ 0", &n), ("* 0", &n), (">= 1 && 4 > 2", &n), (".unwrap()", &o), (".map(|x| x + 1).unwrap_or(3)", &o)] {
+        out.extend("let _ = ".parse::<TokenStream>().unwrap());
+        out.extend([of.clone()]);
+        out.extend(code.parse::<TokenStream>().unwrap());
+        out.extend(";".parse::<TokenStream>().unwrap());
+        out.extend("let _ = ".parse::<TokenStream>().unwrap());
+        out.extend([of.clone()]);
+        out.extend(at(code, of.span()));
+        out.extend(";".parse::<TokenStream>().unwrap());
+        out.extend("let _ = ".parse::<TokenStream>().unwrap());
+        let mut inner: TokenStream = of.clone().into();
+        inner.extend(at(code, of.span()));
+        out.extend([TokenTree::Group(Group::new(Delimiter::Parenthesis, inner))]);
+        out.extend(";".parse::<TokenStream>().unwrap());
+    }
+    TokenTree::Group(Group::new(Delimiter::Brace, out)).into()
+}
+#[proc_macro] pub fn unwrap_there(i: TokenStream) -> TokenStream { let s = Span::call_site().resolved_at(i.clone().into_iter().last().unwrap().span()); let mut o = i; o.extend(at(".unwrap()", s)); o }
+/// A call of another proc macro, at the call.
+#[proc_macro] pub fn outer(i: TokenStream) -> TokenStream { let mut o: TokenStream = "m::unwrap_at!".parse().unwrap(); o.extend([TokenTree::Group(Group::new(Delimiter::Parenthesis, i))]); o }
+#[proc_macro] pub fn twice(i: TokenStream) -> TokenStream { let mut o: TokenStream = "m::there!".parse().unwrap(); o.extend([TokenTree::Group(Group::new(Delimiter::Parenthesis, i))]); o }
+/// One `expect`, at the argument.
+#[proc_macro] pub fn one(i: TokenStream) -> TokenStream { at("Some(1).expect(\"a\")", i.into_iter().next().unwrap().span()) }
+/// The code between two `~`s at the call, and the rest at the argument: rustc goes by the ends, and by what they are joined through.
+#[proc_macro] pub fn middle(i: TokenStream) -> TokenStream {
+    let first = i.into_iter().next().unwrap().span();
+    let mut out = TokenStream::new();
+    for code in [
+        "Some ~ (1) ~ .unwrap()", "Some(1).xor ~ (Some(2)) ~ .unwrap()", "std::iter::Empty::< ~ u8 ~ >::default()", "3 ~ + ~ 0", "7 ~ % ~ 1",
+        "0 as ~ *const ~ u8", "0 ~ as ~ *const u8", "Some(1).map ~ (|x| x + 1) ~ .unwrap_or(3)", "\"a\" ~ .repeat ~ (1)", "\"a\".repeat ~ (1)",
+        "Some(1) ~ .unwrap() ~ .max(3)", "Some(1) ~ .map(|x| x + 1) ~ .expect(\"a\")", "4 + ~ 3 ~ + 0", "5 ~ - 1 ~ + 0",
+    ] {
+        out.extend(at("let _ =", first));
+        out.extend(code.split('~').enumerate().map(|(n, part)| at(part, if n % 2 == 0 { first } else { Span::call_site() })));
+        out.extend(at(";", first));
+    }
+    TokenTree::Group(Group::new(Delimiter::Brace, out)).into()
+}

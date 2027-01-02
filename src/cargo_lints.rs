@@ -1,6 +1,9 @@
-//! `lint_groups_priority`, ported from clippy 1.100.1's `cargo/lint_groups_priority.rs`: a lint group in `Cargo.toml`
+//! `lint_groups_priority`, ported from clippy 1.101.0's `cargo/lint_groups_priority.rs`: a lint group in `Cargo.toml`
 //! with the priority of a lint of another level. Cargo passes the lints to rustc in the order of their priority and
 //! then their name, so the group can come after the lint and undo it.
+//!
+//! clippy 1.101.0 has it for rustc's groups alone: its code is that of 1.100.1, but it finds no group of its own any more, so a
+//! `[lints.clippy]` table has no finding (tried on both, 2026-12-31).
 //!
 //! clippy reads the file `Cargo.toml` in the directory it runs in: for a package of a workspace that is the workspace's.
 //! So the root's `[lints]` and `[workspace.lints]` are read, and no other manifest.
@@ -12,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use toml::de::{DeTable, DeValue};
 
-/// Lint groups of rustc: what `rustc -W help` lists (1.100.1), and `bad_style`, the old name of `nonstandard_style`.
+/// Lint groups of rustc: what `rustc -W help` lists (1.101.0), and `bad_style`, the old name of `nonstandard_style`.
 /// `warnings` is not here: it is left out.
 const RUSTC_GROUPS: &[&str] = &[
     "bad_style",
@@ -100,7 +103,7 @@ fn check_table(table: &DeTable<'_>, groups: &[&str], text: &str, out: &mut Vec<F
 }
 
 /// 1-based line and column, in characters, of the byte offset `at`.
-fn position(text: &str, at: usize) -> (u32, u32) {
+pub(crate) fn position(text: &str, at: usize) -> (u32, u32) {
     let before = text.get(..at).unwrap_or(text);
     let line = before.matches('\n').count() + 1;
     let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
@@ -115,10 +118,8 @@ pub(crate) fn groups_priority(text: &str) -> Vec<Found> {
     let workspace = root.get("workspace").and_then(|w| w.get_ref().as_table());
     for table in std::iter::once(root).chain(workspace) {
         let Some(lints) = table.get("lints").and_then(|l| l.get_ref().as_table()) else { continue };
-        for (name, groups) in [("rust", RUSTC_GROUPS), ("clippy", CLIPPY_GROUPS)] {
-            if let Some(table) = lints.get(name).and_then(|t| t.get_ref().as_table()) {
-                check_table(table, groups, text, &mut out);
-            }
+        if let Some(table) = lints.get("rust").and_then(|t| t.get_ref().as_table()) {
+            check_table(table, RUSTC_GROUPS, text, &mut out);
         }
     }
     let by_place: BTreeMap<(u32, u32), Found> = out.into_iter().map(|f| ((f.line, f.column), f)).collect();
@@ -176,29 +177,35 @@ mod tests {
 
     #[test]
     fn a_group_and_a_lint_of_another_level_at_one_priority() {
-        let text = "[lints.clippy]\npedantic = \"warn\"\ntodo = \"allow\"\n";
-        assert_eq!(lines(text), [(2, 1, "lint group `pedantic` has the same priority (0) as a lint".to_string())]);
+        let text = "[lints.rust]\nunused = \"warn\"\ndead_code = \"allow\"\n";
+        assert_eq!(lines(text), [(2, 1, "lint group `unused` has the same priority (0) as a lint".to_string())]);
     }
 
     #[test]
     fn a_lower_priority_or_the_same_level_is_fine() {
-        assert_eq!(lines("[lints.clippy]\npedantic = { level = \"warn\", priority = -1 }\ntodo = \"allow\"\n"), []);
-        assert_eq!(lines("[lints.clippy]\npedantic = \"warn\"\ntodo = \"warn\"\n"), []);
-        assert_eq!(lines("[lints.clippy]\npedantic = \"warn\"\ntodo = { level = \"allow\", priority = 1 }\n"), []);
+        assert_eq!(lines("[lints.rust]\nunused = { level = \"warn\", priority = -1 }\ndead_code = \"allow\"\n"), []);
+        assert_eq!(lines("[lints.rust]\nunused = \"warn\"\ndead_code = \"warn\"\n"), []);
+        assert_eq!(lines("[lints.rust]\nunused = \"warn\"\ndead_code = { level = \"allow\", priority = 1 }\n"), []);
     }
 
     #[test]
     fn what_cargo_reads_is_read() {
-        let text = "[workspace.lints.rust]\nunused = \"warn\"\nwarnings = \"deny\"\ndead_code = \"allow\"\n[lints.clippy]\ncargo = { level = \"warn\", priority = 0x1 }\ntodo = { level = \"deny\", priority = 1 }\n";
+        let text = "[workspace.lints.rust]\nunused = \"warn\"\nwarnings = \"deny\"\ndead_code = \"allow\"\n[lints.rust]\nnonstandard_style = { level = \"warn\", priority = 0x1 }\nnon_snake_case = { level = \"deny\", priority = 1 }\n";
         let found = lines(text);
         assert_eq!(found.iter().map(|f| f.0).collect::<Vec<_>>(), [2, 6]);
-        assert_eq!(found[1].2, "lint group `cargo` has the same priority (1) as a lint");
+        assert_eq!(found[1].2, "lint group `nonstandard_style` has the same priority (1) as a lint");
+    }
+
+    #[test]
+    fn a_group_of_clippy_s_has_no_finding() {
+        assert_eq!(lines("[lints.clippy]\npedantic = \"warn\"\ntodo = \"allow\"\n"), []);
+        assert_eq!(lines("[workspace.lints.clippy]\nall = \"warn\"\ntodo = \"allow\"\n"), []);
     }
 
     #[test]
     fn what_is_not_a_table_of_lints_is_left_alone() {
         assert_eq!(lines("not toml"), []);
-        assert_eq!(lines("[lints.clippy]\npedantic = \"warn\"\n"), []);
-        assert_eq!(lines("[lints.clippy]\npedantic = true\ntodo = \"allow\"\n"), []);
+        assert_eq!(lines("[lints.rust]\nunused = \"warn\"\n"), []);
+        assert_eq!(lines("[lints.rust]\nunused = true\ndead_code = \"allow\"\n"), []);
     }
 }

@@ -1,0 +1,24 @@
+// Macros of a library, for `calls.rs.txt`: `src/library_macros.rs` runs nagz on both, and clippy 1.100.1 gave the marks there.
+#[macro_export]
+macro_rules! items { ($($i:item)*) => { $($i)* pub const LIBRARY: u32 = 07; }; }
+#[macro_export]
+macro_rules! drops { ($($t:tt)*) => {}; }
+#[macro_export]
+macro_rules! through { ($($t:tt)*) => { $crate::items! { $($t)* } }; }
+#[macro_export(local_inner_macros)]
+macro_rules! inner { ($($t:tt)*) => { items! { $($t)* } }; }
+#[macro_export]
+macro_rules! property { (fn $n:ident() -> $r:ty { $($c:tt)* }) => { pub fn $n() -> $r { $($c)* } }; }
+#[macro_export]
+macro_rules! pinned { ($v:vis struct $n:ident { $($fv:vis $f:ident: $t:ty),* }) => { $v struct $n { $($fv $f: $t),* } }; }
+#[macro_export]
+macro_rules! munch { () => {}; ($k:ident: $v:expr, $($t:tt)*) => { pub const $k: u32 = $v; $crate::munch! { $($t)* } }; }
+#[macro_export]
+macro_rules! logs { ($($t:tt)*) => { { let _ = $crate::hidden::format_args!($($t)*); } }; }
+#[macro_export]
+macro_rules! hands { ($m:ident) => { $m! { pub fn by_the_library() {} } }; }
+#[macro_export]
+macro_rules! value { ($e:expr) => { $e }; }
+#[macro_export]
+macro_rules! some { ($e:expr) => { Some($e) }; }
+pub mod hidden { pub use std::format_args; }

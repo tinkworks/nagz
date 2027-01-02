@@ -2,11 +2,11 @@
 //! `should_panic_without_expect`, and `inline_always` on the functions that carry it.
 //!
 //! Ported from `attrs/` in clippy's source (1.100.1). The first four look at one attribute, as clippy's early pass does
-//! after `cfg_attr` is applied: one in a `cfg_attr` is looked at where the predicate is settled, in the builds it holds
-//! in, and not at all where a feature or a target decides it.
+//! after `cfg_attr` is applied: one in a `cfg_attr` is looked at in the builds here that its predicate is known to hold in
+//! ([`Config::gives_here`]), and not at all where nagz can't tell.
 
 use super::Sink;
-use crate::builds::Features;
+use super::scan::file_number;
 use crate::config::{Version, parse_version};
 use crate::modtree::squeeze as meta_text;
 use crate::source::own_attrs;
@@ -46,21 +46,38 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
 }
 
 thread_local! {
-    /// The last item asked of by [`removed`], and the answer: the attributes of one item are looked at one after another,
-    /// and each would read all of them again.
-    static LAST: std::cell::RefCell<Option<(SyntaxNode, bool)>> = const { std::cell::RefCell::new(None) };
+    /// The last item asked of by [`around`], and the answer: the attributes of one item are looked at one after another,
+    /// and each would read all of them again. With the walk it was asked in ([`file_number`]): another package that has the file is
+    /// linted on the same tree, and its features and what is above the file there may say something else.
+    static LAST: std::cell::RefCell<Option<(u64, SyntaxNode, Around)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What the `cfg`s on an item and on what is around it say.
+#[derive(Clone, Copy, Default)]
+struct Around {
+    /// One doesn't hold in any clippy run.
+    removed: bool,
+    /// One surely doesn't hold in the build here without `cfg(test)`, and in the one with it.
+    off: [bool; 2],
 }
 
 /// Whether a `cfg` that doesn't hold in a clippy run is on `node` (an attribute's item, or a function) or on what is around
 /// it.
 fn removed(node: &SyntaxNode, config: &Config) -> bool {
+    around(node, config).removed
+}
+
+/// What the `cfg`s say of `node`, an attribute's item or a function.
+fn around(node: &SyntaxNode, config: &Config) -> Around {
     let item = if node.kind() == SyntaxKind::ATTR { node.parent() } else { Some(node.clone()) };
-    let Some(item) = item else { return false };
+    let Some(item) = item else { return Around::default() };
+    let walk = file_number();
     LAST.with_borrow_mut(|last| match last {
-        Some((known, answer)) if *known == item => *answer,
+        Some((of, known, answer)) if *of == walk && *known == item => *answer,
         _ => {
-            let answer = super::attributes::list::is_removed(&item, &config.features);
-            *last = Some((item, answer));
+            let removed = super::attributes::list::is_removed(&item, &config.features);
+            let answer = Around { removed, off: [false, true].map(|test| crate::source::is_off(&item, test, config)) };
+            *last = Some((walk, item, answer));
             answer
         }
     })
@@ -81,7 +98,7 @@ pub(super) fn conditional(node: &SyntaxNode, config: &Config, report: &mut dyn F
         let outer = attr.excl_token().is_none();
         let mut found = Vec::new();
         for leaf in leaves(attr.meta(), None) {
-            let Some(cfg) = builds(&leaf.when, &config.features) else { continue };
+            let Some(cfg) = builds(&leaf.when, node, config) else { continue };
             let cfg = cfg.cfg();
             judge(&leaf.meta, outer, leaf.start, node, config, &mut |lint, start, message| found.push((lint, start, message, cfg)));
         }
@@ -92,7 +109,7 @@ pub(super) fn conditional(node: &SyntaxNode, config: &Config, report: &mut dyn F
         }
     } else if let Some(function) = ast::Fn::cast(node.clone()) {
         let mut found = Vec::new();
-        inline_always(&function, &config.features, &mut |lint, start, message, cfg| found.push((lint, start, message, cfg)));
+        inline_always(&function, config, &mut |lint, start, message, cfg| found.push((lint, start, message, cfg)));
         if !found.is_empty() && !removed(node, config) {
             for (lint, start, message, cfg) in found {
                 report(lint, start, message, cfg);
@@ -148,11 +165,15 @@ impl In {
     }
 }
 
-/// Where the predicates all hold; `None` in neither or where a feature decides.
-fn builds(when: &[String], on: &Features) -> Option<In> {
+/// Where the predicates around an attribute of `node` all hold; `None` in neither or where that isn't known.
+fn builds(when: &[String], node: &SyntaxNode, config: &Config) -> Option<In> {
     let mut in_build = [false; 2];
     for (test, here) in in_build.iter_mut().enumerate() {
-        *here = all_hold(when, test == 1, on)?;
+        *here = match all_hold(when, test == 1, node, config) {
+            // A build without the item says nothing of the other.
+            None if around(node, config).off[test] => false,
+            holds => holds?,
+        };
     }
     match in_build {
         [true, true] => Some(In::Both),
@@ -162,11 +183,17 @@ fn builds(when: &[String], on: &Features) -> Option<In> {
     }
 }
 
-/// Do all the predicates hold in the build with or without `cfg(test)`, as `test` says, of a package with the features `on`? `None`
-/// where a feature decides.
-fn all_hold(when: &[String], test: bool, on: &Features) -> Option<bool> {
-    let held: Option<Vec<bool>> = when.iter().map(|p| crate::cfg::holds_in(p, test, on)).collect();
-    held.map(|held| held.into_iter().all(|h| h))
+/// Do all the predicates around an attribute of `node` hold in the build here with or without `cfg(test)`, as `test` says? `None` where
+/// that isn't known, and for what only this run would settle where it has no such code: a run may ask for that.
+fn all_hold(when: &[String], test: bool, node: &SyntaxNode, config: &Config) -> Option<bool> {
+    let mut all = true;
+    for predicate in when {
+        all &= match crate::cfg::holds_in(predicate, test, &config.features) {
+            Some(holds) => holds,
+            None => config.surely_here(predicate, test).filter(|_| !around(node, config).off[usize::from(test)])?,
+        };
+    }
+    Some(all)
 }
 
 /// What the lints on one attribute `meta` say. `start` is where rustc says the attribute starts.
@@ -238,7 +265,7 @@ fn meets(node: &SyntaxNode, config: &Config, required: Version) -> bool {
 
 /// `#[inline(always)]` on a function, which is a bad idea unless the function is trivial. The first `inline` attribute is
 /// the one that rustc reads, in each build.
-fn inline_always(function: &ast::Fn, on: &Features, report: &mut dyn FnMut(Lint, TextSize, String, Option<&'static str>)) {
+fn inline_always(function: &ast::Fn, config: &Config, report: &mut dyn FnMut(Lint, TextSize, String, Option<&'static str>)) {
     if !function.attrs().any(|a| meta_text(a.syntax()).contains("inline")) {
         return;
     }
@@ -246,16 +273,17 @@ fn inline_always(function: &ast::Fn, on: &Features, report: &mut dyn FnMut(Lint,
         function.attrs().flat_map(|a| leaves(a.meta(), Some(a.syntax().text_range().start()))).filter(|l| is_inline(&l.meta)).collect();
     // The first `inline` that holds in a build is the one it has.
     let mut always = [None; 2];
-    for (test, hit) in always.iter_mut().enumerate() {
+    'builds: for (test, hit) in always.iter_mut().enumerate() {
         let mut first = None;
         for leaf in &leaves {
-            // A predicate that a feature decides may bring an `inline` before it: nothing is said.
-            match all_hold(&leaf.when, test == 1, on) {
+            // A predicate that nagz can't tell of may bring an `inline` before it: nothing is said.
+            match all_hold(&leaf.when, test == 1, function.syntax(), config) {
                 Some(true) => {
                     first = Some(leaf);
                     break;
                 }
                 Some(false) => {}
+                None if around(function.syntax(), config).off[test] => continue 'builds,
                 None => return,
             }
         }
@@ -408,6 +436,9 @@ mod tests {
             ("any(test, feature = \"cargo-clippy\")", vec![(1, 49)]),
             ("feature = \"a\"", vec![]),
             ("all(test, feature = \"a\")", vec![]),
+            ("not(feature = \"a\")", vec![(1, 32)]),
+            ("all(test, not(feature = \"a\"))", vec![(1, 43)]),
+            ("debug_assertions", vec![]),
         ] {
             assert_eq!(at(predicate), found, "{predicate}");
         }
@@ -454,7 +485,13 @@ mod tests {
         assert_eq!(at("#[inline(always)]\n#[inline]"), [(1, 1)]);
         assert_eq!(at("#[cfg_attr(test, inline(always))]"), [(1, 18)]);
         assert_eq!(at("#[cfg_attr(test, inline)]\n#[inline(always)]").len(), 1);
-        assert_eq!(at("#[cfg_attr(feature = \"a\", inline)]\n#[inline(always)]"), []);
+        assert_eq!(at("#[cfg_attr(debug_assertions, inline)]\n#[inline(always)]"), []);
+        // The run here has no feature `a`.
+        assert_eq!(at("#[cfg_attr(feature = \"a\", inline)]\n#[inline(always)]"), [(2, 1)]);
+        assert_eq!(at("#[cfg_attr(not(feature = \"a\"), inline)]\n#[inline(always)]"), []);
+        assert_eq!(at("#[cfg_attr(not(feature = \"a\"), inline(always))]"), [(1, 32)]);
+        // In code that no build here has, what this run would say counts for nothing.
+        assert_eq!(at("#[cfg(feature = \"a\")]\n#[cfg_attr(feature = \"a\", inline)]\n#[inline(always)]"), []);
         assert_eq!(at("#[cfg_attr(feature = \"cargo-clippy\", inline)]\n#[inline(always)]"), [(2, 1)]);
     }
 

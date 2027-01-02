@@ -265,9 +265,16 @@ pub(crate) fn names_safety(text: &str) -> bool {
 /// Clippy's `check_doc`, for the one header: a heading with a text that is `Safety`.
 pub(crate) fn has_safety_heading(doc: &str) -> bool {
     // Nearly every item has no such word, and the parse costs more.
-    if !names_safety(doc) {
-        return false;
-    }
+    names_safety(doc) && has_a(doc, |text| matches!(text, "Safety" | "SAFETY" | "Implementation safety" | "Implementation Safety"))
+}
+
+/// [`has_safety_heading`] for a heading with the text `name`.
+pub(crate) fn has_heading(doc: &str, name: &str) -> bool {
+    doc.contains(name) && has_a(doc, |text| text == name)
+}
+
+/// Whether `doc` has a heading with a text that `wanted` is true of.
+fn has_a(doc: &str, wanted: impl Fn(&str) -> bool) -> bool {
     let options = Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut fake = |_: BrokenLink<'_>| Some((CowStr::from("fake"), CowStr::from("fake")));
     let (mut heading, mut code, mut unbalanced, mut link) = (false, false, false, None);
@@ -286,7 +293,7 @@ pub(crate) fn has_safety_heading(doc: &str) -> bool {
                     && !code
                     && doc[range.clone()].bytes().enumerate().any(|(i, c)| c == b'`' && before(i) != Some(&b'\\'));
                 let skipped = link.as_ref() == Some(&text) || unbalanced;
-                if heading && !skipped && matches!(text.trim(), "Safety" | "SAFETY" | "Implementation safety" | "Implementation Safety") {
+                if heading && !skipped && wanted(text.trim()) {
                     return true;
                 }
             }
@@ -464,6 +471,7 @@ mod tests {
         let text = "unsafe fn f() {}\nstruct S;\nimpl S {\n    unsafe fn f() {}\n}\n#[doc(hidden)]\nmod m {\n    pub unsafe fn f() {}\n}\nfn b() {\n    unsafe fn f() {}\n}\n";
         assert_eq!(lines(text), [0; 0]);
         let mut config = Config::default();
+        config.set(Lint::DeadCode, crate::Level::Allow);
         config.apply_clippy_toml("check-private-items = true\n").expect("a valid file");
         assert_eq!(lint_source(text, &config).iter().map(|f| f.line).collect::<Vec<_>>(), [1, 4, 8, 11]);
     }

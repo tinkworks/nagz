@@ -1,0 +1,289 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::tuple_array_conversions)]
+
+#[derive(Clone, Copy)]
+struct Copied;
+
+struct Moved;
+
+fn fields(t: (u8, u8), three: (u8, u8, u8), mixed: (&u8, &u8), one: (u8,)) {
+    let _ = [t.0, t.1]; //~ clippy::tuple_array_conversions
+    let _ = [t.1, t.0];
+    let _ = [t.0];
+    let _ = [one.0]; //~ clippy::tuple_array_conversions
+    let _ = [three.0, three.1];
+    let _ = [three.0, three.1, three.2]; //~ clippy::tuple_array_conversions
+    let _ = [mixed.0, mixed.1]; //~ clippy::tuple_array_conversions
+    let _ = [t.0, three.1];
+    let _ = [t.0, t.1, 1];
+    let _ = [t.0; 2];
+    let _ = (t.0, t.1);
+    let _ = [(t).0, (t.1)]; //~ clippy::tuple_array_conversions
+    let _ = [t.0, t.1 + 1];
+    let lent = &t;
+    let _ = [lent.0, lent.1]; //~ clippy::tuple_array_conversions
+}
+
+fn of_moved(t: (Moved, Moved), c: (Copied, Copied)) {
+    let _ = [c.0, c.1]; //~ clippy::tuple_array_conversions
+    let _ = [t.0, t.1];
+}
+
+struct S {
+    t: (u8, u8),
+    a: [u8; 2],
+}
+
+impl S {
+    fn f(&self) -> [u8; 2] {
+        [self.t.0, self.t.1] //~ clippy::tuple_array_conversions
+    }
+
+    fn g(&self) -> (u8, u8) {
+        (self.a[0], self.a[1]) //~ clippy::tuple_array_conversions
+    }
+}
+
+struct Pair(u8, u8);
+
+fn no_tuple(p: Pair) -> [u8; 2] {
+    [p.0, p.1]
+}
+
+fn calls() {
+    let _ = [made().0, made().1];
+    let (a, b) = made();
+    let _ = [a, b]; //~ clippy::tuple_array_conversions
+}
+
+fn made() -> (u8, u8) {
+    (1, 2)
+}
+
+fn made_array() -> [u8; 2] {
+    [1, 2]
+}
+
+fn indices(a: [u8; 2], three: [u8; 3], lent: &[u8; 2], slice: &[u8], moved: [&u8; 2]) {
+    let _ = (a[0], a[1]); //~ clippy::tuple_array_conversions
+    let _ = (a[1], a[0]);
+    let _ = (three[0], three[1]);
+    let _ = (three[0], three[1], three[2]); //~ clippy::tuple_array_conversions
+    let _ = (lent[0], lent[1]); //~ clippy::tuple_array_conversions
+    let _ = (slice[0], slice[1]);
+    let _ = (moved[0], moved[1]); //~ clippy::tuple_array_conversions
+    let _ = [a[0], a[1]];
+    let _ = (a[0] as u16, a[1]);
+    let _: (u8, u8);
+    let mut c = a;
+    (c[0], c[1]) = (1, 2);
+    let _ = (&a[0], &a[1]);
+}
+
+fn lets(t: (u8, u8), array: [u8; 2]) {
+    let (a, b) = t;
+    let _ = [a, b]; //~ clippy::tuple_array_conversions
+    let (a, b) = t;
+    let _ = [b, a];
+    let (a, b) = t;
+    let _ = [a, b];
+    let _ = a;
+    let (mut a, b) = t;
+    let _ = [a, b]; //~ clippy::tuple_array_conversions
+    let (ref a, ref b) = t;
+    let _ = [a, b];
+    let (a, b) = &t;
+    let _ = [a, b];
+    let &(a, b) = &t;
+    let _ = [a, b]; //~ clippy::tuple_array_conversions
+    let [a, b] = array;
+    let _ = (a, b); //~ clippy::tuple_array_conversions
+    let [a, b] = &array;
+    let _ = (a, b);
+    let [a, b] = made_array();
+    let _ = (a, b); //~ clippy::tuple_array_conversions
+    let [a, b] = [1u8, 2];
+    let _ = (a, b); //~ clippy::tuple_array_conversions
+    let (a, b) = (1u8, 2u8);
+    let _ = [a, b]; //~ clippy::tuple_array_conversions
+    let (a, b) = (1u8, 2u16);
+    let _ = (a, b);
+    let (a, b, _) = (1u8, 2u8, 3u8);
+    let _ = [a, b];
+    let (a, b, ..) = (1u8, 2u8, 3u8);
+    let _ = [a, b];
+    let (a, b): (u8, u8) = (1, 2);
+    if true {
+        let _ = [a, b]; //~ clippy::tuple_array_conversions
+    }
+    let (a, b): (String, String) = Default::default();
+    let _ = [a, b]; //~ clippy::tuple_array_conversions
+    let (a, b) = t;
+    let c = [a + 1, b];
+}
+
+fn params((a, b): (u8, u8)) -> [u8; 2] {
+    [a, b] //~ clippy::tuple_array_conversions
+}
+
+fn array_params([a, b]: [u8; 2]) -> (u8, u8) {
+    (a, b) //~ clippy::tuple_array_conversions
+}
+
+fn lent_params((a, b): &(u8, u8)) -> [&u8; 2] {
+    [a, b]
+}
+
+fn two_params(a: u8, b: u8) -> [u8; 2] {
+    [a, b]
+}
+
+fn used_twice((a, b): (u8, u8)) -> [u8; 2] {
+    println!("{a}");
+    [a, b]
+}
+
+fn closures(list: Vec<(u8, u8)>, arrays: &[[u8; 2]]) {
+    let _: Vec<[u8; 2]> = list.iter().map(|&(a, b)| [a, b]).collect(); //~ clippy::tuple_array_conversions
+    let _: Vec<[&u8; 2]> = list.iter().map(|(a, b)| [a, b]).collect();
+    let _: Vec<[u8; 2]> = list.iter().copied().map(|(a, b)| [a, b]).collect();
+    let _: Vec<[u8; 2]> = list.iter().map(|t| [t.0, t.1]).collect();
+    let _: Vec<(u8, u8)> = arrays.iter().map(|&[a, b]| (a, b)).collect(); //~ clippy::tuple_array_conversions
+    let _: Vec<(u8, u8)> = arrays.iter().map(|a| (a[0], a[1])).collect();
+    let _: Vec<[&u8; 2]> = list.iter().map(|t| &t.0).zip(list.iter().map(|t| &t.1)).map(|(a, b)| [a, b]).collect(); //~ clippy::tuple_array_conversions
+    let _: Vec<[usize; 2]> = [1usize, 2].into_iter().enumerate().map(|(i, a)| [i, a]).collect(); //~ clippy::tuple_array_conversions
+    let _ = |(a, b): (u8, u8)| [a, b]; //~ clippy::tuple_array_conversions
+    let _: Vec<[u8; 2]> = list.iter().map(|&(a, b)| [b, a]).collect();
+    let _: Vec<(u8, u8)> = list.iter().map(|&(a, b)| (a, b)).collect();
+    let _: Vec<[u8; 2]> = arrays.windows(2).map(|w| [w[0][0], w[1][0]]).collect();
+    let _: Vec<Vec<u8>> = list.iter().map(|&(a, b)| vec![a, b]).collect();
+    let _: Vec<u8> = list.iter().flat_map(|&(a, b)| [a, b]).collect(); //~ clippy::tuple_array_conversions
+    let _ = list.iter().map(|&(a, b)| { let c = 1; [a, b] }).count(); //~ clippy::tuple_array_conversions
+}
+
+fn loops(list: &[(u8, u8)], owned: Vec<(u8, u8)>, arrays: Vec<[u8; 2]>) {
+    for &(a, b) in list {
+        let _ = [a, b]; //~ clippy::tuple_array_conversions
+    }
+    for (a, b) in list {
+        let _ = [a, b];
+    }
+    for (a, b) in owned {
+        let _ = [a, b]; //~ clippy::tuple_array_conversions
+    }
+    for (a, b) in list.iter().zip(list) {
+        let _ = [a, b]; //~ clippy::tuple_array_conversions
+    }
+    for [a, b] in arrays {
+        let _ = (a, b); //~ clippy::tuple_array_conversions
+    }
+    for (a, b) in [(1, 2)] {
+        let _ = [a, b]; //~ clippy::tuple_array_conversions
+    }
+}
+
+fn matches(t: (u8, u8), o: Option<(u8, u8)>, a: [u8; 2]) {
+    match t {
+        (a, b) => drop([a, b]), //~ clippy::tuple_array_conversions
+    }
+    match o {
+        Some((a, b)) => drop([a, b]), //~ clippy::tuple_array_conversions
+        None => {}
+    }
+    if let Some((a, b)) = o {
+        let _ = [a, b]; //~ clippy::tuple_array_conversions
+    }
+    if let Some((a, b)) = o && a > 1 {
+        let _ = [a, b];
+    }
+    while let Some((a, b)) = o {
+        let _ = [a, b]; //~ clippy::tuple_array_conversions
+    }
+    let Some((c, d)) = o else { return };
+    let _ = [c, d]; //~ clippy::tuple_array_conversions
+    let (Some((c, d)) | Some((d, c))) = o else { return };
+    let _ = [c, d];
+    let (e @ _, f) = t;
+    let _ = [e, f];
+}
+
+fn coerced(t: (&'static [u8; 1], &'static [u8; 1]), s: (&'static str, &'static str)) {
+    let (a, b) = t;
+    let _: [&[u8]; 2] = [a, b];
+    let (a, b) = s;
+    let _: [&dyn std::fmt::Display; 2] = [a, b].each_ref().map(|a| a as &dyn std::fmt::Display);
+    let (a, b) = s;
+    let _ = [a, b]; //~ clippy::tuple_array_conversions
+    let (a, b): (Box<u8>, Box<u8>) = Default::default();
+    let _: [Box<dyn std::fmt::Debug>; 2] = [a, b];
+}
+
+fn generic<T>((a, b): (T, T)) -> [T; 2] {
+    [a, b] //~ clippy::tuple_array_conversions
+}
+
+fn generic_fields<T: Copy, U>(t: (T, T), u: &(U, U)) {
+    let _ = [t.0, t.1];
+}
+
+fn long(t: (u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8)) {
+    let _ = [t.0, t.1, t.2, t.3, t.4, t.5, t.6, t.7, t.8, t.9, t.10, t.11]; //~ clippy::tuple_array_conversions
+}
+
+fn longer(t: (u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8)) {
+    let _ = [t.0, t.1, t.2, t.3, t.4, t.5, t.6, t.7, t.8, t.9, t.10, t.11, t.12];
+}
+
+const T: (u8, u8) = (1, 2);
+const A: [u8; 2] = [T.0, T.1]; //~ clippy::tuple_array_conversions
+
+fn in_macros(t: (u8, u8)) {
+    println!("{:?}", [t.0, t.1]); //~ clippy::tuple_array_conversions
+    let _ = vec![[t.0, t.1]]; //~ clippy::tuple_array_conversions
+    let _ = vec![t.0, t.1];
+    assert_eq!([t.0, t.1], [1, 2]); //~ clippy::tuple_array_conversions
+    let (a, b) = t;
+    println!("{:?}", [a, b]); //~ clippy::tuple_array_conversions
+}
+
+async fn waits((a, b): (u8, u8)) -> [u8; 2] {
+    [a, b] //~ clippy::tuple_array_conversions
+}
+
+fn guards(n: u8, c: bool, o: Option<(u8, u8)>) {
+    let _ = match n {
+        _ if let Some((a, b)) = o => [a, b],
+        _ => [0, 0],
+    };
+    let _ = match n {
+        _ if let Some((a, b)) = o => {
+            drop(a);
+            [a, b]
+        }
+        _ => [0, 0],
+    };
+    let _ = if c {
+        match n {
+            _ if let Some((a, b)) = o => {
+                drop(a);
+                [a, b]
+            }
+            _ => [0, 0],
+        }
+    } else {
+        [0, 0]
+    };
+}
+
+#[clippy::msrv = "1.70"]
+fn old(t: (u8, u8)) {
+    let _ = [t.0, t.1];
+    let (a, b) = t;
+    let _ = [a, b]; //~ clippy::tuple_array_conversions
+}
+
+#[allow(clippy::tuple_array_conversions)]
+fn allowed(t: (u8, u8)) {
+    let _ = [t.0, t.1];
+}

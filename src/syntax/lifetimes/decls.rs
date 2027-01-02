@@ -3,6 +3,7 @@
 
 use super::refs::Scope;
 use crate::syntax::walk::nodes;
+use crate::trail::{Before, Trail};
 use ra_ap_syntax::ast::{self, AstNode, HasGenericArgs, HasName};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
@@ -15,16 +16,16 @@ type Module = Vec<String>;
 /// A `use`, by the name it brings in.
 struct Import {
     /// Where the `use` is.
-    module: Module,
+    module: Trail,
     /// Its path, before any `as`.
-    path: Vec<String>,
+    path: Trail,
 }
 
 /// What a file declares and imports, by name, and where.
 #[derive(Default)]
 pub(super) struct Decls {
     /// A struct, enum, union, alias or trait, by name, with its module and whether it has lifetime parameters.
-    items: HashMap<String, Vec<(Module, bool)>>,
+    items: HashMap<String, Vec<(Trail, bool)>>,
     imports: HashMap<String, Vec<Import>>,
     /// The modules that this file has inline.
     modules: HashSet<Module>,
@@ -75,6 +76,7 @@ fn in_block(node: &SyntaxNode) -> bool {
 impl Decls {
     fn scan(root: &SyntaxNode) -> Decls {
         let mut out = Decls::default();
+        let (mut modules, mut paths) = (Before::default(), Before::default());
         out.modules.insert(Vec::new());
         let read = |kind| {
             use SyntaxKind as K;
@@ -95,7 +97,7 @@ impl Decls {
                     }
                     let lifetimes =
                         node.children().find_map(ast::GenericParamList::cast).is_some_and(|l| l.lifetime_params().next().is_some());
-                    out.items.entry(name).or_default().push((module_of(&node), lifetimes));
+                    out.items.entry(name).or_default().push((modules.same(module_of(&node)), lifetimes));
                 }
                 SyntaxKind::MACRO_RULES => {
                     let Some(name) = node.children().find_map(ast::Name::cast) else { continue };
@@ -115,7 +117,7 @@ impl Decls {
                 }
                 SyntaxKind::USE_TREE => {
                     if let Some(tree) = ast::UseTree::cast(node) {
-                        out.import(&tree);
+                        out.import(&tree, (&mut modules, &mut paths));
                     }
                 }
                 _ => {}
@@ -124,7 +126,7 @@ impl Decls {
         out
     }
 
-    fn import(&mut self, tree: &ast::UseTree) {
+    fn import(&mut self, tree: &ast::UseTree, (modules, paths): (&mut Before, &mut Before)) {
         let block = in_block(tree.syntax());
         if tree.use_tree_list().is_some() {
             return;
@@ -162,7 +164,7 @@ impl Decls {
             if block {
                 self.locals.insert(imported);
             } else {
-                self.imports.entry(imported).or_default().push(Import { module, path: names });
+                self.imports.entry(imported).or_default().push(Import { module: modules.same(module), path: paths.but_last(names) });
             }
         }
     }
@@ -174,15 +176,15 @@ impl Decls {
 
     /// The items called `name` in `module`: whether they have lifetimes, if they agree.
     fn declared(&self, name: &str, module: &Module) -> Option<bool> {
-        let mut here = self.items.get(name)?.iter().filter(|(m, _)| m == module).map(|(_, l)| *l);
+        let mut here = self.items.get(name)?.iter().filter(|(m, _)| m.iter().eq(module)).map(|(_, l)| *l);
         let first = here.next()?;
         here.all(|l| l == first).then_some(first)
     }
 
     /// Does `module` have an item or a `use` of this name?
     fn has(&self, name: &str, module: &Module) -> bool {
-        self.items.get(name).is_some_and(|v| v.iter().any(|(m, _)| m == module))
-            || self.imports.get(name).is_some_and(|v| v.iter().any(|i| i.module == *module))
+        self.items.get(name).is_some_and(|v| v.iter().any(|(m, _)| m.iter().eq(module)))
+            || self.imports.get(name).is_some_and(|v| v.iter().any(|i| i.module.iter().eq(module)))
     }
 
     /// The module a path of modules, from `base`, names, if this file has it inline.
@@ -229,8 +231,8 @@ impl Decls {
         if self.locals.contains(name) {
             return None;
         }
-        let imports: Vec<&Import> = self.imports.get(name).into_iter().flatten().filter(|i| i.module == *module).collect();
-        let item = self.items.get(name).is_some_and(|v| v.iter().any(|(m, _)| m == module));
+        let imports: Vec<&Import> = self.imports.get(name).into_iter().flatten().filter(|i| i.module.iter().eq(module)).collect();
+        let item = self.items.get(name).is_some_and(|v| v.iter().any(|(m, _)| m.iter().eq(module)));
         match (item, imports.is_empty()) {
             (true, true) => self.declared(name, module),
             (true, false) => None,
@@ -247,7 +249,8 @@ impl Decls {
     }
 
     fn resolve_import(&self, import: &Import) -> Option<bool> {
-        self.resolve(&import.path, &import.module)
+        let whole = |list: &Trail| list.iter().cloned().collect::<Vec<_>>();
+        self.resolve(&whole(&import.path), &whole(&import.module))
     }
 }
 
@@ -286,12 +289,12 @@ pub(super) fn hides(path: &ast::Path, scope: &Scope) -> Option<bool> {
         return std_name(&names);
     }
     // A module that the file imports from std: `use std::fmt;` and `fmt::Formatter`.
-    let imported = scope.decls.imports.get(first).filter(|i| i.iter().any(|i| i.module == scope.module));
+    let imported = scope.decls.imports.get(first).filter(|i| i.iter().any(|i| i.module.iter().eq(&scope.module)));
     if let Some(imports) = imported {
-        let std = |i: &Import| from_std(&i.path[0]) && i.path.last() == Some(first);
+        let std = |i: &Import| i.path.first().is_some_and(|root| from_std(root)) && i.path.last() == Some(first);
         return imports
             .iter()
-            .filter(|i| i.module == scope.module)
+            .filter(|i| i.module.iter().eq(&scope.module))
             .all(std)
             .then(|| std_name(&[first.clone(), last_name.clone()]))
             .flatten();

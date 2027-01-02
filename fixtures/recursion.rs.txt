@@ -1,5 +1,5 @@
 // A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
-#![allow(dead_code, unsafe_code, unused, unconditional_recursion, clippy::all, clippy::pedantic, clippy::restriction)]
+#![allow(dead_code, unsafe_code, unused, unconditional_recursion, clippy::all, clippy::pedantic, clippy::restriction, clippy::use_self)]
 #![warn(clippy::only_used_in_recursion, clippy::pointers_in_nomem_asm_block, clippy::self_only_used_in_recursion)]
 
 // only_used_in_recursion and self_only_used_in_recursion: a parameter that no more than the calls of its own function take.
@@ -17,6 +17,7 @@ fn p6(x: u8, mut y: u8) { y = 3; y += 1; y = y + 1; p6(x, y) } //~ clippy::only_
 fn p7(x: &u8, y: (u8, u8), s: String) { p7(&*x, (y.0, 1), s.clone()); }
 fn p8(x: &u8, y: (u8, u8), s: String) { p8(&x, y, s); } //~ clippy::only_used_in_recursion
 fn p9(y: (u8, u8), z: u8) { p9((1, 1), y.0); }
+
 fn q1(x: u8) { fn q1(x: u8) {} q1(x) }
 fn q2(x: u8) { let q2 = |_: u8| (); q2(x) }
 fn q3(x: u8) { println!("{x}"); q3(x) }
@@ -26,6 +27,7 @@ fn q6(x: u8) { let y = x; q6(y) }
 fn q7(x: u8) { let x = x; q7(x) }
 fn q8(x: i64, y: bool) { q8(-x, !y && true) } //~ clippy::only_used_in_recursion
 fn q9(x: u64, y: u64) { q9(x << 1u32, y * y) } //~ clippy::only_used_in_recursion
+
 fn r1(x: u64) { x; r1(x) } //~ clippy::only_used_in_recursion
 fn r2(_x: u64) { r2(_x) }
 async fn r3(x: u8) { Box::pin(r3(x)).await }
@@ -36,6 +38,7 @@ fn r7(x: &[u8]) { r7(&x[1..]) }
 fn r8(x: u8) { return r8(x); } //~ clippy::only_used_in_recursion
 fn r9(x: u8, y: u8) { r9(x, 1); r9(1, 2); let c = x; }
 fn s1(x: u8, y: u8) { s1(y, 1) }
+
 fn s2(x: u8, y: u8) -> u8 { s2(1, 2) + s2(x, y) } //~ clippy::only_used_in_recursion
 fn s3(mut x: u8) { let y = &mut x; s3(x) }
 fn s4(mut x: u8) { x = r4b(1); s4(x) } //~ clippy::only_used_in_recursion

@@ -2,7 +2,7 @@
 //! `autobins = false` and the like turn those off.
 
 use crate::builds::{Features, is_proc_macro};
-use crate::files::{Files, lexical, normalize};
+use crate::files::{Files, named_in, normalize};
 use crate::manifest;
 use std::path::{Component, Path, PathBuf};
 use toml::{Table, Value};
@@ -65,6 +65,8 @@ pub(crate) struct Target {
     pub(crate) lib: bool,
     /// A program: its `main` in the root is where it starts.
     pub(crate) entry: bool,
+    /// Its build with `cfg(test)` starts at the harness's `main`, not at its own: it has no `harness = false`.
+    pub(crate) harness: bool,
     /// A build script or a proc macro, which cargo builds for this machine whatever the target.
     pub(crate) host: bool,
     /// Its `required-features`.
@@ -97,6 +99,7 @@ impl Target {
         // An example or a binary that is built as a library has no entry point.
         let types = table.and_then(|t| t.get("crate-type").or_else(|| t.get("crate_type"))).and_then(Value::as_array);
         let is_bin = types.is_none_or(|types| types.iter().any(|t| t.as_str() == Some("bin")));
+        let harness = says("harness").unwrap_or(true);
         Target {
             root,
             kind,
@@ -107,7 +110,13 @@ impl Target {
             test: kind == Kind::Test,
             edition_2015: if edition.is_some() { is_2015(edition) } else { package_2015 },
             lib: false,
-            entry: is_bin && matches!(kind, Kind::Bin | Kind::Example | Kind::Script),
+            // A test or a benchmark without the harness is a program like any other.
+            entry: match kind {
+                Kind::Bin | Kind::Example | Kind::Script => is_bin,
+                Kind::Test | Kind::Bench => !harness,
+                Kind::Lib => false,
+            },
+            harness,
             host: builds == Builds::Script,
             needs: needs.filter_map(Value::as_str).map(String::from).collect(),
         }
@@ -267,7 +276,7 @@ pub(crate) fn places(package: &Path, doc: &Table) -> Vec<PathBuf> {
     let tables = ["bin", "test", "bench", "example"].into_iter().filter_map(|kind| doc.get(kind)?.as_array()).flatten();
     let paths = tables.chain(doc.get("lib")).filter_map(|t| t.get("path")?.as_str());
     let script = doc.get("package").and_then(|p| p.get("build")).and_then(Value::as_str);
-    usual.chain(paths).chain(script).map(|p| lexical(&package.join(p))).collect()
+    usual.chain(paths).chain(script).map(|p| named_in(package, p)).collect()
 }
 
 /// A target by its name, its root and its table.

@@ -216,7 +216,7 @@ pub(crate) fn on_hosts<'a>(texts: impl IntoIterator<Item = &'a str>, on: &BTreeS
     let table = table();
     let mut hosts = table.targets.iter().filter(|(name, _)| HOSTS.contains(name)).map(|(_, names)| {
         let value = |atom: &str| match atom.split_once('=') {
-            _ if of_the_profile(atom).is_some() => of_the_profile(atom),
+            _ if of_the_profile(atom).is_some() => by_profile(atom, on).or(of_the_profile(atom)),
             Some(("feature", name)) => {
                 let name = name.trim_matches('"');
                 let unsure = || on.contains(&unsure_of("*")) || on.contains(&unsure_of(name));
@@ -243,15 +243,32 @@ pub(crate) fn a_target_decides(text: &str, on: &BTreeSet<String>) -> bool {
 
 /// [`holds_with`], where `may_be_set` says which names may be on, and `any` that each one may that no tool sets.
 fn with(text: &str, test: bool, on: &BTreeSet<String>, may_be_set: &dyn Fn(&str) -> bool, any: bool) -> Option<bool> {
-    let value = |atom: &str| match atom.split_once('=') {
+    eval(&parse(&read(text)), &|atom| value_with(atom, test, on, may_be_set, any))
+}
+
+/// What [`with`] says of one name, and its value if it has one.
+fn value_with(atom: &str, test: bool, on: &BTreeSet<String>, may_be_set: &dyn Fn(&str) -> bool, any: bool) -> Option<bool> {
+    match atom.split_once('=') {
         Some(("feature", name)) => Some(on.contains(name.trim_matches('"'))),
         Some(_) => None,
         None if atom == "test" => Some(test),
-        None if matches!(atom, "unix" | "windows" | "debug_assertions") || may_be_set(atom) || !is_read(atom) => None,
+        None if matches!(atom, "debug_assertions" | "overflow_checks") => by_profile(atom, on),
+        None if matches!(atom, "unix" | "windows") || may_be_set(atom) || !is_read(atom) => None,
         None if OF_TOOLS.contains(&atom) => Some(false),
         None => settled(atom).or(if any { None } else { Some(false) }),
-    };
-    eval(&parse(&read(text)), &value)
+    }
+}
+
+/// [`holds_with`], for the target that clippy builds for here ([`holds_here`]). `None` where that isn't known, or where something else
+/// decides that nagz doesn't know.
+pub(crate) fn built_here(text: &str, test: bool, on: &BTreeSet<String>, target: Option<&str>) -> Option<bool> {
+    let (may_be_set, any) = (|name: &str| on.contains(&of_cfg(name)), on.contains(ANY_NAME));
+    eval(&parse(&read(text)), &|atom| {
+        if OF_THE_TARGET.contains(&key(atom)) {
+            return holds_here(atom, test, on, target);
+        }
+        value_with(atom, test, on, &may_be_set, any)
+    })
 }
 
 /// In a package's features, says that it isn't known whether the feature `name` is on, or with `*` whether any is.
@@ -294,7 +311,7 @@ const OF_THE_TARGET: &[&str] = &[
 
 /// Whether the predicate holds in the build, with `cfg(test)` or not, that `cargo clippy` makes here of a package with the
 /// features `on`. `None` when that isn't known: a feature that is on in some builds of the package, a name that something may set,
-/// `debug_assertions`, or a target that isn't known well enough.
+/// `debug_assertions` where the profile isn't known, or a target that isn't known well enough.
 ///
 /// The target is this machine's. Where a configuration (in `on`) or `target`, the caller's, names one, a build script and a proc
 /// macro are still built for this machine, so a predicate is known only when both say the same.
@@ -317,7 +334,8 @@ pub(crate) fn holds_here(text: &str, test: bool, on: &BTreeSet<String>, target: 
             here(atom, &named)
         }
         // `version(..)` and the like, which only a nightly compiler has, can't be read.
-        _ if atom.contains('=') || !is_read(atom) || matches!(atom, "debug_assertions" | "overflow_checks" | "ub_checks") => None,
+        _ if atom.contains('=') || !is_read(atom) || atom == "ub_checks" => None,
+        _ if matches!(atom, "debug_assertions" | "overflow_checks") => by_profile(atom, on),
         _ if on.contains(&of_cfg(atom)) => None,
         _ if OF_TOOLS.contains(&atom) => Some(false),
         _ => settled(atom).or(if any { None } else { Some(false) }),
@@ -347,6 +365,8 @@ pub(crate) fn surely_here(text: &str, test: bool, on: &BTreeSet<String>, target:
             None
         }
         _ if OF_THE_TARGET.contains(&key(atom)) => holds_here(atom, test, on, target),
+        // No build script sets it: rustc refuses that.
+        "debug_assertions" => holds_here(atom, test, on, target),
         // rustc has more names for the target, some on a nightly compiler alone.
         _ if any || atom.starts_with("target_") || OF_THE_COMPILER.contains(&atom) => None,
         _ => holds_here(atom, test, on, target),
@@ -361,6 +381,10 @@ pub(crate) const EXACT: &str = "cfg:exact";
 /// In a package's features, says that a predicate which isn't known holds, where [`EXACT`] alone says that it doesn't. What a run
 /// finds with one of the two and not with the other hangs on such a predicate.
 pub(crate) const UNKNOWN_IS_ON: &str = "cfg:exact=unknown";
+
+/// In a package's features, says that the profile has `debug_assertions`. Where neither this nor [`NO_DEBUG_ASSERTIONS`] is there, or
+/// [`of_cfg`] says that something else may set it, it isn't known.
+pub(crate) const DEBUG_ASSERTIONS: &str = "cfg:debug-assertions";
 
 /// In a package's features, says that the profile has no `debug_assertions`.
 pub(crate) const NO_DEBUG_ASSERTIONS: &str = "cfg:no-debug-assertions";
@@ -498,11 +522,6 @@ pub(crate) fn excludes_tests(text: &str) -> bool {
     false
 }
 
-/// Whether a build with the features `on`, for tests or not, has what is under all of `predicates`, whatever its target is.
-pub(crate) fn surely_built<'a>(predicates: impl Iterator<Item = &'a String> + Clone, on: &BTreeSet<String>) -> bool {
-    [false, true].iter().any(|&test| predicates.clone().all(|p| holds_with(p, test, on) == Some(true)))
-}
-
 /// Whether the predicate holds under clippy, when that is the same for every target and feature.
 pub(crate) fn known(text: &str) -> Option<bool> {
     eval(&parse(&read(text)), &settled)
@@ -525,7 +544,7 @@ fn atoms<'a>(cfg: &Cfg<'a>, may: &MaybeSet, out: &mut BTreeSet<&'a str>) {
 }
 
 /// Some `target_os` values whose targets are all Unix, and some whose targets are neither Unix nor Windows, as
-/// `rustc --print cfg --target ..` says of each target in `rustc --print target-list` (1.100.1).
+/// `rustc --print cfg --target ..` says of each target in `rustc --print target-list` (1.101.0).
 const UNIX: &[&str] = &[
     "aix",
     "android",
@@ -637,7 +656,7 @@ pub(crate) fn implies(premise: &[&str], conclusion: &[&str], may: &MaybeSet, fue
     })
 }
 
-/// What `rustc --print cfg --target <t>` 1.100.1 says of every target it knows, made by `scripts/target-cfgs.sh`.
+/// What `rustc --print cfg --target <t>` 1.101.0 says of every target it knows, made by `scripts/target-cfgs.sh`.
 const TARGETS: &str = include_str!("cfg-of-targets.txt");
 
 /// The line of each target in [`TARGETS`].
@@ -673,6 +692,18 @@ fn table() -> &'static Table {
         let keys = targets.iter().flat_map(|(_, names)| names.iter().map(|n| key(n))).collect();
         Table { targets, keys }
     })
+}
+
+/// What the profile of the build that `cargo clippy` makes here says of `debug_assertions` and `overflow_checks`, when the features `on`
+/// have it. Without the first, a profile may still have the second.
+fn by_profile(atom: &str, on: &BTreeSet<String>) -> Option<bool> {
+    if [atom, "debug_assertions"].iter().any(|name| on.contains(&of_cfg(name))) {
+        None
+    } else if on.contains(NO_DEBUG_ASSERTIONS) {
+        (atom == "debug_assertions").then_some(false)
+    } else {
+        on.contains(DEBUG_ASSERTIONS).then_some(true)
+    }
 }
 
 /// What the build being linted says of a name on every target: cargo's dev profile, which `cargo clippy` builds, turns
@@ -782,7 +813,7 @@ pub(crate) fn plain(text: &str) -> String {
 }
 
 /// The value of the string literal that `text` starts with, and how many bytes it takes.
-fn literal(text: &str) -> Option<(String, usize)> {
+pub(crate) fn literal(text: &str) -> Option<(String, usize)> {
     if let Some(raw) = text.strip_prefix('r') {
         let hashes = raw.bytes().take_while(|b| *b == b'#').count();
         let body = raw[hashes..].strip_prefix('"')?;
@@ -884,6 +915,35 @@ mod tests {
         ] {
             assert_eq!(holds_here(cfg, false, &none, None), want, "{cfg}");
         }
+        // A profile that is read decides, unless something else may too. A build script may not.
+        for (marks, debug, overflow) in [
+            (&[DEBUG_ASSERTIONS][..], Some(true), Some(true)),
+            (&[NO_DEBUG_ASSERTIONS], Some(false), None),
+            (&[DEBUG_ASSERTIONS, "cfg:debug_assertions"], None, None),
+            (&[DEBUG_ASSERTIONS, "cfg:overflow_checks"], Some(true), None),
+        ] {
+            let on = on(marks);
+            for (cfg, want) in [("debug_assertions", debug), ("overflow_checks", overflow)] {
+                let all = [holds_here(cfg, false, &on, None), built_here(cfg, false, &on, None), holds_with(cfg, false, &on)];
+                assert_eq!(all, [want; 3], "{cfg} {marks:?}");
+            }
+            let with_a_script = on.into_iter().chain([ANY_NAME.to_string()]).collect();
+            assert_eq!(surely_here("debug_assertions", false, &with_a_script, None), debug, "{marks:?}");
+        }
+        // The same of code that is looked at only where it is there: a feature that is on is, whatever else may ask for it.
+        let here = format!("all({os},feature=\"a\")");
+        for (cfg, want, with_a_script) in [
+            (here.as_str(), Some(true), Some(true)),
+            ("all(target_os=\"none\",has_x)", Some(false), Some(false)),
+            ("not(target_os=\"none\")", Some(true), Some(true)),
+            ("has_x", Some(false), None),
+            ("debug_assertions", None, None),
+            ("target_feature=\"neon\"", None, None),
+        ] {
+            assert_eq!(built_here(cfg, false, &none, None), want, "{cfg}");
+            assert_eq!(built_here(cfg, false, &on(&[ANY_NAME, &unsure_of("a")]), None), with_a_script, "{cfg}");
+        }
+        assert_eq!(built_here(&here, false, &none, Some("wasm32-unknown-unknown")), None);
         for (mark, cfg) in [(unsure_of("a"), "feature=\"a\""), (unsure_of("*"), "feature=\"b\""), (ANY_NAME.into(), "has_x")] {
             assert_eq!(holds_here(cfg, false, &on(&[&mark]), None), None, "{cfg}");
         }
@@ -936,7 +996,7 @@ mod tests {
     #[test]
     fn the_targets_of_a_build_are_those_of_rustc_s_table() {
         let some = |texts: &[&str]| matches!(targets_with(texts.iter().copied()), Targets::Some(..));
-        assert_eq!(target_count(), 332);
+        assert_eq!(target_count(), 336);
         for texts in [
             &[][..],
             &["feature=\"x\""],

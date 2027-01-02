@@ -1,0 +1,161 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::collection_is_never_read)]
+
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque};
+use std::io::Write as _;
+
+struct Has {
+    a: Vec<u8>,
+}
+
+trait Extra {
+    fn extra(&self) {}
+}
+
+impl Extra for Vec<u8> {}
+
+fn takes(a: &[u8]) {}
+
+fn kinds(o: Option<u8>, w: &Vec<u8>) {
+    let mut a = BTreeMap::new(); //~ clippy::collection_is_never_read
+    a.insert(1, 2);
+    let mut a = BTreeSet::new(); //~ clippy::collection_is_never_read
+    a.insert(1);
+    let mut a = BinaryHeap::new(); //~ clippy::collection_is_never_read
+    a.push(1);
+    let mut a = HashMap::new(); //~ clippy::collection_is_never_read
+    a.insert(1, 2);
+    let mut a: HashSet<u8> = HashSet::new(); //~ clippy::collection_is_never_read
+    a.insert(1);
+    let mut a = LinkedList::new(); //~ clippy::collection_is_never_read
+    a.push_back(1);
+    let mut a = VecDeque::new(); //~ clippy::collection_is_never_read
+    a.push_front(1);
+    let mut a = String::from("a"); //~ clippy::collection_is_never_read
+    a.push('b');
+    let mut a = Some(true); //~ clippy::collection_is_never_read
+    a.insert(false);
+    let mut a = o; //~ clippy::collection_is_never_read
+    a.take();
+    let mut a = w.clone(); //~ clippy::collection_is_never_read
+    a.clear();
+    let mut a = vec![1]; //~ clippy::collection_is_never_read
+    a.is_empty();
+    let a: Option<u8>; //~ clippy::collection_is_never_read
+    a = Some(1);
+}
+
+fn writes(n: u8) {
+    let mut a = Vec::new(); //~ clippy::collection_is_never_read
+    for i in 0..n {
+        a.push(i);
+    }
+    let mut b = Vec::new(); //~ clippy::collection_is_never_read
+    if n > 1 {
+        b.push(1);
+    } else {
+        b.clear()
+    }
+    let mut c = vec![1]; //~ clippy::collection_is_never_read
+    c = vec![2];
+    let mut d = vec![1]; //~ clippy::collection_is_never_read
+    let e = || d.push(1);
+    let mut f = vec![1]; //~ clippy::collection_is_never_read
+    match n {
+        1 => f.push(1),
+        _ => {
+            f.pop();
+        }
+    }
+    let mut g: Vec<u8> = vec![]; //~ clippy::collection_is_never_read
+    println!("{:?}", 1);
+    g.extend(&[1]);
+    g.sort();
+    g.resize_with(3, || 1);
+    let mut h: Vec<u8> = vec![]; //~ clippy::collection_is_never_read
+    (h).push(1);
+    let mut i: Vec<u8> = vec![]; //~ clippy::collection_is_never_read
+    i.write_all(b"a");
+    let mut j: Vec<u8> = vec![]; //~ clippy::collection_is_never_read
+    j.push({
+        let j = 1;
+        j
+    });
+    #[allow(unused)]
+    let mut k = vec![1]; //~ clippy::collection_is_never_read
+    k.push(1)
+}
+
+fn shadowed() {
+    let mut a = vec![1]; //~ clippy::collection_is_never_read
+    a.push(1);
+    let a = 3;
+    takes(&[a]);
+    let mut b = vec![1]; //~ clippy::collection_is_never_read
+    b.push(1);
+    let c = |b: u8| b + 1;
+    for b in 0..3 {
+        takes(&[b]);
+    }
+    if let Some(b) = Some(1) {
+        takes(&[b]);
+    }
+    match 1 {
+        b => takes(&[b]),
+    }
+}
+
+fn reads(o: Option<u8>) -> Vec<u8> {
+    let mut a = vec![1];
+    a.push(1);
+    let b = a.len();
+    let mut c = String::new();
+    c.push('a');
+    println!("{c}");
+    let mut d = vec![1];
+    d.push(1);
+    takes(&d);
+    let mut e = vec![1];
+    e.retain(|x| *x > 1);
+    let mut f = HashSet::new();
+    if f.insert(1) {}
+    let mut g = vec![1];
+    g[0] = 1;
+    let mut h = String::new();
+    h += "a";
+    let mut i: Vec<u8> = vec![1];
+    i.extra();
+    let mut a: Vec<u8> = vec![1];
+    a.push(1);
+    Has { a };
+    let mut j = o;
+    j.map(|x| 1);
+    let k = vec![1];
+    let mut l = [1, 2];
+    l.reverse();
+    let mut m = 1;
+    m += 1;
+    let mut n = vec![1];
+    let p = n.pop();
+    let mut q: Vec<u8> = vec![];
+    (&mut q).push(1);
+    let mut r: Vec<u8> = vec![];
+    { r.pop() };
+    let mut s: Vec<u8> = vec![];
+    if let Some(1) = s.pop() {}
+    #[allow(clippy::collection_is_never_read)]
+    let mut t = vec![1];
+    t.push(1);
+    let mut u = vec![1];
+    u.push(1);
+    u
+}
+
+// What a macro does with it isn't looked at, and a type that comes later isn't known.
+fn missed() {
+    let mut a: Vec<u8> = vec![];
+    write!(a, "a");
+    let b;
+    b = Some(1);
+}

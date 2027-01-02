@@ -70,6 +70,23 @@ fn local() {
     let _x = 1; //~^ clippy::doc_markdown
 }
 
+#[doc = "An attribute with foo_bar."] //~ clippy::doc_markdown
+pub fn attribute() {}
+
+/// A comment with foo_bar.
+#[doc = "An attribute with bar_baz."] //~ clippy::doc_markdown
+pub fn comment_and_attribute() {} //~^^ clippy::doc_markdown
+
+#[doc = r#"A raw one,
+with foo_bar on its second line."#] //~ clippy::doc_markdown
+pub fn raw_attribute() {}
+
+#[cfg_attr(all(), doc = "One that is on, with foo_bar.")] //~ clippy::doc_markdown
+pub fn attribute_by_cfg() {}
+
+#[doc = "An escape \" on the line of foo_bar.\nAnd foo_bar twice: foo_bar."]
+pub fn has_no_place() {}
+
 /// An `item_in_code`, `std::io::Error` and `run()`.
 pub fn in_code() {}
 

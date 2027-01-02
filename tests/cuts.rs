@@ -63,7 +63,32 @@ fn pieces() -> Vec<String> {
 /// The eight of rustc's own lints (#113), of a few statements a function, took 1.1% more.
 /// The four on parentheses, braces and paths that do nothing (#113), of four statements a function at most, took 0.35% more.
 /// The one of `unexpected_cfgs` (#113), a longer one with many items, took 1.4% more.
-const BUDGET: u64 = 29_300_000;
+/// The one of `deprecated` (#113), whose items stand together in modules, left the thinnest piece 49 cuts: 1% more.
+/// The one of `unused_imports` (#113), a longer one of modules with many imports, left it 49 cuts: 0.7% more.
+/// The eight of the lints on paths, assembly and exports (#112), once beside those of rustc's own, left the thinnest piece 49 cuts: 1.4% more.
+/// The two of `dead_code` and `unused_macros` (#113), of short items in modules, left it 49 cuts: 1.3% more.
+/// The one of what macros write (#109), of 260 lines, took 5% more.
+/// The eight of the lints on values and the names of traits (#112), a few long functions among them, left the thinnest piece 48 cuts: 3% more.
+/// The nine that ask for the type of a value (#112), of 700 lines, left the thinnest piece 49 cuts: 1.5% more.
+/// These together, in main at 8bb9217, left it 49 cuts, and the case of #291 is on top: 0.3% more.
+/// The one of bodies that end in a call of the file's own macro (#42), of 55 short functions, left it 49 cuts: 1.2% more.
+/// The eight on arithmetic, casts and `drain` (#112), of 670 lines, left it 49 cuts: 1.8% more.
+/// The seven on floats, hash tables and what is written the long way round (#112), of 890 lines, left it 48 cuts: 2.9% more.
+/// The second one of what macros write (#109), of 110 lines, left it 49 cuts: 0.9% more.
+/// The six on how a value is handled (#112), of 650 lines, left it 49 cuts: 1.1% more.
+/// The five on the order of items, on `let`s and on strings (#112), of 790 lines, left it 49 cuts: 1.4% more.
+/// The five on comments, reads, pointers, names and enums (#112), of 1,628 lines, left it 48 cuts: 3.3% more.
+/// The five on assertions, floats, indices, traits and tuples (#112), of 1,400 lines of short functions, left it 48 cuts: 2.4% more.
+/// Their fixtures beside those of the third one of what macros write (#109) left it 49 cuts: 1% more.
+/// The fourth one of what macros write (#109), of 190 lines, left it 49 cuts: 1.3% more.
+/// The four on where an item is among the crate's modules (#112), of 890 lines of short items, left it 49 cuts: 1.3% more.
+/// The fifth one of what macros write (#109), of 180 lines, left it 49 cuts: 1% more.
+/// The sixth one of what macros write (#109), of 200 lines, is on top: 1% more.
+/// The seventh one of what macros write (#109) and the three on the crate that a path names (#112), together, left it 49 cuts: 0.5% more.
+/// The three of `use_self` and of a struct's pattern with a `..` (#112), of 620 lines, left it 49 cuts: 1.2% more.
+/// The cases of a body's import through the file's modules (#423), beside those of `unused_imports` (#421), left it 49 cuts: 0.5% more.
+/// The three on panics in docs, on `Eq` and on types without values (#112), of 790 lines, took no more: the longest pieces of seven fixtures were made shorter.
+const BUDGET: u64 = 41_600_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a

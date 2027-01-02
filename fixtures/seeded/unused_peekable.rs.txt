@@ -1,0 +1,157 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::unused_peekable)]
+
+use std::iter::Peekable;
+use std::slice::Iter;
+
+struct Holds<'a> {
+    of: Peekable<Iter<'a, u8>>,
+}
+
+struct Consumer;
+
+impl Consumer {
+    fn consume(&self, a: Peekable<Iter<'_, u8>>) {}
+}
+
+trait Extra {
+    fn extra(&self) {}
+}
+
+impl<T> Extra for T {}
+
+fn takes(a: Peekable<Iter<'_, u8>>) {}
+
+fn takes_ref(a: &Peekable<Iter<'_, u8>>) {}
+
+fn takes_mut(a: &mut Peekable<Iter<'_, u8>>) {}
+
+fn unused_ones(v: &[u8]) {
+    let a = v.iter().peekable(); //~ clippy::unused_peekable
+    let mut b = v.iter().peekable(); //~ clippy::unused_peekable
+    b.next();
+    let mut c = v.iter().peekable(); //~ clippy::unused_peekable
+    for x in c {}
+    let mut d = v.iter().peekable(); //~ clippy::unused_peekable
+    for x in &mut d {}
+    let mut e = v.iter().peekable(); //~ clippy::unused_peekable
+    while let Some(x) = e.next() {}
+    let mut f = v.iter().peekable(); //~ clippy::unused_peekable
+    let _ = f.by_ref().next();
+    let g = v.iter().peekable(); //~ clippy::unused_peekable
+    takes_ref(&g);
+    let h = v.iter().peekable(); //~ clippy::unused_peekable
+    h.extra();
+    let i = v.iter().peekable(); //~ clippy::unused_peekable
+    let _: Vec<_> = i.map(|x| x + 1).collect();
+    let j = v.iter().peekable(); //~ clippy::unused_peekable
+    let _ = v.iter().zip(j);
+    let mut k = v.iter().peekable(); //~ clippy::unused_peekable
+    takes(v.iter().chain(k.next()).copied().collect::<Vec<u8>>().iter().peekable());
+    let l = v.iter().peekable(); //~ clippy::unused_peekable
+    l;
+    let mut m = v.iter().peekable(); //~ clippy::unused_peekable
+    m.next_if_map(|x| Err::<u8, _>(x));
+    let n: Peekable<_> = v.iter().peekable(); //~ clippy::unused_peekable
+    let o = (v.iter().peekable()); //~ clippy::unused_peekable
+    let p = &mut v.iter().peekable(); //~ clippy::unused_peekable
+    p.next();
+    let q = &v.iter().peekable();
+    match v.len() {
+        1 => {}
+        _ => {}
+    }
+}
+
+fn used_ones(v: &[u8]) {
+    let mut a = v.iter().peekable();
+    a.peek();
+    let mut b = v.iter().peekable();
+    b.peek_mut();
+    let mut c = v.iter().peekable();
+    c.next_if(|_| true);
+    let mut d = v.iter().peekable();
+    d.next_if_eq(&&1);
+    let mut e = v.iter().peekable();
+    e.by_ref().peek();
+    let mut f = v.iter().peekable();
+    (&mut f).peek();
+    let g = v.iter().peekable();
+    takes(g);
+    let mut h = v.iter().peekable();
+    takes_mut(&mut h);
+    let i = v.iter().peekable();
+    Consumer.consume(i);
+    let j = v.iter().peekable();
+    let _ = Holds { of: j };
+    let mut k = v.iter().peekable();
+    let c = || k.peek().is_some();
+    let l = v.iter().peekable();
+    let m = l; // missed
+    let mut n = v.iter().peekable();
+    n = v.iter().peekable();
+    let o = v.iter().peekable();
+    let _ = [o];
+    let p = v.iter().peekable();
+    let _ = Some(p);
+    let mut q = v.iter().peekable();
+    while let Some(x) = q.next() {
+        if q.peek().is_some() {}
+    }
+    let mut r = v.iter().peekable();
+    println!("{:?}", r.peek());
+    println!();
+}
+
+fn returned(v: &[u8]) -> Peekable<Iter<'_, u8>> {
+    let a = v.iter().peekable();
+    let b = v.iter().peekable();
+    b
+}
+
+fn returned_early(v: &[u8]) -> Peekable<Iter<'_, u8>> {
+    let a = v.iter().peekable();
+    return a;
+}
+
+fn returned_new(v: &[u8]) -> Peekable<Iter<'_, u8>> {
+    let a = v.iter().peekable();
+    v.iter().peekable()
+}
+
+fn the_last(v: &[u8]) {
+    let a = v.iter().peekable();
+}
+
+fn before_a_value(v: &[u8]) -> usize {
+    let a = v.iter().peekable(); //~ clippy::unused_peekable
+    1
+}
+
+fn in_a_macro(v: &[u8]) {
+    let mut a = v.iter().peekable(); // missed
+    println!("{:?}", a.next());
+    #[allow(clippy::unused_peekable)]
+    let b = v.iter().peekable();
+    let c = v.iter().peekable(); //~ clippy::unused_peekable
+    let d = v.iter().peekable(); //~ clippy::unused_peekable
+    match 1 {
+        1 => c,
+        _ => d,
+    };
+    let e = v.iter().peekable();
+    let f = if true { e } else { return }; // missed
+    ();
+}
+
+fn shadowed(v: &[u8]) {
+    let a = v.iter().peekable(); //~ clippy::unused_peekable
+    {
+        let mut a = v.iter().peekable();
+        a.peek();
+    }
+    let mut b = v.iter().peekable(); //~ clippy::unused_peekable
+    let mut b = b.peekable();
+    b.peek();
+}

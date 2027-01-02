@@ -329,6 +329,7 @@ mod tests {
     #[test]
     fn the_level_is_the_items() {
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         config.set(BREAKS, Level::Warn);
         let text = "#[allow(clippy::doc_comment_double_space_linebreaks)]\n/// a  \n/// b\nfn f() {}\n";
         assert_eq!(lint_source(text, &config), []);

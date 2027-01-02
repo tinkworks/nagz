@@ -10,7 +10,10 @@ use crate::item_names::{Built, built_in};
 use crate::krate::Crate;
 use crate::macros::{Dependency, dependencies_of, package_of};
 use crate::outline::{Item, may_give_a_path};
+use crate::reexports::Manifests;
 use crate::texts::Texts;
+use crate::trail::Trail;
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -77,6 +80,11 @@ impl<'a> Tree<'a> {
         of_package
     }
 
+    /// The names that the manifest of the package of `krate` gives its dependencies, as the code has them.
+    pub(crate) fn dependency_names(&self, krate: &Crate<'_>) -> BTreeSet<String> {
+        package_of(krate, self.files).map_or_default(|package| Manifests::new(self.files).names(package))
+    }
+
     pub(crate) fn beside(&self, dir: &Path) -> Arc<Beside> {
         let of_dir = self.dirs.lock().unwrap_or_else(PoisonError::into_inner).entry(dir.to_path_buf()).or_default().clone();
         of_dir.get_or_init(|| Arc::new(self.look(dir))).clone()
@@ -102,7 +110,12 @@ impl<'a> Tree<'a> {
     /// The files that the macros of `krate` may load, or `None` when they may be anywhere: a macro has an `include!`, a
     /// `path = ..` or the `mod` of a file that isn't there, or the tree has directories that it doesn't list. `tests` says whether
     /// code that only tests have counts, and `called` that a macro which writes a `mod` is called, whatever the crate's text says.
-    pub(crate) fn hidden(&self, krate: &Crate<'_>, tests: bool, mut called: bool) -> Option<Hidden> {
+    pub(crate) fn hidden(&self, krate: &Crate<'_>, tests: bool, called: bool) -> Option<Hidden> {
+        self.hidden_but(krate, tests, called, &|_| false)
+    }
+
+    /// [`Tree::hidden`], without the calls whose own `cfg`s `is_off` says yes to: those that no build has load nothing.
+    pub(crate) fn hidden_but(&self, krate: &Crate<'_>, tests: bool, mut called: bool, is_off: &dyn Fn(&Trail) -> bool) -> Option<Hidden> {
         let files = self.files;
         let mut writes = false;
         let modules = || krate.modules.iter().filter(|m| tests || !m.attrs.test);
@@ -113,11 +126,18 @@ impl<'a> Tree<'a> {
             for item in m.items {
                 // With a `path`, one that is called in a body may load a file too.
                 let anywhere = match item {
+                    Item::Macro { cfg, .. } if !cfg.is_empty() && is_off(cfg) => false,
+                    // One of the name that another file has and that writes something may be what is called.
+                    Item::Macro { name, plain: true, .. } if !own.contains(name.as_str()) => false,
                     Item::Macro { name, words, mods, paths, .. } => {
                         called |= !LOAD_NONE.contains(&name.as_str()) || !mods.is_empty() || own.contains(name.as_str());
-                        let there =
-                            |name: &String| files.has(&m.dir.join(format!("{name}.rs"))) || files.has(&m.dir.join(name).join("mod.rs"));
-                        *paths || words.iter().any(|w| w == "include") || !mods.iter().all(there)
+                        *paths || words.iter().any(|w| w == "include") || {
+                            let dir = OnceCell::new();
+                            let dir = || dir.get_or_init(|| m.dir.children(files));
+                            let there =
+                                |name: &String| files.has(&dir().join(format!("{name}.rs"))) || files.has(&dir().join(name).join("mod.rs"));
+                            !mods.iter().all(there)
+                        }
                     }
                     Item::MacroDef { mods, paths, .. } => {
                         writes |= mods;
@@ -136,9 +156,18 @@ impl<'a> Tree<'a> {
         }
         let own: HashSet<&Path> = modules().map(|m| m.file).collect();
         // An inline module with a `#[path]` has its files in a directory that none of the crate's may be in.
-        let dirs: BTreeSet<&Path> = own.iter().filter_map(|f| f.parent()).chain(modules().map(|m| m.dir.as_path())).collect();
+        let mut dirs: BTreeSet<PathBuf> = own.iter().filter_map(|f| f.parent()).map(Path::to_path_buf).collect();
         if !dirs.iter().all(|dir| self.is_listed(dir)) {
             return None;
+        }
+        // One by one, and only those in none of the others are kept: a crate has one for each of its modules.
+        for dir in modules().filter(|m| !m.block).map(|m| m.dir.children(files)) {
+            if !self.is_listed(&dir) {
+                return None;
+            }
+            if !dir.ancestors().any(|a| dirs.contains(a)) {
+                dirs.insert(dir);
+            }
         }
         let of_all = dirs.iter().filter(|d| !d.ancestors().skip(1).any(|a| dirs.contains(a)));
         let hidden = Hidden { beside: of_all.map(|dir| self.beside(dir)).collect() };
@@ -213,13 +242,44 @@ mod tests {
     }
 
     #[test]
+    fn a_call_of_the_files_own_macro_that_writes_no_module_loads_none() {
+        let beside = [("src/a.rs", ""), ("src/bin/b/main.rs", "#[path = \"c.rs\"]\nmod d;\nfn main() {}\n"), ("src/bin/b/c.rs", "")];
+        let of = |head: &str| unused(head, &beside, &[]).len();
+        for told in
+            ["macro_rules! m { () => { pub fn g() {} } }\nm!();", "macro_rules! m { ($n:ident) => { pub fn $n() {} } }\nmod n { m!(g); }"]
+        {
+            assert_eq!(of(told), 1, "{told}");
+        }
+        for not in [
+            "m!();",
+            "m!();\nmacro_rules! m { () => { pub fn g() {} } }",
+            "mod n { macro_rules! m { () => {} } }\nm!();",
+            "macro_rules! m { () => { other::n!(); } }\nm!();",
+            "macro_rules! m { () => { #[other::n] pub struct S; } }\nm!();",
+            "#[cfg(unix)]\nmacro_rules! m { () => {} }\nm!();",
+            "macro_rules! m { () => {} }\nmacro_rules! m { () => { other::n!(); } }\nm!();",
+            "macro_rules! m { () => {} }\nother::m!();",
+            "macro_rules! m { ($($t:tt)*) => { $($t)* } }\nm! { other::n!(); }",
+            "macro_rules! m { () => {} }\n#[other::adds_a_mod]\nm!();",
+        ] {
+            assert_eq!(of(not), 0, "{not}");
+        }
+        // Another file has one of the name that writes something, which the call may be of.
+        for (writes, count) in [("other::n!();", 0), ("#[other::n] pub struct S;", 0), ("pub struct S;", 1)] {
+            let a = format!("macro_rules! m {{ () => {{ {writes} }} }}\n");
+            let other = [&beside[1..], &[("src/a.rs", a.as_str())]].concat();
+            assert_eq!(unused("macro_rules! m { () => {} }\n#[macro_use]\nmod a;\nm!();", &other, &[]).len(), count, "{writes}");
+        }
+    }
+
+    #[test]
     fn a_module_behind_a_link_may_name_anything() {
         let mods = format!("{MODS}mods!(a rt);");
         let there = [("src/a.rs", ""), ("shared/rt/mod.rs", USES)];
         assert_eq!(unused(&mods, &there, &[("src/rt", "../shared/rt")]), [""; 0]);
         assert_eq!(unused("other::all!();", &there, &[("src/rt", "../shared/rt")]), [""; 0]);
-        // A link out of the tree: what is there can't be read.
-        assert_eq!(unused(&mods, &[("src/a.rs", "")], &[("src/rt", "../../rt")]), [""; 0]);
+        // A link out of the tree: what is there can't be read, which a run says of a module that it is seen to be.
+        assert_eq!(unused("other::all!();", &[("src/a.rs", "")], &[("src/rt", "../../rt")]), [""; 0]);
         let deep = [("src/a.rs", "mod rt;\n"), ("shared/rt/mod.rs", USES)];
         assert_eq!(unused(&format!("{MODS}mods!(a);"), &deep, &[("src/a/rt", "../../shared/rt")]), [""; 0]);
         // A linked file is read, and a linked directory without a Rust file is none of the crate's.

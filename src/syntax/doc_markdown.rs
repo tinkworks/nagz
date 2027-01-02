@@ -4,12 +4,14 @@
 //! its doc comments, joined into one markdown text ([`crate::safety_doc::markdown`]), then parsed with rustdoc's options.
 //! A finding is in the text, and [`Docs::at`] says where in the file, as rustdoc's `source_span_for_markdown_range` does.
 //!
-//! Docs that are not all doc comments are not read: a `#[doc = ".."]` is escaped in the source, so rustdoc finds
-//! its places another way, and `include_str!` is a file's.
+//! A `#[doc = ".."]` is escaped in the source, so where docs have one rustdoc finds the places another way
+//! ([`found_in_one`]). Docs with an `include_str!`, which is a file's, or with another macro are not read.
 
 mod url;
 mod words;
 
+use super::attributes::meta::Lit;
+use super::docs::fragments::{Fragment, found_in_one};
 use super::empty_lines;
 use super::{Place, Sink};
 use crate::cfg::MaybeSet;
@@ -19,7 +21,7 @@ use crate::source::{cfg_attr, own_attrs};
 use crate::{Config, Lint};
 use pulldown_cmark::{BrokenLink, CowStr, Event, Options as Markdown, Parser, Tag, TagEnd};
 use ra_ap_syntax::ast::{self, AttrKind, HasAttrs};
-use ra_ap_syntax::{AstNode, AstToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::{AstNode, AstToken, GreenNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
@@ -148,7 +150,7 @@ pub(crate) fn fixes(node: &SyntaxNode, config: &Config) -> Fixes {
 }
 
 fn read(node: &SyntaxNode, config: &Config, out: &mut Report<'_>) {
-    if !is_documented(node.kind()) || !has_doc_comments(node) {
+    if !is_documented(node.kind()) || !has_docs(node) {
         return;
     }
     // An attribute macro may take the docs away, or give others.
@@ -249,17 +251,36 @@ pub(super) fn may_be_rewritten(node: &SyntaxNode, even_if_kept: bool) -> bool {
     })
 }
 
+/// Whether an attribute of `node`, or of what is around it, may be a macro that rewrites it.
+pub(crate) fn is_rewritten(node: &SyntaxNode) -> bool {
+    node.ancestors().any(|n| may_be_rewritten(&n, true))
+}
+
 /// Whether clippy reads the docs of what is of this kind. An expression has them as a statement, and a macro's call is
 /// replaced by its expansion.
 fn is_documented(kind: SyntaxKind) -> bool {
     DOCUMENTED.contains(&kind) || (ast::Expr::can_cast(kind) && kind != SyntaxKind::MACRO_EXPR)
 }
 
-/// Whether `node` has a doc comment before its first child that is no attribute, or in the list of what is inside it.
-fn has_doc_comments(node: &SyntaxNode) -> bool {
-    let leads = |n: &SyntaxNode| super::leading(n).any(|kind| kind == SyntaxKind::DOC_COMMENT);
+/// Whether `node` has a doc comment, or an attribute that names `doc`, before its first child that is neither, or in the list
+/// of what is inside it.
+fn has_docs(node: &SyntaxNode) -> bool {
+    let leads = |n: &SyntaxNode| {
+        let green = n.green();
+        let children = green.children().filter_map(NodeOrToken::into_node).map(|n| (SyntaxKind::from(n.kind().0), n));
+        let mut attrs = children.take_while(|(kind, _)| matches!(kind, SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT));
+        attrs.any(|(kind, attr)| kind == SyntaxKind::DOC_COMMENT || names_doc(attr))
+    };
     leads(node)
         || ast::AnyHasAttrs::cast(node.clone()).and_then(|a| a.inner_attributes_node()).is_some_and(|inner| inner != *node && leads(&inner))
+}
+
+/// Whether the word `doc` is in an attribute, a `cfg_attr` too, read off its green tree, which allocates nothing.
+fn names_doc(attr: &<GreenNode as std::ops::Deref>::Target) -> bool {
+    attr.children().any(|child| match child {
+        NodeOrToken::Node(node) => names_doc(node),
+        NodeOrToken::Token(token) => token.kind().0 == SyntaxKind::IDENT as u16 && token.text() == "doc",
+    })
 }
 
 /// The docs of one item.
@@ -274,6 +295,8 @@ struct Docs {
     origin: usize,
     /// Where each line of `text` starts in it and in the file.
     lines: OnceCell<Vec<(usize, usize)>>,
+    /// Each piece and its source, when one of them is a `#[doc = ".."]`.
+    mixed: Option<(Vec<Fragment>, Vec<String>)>,
 }
 
 impl Docs {
@@ -293,7 +316,17 @@ impl Docs {
                     spans.push(comment.syntax().clone());
                 }
                 Meta::Attr(when, meta) => match meta {
-                    ast::Meta::KeyValueMeta(kv) if kv.path().is_some_and(|p| p.syntax().text() == "doc") => return None,
+                    ast::Meta::KeyValueMeta(kv) if kv.path().is_some_and(|p| p.syntax().text() == "doc") => {
+                        // A `cfg_attr` that isn't settled may not have it, and a macro's text isn't here.
+                        let ast::Expr::Literal(literal) = kv.expr()? else { return None };
+                        let ast::LiteralKind::String(string) = literal.kind() else { return None };
+                        if when.is_some() {
+                            return None;
+                        }
+                        let lit = Lit { text: string.text().replace("\r\n", "\n"), range: string.syntax().text_range() };
+                        pieces.push((Kind::Raw, lit.string()?));
+                        spans.push(string.syntax().clone());
+                    }
                     ast::Meta::TokenTreeMeta(m) if m.path().is_some_and(|p| p.syntax().text() == "doc") => {
                         // `doc(hidden)` takes the item out, and a `cfg_attr` that isn't settled may have it.
                         let hidden = crate::cfg::split(crate::modtree::squeeze(m.token_tree()?.syntax()).trim_matches(['(', ')']))
@@ -307,6 +340,14 @@ impl Docs {
             }
         }
         let (first, last) = (spans.first()?, spans.last()?);
+        let origin = usize::try_from(u32::from(first.text_range().start())).ok()?;
+        if pieces.iter().any(|(kind, _)| *kind == Kind::Raw) {
+            let fragments =
+                pieces.iter().zip(&spans).map(|((kind, text), span)| Fragment::new(*kind, span.text_range().into(), text)).collect();
+            let sources = spans.iter().map(|s| s.text().to_string()).collect();
+            let mixed = Some((fragments, sources));
+            return Some(Docs { text: markdown(pieces), first: origin, snippet: String::new(), origin, lines: OnceCell::new(), mixed });
+        }
         // The file from the first comment to the last, token by token: the text of a tree isn't found without a walk from its
         // start.
         let mut snippet = String::new();
@@ -316,14 +357,16 @@ impl Docs {
                 break;
             }
         }
-        let origin = usize::try_from(u32::from(first.text_range().start())).ok()?;
-        Some(Docs { text: markdown(pieces), first: origin, snippet, origin, lines: OnceCell::new() })
+        Some(Docs { text: markdown(pieces), first: origin, snippet, origin, lines: OnceCell::new(), mixed: None })
     }
 
     /// Where in the file the markdown at `range` starts: rustdoc's `source_span_for_markdown_range` for docs that are doc
     /// comments. The lines of the markdown are looked for in the lines of the file one after the other, and one is
     /// where it is found.
     fn at(&self, range: &Range<usize>) -> Option<usize> {
+        if let Some((fragments, sources)) = &self.mixed {
+            return found_in_one(&self.text, fragments, sources, range);
+        }
         let lines = self.lines.get_or_init(|| {
             let mut source = self.snippet.split_terminator('\n').scan(0, |at, line| {
                 let start = *at;
@@ -670,14 +713,14 @@ fn looks_like_refdef(doc: &str, range: Range<usize>) -> Option<Range<usize>> {
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::DocMarkdown => {
-            "the docs of an item that has any that isn't a doc comment (a `#[doc = ..]`, `include_str!`, a `cfg_attr` of `doc` that a \
-             build can change), or that is under an attribute macro that nagz doesn't know keeps docs (`#[instrument]`, a test macro, a derive's helper like `#[serde(..)]` are known); docs that a macro writes, or that are in the arguments of a macro; \
+            "the docs of an item that has an `include_str!` or another macro in a `#[doc = ..]`, or a `cfg_attr` of `doc` that a \
+             build can change, or that is under an attribute macro that nagz doesn't know keeps docs (`#[instrument]`, a test macro, a derive's helper like `#[serde(..)]` are known); docs that a macro writes, or that are in the arguments of a macro; \
              a module's `///` where it is declared and its `//!` in its own file, which clippy reads as one; a bare URL whose host needs more than a look (an address, a name in Unicode or `xn--`, a `%`, brackets); markdown is \
              parsed by pulldown-cmark 0.11, which is older than rustdoc's"
         }
         _ => {
-            "the docs of an item that has any that isn't a doc comment (a `#[doc = ..]`, `include_str!`, a `cfg_attr` of `doc` that a \
-             build can change), or that is under an attribute macro that nagz doesn't know keeps docs (`#[instrument]`, a test macro, a derive's helper like `#[serde(..)]` are known); docs that a macro writes, or that are in the arguments of a macro; \
+            "the docs of an item that has an `include_str!` or another macro in a `#[doc = ..]`, or a `cfg_attr` of `doc` that a \
+             build can change, or that is under an attribute macro that nagz doesn't know keeps docs (`#[instrument]`, a test macro, a derive's helper like `#[serde(..)]` are known); docs that a macro writes, or that are in the arguments of a macro; \
              a module's `///` where it is declared and its `//!` in its own file, which clippy reads as one; markdown is parsed by pulldown-cmark 0.11, which is older than rustdoc's"
         }
     }
@@ -839,10 +882,11 @@ mod tests {
     }
 
     #[test]
-    fn docs_that_are_not_all_comments_or_are_hidden_are_not_read() {
+    fn docs_with_a_macro_or_that_are_hidden_are_not_read() {
         for text in [
-            "#[doc = \"foo_bar\"]\nfn f() {}\n",
-            "/// foo_bar\n#[doc = \"x\"]\nfn f() {}\n",
+            "#[doc = concat!(\"foo_bar\")]\nfn f() {}\n",
+            "/// foo_bar\n#[doc = include_str!(\"x\")]\nfn f() {}\n",
+            "/// foo_bar\n#[cfg_attr(test, doc = \"x\")]\nfn f() {}\n",
             "/// foo_bar\n#[doc(hidden)]\nfn f() {}\n",
             "/// foo_bar\n#[cfg_attr(test, doc(hidden))]\nfn f() {}\n",
             "///! foo_bar\nfn f() {}\n",
@@ -854,6 +898,34 @@ mod tests {
         // A `cfg_attr` that is settled and off is no attribute, and one that is on is.
         assert_eq!(places(Lint::DocMarkdown, "/// foo_bar\n#[cfg_attr(docsrs, doc(hidden))]\nfn f() {}\n"), [(1, 5)]);
         assert_eq!(places(Lint::DocMarkdown, "/// foo_bar\n#[cfg_attr(not(docsrs), doc(hidden))]\nfn f() {}\n"), []);
+    }
+
+    /// Each place is real clippy 1.101.0's (2027-01-02), and so are those that have none.
+    #[test]
+    fn a_doc_attribute_is_read_as_a_comment_is() {
+        let at = |text: &str| places(Lint::DocMarkdown, &format!("{text}\nfn f() {{}}\n"));
+        assert_eq!(at("#[doc = \"only foo_bar\"]"), [(1, 15)]);
+        assert_eq!(at("/// com foo_bar\n#[doc = \"att foo_baz\"]"), [(1, 9), (2, 14)]);
+        assert_eq!(at("#[doc = r#\"raw foo_bar\nsecond foo_baz\"#]\n#[doc = \"third foo_bar\"]"), [(1, 16), (2, 8), (3, 16)]);
+        assert_eq!(at("#[cfg_attr(all(), doc = \"foo_bar here\")]"), [(1, 26)]);
+        assert_eq!(places(Lint::DocMarkdown, "mod m {\n    #![doc = \"inn foo_bar\"]\n}\n"), [(2, 19)]);
+        // A text that isn't in the source as it is, because of an escape or as it is there twice, has no place.
+        assert_eq!(at("#[doc = \"esc \\t foo_baz\\nnext foo_qux\"]"), [(1, 31)]);
+        assert_eq!(at("#[doc = \"foo_bar\\nfoo_bar\"]"), []);
+        // Backticks without a pair are then at the start of the docs.
+        assert_eq!(at("#[doc = \"a ` b\"]"), [(1, 10)]);
+        assert_eq!(at("/// x\n#[doc = \"a ` \\\" b\"]"), [(1, 1)]);
+        assert_eq!(places(Lint::EmptyDocs, "#[doc = \"\"]\nfn f() {}\n"), [(1, 9)]);
+        assert_eq!(places(Lint::EmptyDocs, "///\n#[doc = \" \"]\nfn f() {}\n"), [(1, 1)]);
+        assert_eq!(places(Lint::DocOverindentedListItems, "#[doc = r\"- item\nlazy\n      over\"]\nfn f() {}\n"), [(3, 1)]);
+        assert_eq!(places(Lint::DocBrokenLink, "#[doc = r\"[a](b\nc)\"]\nfn f() {}\n"), [(1, 11)]);
+    }
+
+    #[test]
+    fn a_doc_attribute_of_several_lines_has_its_places_with_crlf_too() {
+        let text = "#[doc = \"one\r\ntwo foo_bar\"]\r\n#[doc = r\"[a](b\r\nc) foo_baz\"]\r\nfn f() {}\r\n";
+        assert_eq!(places(Lint::DocMarkdown, text), [(2, 5), (4, 4)]);
+        assert_eq!(places(Lint::DocBrokenLink, text), [(3, 11)]);
     }
 
     #[test]

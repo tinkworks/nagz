@@ -8,8 +8,8 @@
 use super::scope::{self, Name};
 use super::std_items::{Std, which};
 use super::{Place, Sink};
-use crate::Lint;
-use crate::source::{head_start, own_attrs};
+use crate::source::{head_start, may_have};
+use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, ArithOp, BinaryOp, HasName, UnaryOp};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
 
@@ -45,7 +45,7 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
     matches!(kind, SyntaxKind::IMPL)
 }
 
-pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     if outside.is_some() || node.kind() != SyntaxKind::IMPL {
         return;
     }
@@ -60,7 +60,7 @@ pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut S
     }
     let name = scope::resolve(&path);
     match which(&name) {
-        Some(Std::PartialEq) => partialeq_ne_impl(&imp, sink),
+        Some(Std::PartialEq) => partialeq_ne_impl(&imp, config, sink),
         Some(Std::ToString) => {
             let message = "direct implementation of `ToString`";
             sink(Lint::ToStringTraitImpl, node, head_start(node), message.into());
@@ -71,8 +71,8 @@ pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut S
 }
 
 /// `fn ne` in an `impl PartialEq`.
-fn partialeq_ne_impl(imp: &ast::Impl, sink: &mut Sink<'_>) {
-    if own_attrs(imp.syntax()).any(|a| a == "automatically_derived") {
+fn partialeq_ne_impl(imp: &ast::Impl, config: &Config, sink: &mut Sink<'_>) {
+    if may_have(imp.syntax(), "automatically_derived", config) {
         return;
     }
     for item in imp.assoc_item_list().into_iter().flat_map(|l| l.assoc_items()) {
@@ -257,6 +257,20 @@ mod tests {
         assert_eq!(found(Lint::PartialeqNeImpl, text), [(6, 5, "re-implementing `PartialEq::ne` is unnecessary".to_string())]);
         let derived = "#[automatically_derived]\nimpl PartialEq for S { fn ne(&self, _: &S) -> bool { false } }\n";
         assert_eq!(places(Lint::PartialeqNeImpl, derived), []);
+        let here = "not(target_os = \"none\")";
+        let cases = [
+            ("all()", 0),
+            (here, 0),
+            ("target_os = \"none\"", 1),
+            ("debug_assertions", 0),
+            ("any()", 1),
+            ("test", 1),
+            ("all(test, unix)", 1),
+        ];
+        for (when, found) in cases {
+            let text = derived.replace("automatically_derived", &format!("cfg_attr({when}, automatically_derived)"));
+            assert_eq!(places(Lint::PartialeqNeImpl, &text).len(), found, "{when}");
+        }
         assert_eq!(places(Lint::PartialeqNeImpl, "impl PartialOrd for S { fn ne(&self, _: &S) -> bool { false } }\n"), []);
     }
 

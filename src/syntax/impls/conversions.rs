@@ -1,52 +1,89 @@
 //! `from_over_into` and `infallible_try_from`.
 
-use super::super::Sink;
 use super::super::std_items::Std;
+use super::super::{OneBuild, Sink};
+use super::constructors::built_with_tests;
 use super::types::{args_of, is_primitive, own_adt, single, std_type, unparen};
 use super::{implements, trait_argument};
-use crate::Lint;
 use crate::gated::{Candidate, Implemented, Via, When, in_modules};
 use crate::source::{head_start, own_attrs};
+use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, SyntaxNode};
 
-/// `impl Into<T> for U`, which `impl From<U> for T` gives and more.
+const PREFER_FROM: &str = "an implementation of `From` is preferred since it gives you `Into<_>` for free where the reverse isn't true";
+
+/// `impl Into<T> for U`, which `impl From<U> for T` gives and more. One in a body for a type of the file is for [`from_over_into_here`].
 pub(super) fn from_over_into(imp: &ast::Impl, out: &mut Vec<Candidate>) {
     let node = imp.syntax();
-    let mut items = imp.assoc_item_list().into_iter().flat_map(|l| l.assoc_items());
-    let only_a_method = matches!((items.next(), items.next()), (Some(ast::AssocItem::Fn(_)), None));
-    if !only_a_method || trait_argument(imp).is_none() || !implements(imp, Std::Into) || !msrv_allows(node) {
-        return;
-    }
-    let Some(self_ty) = imp.self_ty().map(unparen) else { return };
-    let via = match &self_ty {
-        ast::Type::RefType(_) | ast::Type::TupleType(_) | ast::Type::ArrayType(_) | ast::Type::SliceType(_) => Via::Never,
-        ty if is_primitive(ty) || matches!(std_type(ty), Some(Std::String | Std::Vec)) => Via::Never,
-        ty => {
-            let Some(adt) = own_adt(ty) else { return };
-            let Some(lacks) = lacks("From", &adt, node) else { return };
-            lacks
-        }
+    let Some(self_ty) = self_of_an_into(imp) else { return };
+    let via = if is_foreign(&self_ty) {
+        Via::Never
+    } else {
+        let Some(ty) = own_adt(&self_ty).filter(|_| in_modules(node)).and_then(|adt| name_of(&adt)) else { return };
+        // Another file can have one.
+        Via::Lacks(Implemented { of: "From".to_string(), ty })
     };
-    let message = "an implementation of `From` is preferred since it gives you `Into<_>` for free where the reverse isn't true";
-    out.push(candidate(Lint::FromOverInto, node, message.into(), When::FromForForeign, via));
+    out.push(candidate(Lint::FromOverInto, node, PREFER_FROM.into(), When::FromForForeign, via));
 }
 
-/// What a finding on `imp` waits for, which an `impl` of the trait `of` for `adt` takes away: the crate, when that can have one in
-/// another file. In a body, where nothing else sees the type, the body's own `impl`s say. `None` when there is one.
-pub(super) fn lacks(of: &str, adt: &SyntaxNode, imp: &SyntaxNode) -> Option<Via> {
-    let ty = super::bare(ast::AnyHasName::cast(adt.clone())?.name()?.text()).to_string();
-    if in_modules(imp) {
-        return Some(Via::Lacks(Implemented { of: of.to_string(), ty }));
+/// [`from_over_into`] for an `impl` in a body, for a type of the same body: nothing else sees the type, so the body's own `impl`s say in
+/// which builds it has no `impl<T> From<T>`.
+pub(super) fn from_over_into_here(imp: &ast::Impl, config: &Config, one_build: &OneBuild, sink: &mut Sink<'_>) {
+    let node = imp.syntax();
+    if !When::FromForForeign.holds(config) {
+        return;
     }
-    let list = adt.parent().filter(|list| imp.parent().as_ref() == Some(list))?;
-    (!super::scope::written(&list).may_have(of, &ty, &super::Renamed::new())).then_some(Via::Never)
+    let Some(adt) = self_of_an_into(imp).filter(|ty| !is_foreign(ty)).and_then(|ty| own_adt(&ty)) else { return };
+    let Some(list) = adt.parent().filter(|list| node.parent().as_ref() == Some(list)) else { return };
+    let Some(name) = name_of(&adt) else { return };
+    let body = super::scope::written(&list);
+    let under = body.under("From", &name, &super::Renamed::new());
+    let has = built_with_tests(node, config);
+    let in_build = |build: usize| {
+        let is_found = has[build] == Some(true) && !under.iter().any(|cfgs| super::may_be_there(cfgs, build == 1, config));
+        is_found.then(|| (Lint::FromOverInto, node.clone(), head_start(node), PREFER_FROM.into()))
+    };
+    one_build.report([0, 1].map(in_build), sink);
+}
+
+/// The type that `imp` is for, if it is an `impl` of std's `Into` with its method alone, for a Rust in which a `From` would do.
+fn self_of_an_into(imp: &ast::Impl) -> Option<ast::Type> {
+    let mut items = imp.assoc_item_list().into_iter().flat_map(|l| l.assoc_items());
+    let only_a_method = matches!((items.next(), items.next()), (Some(ast::AssocItem::Fn(_)), None));
+    if !only_a_method || trait_argument(imp).is_none() || !implements(imp, Std::Into) || !msrv_allows(imp.syntax()) {
+        return None;
+    }
+    imp.self_ty().map(unparen)
+}
+
+/// Is `ty` one of the language's or of std's, for which no crate can have an `impl<T> From<T>`?
+fn is_foreign(ty: &ast::Type) -> bool {
+    matches!(ty, ast::Type::RefType(_) | ast::Type::TupleType(_) | ast::Type::ArrayType(_) | ast::Type::SliceType(_))
+        || is_primitive(ty)
+        || matches!(std_type(ty), Some(Std::String | Std::Vec))
+}
+
+fn name_of(adt: &SyntaxNode) -> Option<String> {
+    Some(super::bare(ast::AnyHasName::cast(adt.clone())?.name()?.text()).to_string())
 }
 
 /// The finding of `lint` on `node`.
 pub(super) fn candidate(lint: Lint, node: &SyntaxNode, message: String, when: When, via: Via) -> Candidate {
     let start = head_start(node);
-    Candidate { lint, node: node.clone(), start, message, when, via, traits: Vec::new(), hides: Vec::new(), unbuilt: None, spare: true }
+    Candidate {
+        lint,
+        node: node.clone(),
+        start,
+        message,
+        when,
+        via,
+        traits: Vec::new(),
+        hides: Vec::new(),
+        asks: None,
+        unbuilt: None,
+        spare: true,
+    }
 }
 
 /// Is the `#[clippy::msrv = ".."]` around `node`, if there is one, of a Rust with `impl From<Local> for Foreign`?

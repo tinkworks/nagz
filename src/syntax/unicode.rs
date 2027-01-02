@@ -79,6 +79,7 @@ mod tests {
         let text = "const A: &str = \"e\u{0301}\";\n";
         let lints = |config: &Config| lint_source(text, config).iter().map(|f| f.lint).collect::<Vec<_>>();
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         config.set(Lint::UnicodeNotNfc, Level::Warn);
         assert_eq!(lints(&config), [Lint::UnicodeNotNfc]);
         config.set(Lint::NonAsciiLiteral, Level::Warn);
@@ -89,6 +90,7 @@ mod tests {
     #[test]
     fn a_dbg_in_another_macro_s_arguments_makes_a_literal_of_its_own_text() {
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         config.set(Lint::NonAsciiLiteral, Level::Warn);
         let at = |body: &str| lint_source(&format!("fn f() {{ {body}; }}\n"), &config).iter().map(|f| f.column).collect::<Vec<_>>();
         assert_eq!(at("assert!({ dbg!(\"\u{e9}\"); true })"), [20, 25]);
@@ -134,6 +136,7 @@ mod tests {
     #[test]
     fn a_composed_string_is_nfc() {
         let mut config = Config::default();
+        config.set(Lint::DeadCode, Level::Allow);
         config.set(Lint::UnicodeNotNfc, Level::Warn);
         assert_eq!(lint_source("const A: &str = \"\u{e9} \u{65e5}\u{672c}\";\n", &config), []);
     }

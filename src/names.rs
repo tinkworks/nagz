@@ -15,7 +15,7 @@
 //! has it. The one proof there is: in every build that has the item by a glob, that glob gives a name of another item
 //! too, so rustc calls the name ambiguous; or no build has the glob's way to the item at all. The rival is another item
 //! of the crate, in the same space, found by a way whose `cfg`s are all known ([`Names::conditions`]), and each build
-//! that has the item's way has the rival's ([`cfg::implies`]).
+//! that has the item's way has the rival's ([`cfg::implies`]), or that of one of several rivals.
 //!
 //! Anything unproven counts as not hidden: an import under way (it answers nothing, and is no rival), a name from a
 //! `cfg` that nagz doesn't know, two `cfg`s that aren't known to occur together, a way that lost some of its `cfg`s,
@@ -25,7 +25,8 @@
 use crate::cfg;
 use crate::krate::Crate;
 use crate::outline::{Item, Mod, Use, Vis};
-use std::borrow::Cow;
+use crate::trail::Trail;
+use crate::unused_imports::is_std;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -91,20 +92,20 @@ fn macro_words<'a>(krate: &Crate<'a>) -> HashSet<&'a str> {
 }
 
 /// An item, by its module and its place in it.
-type Place = (usize, usize);
+pub(crate) type Place = (usize, usize);
 
 /// The modules that a name is found through, each with the `cfg`s there of the import or the glob that goes on. Some may
 /// be left out, and those without a `cfg` are.
-type Through<'a> = Vec<(usize, Cow<'a, [String]>)>;
+type Through = Vec<(usize, Trail)>;
 
 /// One thing that a name is: an item, or the import or glob that leads out of the crate to it.
 #[derive(Clone, Debug)]
-struct Way<'a> {
+struct Way {
     place: Place,
-    through: Through<'a>,
+    through: Through,
 }
 
-impl Way<'_> {
+impl Way {
     fn modules(&self) -> Vec<usize> {
         self.through.iter().map(|(m, _)| *m).chain([self.place.0]).collect()
     }
@@ -115,10 +116,10 @@ impl Way<'_> {
 const LOST: &str = "?";
 
 /// `through` with as many steps as are kept, and one that says if some were not.
-fn capped(mut through: Through<'_>) -> Through<'_> {
+fn capped(mut through: Through) -> Through {
     if through.len() > STEPS {
         through.truncate(STEPS - 1);
-        through.push((0, Cow::Owned(vec![LOST.to_string()])));
+        through.push((0, vec![LOST.to_string()].into()));
     }
     through
 }
@@ -131,35 +132,35 @@ const STEPS: usize = 8;
 
 /// What a name is.
 #[derive(Clone, Debug, Default)]
-struct Found<'a> {
-    places: Vec<Way<'a>>,
+struct Found {
+    places: Vec<Way>,
     /// It may be something else too, that another crate's glob brings in.
     open: bool,
     /// It is, or is in some build, something that isn't in `places`: what an import that leads out of the crate names, or
     /// what a glob gives where a name that hides it has a `cfg` that is off.
-    elsewhere: Vec<Way<'a>>,
+    elsewhere: Vec<Way>,
     /// There are more of these than are kept.
     more: bool,
 }
 
-impl<'a> Found<'a> {
-    fn add_elsewhere(&mut self, way: Way<'a>) {
+impl Found {
+    fn add_elsewhere(&mut self, way: Way) {
         if self.elsewhere.len() < MOST { self.elsewhere.push(way) } else { self.more = true }
     }
 }
 
 /// `way`, found through `through` first.
-fn after<'a>(through: &Through<'a>, way: &Way<'a>) -> Way<'a> {
+fn after(through: &Through, way: &Way) -> Way {
     Way { place: way.place, through: capped(through.iter().chain(&way.through).cloned().collect()) }
 }
 
 /// What a `use` of one name brings in, by space.
 #[derive(Debug, Default)]
-struct Import<'a> {
-    found: [Found<'a>; 2],
+struct Import {
+    found: [Found; 2],
 }
 
-impl Import<'_> {
+impl Import {
     /// Whether it takes its name in `space`: no only when it is seen to be just something in the other one.
     fn takes(&self, space: Space) -> bool {
         let (this, other) = (&self.found[space as usize], &self.found[1 - space as usize]);
@@ -169,15 +170,17 @@ impl Import<'_> {
 
 /// The globs of a module.
 #[derive(Default)]
-struct Globs<'a> {
+struct Globs {
     /// The modules they name, each with the widest of their visibilities.
     targets: BTreeMap<usize, Vis>,
     /// What each module is found through, for those that are found in one way alone.
-    through: HashMap<usize, Through<'a>>,
+    through: HashMap<usize, Through>,
     /// Those of them with globs that this module can see through.
     deeper: Vec<(usize, Vis)>,
     /// When rustc defines what each module gives, by the globs that name it.
     order: HashMap<usize, Order>,
+    /// More than one of them name the same module.
+    again: bool,
     /// How many name no module of the crate, and how many of those aren't private.
     foreign: usize,
     foreign_shared: usize,
@@ -187,13 +190,13 @@ struct Globs<'a> {
 
 /// What the globs of a module give for one name, as [`Names::given`] finds it.
 #[derive(Default)]
-struct Given<'a> {
+struct Given {
     /// The items, each with the module that the glob it comes through names.
-    places: Vec<(usize, Way<'a>)>,
+    places: Vec<(usize, Way)>,
     /// Where each item is in `places`.
     by_place: HashMap<Place, Vec<usize>>,
-    /// The items that the modules have themselves, by the place of the first glob that names the module: the globs'
-    /// order is the order that rustc defines them in.
+    /// The items that the modules have themselves, once for each glob that names the module, by the glob's place: the
+    /// globs' order is the order that rustc defines them in.
     firsts: Vec<Rival>,
 }
 
@@ -202,21 +205,49 @@ struct Given<'a> {
 /// the order of the globs, and what another gives is there some time after.
 #[derive(Default)]
 struct Order {
-    /// The place of the first glob of modules alone that names the module.
-    first: Option<usize>,
-    /// Another glob names it.
+    /// The places of the globs of modules alone that name the module. The module's names are there from the first one that a
+    /// build has: another that names it again changes nothing but who can use them.
+    plain: Vec<usize>,
+    /// The places of those that go through an import ([`Path::Late`]): the module's names are there after those of every plain
+    /// glob, wherever it is written. Which of two such globs is first isn't known.
+    late: Vec<usize>,
+    /// Another glob names it, of which it isn't known when.
     others: bool,
-    /// How many globs name it: with one, when it is there is when that glob is.
-    globs: BTreeSet<usize>,
+}
+
+/// What a glob's path goes through, which says when rustc has what it gives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Path {
+    /// Modules alone.
+    Plain,
+    /// An import or another glob, in every build.
+    Late,
+    Unknown,
 }
 
 /// An item of a module that a glob names, and what every build that has it has.
 struct Rival {
     target: usize,
-    /// The place of the first glob of the module that names `target`.
+    /// The place of a glob of the module that names `target`.
     at: usize,
+    /// That glob goes through an import, so that it gives the item after every glob that doesn't.
+    late: bool,
+    /// The item is there only when a macro is expanded ([`Names::is_expanded`]): after what the other globs give, or before.
+    expanded: bool,
+    /// That glob gives it to other crates.
+    public: bool,
     place: Place,
     cfgs: Vec<String>,
+    /// Those are all of them: each build that has them has the item. Without that it is no proof against another.
+    exact: bool,
+}
+
+impl Rival {
+    /// Whether rustc has what this one's glob gives before what the glob of `other` does: false where that isn't known.
+    fn before(&self, other: &Rival) -> bool {
+        // The globs of one item give it in their order, whenever it is there.
+        (!self.expanded || self.place == other.place) && !self.late && (other.late || self.at < other.at)
+    }
 }
 
 /// What a proof of `cfg`s found, by the predicates it was asked of and those it was asked to find in them.
@@ -312,12 +343,12 @@ pub(crate) struct Names<'c, 'a> {
     index: Vec<HashMap<&'a str, Vec<usize>>>,
     /// The modules with an item of each name.
     defined: HashMap<&'a str, Vec<usize>>,
-    globs: Vec<Globs<'a>>,
+    globs: Vec<Globs>,
     /// The imports looked at; `None` for one under way, which has no answer if it leads back to itself.
-    imports: RefCell<HashMap<Place, Option<Rc<Import<'a>>>>>,
+    imports: RefCell<HashMap<Place, Option<Rc<Import>>>>,
     depth: Cell<usize>,
     /// The names looked at that several globs may give.
-    given: RefCell<HashMap<Name<'a>, Rc<Given<'a>>>>,
+    given: RefCell<HashMap<Name<'a>, Rc<Given>>>,
     exported: HashSet<Place>,
     /// What a plain reading exports, where a name a module has hides what its globs give whatever its `cfg`: asked only of
     /// what `exported` has ([`Names::reach`]).
@@ -349,12 +380,18 @@ fn named(item: &Item) -> Option<(&str, Vis)> {
         | Item::Trait { name, vis, .. }
         | Item::Type { name, vis, .. }
         | Item::Value { name, vis, .. } => Some((name, *vis)),
-        Item::Impl { .. } | Item::Block { .. } | Item::Macro { .. } | Item::MacroDef { .. } | Item::Gated(_) | Item::Implements(_) => None,
+        Item::Impl { .. }
+        | Item::Block { .. }
+        | Item::Macro { .. }
+        | Item::MacroDef { .. }
+        | Item::Gated(_)
+        | Item::Implements { .. }
+        | Item::Unused(_) => None,
     }
 }
 
 /// Whether what is under all of `cfgs` is left out of the build that `known` is of, where that is known.
-fn off(cfgs: &[String], known: Known<'_>) -> Option<bool> {
+fn off(cfgs: &Trail, known: Known<'_>) -> Option<bool> {
     let mut all = cfgs.iter().map(|cfg| known(cfg));
     if all.clone().any(|holds| holds == Some(false)) { Some(true) } else { all.all(|holds| holds == Some(true)).then_some(false) }
 }
@@ -365,12 +402,13 @@ fn space_of(item: &Item) -> Space {
 }
 
 /// The predicates of an item's own `#[cfg(..)]`s.
-fn cfg_of(item: &Item) -> &[String] {
+fn cfg_of(item: &Item) -> &Trail {
+    const NONE: &Trail = &Trail::new();
     match item {
         Item::Mod(Mod { attrs, .. }) | Item::Trait { attrs, .. } | Item::Impl { attrs, .. } | Item::Block { attrs, .. } => &attrs.cfg,
         Item::Use(Use { cfg, .. }) | Item::Fn { cfg, .. } | Item::Type { cfg, .. } | Item::Value { cfg, .. } => cfg,
         // None has a name.
-        Item::Macro { .. } | Item::MacroDef { .. } | Item::Gated(_) | Item::Implements(_) => &[],
+        Item::Macro { .. } | Item::MacroDef { .. } | Item::Gated(_) | Item::Implements { .. } | Item::Unused(_) => NONE,
     }
 }
 
@@ -464,6 +502,12 @@ impl<'c, 'a> Names<'c, 'a> {
         }
     }
 
+    /// Whether [`Names::reach`] isn't [`Reach::Private`], without the plain reading that tells its other two answers apart: that one
+    /// costs as much as all the names of the crate.
+    fn may_be_exported(&self, m: usize, i: usize) -> bool {
+        self.exported.contains(&(m, i)) || self.macro_names(m, i)
+    }
+
     /// [`Names::reach`] in the build here with `cfg(test)`, or without, as `test` says, where `known` says which predicates hold: a name
     /// under a `cfg` that is off hides nothing, and one under a `cfg` that is on hides as any other. An item that this build
     /// lacks is [`Reach::Unknown`].
@@ -483,6 +527,54 @@ impl<'c, 'a> Names<'c, 'a> {
         } else {
             Reach::Private
         }
+    }
+
+    /// The modules whose `pub` names other crates may have: those that are exported, or may be, and what a `pub` glob of one of them is of.
+    pub(crate) fn open_modules(&self) -> Vec<bool> {
+        let mut open = vec![false; self.krate.modules.len()];
+        let items = self.krate.modules.iter().enumerate().flat_map(|(m, module)| module.children.iter().map(move |(i, of)| (m, *i, of)));
+        let mut todo: Vec<usize> = items.filter(|(m, i, _)| self.may_be_exported(*m, *i)).flat_map(|(.., of)| of).copied().collect();
+        todo.extend((!open.is_empty()).then_some(0));
+        while let Some(m) = todo.pop() {
+            if !std::mem::replace(&mut open[m], true) {
+                todo.extend(self.globs[m].targets.iter().filter(|(_, vis)| **vis == Vis::Public).map(|(target, _)| *target));
+            }
+        }
+        open
+    }
+
+    /// The modules whose names the globs of `from`, some modules, may give, one through another too: `None` where one can't be told. What one
+    /// of std's gives, or one of an enum's variants, is nothing of the crate's modules. `ends_in_std` says that a path which starts at std leads to nothing of the crate's.
+    pub(crate) fn given_from(&self, from: &[usize], ends_in_std: bool) -> Option<BTreeSet<usize>> {
+        let is_elsewhere = |m: usize, i: usize| {
+            let Item::Use(u) = &self.krate.modules[m].items[i] else { return false };
+            let is_an_enum = |(m, i): Place| matches!(&self.krate.modules[m].items[i], Item::Type { alias, .. } if alias.is_empty());
+            (ends_in_std && is_std(&u.path)) || self.only(m, &u.path.names(), false, true).is_some_and(is_an_enum)
+        };
+        // One that names a module may name something else in another build, which `targets` lacks.
+        let may_be_another = |m: usize, i: usize| {
+            let Item::Use(u) = &self.krate.modules[m].items[i] else { return false };
+            let is_a_glob = u.name.is_none() && self.gives(m, i) && !self.globs[m].foreign_items.contains(&i);
+            is_a_glob && {
+                let found = self.resolve(m, &u.path.names(), Space::Type, true);
+                found.more || !found.elsewhere.is_empty()
+            }
+        };
+        let (mut given, mut todo, mut done) = (BTreeSet::new(), from.to_vec(), BTreeSet::new());
+        while let Some(m) = todo.pop() {
+            if !done.insert(m) {
+                continue;
+            }
+            // A macro may write a glob.
+            let has_a_macro = self.may_get_types(m);
+            let is_told = || self.globs[m].foreign_items.iter().all(|&i| is_elsewhere(m, i));
+            if has_a_macro || !is_told() || (0..self.krate.modules[m].items.len()).any(|i| may_be_another(m, i)) {
+                return None;
+            }
+            given.extend(self.globs[m].targets.keys());
+            todo.extend(self.globs[m].targets.keys());
+        }
+        Some(given)
     }
 
     /// What the build that `known` is of exports.
@@ -533,14 +625,14 @@ impl<'c, 'a> Names<'c, 'a> {
 
     /// Find the modules that the globs name: in rounds, until one finds nothing new.
     fn find_globs(&mut self) {
-        let mut globs: Vec<(usize, usize, &'a Use, bool, bool)> = Vec::new();
+        let mut globs: Vec<(usize, usize, &'a Use, bool, Path)> = Vec::new();
         for (m, module) in self.krate.modules.iter().enumerate() {
             for (i, item) in module.items.iter().enumerate() {
                 if let Item::Use(u) = item
                     && u.name.is_none()
                     && self.gives(m, i)
                 {
-                    globs.push((m, i, u, false, self.plain(m, &u.path)));
+                    globs.push((m, i, u, false, self.path((m, i), &u.path.names())));
                     self.globs[m].foreign += 1;
                     self.globs[m].foreign_shared += usize::from(u.vis > Vis::Private);
                 }
@@ -554,17 +646,23 @@ impl<'c, 'a> Names<'c, 'a> {
         loop {
             let mut more = false;
             self.imports.get_mut().clear();
-            for (m, i, u, found, plain) in &mut globs {
-                for (target, path) in self.modules_at(*m, &u.path) {
-                    let through = capped(self.step(*m, Cow::Borrowed(&u.cfg)).into_iter().chain(path).collect());
+            for (m, i, u, found, kind) in &mut globs {
+                for (target, path) in self.modules_at(*m, &u.path.names()) {
+                    let through = capped(self.step(*m, u.cfg.clone()).into_iter().chain(path).collect());
                     let globs = &mut self.globs[*m];
                     let order = globs.order.entry(target).or_default();
-                    order.globs.insert(*i);
-                    if *plain {
-                        order.first = Some(order.first.map_or(*i, |first| first.min(*i)));
-                    } else {
-                        order.others = true;
+                    let known = match kind {
+                        Path::Plain => Some(&mut order.plain),
+                        Path::Late => Some(&mut order.late),
+                        Path::Unknown => None,
+                    };
+                    // Each round finds it again.
+                    match known {
+                        Some(known) if !known.contains(i) => known.push(*i),
+                        Some(_) => {}
+                        None => order.others = true,
                     }
+                    globs.again |= order.plain.len() + order.late.len() > 1;
                     if !*found {
                         *found = true;
                         globs.foreign -= 1;
@@ -578,12 +676,12 @@ impl<'c, 'a> Names<'c, 'a> {
                         } else if let Some(known) = globs.through.get(&target).filter(|known| **known != through) {
                             // What both have is what is known: not enough to say that the module is there, but enough to
                             // say what is there where it is.
-                            let cfgs = |through: &Through<'_>| -> BTreeSet<String> {
+                            let cfgs = |through: &Through| -> BTreeSet<String> {
                                 through.iter().flat_map(|(_, cfg)| cfg.iter().filter(|c| *c != LOST).cloned()).collect()
                             };
                             let both: Vec<String> = cfgs(known).intersection(&cfgs(&through)).cloned().collect();
-                            let lost = (*m, Cow::Owned(vec![LOST.to_string()]));
-                            let kept = (!both.is_empty()).then_some((*m, Cow::Owned(both)));
+                            let lost = (*m, vec![LOST.to_string()].into());
+                            let kept = (!both.is_empty()).then_some((*m, both.into()));
                             globs.through.insert(target, std::iter::once(lost).chain(kept).collect());
                         }
                     } else if !through.is_empty() {
@@ -611,26 +709,40 @@ impl<'c, 'a> Names<'c, 'a> {
         self.imports.get_mut().clear();
     }
 
-    /// Whether `path`, a glob's in `m`, names modules from the start, with no import to look at on the way.
-    fn plain(&self, m: usize, path: &[String]) -> bool {
-        if self.krate.edition_2015 || self.krate.modules[m].block {
-            return false;
+    /// What `path`, of the glob `i` in `m`, goes through on the way to its module.
+    fn path(&self, (m, i): Place, path: &[&str]) -> Path {
+        if self.krate.edition_2015 || self.krate.modules[m].block || self.krate.modules[m].items[i].is_late() {
+            return Path::Unknown;
         }
         let (mut at, used) = self.start(m, path).unwrap_or((m, 0));
+        // Whether each name so far is one module's in every build: else another build may have a path of modules alone.
+        let mut one = true;
         for name in &path[used..] {
-            let Some(items) = self.index[at].get(name.as_str()) else { return false };
-            let modules = items.iter().all(|&i| matches!(self.krate.modules[at].items[i], Item::Mod(_)));
-            let Some(&next) = self.krate.modules[at].children.get(&items[0]).and_then(|children| children.first()).filter(|_| modules)
-            else {
-                return false;
-            };
+            let items = self.index[at].get(name).map_or(&[][..], Vec::as_slice);
+            let is = |of: fn(&Item) -> bool| items.iter().all(|&i| of(&self.krate.modules[at].items[i]));
+            // A name that the module doesn't have is one of a glob's.
+            if one && is(|item| matches!(item, Item::Use(_))) {
+                // By the time that a macro has written `m` the import may be resolved, and then the glob waits for nothing.
+                return if self.krate.modules[m].late.is_some() { Path::Unknown } else { Path::Late };
+            }
+            let modules = !items.is_empty() && is(|item| matches!(item, Item::Mod(_)));
+            let next = items.first().filter(|_| modules).and_then(|i| self.krate.modules[at].children.get(i)?.first());
+            let Some(&next) = next else { return Path::Unknown };
+            one &= items.len() == 1 && self.krate.modules[at].children[&items[0]].len() == 1;
             at = next;
         }
-        true
+        Path::Plain
+    }
+
+    /// Whether `place` may not be there yet when rustc first resolves the globs of `m`: a macro has to be expanded for the item, or for a
+    /// module around it that isn't around `m` too.
+    fn is_expanded(&self, (at, i): Place, m: usize) -> bool {
+        let module = &self.krate.modules[at];
+        module.items[i].is_late() || module.late.is_some_and(|late| !self.krate.holds(late, m))
     }
 
     /// A step of the way through the module `m`, unless it has no `cfg`.
-    fn step(&self, m: usize, cfg: Cow<'a, [String]>) -> Option<(usize, Cow<'a, [String]>)> {
+    fn step(&self, m: usize, cfg: Trail) -> Option<(usize, Trail)> {
         (!cfg.is_empty() || !self.krate.modules[m].attrs.cfg.is_empty()).then_some((m, cfg))
     }
 
@@ -704,8 +816,8 @@ impl<'c, 'a> Names<'c, 'a> {
         let mut cfgs = Vec::new();
         for item in self.takers(m, name, space) {
             match cfg_of(item) {
-                [] => return None,
-                cfg => cfgs.push(format!("all({})", cfg.join(","))),
+                cfg if cfg.is_empty() => return None,
+                cfg => cfgs.push(format!("all({})", cfg.names().join(","))),
             }
         }
         let none = format!("not(any({}))", cfgs.join(","));
@@ -720,7 +832,7 @@ impl<'c, 'a> Names<'c, 'a> {
     }
 
     /// The items called `name` in the module `m` that the module `from` can use, through imports and globs.
-    fn lookup(&self, m: usize, name: &str, space: Space, from: usize) -> Found<'a> {
+    fn lookup(&self, m: usize, name: &str, space: Space, from: usize) -> Found {
         let mut out = Found::default();
         let Some(defined) = self.defined.get(name) else { return out };
         // With each module, whether it is only looked at for a build that lacks the name that hides its own.
@@ -736,7 +848,7 @@ impl<'c, 'a> Names<'c, 'a> {
                     if any.insert(true) {
                         continue;
                     }
-                    through = vec![(m, Cow::Owned(vec![LOST.to_string()]))];
+                    through = vec![(m, vec![LOST.to_string()].into())];
                 }
                 Entry::Vacant(new) => _ = new.insert(through.is_empty()),
             }
@@ -782,7 +894,7 @@ impl<'c, 'a> Names<'c, 'a> {
                 if !self.spending(|fuel| cfg::spend(fuel, 1 + self.globs[m].deeper.len())) {
                     continue;
                 }
-                through.extend(self.step(m, Cow::Owned(vec![lacks])));
+                through.extend(self.step(m, vec![lacks].into()));
                 through = capped(through);
             }
             let behind = behind || hidden;
@@ -815,15 +927,16 @@ impl<'c, 'a> Names<'c, 'a> {
         out
     }
 
-    /// What the globs of `m` give for `name`, when more than one may. Nothing when it takes more than what is left to
+    /// What the globs of `m` give for `name`, when more than one glob may. Nothing when it takes more than what is left to
     /// spend to find out: no way to an item is then known, and none is a proof.
-    fn given(&self, m: usize, name: &'a str, space: Space) -> Rc<Given<'a>> {
+    fn given(&self, m: usize, name: &'a str, space: Space) -> Rc<Given> {
         if let Some(known) = self.given.borrow().get(&(m, name, space)) {
             return known.clone();
         }
         let defined = self.defined.get(name).map_or(&[][..], Vec::as_slice);
         let globs = &self.globs[m];
-        if defined.len() < 2 || globs.targets.len() < 2 {
+        // One module's name alone may still be given in no build that has it, where one glob is for others and one isn't.
+        if (defined.len() < 2 || globs.targets.len() < 2) && !globs.again {
             return Rc::default();
         }
         let own = defined.iter().copied().filter(|d| globs.targets.contains_key(d));
@@ -833,19 +946,41 @@ impl<'c, 'a> Names<'c, 'a> {
             let before = self.work.get();
             // A private name in the module isn't one that its glob gives.
             let found = self.lookup(target, name, space, m);
+            let order = &globs.order[&target];
+            let globs_of: Vec<usize> = order.plain.iter().chain(&order.late).copied().collect();
+            let alone = globs_of.first().filter(|_| globs_of.len() == 1 && !order.others);
+            let each = if alone.is_some() { Vec::new() } else { self.each_way(m, target, &globs_of) };
             // What it took to look is spent too, and a look that takes more than is left isn't finished.
             if !self.spending(|fuel| cfg::spend(fuel, self.work.get() - before + 1)) {
                 given = Given::default();
                 break;
             }
             let through = globs.through.get(&target).cloned().unwrap_or_default();
-            for way in found.places.iter().map(|way| after(&through, way)) {
+            for own in &found.places {
+                let way = after(&through, own);
                 // An item that the module has itself is defined before the globs that name it, and in their order.
-                if way.place.0 == target {
-                    let (cfgs, exact) = self.conditions(&way);
-                    let at = globs.order.get(&target).filter(|order| order.globs.len() == 1).and_then(|order| order.first);
-                    if let (true, Some(at)) = (exact, at) {
-                        given.firsts.push(Rival { target, at, place: way.place, cfgs: cfgs.into_iter().collect() });
+                if own.place.0 == target {
+                    let mut rival = |at: usize, way: &Way| {
+                        let (cfgs, exact) = self.conditions(way);
+                        let public = matches!(&self.krate.modules[m].items[at], Item::Use(u) if u.vis == Vis::Public);
+                        let late = order.late.contains(&at);
+                        let expanded = self.is_expanded(way.place, m);
+                        given.firsts.push(Rival {
+                            target,
+                            at,
+                            late,
+                            expanded,
+                            public,
+                            place: way.place,
+                            cfgs: cfgs.into_iter().collect(),
+                            exact,
+                        });
+                    };
+                    if let Some(&at) = alone {
+                        rival(at, &way);
+                    }
+                    for (at, through) in &each {
+                        rival(*at, &after(through, own));
                     }
                 }
                 given.by_place.entry(way.place).or_default().push(given.places.len());
@@ -858,9 +993,23 @@ impl<'c, 'a> Names<'c, 'a> {
         given
     }
 
+    /// What each of `at`, globs of `m`, finds the module `target` through: each has `cfg`s of its own, which [`Globs::through`] can't
+    /// say for more than one.
+    fn each_way(&self, m: usize, target: usize, at: &[usize]) -> Vec<(usize, Through)> {
+        let mut out = Vec::new();
+        for &i in at {
+            let Item::Use(u) = &self.krate.modules[m].items[i] else { continue };
+            for (_, path) in self.modules_at(m, &u.path.names()).into_iter().filter(|(at, _)| *at == target) {
+                out.push((i, capped(self.step(m, u.cfg.clone()).into_iter().chain(path).collect())));
+            }
+        }
+        out
+    }
+
     /// Whether `place` is not what the globs of `m` give for `name`: in no build, or in each build that has it as the
     /// loser of a name that rustc calls ambiguous. Rustc refuses a use of such a name, and takes the binding that was
-    /// there first for exported. Two items of the globs' own modules are in the order of the globs ([`Order`]); what is
+    /// there first for exported. Two items of the globs' own modules are in the order of the globs ([`Order`]), and after
+    /// both is one of a glob that goes through an import; what is
     /// given through imports and more globs is there when rustc's order of resolution says, which isn't known, so
     /// neither loses to the other.
     fn contested(&self, m: usize, name: &'a str, space: Space, place: Place) -> bool {
@@ -873,25 +1022,63 @@ impl<'c, 'a> Names<'c, 'a> {
             }
             let (premise, _) = self.conditions(way);
             let premise: Vec<String> = premise.into_iter().collect();
-            // Only a module that the globs of modules alone name has its items defined in the order of the globs.
-            let at = self.globs[m].order.get(target).and_then(|order| order.first.filter(|_| !order.others));
-            self.never(&premise)
-                || (way.place.0 == *target
-                    && at.is_some_and(|at| {
-                        given.firsts.iter().take_while(|rival| rival.at < at).any(|rival| {
-                            // One module gives one thing in a build, so what else it gives is no rival of its own.
-                            rival.target != *target
-                                && rival.place != place
-                                && self.spending(|fuel| cfg::spend(fuel, 1))
-                                && self.beats(&premise, &rival.cfgs)
-                        })
-                    }))
+            // Of a glob that isn't known to go through modules alone, or through an import, it isn't known when its items are there.
+            let ordered = self.globs[m].order.get(target).filter(|order| !order.others);
+            self.never(&premise) || (way.place.0 == *target && ordered.is_some_and(|order| self.loses(&given, order, *target, place)))
         })
+    }
+
+    /// Whether each build that has `place` through a `pub` glob of its module `target` has another module's item of the name
+    /// from a glob before the first one that gives `place`. The globs of `target` are asked one by one: where one of them is on,
+    /// what comes before it is the other module's, or `place` itself by an earlier glob, of which the same is asked. So each
+    /// may lose to another module, or to several that are there in different builds.
+    fn loses(&self, given: &Given, order: &Order, target: usize, place: Place) -> bool {
+        let globs: BTreeSet<usize> = order.plain.iter().chain(&order.late).copied().collect();
+        let mut ours: Vec<&Rival> = Vec::new();
+        for at in globs {
+            let known = ours.len();
+            let from = given.firsts.partition_point(|one| one.at < at);
+            let of_glob = given.firsts[from..].iter().take_while(|one| one.at == at);
+            ours.extend(of_glob.filter(|one| one.target == target && one.place == place));
+            if ours.len() == known {
+                return false;
+            }
+        }
+        ours.iter().filter(|shown| shown.public).all(|shown| {
+            ours.iter().filter(|one| one.at == shown.at || !shown.before(one)).all(|one| {
+                let premise: Vec<String> = one.cfgs.iter().chain(&shown.cfgs).cloned().collect::<BTreeSet<_>>().into_iter().collect();
+                self.preceded(given, &premise, one)
+            })
+        })
+    }
+
+    /// Whether each build that has all of `premise` has the name of `one` from a glob that is known to be before that of `one`.
+    fn preceded(&self, given: &Given, premise: &[String], one: &Rival) -> bool {
+        // One module gives one thing in a build, so what else it gives is no rival of its own.
+        let counts = |other: &&Rival| other.exact && (other.target != one.target || other.place == one.place);
+        let mut before = Vec::new();
+        for other in given.firsts.iter().filter(|other| other.before(one)).filter(counts) {
+            if !self.spending(|fuel| cfg::spend(fuel, 1)) {
+                return false;
+            }
+            if self.beats(premise, &other.cfgs) {
+                return true;
+            }
+            before.push(format!("all({})", other.cfgs.join(",")));
+        }
+        match before.len() {
+            // Nothing comes before it, which is no matter if no build has it and is one that `premise` is about.
+            0 => self.never(premise),
+            // The one was asked.
+            1 => false,
+            // None is there in all of the builds: they may be together.
+            _ => self.beats(premise, &[format!("any({})", before.join(","))]),
+        }
     }
 
     /// The predicates that every build that has `way` has, and whether those are all of them: the `cfg`s of the item,
     /// of the imports and globs it is found through, and of the modules.
-    fn conditions(&self, way: &Way<'a>) -> (BTreeSet<String>, bool) {
+    fn conditions(&self, way: &Way) -> (BTreeSet<String>, bool) {
         let (m, i) = way.place;
         let mut cfgs: BTreeSet<String> = cfg_of(&self.krate.modules[m].items[i]).iter().cloned().collect();
         cfgs.extend(way.through.iter().flat_map(|(_, cfg)| cfg.iter().cloned()));
@@ -944,7 +1131,7 @@ impl<'c, 'a> Names<'c, 'a> {
     }
 
     /// What `u`, the item `i` of the module `m`, brings in.
-    fn import(&self, m: usize, i: usize, u: &'a Use) -> Rc<Import<'a>> {
+    fn import(&self, m: usize, i: usize, u: &'a Use) -> Rc<Import> {
         if let Some(known) = self.imports.borrow().get(&(m, i)) {
             return known.clone().unwrap_or_default();
         }
@@ -954,7 +1141,7 @@ impl<'c, 'a> Names<'c, 'a> {
         self.imports.borrow_mut().insert((m, i), None);
         self.depth.set(self.depth.get() + 1);
         let found = SPACES.map(|space| {
-            let mut found = self.resolve(m, &u.path, space, true);
+            let mut found = self.resolve(m, &u.path.names(), space, true);
             if u.vis == Vis::Public {
                 // What isn't `pub` itself isn't exported, and still takes the name.
                 let all = found.places.len();
@@ -963,7 +1150,7 @@ impl<'c, 'a> Names<'c, 'a> {
                     .retain(|&Way { place: (m, i), .. }| named(&self.krate.modules[m].items[i]).is_some_and(|(_, vis)| vis == Vis::Public));
                 found.open |= found.places.len() < all;
             }
-            if let Some(step) = self.step(m, Cow::Borrowed(&u.cfg)) {
+            if let Some(step) = self.step(m, u.cfg.clone()) {
                 for way in found.places.iter_mut().chain(&mut found.elsewhere) {
                     way.through.insert(0, step.clone());
                     way.through = capped(std::mem::take(&mut way.through));
@@ -978,15 +1165,15 @@ impl<'c, 'a> Names<'c, 'a> {
     }
 
     /// The modules `path`, a glob's in `m`, names, with what each is found through.
-    fn modules_at(&self, m: usize, path: &[String]) -> Vec<(usize, Through<'a>)> {
+    fn modules_at<S: AsRef<str>>(&self, m: usize, path: &[S]) -> Vec<(usize, Through)> {
         match path {
             // `use crate::*`, `use super::*`: no item, so not one `resolve` finds.
-            [.., last] if matches!(last.as_str(), "crate" | "self" | "super") => {
+            [.., last] if matches!(last.as_ref(), "crate" | "self" | "super") => {
                 self.start(m, path).map(|(at, _)| (at, Through::new())).into_iter().collect()
             }
             _ => {
                 let found = self.resolve(m, path, Space::Type, true);
-                let through = |way: &Way<'a>| self.children(way.place).map(|at| (at, way.through.clone())).collect::<Vec<_>>();
+                let through = |way: &Way| self.children(way.place).map(|at| (at, way.through.clone())).collect::<Vec<_>>();
                 found.places.iter().flat_map(through).collect()
             }
         }
@@ -997,14 +1184,14 @@ impl<'c, 'a> Names<'c, 'a> {
     }
 
     /// Where a path that starts with `crate`, `self` or `super` goes on from, and how many names that took.
-    fn start(&self, m: usize, path: &[String]) -> Option<(usize, usize)> {
-        let mut at = match path.first()?.as_str() {
+    fn start<S: AsRef<str>>(&self, m: usize, path: &[S]) -> Option<(usize, usize)> {
+        let mut at = match path.first()?.as_ref() {
             "crate" => 0,
             "self" | "super" => self.module_of(m),
             _ => return None,
         };
-        let mut used = usize::from(path[0] != "super");
-        while path.get(used).is_some_and(|s| s == "super") {
+        let mut used = usize::from(path[0].as_ref() != "super");
+        while path.get(used).is_some_and(|s| s.as_ref() == "super") {
             at = self.module_of(self.krate.modules[at].parent?);
             used += 1;
         }
@@ -1012,18 +1199,18 @@ impl<'c, 'a> Names<'c, 'a> {
     }
 
     /// The items `path` names from `m`; none for another crate's. `import` says it is a `use`'s.
-    fn resolve(&self, m: usize, path: &[String], space: Space, import: bool) -> Found<'a> {
+    fn resolve<S: AsRef<str>>(&self, m: usize, path: &[S], space: Space, import: bool) -> Found {
         let space_at = |i: usize| if i + 1 == path.len() { space } else { Space::Type };
         let rooted = import && self.krate.edition_2015;
         let (mut found, mut next) = if let Some((at, used)) = self.start(m, path) {
             let Some(name) = path.get(used) else { return Found::default() };
-            (self.lookup(at, name, space_at(used), m), used + 1)
+            (self.lookup(at, name.as_ref(), space_at(used), m), used + 1)
         } else if rooted {
-            let skip = usize::from(path.first().is_some_and(String::is_empty));
+            let skip = usize::from(path.first().is_some_and(|first| first.as_ref().is_empty()));
             let Some(name) = path.get(skip) else { return Found::default() };
-            (self.lookup(0, name, space_at(skip), m), skip + 1)
+            (self.lookup(0, name.as_ref(), space_at(skip), m), skip + 1)
         } else {
-            let Some(name) = path.first().filter(|n| !n.is_empty()) else { return Found::default() };
+            let Some(name) = path.first().map(AsRef::as_ref).filter(|n: &&str| !n.is_empty()) else { return Found::default() };
             let mut at = m;
             loop {
                 let found = self.lookup(at, name, space_at(0), m);
@@ -1034,10 +1221,15 @@ impl<'c, 'a> Names<'c, 'a> {
             }
         };
         while next < path.len() {
+            if found.places.is_empty() {
+                // None of the names that are left has anything to be in.
+                found.open = false;
+                break;
+            }
             let mut inner = Found { elsewhere: found.elsewhere, more: found.more, ..Found::default() };
             for way in &found.places {
                 for at in self.children(way.place) {
-                    let Found { places, open, elsewhere, more } = self.lookup(at, &path[next], space_at(next), m);
+                    let Found { places, open, elsewhere, more } = self.lookup(at, path[next].as_ref(), space_at(next), m);
                     inner.places.extend(places.iter().map(|inner| after(&way.through, inner)));
                     inner.open |= open;
                     for other in &elsewhere {
@@ -1057,14 +1249,158 @@ impl<'c, 'a> Names<'c, 'a> {
         self.resolve(m, path, Space::Value, false).places.into_iter().map(|way| way.place).collect()
     }
 
-    /// The types and traits `path` names from `m`, through type aliases.
-    pub(crate) fn types(&self, m: usize, path: &[String]) -> Vec<Place> {
-        let mut out = Vec::new();
+    /// May `path`, whose last name is `Result`, name std's from `m`? What the crate has by it is to be aliases that end in a `Result`
+    /// of another crate, which is taken for std's or an alias of it.
+    pub(crate) fn may_be_a_result(&self, m: usize, path: &[String]) -> bool {
         let mut todo = vec![(m, path)];
         let mut done = HashSet::new();
         while let Some((m, path)) = todo.pop() {
-            for Way { place, .. } in self.resolve(m, path, Space::Type, false).places {
+            let places = self.resolve(m, path, Space::Type, false).places;
+            if places.is_empty() && path.last().is_none_or(|name| name != "Result") {
+                return false;
+            }
+            for Way { place, .. } in places {
                 if !done.insert(place) {
+                    continue;
+                }
+                match &self.krate.modules[place.0].items[place.1] {
+                    Item::Type { alias, .. } if !alias.is_empty() => todo.push((place.0, alias)),
+                    _ => return false,
+                }
+            }
+        }
+        true
+    }
+
+    /// Is the type `name` from `m` surely what the prelude has by it, in every build: gives no item, import, glob or macro there another? A glob
+    /// of std's gives what the prelude has, if it gives one.
+    pub(crate) fn leave_to_the_prelude(&self, m: usize, name: &str) -> bool {
+        let found = self.resolve(m, &[name.to_string()], Space::Type, false);
+        found.places.is_empty() && found.elsewhere.is_empty() && !found.more && self.given_from(&[m], true).is_some()
+    }
+
+    /// Is `path` from `m` one to types and traits of the crate, none of which has a lifetime among its parameters?
+    pub(crate) fn lack_a_lifetime(&self, m: usize, path: &[String]) -> bool {
+        let places = self.resolve(m, path, Space::Type, false).places;
+        let lacks = |way: &Way| {
+            !matches!(
+                self.krate.modules[way.place.0].items[way.place.1],
+                Item::Type { lifetimes: true, .. } | Item::Trait { lifetimes: true, .. }
+            )
+        };
+        !places.is_empty() && places.iter().all(lacks)
+    }
+
+    /// The one item of the crate that `path` names from `m`, in the space of values or of types: none also when that
+    /// can't be told, as a `cfg`, a name of another crate or a macro may give another. `import` says it is a `use`'s.
+    pub(crate) fn only<S: AsRef<str>>(&self, m: usize, path: &[S], value: bool, import: bool) -> Option<Place> {
+        let found = self.resolve(m, path, if value { Space::Value } else { Space::Type }, import);
+        if found.more || !found.elsewhere.is_empty() {
+            return None;
+        }
+        let places: BTreeSet<Place> = found.places.iter().map(|way| way.place).collect();
+        if !places.is_empty() && self.may_be_written(m, path) {
+            return None;
+        }
+        places.first().copied().filter(|_| places.len() == 1)
+    }
+
+    /// Is the `path` of a `use` in `m` seen to name a value of the crate, and no type and no module in any build?
+    pub(crate) fn gives_no_type<S: AsRef<str>>(&self, m: usize, path: &[S]) -> bool {
+        let found = self.resolve(m, path, Space::Type, true);
+        let is_none = found.places.is_empty() && found.elsewhere.is_empty() && !found.open && !found.more;
+        let Some((of, _)) = self.only(m, path, true, true).filter(|_| is_none) else { return false };
+        // A macro beside it may write one, or in a module that a glob there leads to.
+        let from = path.split_last().map_or(&[][..], |(_, from)| from);
+        let mut modules = match self.start(m, from) {
+            Some((at, used)) if used == from.len() => vec![at],
+            _ => self.modules_at(m, from).into_iter().map(|(at, _)| at).collect(),
+        };
+        modules.push(of);
+        self.given_from(&modules, true).is_some()
+    }
+
+    /// May a macro that the module `m` calls write a `use` or a type there?
+    fn may_get_types(&self, m: usize) -> bool {
+        self.krate.modules[m].items.iter().any(|item| matches!(item, Item::Macro { no_types: false, .. }))
+    }
+
+    /// Has the module `m` nothing by the name of the type or trait `name`, in any build, so that it is what each module has without an import?
+    /// A glob of another crate's may give one, and a macro may write one, there or in a module that a glob leads to. Those are asked for
+    /// apart: [`Names::lookup`] looks at no glob for a name that no module of the crate has.
+    pub(crate) fn has_nothing_called(&self, m: usize, name: &String) -> bool {
+        let found = self.resolve(m, std::slice::from_ref(name), Space::Type, false);
+        found.places.is_empty() && found.elsewhere.is_empty() && !found.open && !found.more && self.given_from(&[m], false).is_some()
+    }
+
+    /// Does a `use` in `m` whose path starts as `start` says, `name` or `::name`, lead to the crate `name` if there is one? Nothing of this crate
+    /// that it may find there is called so, but for what imports that crate. A glob that gives such a name too is an error to rustc.
+    pub(crate) fn is_a_crate(&self, m: usize, start: &[String]) -> bool {
+        let Some(name) = start.last() else { return false };
+        let imports = |&(m, i): &Place, of: &str| {
+            let Item::Use(u) = &self.krate.modules[m].items[i] else { return false };
+            u.path.len() <= 2 && matches!(u.path.names().as_slice(), [one] | ["", one] if *one == of)
+        };
+        // `extern crate self as name;` is for every module.
+        if self.index[0].get(name.as_str()).into_iter().flatten().any(|&i| imports(&(0, i), "self")) {
+            return false;
+        }
+        let from = if self.krate.edition_2015 { 0 } else { m };
+        let found = self.resolve(m, start, Space::Type, true);
+        found.places.is_empty()
+            && !found.more
+            && found.elsewhere.iter().all(|way| imports(&way.place, name))
+            && !self.may_be_written(from, std::slice::from_ref(name))
+    }
+
+    /// The one type of the crate that `path` names from `m` in the build that `known` is of, through type aliases: none also when that can't
+    /// be told, as for [`Names::only`].
+    pub(crate) fn only_type_in(&self, m: usize, path: &[String], known: Known<'_>) -> Option<Place> {
+        let (mut m, mut path) = (m, path);
+        let mut done = HashSet::new();
+        loop {
+            let found = self.resolve(m, path, Space::Type, false);
+            let is_off = |way: &Way| self.is_off(way, known);
+            if found.more || !found.elsewhere.iter().all(is_off) || self.may_be_written(m, path) {
+                return None;
+            }
+            let places: BTreeSet<Place> = found.places.iter().filter(|way| !is_off(way)).map(|way| way.place).collect();
+            let place = places.first().copied().filter(|_| places.len() == 1)?;
+            match &self.krate.modules[place.0].items[place.1] {
+                Item::Type { alias, .. } if !alias.is_empty() => {
+                    if !done.insert(place) {
+                        return None;
+                    }
+                    (m, path) = (place.0, alias);
+                }
+                _ => return Some(place),
+            }
+        }
+    }
+
+    /// May a macro of the module `m` write what `path` names there? That hides what a glob gives.
+    fn may_be_written<S: AsRef<str>>(&self, m: usize, path: &[S]) -> bool {
+        matches!(path, [name] if !self.index[m].contains_key(name.as_ref()))
+            && self.krate.modules[m].items.iter().any(|item| matches!(item, Item::Macro { .. }))
+    }
+
+    /// The types and traits `path` names from `m`, through type aliases.
+    pub(crate) fn types<S: AsRef<str>>(&self, m: usize, path: &[S]) -> Vec<Place> {
+        self.types_in(m, path, None, &mut |_| ())
+    }
+
+    /// [`Names::types`], with `known` only those that the build that it is of may have. `elsewhere` is called with what else the names on
+    /// the way are, or are in some build.
+    fn types_in<S: AsRef<str>>(&self, m: usize, path: &[S], known: Option<Known<'_>>, elsewhere: &mut dyn FnMut(&Found)) -> Vec<Place> {
+        let mut out = Vec::new();
+        let mut todo: Vec<(usize, &[String])> = Vec::new();
+        let mut done = HashSet::new();
+        let mut found = self.resolve(m, path, Space::Type, false);
+        loop {
+            elsewhere(&found);
+            for way in found.places {
+                let place = way.place;
+                if known.is_some_and(|known| self.is_off(&way, known)) || !done.insert(place) {
                     continue;
                 }
                 match &self.krate.modules[place.0].items[place.1] {
@@ -1072,8 +1408,43 @@ impl<'c, 'a> Names<'c, 'a> {
                     _ => out.push(place),
                 }
             }
+            let Some((m, path)) = todo.pop() else { return out };
+            found = self.resolve(m, path, Space::Type, false);
         }
-        out
+    }
+
+    /// Does the build that `known` is of surely lack what `way` finds, or a step of it?
+    fn is_off(&self, way: &Way, known: Known<'_>) -> bool {
+        let is_off = |cfgs: &Trail| cfgs.iter().any(|cfg| cfg != LOST && known(cfg) == Some(false));
+        let (m, i) = way.place;
+        is_off(cfg_of(&self.krate.modules[m].items[i]))
+            || way.modules().into_iter().any(|m| is_off(&self.krate.modules[m].attrs.cfg))
+            || way.through.iter().any(|(_, cfgs)| is_off(cfgs))
+    }
+
+    /// Whether other crates can name the type that `path` names from `m`, as `reach` says of each that it may be: [`Reach::Private`] only
+    /// where each is, in every build, or with `known` in the one that it is of. In a build that lacks a name under a `cfg`, there or on
+    /// the way, it may be what a glob gives. What another crate gives isn't asked for: no `impl` without a trait is of its types.
+    pub(crate) fn reach_of_type(
+        &self,
+        m: usize,
+        path: &[String],
+        known: Option<Known<'_>>,
+        reach: impl Fn(usize, usize) -> Reach,
+    ) -> Reach {
+        let mut another = false;
+        let counts = |way: &Way| {
+            let (m, i) = way.place;
+            let item = &self.krate.modules[m].items[i];
+            let is_private = || matches!(item, Item::Type { alias, .. } if alias.is_empty()) && reach(m, i) == Reach::Private;
+            !matches!(item, Item::Use(_)) && !known.is_some_and(|known| self.is_off(way, known)) && !is_private()
+        };
+        let places = self.types_in(m, path, known, &mut |found| another |= found.more || found.elsewhere.iter().any(counts));
+        let all: Vec<Reach> = places.iter().map(|&(m, i)| reach(m, i)).collect();
+        match all.first() {
+            Some(first) if !another && all.iter().all(|r| r == first) => *first,
+            _ => Reach::Unknown,
+        }
     }
 
     /// The items that other crates can name: `pub` ones in modules that they can name, and what those modules
@@ -1090,20 +1461,21 @@ impl<'c, 'a> Names<'c, 'a> {
     fn own_gives(&self, m: usize) -> Vec<((&'a str, Space, Place), Cfgs)> {
         let modules = &self.krate.modules;
         let mut out = Vec::new();
+        // Most items of a module are under the same lists: one set is there for all of those, by where the lists are.
+        let mut known: HashMap<Vec<usize>, Cfgs> = HashMap::new();
         for (i, item) in modules[m].items.iter().enumerate() {
             let Some((name, Vis::Public)) = named(item).filter(|_| self.gives(m, i)) else { continue };
-            let here = |place: Place, extra: &[String]| -> Cfgs {
-                let mut cfgs: BTreeSet<String> = cfg_of(&modules[place.0].items[place.1]).iter().cloned().collect();
-                cfgs.extend(modules[place.0].attrs.cfg.iter().chain(&modules[m].attrs.cfg).chain(cfg_of(item)).cloned());
-                cfgs.extend(extra.iter().filter(|c| *c != LOST).cloned());
-                Rc::new(cfgs)
+            let mut here = |place: Place, through: &[(usize, Trail)]| -> Cfgs {
+                let of_item = [cfg_of(&modules[place.0].items[place.1]), &modules[place.0].attrs.cfg, &modules[m].attrs.cfg, cfg_of(item)];
+                let lists = || of_item.into_iter().chain(through.iter().map(|(_, cfg)| cfg)).filter(|cfg| !cfg.is_empty());
+                let set = || Rc::new(lists().flatten().filter(|c| *c != LOST).cloned().collect());
+                known.entry(lists().map(Trail::address).collect()).or_insert_with(set).clone()
             };
             if let Item::Use(u) = item {
                 let import = self.import(m, i, u);
                 for space in SPACES {
                     for way in &import.found[space as usize].places {
-                        let through: Vec<String> = way.through.iter().flat_map(|(_, cfg)| cfg.iter().cloned()).collect();
-                        out.push(((name, space, way.place), here(way.place, &through)));
+                        out.push(((name, space, way.place), here(way.place, &way.through)));
                     }
                 }
             } else {
@@ -1181,12 +1553,17 @@ impl<'c, 'a> Names<'c, 'a> {
                     let place = give.2;
                     if exported[m] {
                         // Now the `cfg`s of the whole way are known, and may show that a name hid it.
-                        let whole: BTreeSet<String> = cfgs.iter().chain(exported_in[m].iter()).cloned().collect();
-                        let way: Vec<String> = whole.iter().cloned().collect();
-                        let hidden = known.is_some() && maybe.iter().any(|&at| self.hidden_by(at, give.0, give.1, &way));
+                        let whole = if exported_in[m].is_subset(&cfgs) {
+                            cfgs
+                        } else {
+                            Rc::new(cfgs.iter().chain(exported_in[m].iter()).cloned().collect())
+                        };
+                        let hidden = known.is_some() && !maybe.is_empty() && {
+                            let way: Vec<String> = whole.iter().cloned().collect();
+                            maybe.iter().any(|&at| self.hidden_by(at, give.0, give.1, &way))
+                        };
                         if !hidden {
                             out.insert(place);
-                            let whole = Rc::new(whole);
                             todo.extend(self.children(place).map(|child| Step::Export(child, whole.clone())));
                         }
                         continue;
@@ -1234,7 +1611,7 @@ mod tests {
     fn work(text: &str) -> usize {
         let root = PathBuf::new();
         let outlines = HashMap::from([(root.clone(), outline(text, 2024))]);
-        let krate = Crate::walk(&root, &Attrs::default(), &outlines, &Memory::default());
+        let krate = Crate::walk(&root, &Attrs::default(), &outlines, &Memory::default(), &crate::krate::Cut::default());
         let names = Names::new(&krate);
         for (m, module) in krate.modules.iter().enumerate() {
             for item in module.items {
@@ -1635,17 +2012,84 @@ mod tests {
         assert_eq!(lines(&format!("{imp}#[cfg(unix)]\nuse imp as one;\n#[cfg(unix)]\nuse one as run;\npub use run::*;\n")), [2]);
     }
 
-    /// Clippy 0.1.100 reports the first of the two (2026-12-20), and has the other one hidden: but for what is given
-    /// through an import, whose turn it is isn't known.
+    /// Clippy 0.1.100 reports the first of the two (2026-12-20), and has the other one hidden. A glob that goes through an
+    /// import comes after all that don't (2026-12-31), and of two of those it isn't known which is first.
     #[test]
     fn the_item_of_the_second_glob_alone_is_hidden_and_only_when_the_order_is_known() {
         let (a, b) = ("mod a {\npub unsafe fn f() {}\n}\n", "mod b {\npub unsafe fn f() {}\n}\n");
         assert_eq!(lines(&format!("{a}{b}pub use a::*;\npub use b::*;\n")), [2]);
         assert_eq!(lines(&format!("{a}{b}pub use b::*;\npub use a::*;\n")), [5]);
-        // A glob that goes through an import waits for it: neither is known to be first.
-        assert_eq!(lines(&format!("{a}{b}use a as c;\npub use c::*;\npub use b::*;\n")), [2, 5]);
-        // One that names a module twice isn't known to come first or last.
+        // A glob that goes through an import waits for it, whatever the order they are written in.
+        assert_eq!(lines(&format!("{a}{b}use a as c;\npub use c::*;\npub use b::*;\n")), [5]);
+        assert_eq!(lines(&format!("{a}{b}use a as c;\npub use c::*;\nuse b::*;\n")), [0; 0]);
+        assert_eq!(lines(&format!("{a}{b}mod s {{ pub(super) use super::a as c; }}\npub use s::c::*;\nuse b::*;\n")), [0; 0]);
+        assert_eq!(lines(&format!("{a}{b}mod s {{ pub(super) use super::a as c; }}\nuse s::*;\npub use c::*;\nuse b::*;\n")), [0; 0]);
+        // Of two such globs neither is known to be first.
+        assert_eq!(lines(&format!("{a}{b}use a as c;\nuse b as d;\npub use c::*;\npub use d::*;\n")), [2, 5]);
+        // The alias is a module in another build, and there its glob is the first.
+        assert_eq!(
+            lines(&format!("{a}{b}#[cfg(unix)]\nuse a as c;\n#[cfg(not(unix))]\n#[path = \"c.rs\"]\nmod c;\npub use c::*;\nuse b::*;\n")),
+            [2]
+        );
+        // In a build without the plain glob the other gives the name.
+        assert_eq!(lines(&format!("{a}{b}use a as c;\npub use c::*;\n#[cfg(unix)]\nuse b::*;\n")), [2]);
+        // Its own plain glob comes first, and the one through the import gives the name to others.
+        assert_eq!(lines(&format!("{a}{b}use a as c;\npub use c::*;\nuse a::*;\nuse b::*;\n")), [2]);
+        assert_eq!(lines(&format!("{a}{b}use a as c;\npub use c::*;\nuse b::*;\nuse a::*;\n")), [0; 0]);
+        // What a macro has to be expanded for is there after what any glob gives before that, and may be the later one.
+        let derived = "mod b {\n#[derive(Clone)]\npub struct S;\n}\n";
+        let own = "mod a {\npub struct S;\nimpl S {\npub unsafe fn f() {}\n}\n}\n";
+        for b in [derived, &derived.replace("derive(Clone)", "cfg_attr(unix, derive(Clone))"), &derived.replace("derive(Clone)", "dep::a")]
+        {
+            assert_eq!(lines(&format!("{own}{b}use a as c;\npub use c::*;\nuse b::*;\n")), [4], "{b}");
+            assert_eq!(lines(&format!("{own}{b}use b::*;\npub use a::*;\n")), [4], "{b}");
+        }
+        for kept in ["repr(C)", "must_use", "doc = \"a\"", "cfg_attr(unix, allow(unused))"] {
+            let b = derived.replace("derive(Clone)", kept);
+            assert_eq!(lines(&format!("{own}{b}use a as c;\npub use c::*;\nuse b::*;\n")), [0; 0], "{kept}");
+            assert_eq!(lines(&format!("{own}{b}use b::*;\npub use a::*;\n")), [0; 0], "{kept}");
+        }
+        // The same for all in a module that an attribute may rewrite, but not where both are in it.
+        assert_eq!(lines(&format!("{a}#[dep::a]\n{b}use b::*;\npub use a::*;\n")), [2]);
+        assert_eq!(lines(&format!("#[dep::a]\npub mod m {{\n{a}{b}use b::*;\npub use a::*;\n}}\n")), [0; 0]);
+        // An import outside of it is resolved by then, and a glob through that is no later than another (rustc 1.100.1, 2026-12-31).
+        let globs = "pub mod m {\npub use super::c::*;\nuse super::b::*;\n}\n";
+        assert_eq!(lines(&format!("{a}{b}use a as c;\n{globs}")), [0; 0]);
+        assert_eq!(lines(&format!("{a}{b}use a as c;\n#[dep::a]\n{globs}")), [2]);
+        // A glob that names its module again says nothing of the order, in any build that has the first one.
+        assert_eq!(lines(&format!("{a}{b}use b::*;\npub use a::*;\nuse b::*;\n")), [0; 0]);
+        assert_eq!(lines(&format!("{a}{b}use b::*;\npub use a::*;\npub use b::*;\n")), [5]);
+        assert_eq!(lines(&format!("{a}{b}use b::*;\npub use a::*;\n#[cfg(unix)]\nuse b::*;\n")), [0; 0]);
+        // A build that has the later one alone has the other module's name first.
+        assert_eq!(lines(&format!("{a}{b}#[cfg(unix)]\nuse b::*;\npub use a::*;\nuse b::*;\n")), [2]);
         assert_eq!(lines(&format!("{a}{b}#[cfg(unix)]\npub use a::*;\npub use b::*;\npub use a::*;\n")), [2, 5]);
+        assert_eq!(lines(&format!("{a}{b}#[cfg(unix)]\nuse b::*;\n#[cfg(unix)]\npub use a::*;\nuse b::*;\n")), [0; 0]);
+    }
+
+    /// #42: more globs may hide a name between them, each in builds of its own, and a module's own globs may each lose to another.
+    #[test]
+    fn globs_hide_a_name_between_them() {
+        let (a, b) = ("mod a {\npub unsafe fn f() {}\n}\n", "mod b {\npub unsafe fn f() {}\n}\n");
+        let c = "mod c {\npub unsafe fn f() {}\n}\n";
+        let (on, off) = ("#[cfg(unix)]\n", "#[cfg(not(unix))]\n");
+        assert_eq!(lines(&format!("{a}{b}{on}use b::*;\n{off}use b::*;\npub use a::*;\n")), [0; 0]);
+        assert_eq!(lines(&format!("{a}{b}{c}{on}use b::*;\n{off}use c::*;\npub use a::*;\n")), [0; 0]);
+        // Nothing is before it in a build that has neither.
+        assert_eq!(lines(&format!("{a}{b}{c}{on}use b::*;\n#[cfg(windows)]\nuse c::*;\npub use a::*;\n")), [2]);
+        // Its own globs are in different builds, and each comes after the other module's there.
+        assert_eq!(lines(&format!("{a}{b}{on}use b::*;\n{on}pub use a::*;\n{off}use b::*;\n{off}pub use a::*;\n")), [0; 0]);
+        assert_eq!(lines(&format!("{a}{b}{on}use b::*;\n{on}pub use a::*;\n{off}pub use a::*;\n{off}use b::*;\n")), [2]);
+        // No other module has the name, and the glob for others is in none of the builds that have it.
+        let some = "mod a {\n#[cfg(unix)]\npub unsafe fn f() {}\n}\n";
+        assert_eq!(lines(&format!("{some}{off}pub use a::*;\nuse a::*;\n")), [0; 0]);
+        assert_eq!(lines(&format!("{some}{on}pub use a::*;\nuse a::*;\n")), [3]);
+        // Its own first glob, for the crate alone, is in the builds that don't have the one for others.
+        assert_eq!(lines(&format!("{a}{b}{on}use a::*;\nuse b::*;\n{off}pub use a::*;\n")), [0; 0]);
+        // In a build that has both it is there first, and the later one gives it to others.
+        assert_eq!(lines(&format!("{a}{b}{on}use a::*;\nuse b::*;\npub use a::*;\n")), [2]);
+        // A `cfg` that isn't known is one that a build has or lacks.
+        assert_eq!(lines(&format!("{a}{b}#[cfg(x)]\nuse b::*;\n#[cfg(not(x))]\nuse b::*;\npub use a::*;\n")), [0; 0]);
+        assert_eq!(lines(&format!("{a}{b}#[cfg(x)]\nuse b::*;\n#[cfg(not(y))]\nuse b::*;\npub use a::*;\n")), [2]);
     }
 
     /// The cases of `cfg`s tried and the modules looked at, for the crate that has a glob of a module under each of 64

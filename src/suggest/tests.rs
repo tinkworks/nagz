@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 fn only(lint: Lint) -> Config {
     let mut config = Config::default();
+    config.set(Lint::DeadCode, Level::Allow);
     config.set(lint, Level::Warn);
     config
 }
@@ -48,7 +49,9 @@ fn an_expression_is_written_as_clippy_does() {
         (Lint::DbgMacro, "let b = dbg!(/* c */ a + b,);", "let b = a + b;"),
         (Lint::DbgMacro, "let b = dbg![a, b::<u8, u8>()];", "let b = (a, b::<u8, u8>());"),
         (Lint::DefaultInsteadOfIterEmpty, "let a = std::iter::Empty::<u8>::default();", "let a = std::iter::empty::<u8>();"),
-        (Lint::DoubleComparisons, "let a = c && (x == y || x < y);", "let a = c && x <= y;"),
+        (Lint::DoubleComparisons, "let a = c && (x == y || x < y);", "let a = c && (x <= y);"),
+        (Lint::DoubleComparisons, "let a = !(x == y || x < y);", "let a = !(x <= y);"),
+        (Lint::DoubleComparisons, "let a = (x == y || x < y) == z;", "let a = (x <= y) == z;"),
         (Lint::IfNotElse, "if x+1 != y { 1 } else { 2 };", "if x+1 == y { 2 } else { 1 };"),
         (Lint::IntPlusOne, "let a = u as i32 + 1 <= y  * 2;", "let a = (u as i32) < y * 2;"),
         (Lint::IntPlusOne, "let a = -1 + x >= y;", "let a = x > y;"),
@@ -283,8 +286,6 @@ fn no_edit_changes_what_binds() {
         (Lint::DbgMacro, "let a = dbg!(a + b) * 2;"),
         (Lint::DbgMacro, "let a = -dbg!(a - b);"),
         (Lint::DbgMacro, "let a = dbg!(-1).abs();"),
-        (Lint::DoubleComparisons, "let a = !(x == y || x < y);"),
-        (Lint::DoubleComparisons, "let a = (x == y || x < y) == z;"),
         (Lint::ManualTake, "let b = (if a { a = false; false } else { true }).then(g);"),
         (Lint::MapUnwrapOr, "let a = (Some(1).map(|x| x + 1).unwrap_or(0)) + 1;"),
         (Lint::NeedlessBorrowedReference, "let &(ref a) = x;"),
@@ -513,6 +514,9 @@ fn a_suggestion_writes_what_clippy_does() {
         (Lint::NeedlessReturn, "fn f() -> u8 { if a { return 1 ; } else { 2 }; }", "fn f() -> u8 { if a { 1} else { 2 }}"),
         (Lint::NeedlessReturn, "fn f() -> u8 { return if a { 1 } else { 2 } + 1; }", "fn f() -> u8 { (if a { 1 } else { 2 } + 1)}"),
         (Lint::NeedlessReturn, "fn f() { match a { 1 => return, _ => {} } }", "fn f() { match a { 1 => (), _ => {} } }"),
+        (Lint::NeedlessReturn, "fn f() { g(|| { return 1; }); h(); }", "fn f() { g(|| { 1}); h(); }"),
+        (Lint::NeedlessReturn, "fn f() { g(async { return 1; }); h(); }", "fn f() { g(async { 1}); h(); }"),
+        (Lint::NeedlessReturn, "fn f() { g(|| return); h(); }", "fn f() { g(|| {}); h(); }"),
         (Lint::Precedence, "fn f() { let a = 1 << 2 + 3; }", "fn f() { let a = 1 << (2 + 3); }"),
         (Lint::Precedence, "fn f() { let a = || b().c(); }", "fn f() { let a = || b().c(); }"),
         (Lint::PrecedenceBits, "fn f() { let a = x & y << 8; }", "fn f() { let a = x & (y << 8); }"),

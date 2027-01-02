@@ -3,7 +3,7 @@
 //! clippy compares the item that a name resolves to with those of the configured paths. This compares paths, as
 //! `disallowed_methods` does ([`super::disallowed`]), and says nothing of a name that may be of something else.
 
-use super::super::arguments::{Inner, OwnMacros, is_format_string, is_std};
+use super::super::arguments::{Above, Inner, OwnMacros, is_format_string, is_std};
 use super::super::idioms::resolve::{Mode, Ns, resolve};
 use super::super::{Place, Sink, bare};
 use super::disallowed::{crates, find, last, say, starts_with_generic, type_of};
@@ -176,7 +176,7 @@ pub(super) fn macros(
     // Whether clippy sees one that is a format string depends on what it gives.
     let is_format = call.parent().is_some_and(|expr| is_format_string(&expr, outside));
     if !in_attribute && !is_empty && !is_format {
-        sink(Lint::DisallowedMacros, head_start(call), say("macro", entry).into(), Vec::new());
+        sink(Lint::DisallowedMacros, head_start(call), say("macro", entry).into(), Above::default());
     }
 }
 

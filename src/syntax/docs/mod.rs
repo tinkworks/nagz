@@ -6,12 +6,14 @@
 //! read from the attributes and ends the reading when it finds something; the others are read from the markdown.
 //! `doc_include_without_cfg`, `doc_link_code` and `doc_paragraphs_missing_punctuation` (#112) are looked for only where something turns
 //! them on ([`wanted`]), and [`exported`] has the two on docs that wait for what the crate exports.
-//! Docs that nagz can't read, from `include_str!` or from a `cfg_attr` that is on in some builds, are left alone.
+//! Docs that nagz can't read, from `include_str!` or from a `cfg_attr` of which it can't tell whether the run here
+//! has it, are left alone.
 
 mod doctests;
 pub(crate) mod exported;
 mod four_slashes;
-mod fragments;
+pub(super) mod fragments;
+pub(crate) mod may_panic;
 mod paragraphs;
 
 use super::Sink;
@@ -95,14 +97,14 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::DocIncludeWithoutCfg => "an attribute that a macro writes or that is on the call of one",
         Lint::DocLinkCode | Lint::DocParagraphsMissingPunctuation => {
-            "docs that have an `include_str!` or another macro, or a `cfg_attr` that a feature or the target decides, and those of an item with an \
+            "docs that have an `include_str!` or another macro, or a `cfg_attr` of which nagz can't tell whether the run here has it, and those of an item with an \
              attribute macro that nagz doesn't know, which are left alone; the docs on a `mod` and those in its file, which clippy reads as one; docs \
              that a macro writes"
         }
         Lint::TooLongFirstDocParagraph => {
             "docs that have an `include_str!` or another macro, or a `cfg_attr` that a feature or the target decides, and those of an item with an \
              attribute macro that nagz doesn't know, which are left alone; a module with docs on its `mod` and in its file, which clippy reads as one; \
-             an item that a macro writes"
+             an item that a macro of another file or crate writes, or one that starts with a `$vis` or a `$name` that the call gives"
         }
         _ => {
             "docs that have an `include_str!` or another macro, or a `cfg_attr` that a feature or the target decides, and those of an item with an \
@@ -196,9 +198,21 @@ pub(crate) type Footnotes = HashMap<TextSize, Option<Footnote>>;
 /// Those in the docs of `node`.
 pub(crate) fn footnotes(node: &SyntaxNode, config: &Config) -> Footnotes {
     let list = super::attributes::list::of(node, &config.features);
-    let Pieces { texts, fragments, .. } = pieces(&list);
-    let raw: Vec<Option<String>> = texts.iter().map(|(kind, text)| (*kind == Kind::Raw).then(|| text.clone())).collect();
     let mut found = HashMap::new();
+    if list.by_build || !list.undecided.is_empty() {
+        for test in [false, true] {
+            footnotes_in(node, &super::attributes::list::here(node, test, config), &mut found);
+        }
+    } else {
+        footnotes_in(node, &list, &mut found);
+    }
+    found
+}
+
+/// Adds those that `node` has with the attributes `list`.
+fn footnotes_in(node: &SyntaxNode, list: &List, found: &mut Footnotes) {
+    let Pieces { texts, fragments, .. } = pieces(list);
+    let raw: Vec<Option<String>> = texts.iter().map(|(kind, text)| (*kind == Kind::Raw).then(|| text.clone())).collect();
     in_markdown(&markdown(texts), &fragments, node, &mut |at, one, label| {
         if one.lint != Lint::DocSuspiciousFootnotes {
             return;
@@ -218,7 +232,6 @@ pub(crate) fn footnotes(node: &SyntaxNode, config: &Config) -> Footnotes {
             *known = None;
         }
     });
-    found
 }
 
 fn range_of(range: TextRange) -> std::ops::Range<usize> {

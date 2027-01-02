@@ -3,7 +3,8 @@
 //! `unused_async` asks: a use of a function as a value counts in the builds that have it.
 
 use crate::source::{cfg_attr, is_test, own_attrs, predicate};
-use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxNode, SyntaxToken, TextRange, WalkEvent};
+use ra_ap_syntax::ast::{self, AstNode};
+use ra_ap_syntax::{NodeOrToken, SyntaxNode, SyntaxToken, TextRange, WalkEvent};
 
 /// `attribute`, as [`crate::modtree::attr_text`] gives it, if it may leave out what it is on: `cfg(test)` for a `#[test]`, which has
 /// code in a test build alone (`#[tokio::test]` writes one).
@@ -16,6 +17,12 @@ fn condition(attribute: String) -> Option<String> {
 
 fn may_give_a_cfg(attribute: &str) -> bool {
     predicate(attribute).is_some() || cfg_attr(attribute).is_some_and(|(_, given)| given.into_iter().any(may_give_a_cfg))
+}
+
+/// May an attribute of `item` leave it out of a build? One inside the braces of a module, `mod m { #![cfg(a)] }`, is the module's too.
+pub(super) fn may_be_left_out(item: &SyntaxNode) -> bool {
+    let inside = ast::Module::cast(item.clone()).and_then(|m| m.item_list());
+    own_attrs(item).chain(inside.into_iter().flat_map(|list| own_attrs(list.syntax()))).any(|a| condition(a).is_some())
 }
 
 /// The attributes of a file that may leave code out, each with the text it is on.
@@ -45,7 +52,7 @@ pub(super) fn always_there(root: &SyntaxNode, found: &mut dyn FnMut(&SyntaxToken
     while let Some(event) = walk.next() {
         crate::work::step(1);
         match event {
-            WalkEvent::Enter(NodeOrToken::Node(node)) if own_attrs(&node).any(|a| condition(a).is_some()) => walk.skip_subtree(),
+            WalkEvent::Enter(NodeOrToken::Node(node)) if may_be_left_out(&node) => walk.skip_subtree(),
             WalkEvent::Enter(NodeOrToken::Token(token)) => found(&token),
             _ => {}
         }

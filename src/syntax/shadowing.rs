@@ -9,9 +9,11 @@
 use super::arguments::{self, CALL_AT, OwnMacros};
 use super::bindings::names_a_constant;
 use super::constructs::is_checked;
+use super::impls::built_in;
+use super::restrictions::may_leave_out;
 use super::scan::{Demand, wanted};
 use super::{Place, Sink, bare, leading};
-use crate::source::{cfg_attr, own_attrs, predicate};
+use crate::source::own_attrs;
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasGenericArgs, HasLoopBody, HasName};
@@ -47,25 +49,49 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, out
         _ => return,
     };
     let Some(body) = body else { return };
-    let mut walk = Walk { config, own, call: None, moved: 0, depth: 0, names: Names::default(), found: Vec::new() };
-    for param in params.into_iter().flat_map(|l| l.params()) {
-        if walk.is_there(param.syntax())
-            && let Some(pat) = param.pat()
-        {
-            walk.bind(&pat, None);
+    // Two bindings of which one is there with `cfg(test)` and the other without it are in no build together: each build is walked by itself, the
+    // second only where something in the body is in one of them alone.
+    let mut said = Vec::new();
+    // Which of the two are left out, by the `cfg`s on `node` and around it. They are asked only where the two differ.
+    let mut left_out = [false; 2];
+    for test in [false, true] {
+        if left_out[usize::from(test)] {
+            continue;
         }
-    }
-    walk.visit(body.syntax());
-    let (names, found) = (std::mem::take(&mut walk.names), std::mem::take(&mut walk.found));
-    let mut bindings = names.bindings;
-    for binding in &mut bindings {
-        binding.uses.sort_unstable();
-        binding.maybe.sort_unstable();
-    }
-    for shadow in found {
-        let Some((lint, message)) = shadow.judge(&bindings[shadow.shadowed]) else { continue };
-        if wanted(lint) && is_checked(&shadow.node, config, None) {
-            sink(lint, &shadow.node, shadow.at, message.into());
+        let mut walk =
+            Walk { config, own, test, differs: false, call: None, moved: 0, depth: 0, names: Names::default(), found: Vec::new() };
+        for param in params.iter().flat_map(ast::ParamList::params) {
+            if walk.is_there(param.syntax())
+                && let Some(pat) = param.pat()
+            {
+                walk.bind(&pat, None);
+            }
+        }
+        walk.visit(body.syntax());
+        let (differs, names, found) = (walk.differs, std::mem::take(&mut walk.names), std::mem::take(&mut walk.found));
+        if differs && !test {
+            // What is in neither has both walked: `--check-cfg-off` asks for it.
+            left_out = Some(built_in(node, config).map(|b| b == Some(false))).filter(|out| out.contains(&false)).unwrap_or_default();
+            if left_out[0] {
+                continue;
+            }
+        }
+        let mut bindings = names.bindings;
+        for binding in &mut bindings {
+            binding.uses.sort_unstable();
+            binding.maybe.sort_unstable();
+        }
+        for shadow in found {
+            let Some((lint, message)) = shadow.judge(&bindings[shadow.shadowed]) else { continue };
+            if wanted(lint) && !said.contains(&(lint, shadow.at)) && is_checked(&shadow.node, config, None) {
+                sink(lint, &shadow.node, shadow.at, message.into());
+                if differs {
+                    said.push((lint, shadow.at));
+                }
+            }
+        }
+        if !differs {
+            return;
         }
     }
 }
@@ -204,6 +230,10 @@ const DEEPEST: usize = 8;
 struct Walk<'a, 'o> {
     config: &'a Config,
     own: &'a OwnMacros<'o>,
+    /// The build that is walked has `cfg(test)`.
+    test: bool,
+    /// The other build has something that this one hasn't, or the other way round.
+    differs: bool,
     /// The call in the file whose arguments are walked.
     call: Option<SyntaxNode>,
     /// How far a place in the tree that is walked is from its place in the file.
@@ -223,26 +253,31 @@ impl Walk<'_, '_> {
         Value { expr: Some(expr.clone()), range: self.range(expr.syntax()), except: None }
     }
 
-    /// Does a build here have `node`, as far as its own `cfg`s say? What isn't known to be there isn't looked at.
-    fn is_there(&self, node: &SyntaxNode) -> bool {
+    /// Does the build that is walked have `node`, as far as its own `cfg`s say? What isn't known to be there isn't looked at.
+    fn is_there(&mut self, node: &SyntaxNode) -> bool {
         // Nearly none has an attribute: the green tree says so without a node made.
         if leading(node).next().is_none() {
             return true;
         }
-        let mut predicates = Vec::new();
-        for attribute in own_attrs(node) {
-            if cfg_attr(&attribute).is_some_and(|(_, given)| given.iter().any(|a| a.starts_with("cfg"))) {
-                return false;
-            }
-            predicates.extend(predicate(&attribute).map(str::to_string));
+        let cfgs: Vec<String> = own_attrs(node).filter(|a| may_leave_out(a)).collect();
+        if cfgs.is_empty() {
+            return true;
         }
-        predicates.is_empty() || crate::cfg::surely_built(predicates.iter(), &self.config.features)
+        let has = |test: bool| cfgs.iter().all(|a| self.config.keeps(a, test) == Some(true));
+        let (here, there) = (has(self.test), has(!self.test));
+        self.differs |= here != there;
+        here
     }
 
     /// Run `f`, and forget the names that it brings into scope.
     fn scoped(&mut self, f: impl FnOnce(&mut Self)) {
         let before = self.names.order.len();
         f(self);
+        self.forget(before);
+    }
+
+    /// Forget the names that came into scope after the first `before`.
+    fn forget(&mut self, before: usize) {
         for name in self.names.order.split_off(before) {
             if let Some(same) = self.names.of.get_mut(&name) {
                 same.pop();
@@ -262,6 +297,8 @@ impl Walk<'_, '_> {
         }
     }
 
+    /// This recurses for each level that code nests, and a debug build keeps room in it for what every arm has: so an arm with much of its own has a
+    /// function (`crate::nesting` says how much of the stack a level may take).
     fn visit(&mut self, node: &SyntaxNode) {
         use SyntaxKind as K;
         let kind = node.kind();
@@ -283,14 +320,7 @@ impl Walk<'_, '_> {
         match kind {
             K::PATH_EXPR => self.mention(node),
             K::LET_STMT => self.local(node),
-            K::LET_EXPR => {
-                let Some(e) = ast::LetExpr::cast(node.clone()) else { return };
-                self.visit_expr(e.expr());
-                if let (Some(pat), Some(expr)) = (e.pat(), e.expr()) {
-                    let value = self.value(&expr);
-                    self.bind(&pat, Some(&value));
-                }
-            }
+            K::LET_EXPR => self.let_expr(node),
             K::BLOCK_EXPR => {
                 if ast::BlockExpr::cast(node.clone()).is_some_and(|b| b.const_token().is_some()) {
                     self.apart(|this| this.walk(node));
@@ -298,60 +328,77 @@ impl Walk<'_, '_> {
                     self.scoped(|this| this.walk(node));
                 }
             }
-            K::IF_EXPR => {
-                let Some(e) = ast::IfExpr::cast(node.clone()) else { return };
-                self.scoped(|this| {
-                    this.visit_expr(e.condition());
-                    this.visit_expr(e.then_branch().map(ast::Expr::BlockExpr));
-                });
-                match e.else_branch() {
-                    Some(ast::ElseBranch::Block(b)) => self.visit(b.syntax()),
-                    Some(ast::ElseBranch::IfExpr(i)) => self.visit(i.syntax()),
-                    None => {}
-                }
-            }
+            K::IF_EXPR => self.if_expr(node),
             K::WHILE_EXPR | K::MATCH_GUARD => self.scoped_unless_a_guard(node),
-            K::FOR_EXPR => {
-                let Some(e) = ast::ForExpr::cast(node.clone()) else { return };
-                self.visit_expr(e.iterable());
-                self.scoped(|this| {
-                    if let Some(pat) = e.pat() {
-                        // What it takes apart is what `next` gave.
-                        this.bind(&pat, None);
-                    }
-                    this.visit_expr(e.loop_body().map(ast::Expr::BlockExpr));
-                });
-            }
-            K::MATCH_EXPR => {
-                let Some(e) = ast::MatchExpr::cast(node.clone()) else { return };
-                self.visit_expr(e.expr());
-                let value = e.expr().map(|e| self.value(&e));
-                for arm in e.match_arm_list().into_iter().flat_map(|l| l.arms()) {
-                    if !self.is_there(arm.syntax()) {
-                        continue;
-                    }
-                    self.scoped(|this| {
-                        if let Some(pat) = arm.pat() {
-                            this.bind(&pat, value.as_ref());
-                        }
-                        if let Some(guard) = arm.guard() {
-                            this.visit(guard.syntax());
-                        }
-                        this.visit_expr(arm.expr());
-                    });
-                }
-            }
+            K::FOR_EXPR => self.for_expr(node),
+            K::MATCH_EXPR => self.match_expr(node),
             K::CLOSURE_EXPR => self.closure(node),
-            K::ARRAY_EXPR => {
-                let Some(e) = ast::ArrayExpr::cast(node.clone()) else { return };
-                if let ast::ArrayExprKind::Repeat { initializer, repeat } = e.kind() {
-                    self.visit_expr(initializer);
-                    self.apart(|this| this.visit_expr(repeat));
-                } else {
-                    self.walk(node);
-                }
-            }
+            K::ARRAY_EXPR => self.array(node),
             _ => self.walk(node),
+        }
+    }
+
+    fn let_expr(&mut self, node: &SyntaxNode) {
+        let Some(e) = ast::LetExpr::cast(node.clone()) else { return };
+        self.visit_expr(e.expr());
+        if let (Some(pat), Some(expr)) = (e.pat(), e.expr()) {
+            let value = self.value(&expr);
+            self.bind(&pat, Some(&value));
+        }
+    }
+
+    fn if_expr(&mut self, node: &SyntaxNode) {
+        let Some(e) = ast::IfExpr::cast(node.clone()) else { return };
+        self.scoped(|this| {
+            this.visit_expr(e.condition());
+            this.visit_expr(e.then_branch().map(ast::Expr::BlockExpr));
+        });
+        match e.else_branch() {
+            Some(ast::ElseBranch::Block(b)) => self.visit(b.syntax()),
+            Some(ast::ElseBranch::IfExpr(i)) => self.visit(i.syntax()),
+            None => {}
+        }
+    }
+
+    fn for_expr(&mut self, node: &SyntaxNode) {
+        let Some(e) = ast::ForExpr::cast(node.clone()) else { return };
+        self.visit_expr(e.iterable());
+        self.scoped(|this| {
+            if let Some(pat) = e.pat() {
+                // What it takes apart is what `next` gave.
+                this.bind(&pat, None);
+            }
+            this.visit_expr(e.loop_body().map(ast::Expr::BlockExpr));
+        });
+    }
+
+    fn match_expr(&mut self, node: &SyntaxNode) {
+        let Some(e) = ast::MatchExpr::cast(node.clone()) else { return };
+        self.visit_expr(e.expr());
+        let value = e.expr().map(|e| self.value(&e));
+        for arm in e.match_arm_list().into_iter().flat_map(|l| l.arms()) {
+            if !self.is_there(arm.syntax()) {
+                continue;
+            }
+            self.scoped(|this| {
+                if let Some(pat) = arm.pat() {
+                    this.bind(&pat, value.as_ref());
+                }
+                if let Some(guard) = arm.guard() {
+                    this.visit(guard.syntax());
+                }
+                this.visit_expr(arm.expr());
+            });
+        }
+    }
+
+    fn array(&mut self, node: &SyntaxNode) {
+        let Some(e) = ast::ArrayExpr::cast(node.clone()) else { return };
+        if let ast::ArrayExprKind::Repeat { initializer, repeat } = e.kind() {
+            self.visit_expr(initializer);
+            self.apart(|this| this.visit_expr(repeat));
+        } else {
+            self.walk(node);
         }
     }
 
@@ -386,12 +433,12 @@ impl Walk<'_, '_> {
     fn closure(&mut self, node: &SyntaxNode) {
         let Some(closure) = ast::ClosureExpr::cast(node.clone()) else { return };
         let value = self.given_to(node);
-        self.scoped(|this| {
-            for pat in closure.param_list().into_iter().flat_map(|l| l.params()).filter_map(|p| p.pat()) {
-                this.bind(&pat, value.as_ref());
-            }
-            this.visit_expr(closure.body());
-        });
+        let before = self.names.order.len();
+        for pat in closure.param_list().into_iter().flat_map(|l| l.params()).filter_map(|p| p.pat()) {
+            self.bind(&pat, value.as_ref());
+        }
+        self.visit_expr(closure.body());
+        self.forget(before);
     }
 
     /// The call that `closure` is an argument, the receiver or the function of.
@@ -629,6 +676,47 @@ mod tests {
         assert_eq!(found("let a = m!(\"{a}\");"), []);
         assert_eq!(found("let a = m!(b);"), [(5, "unrelated")]);
         assert_eq!(found("let a = m!(a) + a;"), [(5, "reuse")]);
+    }
+
+    /// #331: a binding that is there with `cfg(test)` alone and one that is there without it are in no build together.
+    #[test]
+    fn bindings_of_two_builds_shadow_nothing() {
+        let off = if cfg!(windows) { "unix" } else { "windows" };
+        let on = if cfg!(windows) { "windows" } else { "unix" };
+        for (first, second) in [
+            ("test".to_string(), "not(test)".to_string()),
+            (format!("any(test, {off})"), format!("not(any(test, {off}))")),
+            (format!("all({on}, test)"), format!("all({on}, not(test))")),
+        ] {
+            for (first, second) in [(&first, &second), (&second, &first)] {
+                assert_eq!(found(&format!("#[cfg({first})]\nlet b = 1;\n#[cfg({second})]\nlet b = 2;\nb")), [], "{first}, {second}");
+                // Each is in a build with what has no `cfg`, and that is said once.
+                let both = format!("let b = 0;\n#[cfg({first})]\nlet b = 1;\n#[cfg({second})]\n   let b = b;\nlet c = 0; let c = 1;");
+                assert_eq!(found(&both), [(5, "unrelated"), (8, "same"), (16, "unrelated")], "{first}, {second}");
+                // What follows shadows one of them in each build.
+                assert_eq!(
+                    found(&format!("#[cfg({first})]\nlet b = 1;\n#[cfg({second})]\nlet b = 2;\n  let b = 3;")),
+                    [(7, "unrelated")],
+                    "{first}, {second}"
+                );
+            }
+        }
+        // #333: nor do those of a build that hasn't the function, which a `cfg` on it or around it says.
+        for (around, other) in [("test", "not(test)"), ("not(test)", "test")] {
+            let bound = format!("#[cfg({other})]\nlet b = 1;\nlet b = 2;\nb");
+            for text in [
+                format!("#[cfg({around})]\nfn f() -> u8 {{\n{bound}\n}}"),
+                format!("#[cfg({around})]\nmod m {{\nfn f() -> u8 {{\n{bound}\n}}\n}}"),
+                format!("#![cfg({around})]\nfn f() -> u8 {{\n{bound}\n}}"),
+                format!("#[cfg({around})]\nconst C: u8 = {{\n{bound}\n}};"),
+            ] {
+                assert_eq!(places(Lint::ShadowUnrelated, &text), [], "{text}");
+            }
+            // The build that has the function is still walked, and so are both where neither has it, for `--check-cfg-off`.
+            let two = format!("#[cfg({around})]\nlet b = 1;\nlet b = 2;\nb");
+            assert_eq!(places(Lint::ShadowUnrelated, &format!("#[cfg({around})]\nfn f() -> u8 {{\n{two}\n}}")), [(5, 5)], "{around}");
+            assert_eq!(places(Lint::ShadowUnrelated, &format!("#[cfg({off})]\nfn f() -> u8 {{\n{two}\n}}")), [(5, 5)], "{around}");
+        }
     }
 
     #[test]

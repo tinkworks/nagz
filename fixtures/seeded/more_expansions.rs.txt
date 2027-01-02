@@ -1,0 +1,112 @@
+// What a file's own macros write, for the lints that `Lint::within` got after `expansions.rs.txt`.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::restriction, unsafe_code)]
+#![warn(clippy::as_conversions, clippy::borrowed_box, clippy::collapsible_if, clippy::create_dir, clippy::empty_drop, clippy::empty_enums, clippy::float_arithmetic, clippy::integer_division, clippy::little_endian_bytes, clippy::mutex_atomic, clippy::non_ascii_literal, clippy::question_mark_used, clippy::ref_patterns, clippy::str_to_string, clippy::try_err, clippy::unused_result_ok, non_camel_case_types, non_upper_case_globals, while_true)]
+
+// In the definition, once for its calls, and in what a call gives.
+macro_rules! numbers {
+    ($name:ident, $e:expr) => {
+        fn $name(n: u32) {
+            let half = n / 2; //~ clippy::integer_division
+            let given = $e;
+            let bytes = n.to_le_bytes(); //~ clippy::little_endian_bytes
+        }
+    };
+}
+numbers!(first_numbers, [1u8, 2][1]);
+numbers!(second_numbers, 7 / 2); //~ clippy::integer_division
+
+macro_rules! fails {
+    ($e:expr) => {
+        fn fails() -> Result<u32, u8> {
+            Err(1u8)?; //~ clippy::question_mark_used
+            //~^ clippy::try_err
+            std::fs::create_dir("a").ok(); //~ clippy::create_dir
+            //~^ clippy::unused_result_ok
+            $e
+        }
+    };
+}
+fails!(Err(2)?); //~ clippy::question_mark_used
+//~^ clippy::try_err
+
+macro_rules! types {
+    ($name:ident, $t:ty) => {
+        enum $name {} //~ clippy::empty_enums
+        struct Dropped($t);
+        impl Drop for Dropped { //~ clippy::empty_drop
+            fn drop(&mut self) {}
+        }
+    };
+}
+types!(Nothing, u8);
+
+macro_rules! names {
+    ($t:ident, $c:ident) => {
+        struct lower_case; //~ non_camel_case_types
+        const lower: u8 = 1; //~ non_upper_case_globals
+        struct $t;
+        const $c: u8 = 1;
+    };
+}
+names!(a_type, a_constant); //~ non_camel_case_types
+//~^ non_upper_case_globals
+
+// Only in what a call gives.
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+same! {
+    fn given(a: u8, b: bool, t: &Box<u8>) { //~ clippy::borrowed_box
+        let wide = a as u16; //~ clippy::as_conversions
+        let x = 1.5 + 2.5; //~ clippy::float_arithmetic
+        if b { if a == 1 { work(); } } //~ clippy::collapsible_if
+    }
+}
+same! {
+    fn more(a: u8) -> String {
+        let ref r = a; //~ clippy::ref_patterns
+        let text = "é"; //~ clippy::non_ascii_literal
+        "a".to_string() //~ clippy::str_to_string
+    }
+}
+same! {
+    fn not_long() {
+        let m = std::sync::Mutex::new(true); //~ clippy::mutex_atomic
+        while true {} //~ while_true
+    }
+}
+fn work() {}
+
+// The parentheses that a call gives are a part of the value, and those around it that the definition writes aren't.
+macro_rules! value {
+    ($e:expr) => { let _ = $e; };
+}
+macro_rules! in_parentheses {
+    ($e:expr) => { let _ = ($e); };
+}
+fn values(n: u32) {
+    value!((n as u8)); //~ clippy::as_conversions
+    value!(((n as u8))); //~ clippy::as_conversions
+    in_parentheses!(n as u8); //~ clippy::as_conversions
+    in_parentheses!((n as u8)); //~ clippy::as_conversions
+}
+
+// `integer_division` tells the types of numbers apart, where `f32` comes before `u32`.
+macro_rules! halves {
+    ($name:ident, $t:ty) => { const $name: $t = (4 as $t) / (2 as $t); }; //~ clippy::integer_division
+}
+halves!(A, f32);
+halves!(B, u32);
+
+// The levels are those of the call and of what the macro writes.
+#[allow(clippy::integer_division)]
+fn allowed(n: u32) {
+    value!(n / 2);
+}
+macro_rules! allows {
+    () => {
+        #[allow(clippy::integer_division, reason = "a test")]
+        fn allows() -> u32 { 7 / 2 }
+    };
+}
+allows!();

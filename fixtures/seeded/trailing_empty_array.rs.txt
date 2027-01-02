@@ -1,0 +1,130 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::trailing_empty_array)]
+
+const ZERO: usize = 0;
+const ONE: usize = 1;
+type Nothing = [u8; 0];
+
+struct RarelyUseful { //~ clippy::trailing_empty_array
+    field: i32,
+    last: [usize; 0],
+}
+
+pub struct OnlyField { //~ clippy::trailing_empty_array
+    first_and_last: [usize; 0],
+}
+
+struct GenericArrayType<T> { //~ clippy::trailing_empty_array
+    field: i32,
+    last: [T; 0],
+}
+
+#[must_use]
+struct OnlyAnotherAttribute { //~ clippy::trailing_empty_array
+    field: i32,
+    last: [usize; 0],
+}
+
+/// With docs.
+#[derive(Debug)]
+pub(crate) struct OnlyADeriveAttribute { //~ clippy::trailing_empty_array
+    field: i32,
+    last: [usize; 0],
+}
+
+struct ZeroSizedWithConst { //~ clippy::trailing_empty_array
+    field: i32,
+    last: [usize; ZERO],
+}
+
+struct ByAnAlias(i32, Nothing); //~ clippy::trailing_empty_array
+
+struct ZeroSizedArrayWrapper([usize; 0]); //~ clippy::trailing_empty_array
+
+struct TupleStruct(i32, [usize; 0]); //~ clippy::trailing_empty_array
+
+struct InHex([usize; 0x0]); //~ clippy::trailing_empty_array
+
+#[repr(C)]
+struct GoodReason {
+    field: i32,
+    last: [usize; 0],
+}
+
+#[repr(packed)]
+struct ReprPacked {
+    field: i32,
+    last: [usize; 0],
+}
+
+#[repr(align(64))]
+struct ReprAlign(i32, [usize; 0]);
+
+struct NonZeroSizedArray {
+    field: i32,
+    last: [usize; 1],
+}
+
+struct NonZeroSizedWithConst([usize; ONE]);
+
+struct NotLastField {
+    f1: u32,
+    zero_sized: [usize; 0],
+    last: i32,
+}
+
+struct OfNothing([[u8; 0]; 1]);
+
+struct InATuple((i32, [usize; 0]));
+
+struct ConstParam<const N: usize> {
+    field: i32,
+    last: [usize; N],
+}
+
+struct ConstParamZeroDefault<const N: usize = 0>([usize; N]);
+
+enum AnEnum {
+    A(u32),
+    B(f32, [u64; 0]),
+    C { x: u32, y: [u64; 0] },
+}
+
+struct Unit;
+
+struct NoFields {}
+
+fn in_a_function() {
+    struct Inside(i32, [u8; 0]); //~ clippy::trailing_empty_array
+}
+
+fn in_a_call_with_tests() {
+    println!("{}", {
+        #[cfg(test)]
+        println!("{}", {
+            struct InACallForTests(i32, [u8; 0]); //~ clippy::trailing_empty_array
+            1
+        });
+        1
+    });
+}
+
+mod module {
+    pub struct InAModule { //~ clippy::trailing_empty_array
+        pub last: [u8; 0],
+    }
+}
+
+#[allow(clippy::trailing_empty_array)]
+struct Allowed([u8; 0]);
+
+#[cfg(test)]
+mod tests {
+    struct InTests([u8; 0]);
+
+    #[test]
+    fn a() {
+        struct InATest([u8; 0]);
+    }
+}
