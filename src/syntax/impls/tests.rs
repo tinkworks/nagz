@@ -138,7 +138,7 @@ fn a_from_under_a_cfg_in_a_body_counts_in_the_builds_that_may_have_it() {
         places(Lint::FromOverInto, &format!("{around}\npub fn f() {{\nstruct P;\nstruct S<T>(T);\n{into}{from}}}\n")).len()
     };
     // Off, in one of the two builds, on, and not known.
-    let froms = [
+    let attributes = [
         "#[cfg(target_os = \"none\")]",
         "#[cfg(test)]",
         "#[cfg(not(test))]",
@@ -146,11 +146,11 @@ fn a_from_under_a_cfg_in_a_body_counts_in_the_builds_that_may_have_it() {
         "#[cfg(any(unix, windows))]",
         "#[cfg(target_feature = \"avx512f\")]",
     ];
-    assert_eq!(froms.map(|from| of("", "", from)), [1, 1, 1, 0, 0, 0]);
+    assert_eq!(attributes.map(|from| of("", "", from)), [1, 1, 1, 0, 0, 0]);
     // The `impl` of `Into` is in one build alone.
-    assert_eq!(froms.map(|from| of("", "#[cfg(test)]", from)), [1, 0, 1, 0, 0, 0]);
-    assert_eq!(froms.map(|from| of("#[test]", "", from)), [1, 0, 1, 0, 0, 0]);
-    assert_eq!(froms.map(|from| of("", "#[cfg(not(test))]", from)), [1, 1, 0, 0, 0, 0]);
+    assert_eq!(attributes.map(|from| of("", "#[cfg(test)]", from)), [1, 0, 1, 0, 0, 0]);
+    assert_eq!(attributes.map(|from| of("#[test]", "", from)), [1, 0, 1, 0, 0, 0]);
+    assert_eq!(attributes.map(|from| of("", "#[cfg(not(test))]", from)), [1, 1, 0, 0, 0, 0]);
 }
 
 #[test]
