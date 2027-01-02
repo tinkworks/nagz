@@ -12,7 +12,7 @@
 
 use super::builds::{Options, Run};
 use super::consts::{self, Consts, Int, No};
-use super::disallowed::{self, Items, Paths, Wanted};
+use super::disallowed::{self, DevOnly, Items, Paths, Wanted};
 use super::included::{self, Place};
 use super::made::{self, Made};
 use super::memory::Limit;
@@ -298,7 +298,7 @@ impl Answers {
 pub(super) fn read(
     db: &RootDatabase,
     crates: &[Crate],
-    run: &Run,
+    (run, dev_only): (&Run, &DevOnly),
     lints: &Wanted,
     threads: usize,
     limit: &Limit,
@@ -306,7 +306,7 @@ pub(super) fn read(
     let mut out = Answers::default();
     let mut todo = Vec::new();
     let mut lints = lints.clone();
-    let items = Items::of(db, crates, &mut lints);
+    let items = Items::of(db, crates, dev_only, &mut lints);
     let lints = &lints;
     // A macro of one crate may be called in another.
     let writes = disallowed::is_named_by_others(db, crates, lints)

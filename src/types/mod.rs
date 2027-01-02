@@ -61,7 +61,7 @@ use crate::units::{Built, Part, Units};
 use crate::{Build, Cache, Config, Configuration, Dir, Finding, Level, Lint, Report, cfg, nesting};
 use bodies::Answers;
 use builds::{Options, Run, With};
-use disallowed::Wanted;
+use disallowed::{DevOnly, Wanted};
 use made::ADDED;
 use memory::Limit;
 pub use memory::Resources;
@@ -447,6 +447,7 @@ struct Loaded {
     files: HashMap<PathBuf, FileId>,
     crates: Vec<Crate>,
     run: Run,
+    dev_only: DevOnly,
 }
 
 impl Loaded {
@@ -475,7 +476,9 @@ impl Loaded {
         for &krate in &crates {
             as_clippy_builds(&mut db, krate);
         }
-        Ok(Loaded { db, vfs, files, crates, run })
+        let of_packages = workspace.dev_only();
+        let dev_only = all_crates(&db).iter().filter_map(|k| Some((*k, of_packages.get(&dir_of(&db, *k)?)?.clone()))).collect();
+        Ok(Loaded { db, vfs, files, crates, run, dev_only })
     }
 
     /// The crates that a build without `cfg(test)` may have more of.
@@ -484,7 +487,7 @@ impl Loaded {
     }
 
     fn read(&self, crates: &[Crate], lints: &Wanted, threads: usize, limit: &Limit) -> Result<Answers, Error> {
-        hir::attach_db(&self.db, || bodies::read(&self.db, crates, &self.run, lints, threads, limit)).map_err(Error::Load)
+        hir::attach_db(&self.db, || bodies::read(&self.db, crates, (&self.run, &self.dev_only), lints, threads, limit)).map_err(Error::Load)
     }
 
     /// What is in the files of the root, in those that `answers` has a finding in and in what is included.

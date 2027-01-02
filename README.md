@@ -1284,6 +1284,8 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   does one by an alias, by any crate's `pub use`, or of a method that a trait has; and a path may be one of the crate itself. A package without a list
   has none, and with no list at all nothing is loaded for it. What a macro writes is reported as below, and what a proc macro does at its call,
   which a `macro_rules!` may have.
+  As in clippy, a path is looked up in the crates that a build has: a `no_std` library has no `std::`, unless a dependency brings it, and a dev-dependency does so only
+  for the package's own tests, examples and benches. One that the source never names counts here, and for clippy it doesn't.
 - **`disallowed_types`:** a type, a bound, a `use` of one item and the type in `Vec::new` count by the item that they name, so by an alias
   of a `use` in any file or crate too; a `type` is an item of its own. As in clippy, nothing is said of a `use` in a `{ .. }`, of the trait of an `impl`, of an
   `Enum::Variant`, of `T::Item` (`<T as Iterator>::Item` counts) or of `Self`, and an attribute on a parameter has no say. It infers no types.
@@ -2435,7 +2437,7 @@ for most of them on this noisy machine; the most memory held rises by 0.5 to 1.1
 `iter_on_empty_collections` and `iter_on_single_items` of its `nursery`, ported from clippy's source at its `rust-1.100.0` tag. They are off, as clippy's are, until something turns one on, and in preview.
 
 - `infinite_loop` (`src/syntax/values.rs`) is clippy's walk over a loop's body: a `break` of an outer loop from a loop in this one doesn't end it, and a `continue` of an outer loop does. A function that returns `!`
-  is known when it is in the file, has the name of one of std's, or is one of std's or `libc`'s (`abort`, `exit`) that a `use` gives another name, by a path through the modules that the file writes out too. Where a `cfg` leaves what ends the loop out of one of the two builds, with `cfg(test)` or without it, the loop is found in that one. A loop, or the block of an `if_then_some_else_none`, that calls a macro which is neither std's nor one that logs is left alone.
+  is known when it is in the file, has the name of one of std's, or is one of std's or `libc`'s (`abort`, `exit`) that a `use` gives another name, by a path through the modules that the file writes out too. Where a `cfg` leaves what ends the loop out of one of the two builds, with `cfg(test)` or without it, the loop is found in that one. What neither build has ends nothing and leaves no block of an `if_then_some_else_none`, unless `check-cfg-off` is set. A loop, or the block of an `if_then_some_else_none`, that calls a macro which is neither std's nor one that logs is left alone.
   A loop that a macro's call gives whole goes by the function, the closure or the `async` block around the call, or around what the call is given to in the definition. One that a definition has a part in, a `$b:block` among them, is none to clippy.
 - `if_then_some_else_none` says `then` or `then_some` as clippy does by what is written. Where only a type decides that, the message may have the other word.
 - `iter_on_*` leave an iterator alone whose type is set by what is around it: an argument of a function, a branch, what is returned.
