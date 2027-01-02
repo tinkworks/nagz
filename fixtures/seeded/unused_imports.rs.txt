@@ -446,4 +446,28 @@ pub mod by_another_name {
             drop(writer::Writer);
         }
     }
+    macro_rules! given {
+        ($($t:tt)*) => { $($t)* };
+    }
+    pub mod used_first_in_a_macros_arguments {
+        mod e {
+            mod lexer {
+                pub struct Lexer;
+            }
+            pub(crate) use lexer::Lexer;
+        }
+        given!(use e as lexer; pub fn f() { drop(lexer::Lexer); });
+    }
+    pub mod of_another_module_in_a_macros_arguments {
+        mod g {
+            mod lexer {
+                pub struct Lexer;
+            }
+            pub(crate) use lexer::Lexer; //~ unused_imports
+        }
+        mod h {
+            pub struct Lexer;
+        }
+        given!(use h as lexer; pub fn f() { drop(lexer::Lexer); });
+    }
 }

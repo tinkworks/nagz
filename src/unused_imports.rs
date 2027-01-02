@@ -795,7 +795,9 @@ fn renames(text: &str) -> Vec<Rename> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    for (start, end) in Uses::new(text).all {
+    // One that is first in a macro's arguments too, unless it starts a line, as `Uses` has those.
+    let in_brackets = uses_in_brackets(text).filter(|at| !may_import(text, *at)).map(|at| (at, end_of_use(text, at)));
+    for (start, end) in Uses::new(text).all.into_iter().chain(in_brackets) {
         let of = &text[start + "use".len()..end];
         for (at, _) in words(of, |word| word == "as") {
             let after = of[at + "as".len()..].trim_start();
@@ -891,6 +893,11 @@ fn may_define(text: &str) -> bool {
 /// Where a `use` may start in `text`.
 fn use_places(text: &str) -> impl Iterator<Item = usize> {
     text.match_indices("use").map(|(at, _)| at).filter(|at| may_import(text, *at))
+}
+
+/// Where the `;` of the `use` at `at` in `text` is.
+fn end_of_use(text: &str, at: usize) -> usize {
+    text[at..].find(';').map_or(text.len(), |end| at + end)
 }
 
 impl Code {
@@ -1976,7 +1983,7 @@ struct Uses {
 
 impl Uses {
     fn new(text: &str) -> Uses {
-        let all: Vec<(usize, usize)> = use_places(text).map(|at| (at, text[at..].find(';').map_or(text.len(), |end| at + end))).collect();
+        let all: Vec<(usize, usize)> = use_places(text).map(|at| (at, end_of_use(text, at))).collect();
         let in_brackets = |at: usize| text[at..].split(';').next().is_some_and(|of| of.contains('*'));
         let has_a_glob = all.iter().any(|(from, to)| text[*from..*to].contains('*')) || uses_in_brackets(text).any(in_brackets);
         Uses { defines: may_define(text), has_a_glob, all }
@@ -2142,6 +2149,8 @@ struct Asker<'c, 'k, 't, 'f> {
     given: RefCell<HashMap<PathBuf, Option<BTreeSet<usize>>>>,
     /// What the `use`s of the crate's files call by another name ([`renames`]), once an import is about to be unused.
     renames: OnceCell<Vec<Rename>>,
+    /// The same of the files of [`Asker::hidden`].
+    hidden_renames: [OnceCell<Vec<Rename>>; 3],
     /// The names that the package's manifest gives its dependencies, once a glob may be of one.
     dependencies: OnceCell<BTreeSet<String>>,
 }
@@ -2292,6 +2301,7 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, tree:
         of_files: OnceCell::new(),
         given: RefCell::default(),
         renames: OnceCell::new(),
+        hidden_renames: Default::default(),
         dependencies: OnceCell::new(),
     };
     for (m, found, only_tests) in asked {
@@ -2380,16 +2390,19 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         let is_alike = from.is_some_and(|from| from == self.krate.modules[m].name);
         let named = self.named_as(m, found, leaf, only_tests, is_alike);
         // Few imports come this far, and the other files are read for a new name of the module for those alone.
-        if named == Named::Yes || is_alike || !from.is_some_and(|from| self.is_renamed(m, from)) {
+        if named == Named::Yes || is_alike || !from.is_some_and(|from| self.is_renamed(m, found, from)) {
             return named;
         }
         self.named_as(m, found, leaf, only_tests, true)
     }
 
-    /// Whether a `use` of the crate may call the module `m` `name`, by itself or through another: `use a as b; use b as name;`.
-    fn is_renamed(&self, m: usize, name: &str) -> bool {
+    /// Whether a `use` of the crate, or of a file that a macro may load, may call the module `m` of `found` `name`, by itself or through
+    /// another: `use a as b; use b as name;`.
+    fn is_renamed(&self, m: usize, found: &Unused, name: &str) -> bool {
         let read = || self.own.iter().filter_map(|file| self.texts.read(file)).flat_map(|text| renames(&text)).collect();
-        let all = self.renames.get_or_init(read);
+        let own = self.renames.get_or_init(read);
+        let hidden = self.loaded_in(&self.loads, m, found).flat_map(|i| self.hidden_renames(i));
+        let all: Vec<&Rename> = own.iter().chain(hidden).collect();
         // From `name` back to what it may be.
         let (mut seen, mut next) = (HashSet::from([name]), vec![name]);
         while let Some(name) = next.pop() {
@@ -2406,6 +2419,16 @@ impl<'k> Asker<'_, 'k, '_, '_> {
             }
         }
         false
+    }
+
+    /// What the `use`s of the files of [`Asker::hidden`] call by another name. None where those may be anywhere: [`Asker::named_by_loaded`]
+    /// takes an import that they may see for named then.
+    fn hidden_renames(&self, i: usize) -> &[Rename] {
+        let read = || {
+            let files = self.hidden(i).into_iter().flatten();
+            files.filter_map(|file| self.texts.read(file)).flat_map(|text| renames(&text)).collect()
+        };
+        self.hidden_renames[i].get_or_init(read)
     }
 
     /// [`Asker::named`], where `is_alike` is [`Import::is_alike`].
@@ -2520,15 +2543,20 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         if self.macros().is_some_and(|macros| macros.may_use(name, self.texts)) { Named::Yes } else { all }
     }
 
-    /// Whether a module that a macro loads names `import`, of `found` in the module `m`, which the modules `seers` see.
-    fn named_by_loaded(&self, m: usize, found: &Unused, seers: Range<usize>, import: &Import<'_>) -> Named {
+    /// Those of [`CALLED_IN`] in which one of the modules that `loads` is of may load a file, as far as the answer for `found` in the module
+    /// `m` depends on it.
+    fn loaded_in<'l>(&self, loads: &'l [[bool; 3]], m: usize, found: &Unused) -> impl Iterator<Item = usize> + use<'l> {
         // Where no call is under a `cfg`, or no build here is asked about, one answer is for all.
-        let loads = &self.loads[seers];
         let is_one =
             loads.iter().all(|[any, plain, test]| any == plain && any == test) || is_in_no_build(self.krate, self.config, m, found);
         let in_builds = if is_one { 0..1 } else { 1..3 };
+        in_builds.filter(|i| loads.iter().any(|loads| loads[*i]))
+    }
+
+    /// Whether a module that a macro loads names `import`, of `found` in the module `m`, which the modules `seers` see.
+    fn named_by_loaded(&self, m: usize, found: &Unused, seers: Range<usize>, import: &Import<'_>) -> Named {
         let mut all = Named::No;
-        for i in in_builds.filter(|i| loads.iter().any(|loads| loads[*i])) {
+        for i in self.loaded_in(&self.loads[seers], m, found) {
             let named = match self.hidden(i) {
                 Some(hidden) => hidden.iter().map(|file| self.in_file(file, m, found, import)).fold(Named::No, Named::or),
                 None => Named::Yes,
@@ -3283,6 +3311,53 @@ mod tests {
     }
 
     #[test]
+    fn a_module_may_be_reached_by_another_name_in_what_a_macro_has() {
+        // The counts are rustc's, 1.100.1 (2027-01-02).
+        let inner = "mod parser { pub struct Parser; }\npub(crate) use parser::Parser;\npub struct Other;\n";
+        let f = "pub fn f() { drop(parser::Parser); }";
+        let other = "pub fn f() { drop(parser::Other); }";
+        // First in a macro's arguments.
+        let same = "macro_rules! same { ($($t:tt)*) => { $($t)* } }";
+        for (call, count) in [
+            (format!("same!(use crate::a as parser; {f});"), 0),
+            (format!("same![use crate::a as parser; {f}];"), 0),
+            (format!("same!( use crate::{{a as parser}}; {f});"), 0),
+            (format!("same!(use crate::a as parser; {other});"), 1),
+            (format!("same!(use crate::b as parser; {f});"), 1),
+        ] {
+            let root = format!("mod a;\nmod b {{ pub struct Parser; pub struct Other; }}\n{same}\nmod c {{ {call} }}\nfn main() {{}}\n");
+            let found = unused(&[("src/main.rs", &root), ("src/a.rs", inner)]);
+            assert_eq!(found.iter().filter(|at| at.contains("a.rs")).count(), count, "{call}: {found:?}");
+        }
+        // In a file that only a macro's `mod` loads, and one whose rename another file goes through.
+        let load = "macro_rules! load { ($($i:ident)*) => { $(pub mod $i;)* } }";
+        for (call, hidden, root, count) in [
+            ("load!(h);", format!("use crate::a as parser;\n{f}\n"), "", 0),
+            ("load!(h);", "pub fn g() { use crate::a as parser; drop(parser::Parser); }\n".to_string(), "", 0),
+            (
+                "load!(h);",
+                "pub(crate) use crate::a as parser;\n".to_string(),
+                "mod c { use crate::h::parser; pub fn f() { drop(parser::Parser); } }",
+                0,
+            ),
+            ("load!(h);", format!("use crate::a as b;\nuse b as parser;\n{f}\n"), "", 0),
+            ("load!(h);", format!("use crate::a as parser;\n{other}\n"), "", 1),
+            ("load!(h);", format!("use crate::b as parser;\n{f}\n"), "", 1),
+        ] {
+            let root = format!("mod a;\nmod b {{ pub struct Parser; pub struct Other; }}\n{load}\n{call}\n{root}\nfn main() {{}}\n");
+            let found = unused(&[("src/main.rs", &root), ("src/a.rs", inner), ("src/h.rs", &hidden)]);
+            assert_eq!(found.iter().filter(|at| at.contains("a.rs")).count(), count, "{call} {hidden} {root}: {found:?}");
+        }
+        // Under `cfg(test)` only the build with tests has the file, and the other one's finding stays.
+        let hidden = format!("use crate::a as parser;\n{f}\n");
+        for (cfg, count) in [("", 0), ("#[cfg(test)]", 1)] {
+            let root = format!("mod a;\n{load}\n{cfg}\nload!(h);\nfn main() {{}}\n");
+            let files = [("src/main.rs", root.as_str()), ("src/a.rs", inner), ("src/h.rs", &hidden)];
+            assert_eq!(found_here(&files, Lint::UnusedImports).iter().filter(|at| at.contains("a.rs")).count(), count, "{cfg}");
+        }
+    }
+
+    #[test]
     fn a_rename_has_the_last_name_of_its_path() {
         let of = |text: &str| renames(text).into_iter().map(|Rename { from, to }| (from, to)).collect::<Vec<_>>();
         let some = |from: &str, to: &str| (Some(from.to_string()), to.to_string());
@@ -3293,6 +3368,8 @@ mod tests {
         let unseen = || (None, "b".to_string());
         assert_eq!(of("use super as b; use crate as b; use self as b; use x::$a as b;"), [unseen(), unseen(), unseen(), unseen()]);
         assert_eq!(of("use a; fn f() { 1 as u8; }"), []);
+        // Each once, also one that is first in a macro's arguments and on a line of its own.
+        assert_eq!(of("m!(use a as b; use c as d;); m![\n    use e as f;\n];"), [some("c", "d"), some("e", "f"), some("a", "b")]);
     }
 
     #[test]

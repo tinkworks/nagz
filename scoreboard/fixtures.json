@@ -1970,7 +1970,7 @@
     "clippy_only": 0
   },
   "unused_imports": {
-    "both": 45,
+    "both": 47,
     "nagz_only": 0,
     "clippy_only": 0
   },
