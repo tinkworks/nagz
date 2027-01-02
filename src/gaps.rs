@@ -91,7 +91,10 @@ pub(crate) fn of(lint: Lint) -> &'static str {
             "an item that a macro writes after the module, which clippy takes for a reason to say nothing (a macro call there makes this say \
              nothing too, whatever it writes); a module under a `cfg` for a `feature` that is off, which makes this say nothing; a `cfg_attr` that \
              gives a derive or a test under a predicate that isn't known here, which does too: `target_feature`, a `feature` that only \
-             some builds of the package have, a target of `CARGO_BUILD_TARGET` that differs from this machine in it; and an item that \
+             some builds of the package have, a target of `CARGO_BUILD_TARGET` that differs from this machine in it; a module whose \
+             `cfg(test)` a `cfg_attr` gives under such a predicate, which makes this say nothing of it and of a later test module; a test module \
+             under a `cfg` with such a predicate, which makes this say nothing of a later one that is clippy's first where the build here leaves the \
+             other out; and an item that \
              such a predicate leaves out, which is a finding all the same"
         }
         Lint::MainRecursion => {

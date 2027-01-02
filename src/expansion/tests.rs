@@ -700,6 +700,17 @@ fn what_a_macro_writes_is_test_code_by_what_is_around_it_there() {
     }
     assert_eq!(count(&format!("macro_rules! m {{ () => {{ {item} }} }}\n#[cfg(test)]\nm!();\n")), [1, 1]);
     assert_eq!(count(&format!("macro_rules! m {{ () => {{ {item} }} }}\n#[cfg(test)]\nmod a {{ m!(); }}\n")), [0, 0]);
+    // The function that a call is in is around what it writes (#384).
+    let gives = "macro_rules! m { ($($t:tt)*) => { $($t)* } }\n";
+    assert_eq!(count(&format!("{gives}#[cfg(test)]\nfn g() {{ m! {{ {item} }} }}\n")), [0, 0]);
+    // So is the module that a call is given, and a build that alone has the parameter says nothing of it.
+    let part = "pub fn f(#[cfg(test)] a: impl T) {}";
+    for (around, want) in [(["", ""], 1), (["#[cfg(test)] ", ""], 1), (["#[cfg(test)] mod m { ", " }"], 0)] {
+        let [open, close] = around;
+        assert_eq!(count(&format!("{gives}m! {{ {open}{part}{close} }}\n")), [0, want], "{around:?}");
+        let printed = format!("{gives}m! {{ fn g() {{ println!(\"{{}}\", {{ {open}{part}{close} 1 }}); }} }}\n");
+        assert_eq!(count(&printed), [0, want], "{around:?}");
+    }
     // What a call that isn't expanded makes of its arguments isn't known: only code for tests may have a macro that makes a test.
     for (around, want) in [("all(test, unix)", 0), ("unix", 1)] {
         for call in ["quickcheck! { fn p(a: $t) -> bool { dbg!(a); true } }", "n! { quickcheck! { fn p(a: $t) { dbg!(a); } } }"] {
