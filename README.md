@@ -3251,6 +3251,8 @@ unused when nothing in reach of it has its name.
 - **By a path**: `crate::path::Path` names the `use std::path::Path;` of a module `path`, and in edition 2015 every `use` and each `::name` starts at the crate's root, so both name an import there.
   A module that a `use` calls so counts as one of the name: after `use a as parser;`, `parser::Parser` names the `pub use parser::Parser;` of `a`. Only the name is compared, so another module `a` that is imported so keeps nagz silent too.
   The `use` may be in a body, in a macro's arguments or in a file that only a macro's `mod` loads.
+  Three such names aren't read, so an import that only they reach is taken for unused: one in a macro's arguments after something else on its line than a bracket, a `;` or `pub` (`m!(x, use a as parser; ..)`),
+  one that a macro of another crate writes, and one that a macro's call has (`use a as $name`).
 - **In the crate**: the outline of a file keeps the names that nothing in it asks for. Of those the crate's pass asks the modules below, all of the crate for a `pub(crate) use`, the macros whose bodies have the name and that the module may
   call, and the files that a macro may load: none for a call of the file's own `macro_rules!` that writes no `mod`, no other call and no attribute. A name that stands alone in another file is the import only where
   a glob there leads to the import's module, by itself or through another module's: one of std's or of an enum gives nothing of the crate's. One that isn't seen, in a body around the name, in a macro's arguments or from another crate, may.

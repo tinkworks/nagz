@@ -45,7 +45,9 @@ pub(crate) const GAP: &str = "a trait, or what may be one: a type of another cra
      module has for a second import too, or in a macro's arguments, where that isn't std's or may have a variable of its own or stand for a type there; one called as a variable of a body, where a glob in it, or a macro that may write one, is nearer; an import of the crate's or of another crate's that a `match` or an `if let` has a variable called as, \
      which may be a constant; one called as a variable under an attribute that may be a macro; one that only a macro of the crate, or of a package that it depends on by a path, \
      may name; one called as a primitive type, where that type is named and the import is of another crate's or a macro is called beside what it names, or where a macro's arguments or the definition of one that may be called there have that type; one in a file with an `include!`, or under an attribute that may be a macro; one that only code under a `cfg` that nagz can't tell to be off here uses, or a macro that only such code calls, or code that has it by a glob under one; a glob before a `pub` one of a module that isn't seen, unless that starts at a dependency by the name that the manifest gives it, nothing in the module may be called so and there are no more than eight such; and an import that a macro of a \
-     crate outside of the tree uses by its bare name, one that is named through a module with a capital or one imported as `alloc`, `core` or `std` (`use super as M; M::name`), or one that the package's library has for the package's other crates, is taken for unused, as is a unit struct with a small first letter that a `let` names as its pattern";
+     crate outside of the tree uses by its bare name, one that is named through a module with a capital or one imported as `alloc`, `core` or `std` (`use super as M; M::name`), \
+     one that is named through a module by another name, where the `use` that gives it is in a macro's arguments after something else on its line than a bracket, a `;` or `pub` (`m!(x, use a as b; ..)`), where a macro of another crate writes it, \
+     or where a macro's call has the name (`use a as $name`), or one that the package's library has for the package's other crates, is taken for unused, as is a unit struct with a small first letter that a `let` names as its pattern";
 
 pub(crate) const GAP_OF_ITEMS: &str = "a `pub` or `pub(crate)` item, a method, a variant and a field; an item in a body or in an `extern` block; one that only dead code names, or that \
      something else shares its name with, such as what another module has (`other::name`) or a variable of a `match` or an `if let`; one under an attribute that may be a macro or ask for it, or a derive that isn't std's; one with an `allow` or an `expect` of `dead_code` inside it or on an `impl` of it; a function `main`; one in a file with an `include!`; \
@@ -2879,7 +2881,7 @@ fn loads_more(module: &crate::krate::Module<'_>, is_off: &dyn Fn(&Trail) -> bool
 
 #[cfg(test)]
 mod tests {
-    use super::{Code, Covered, Rename, Written, is_a_type_of_std, renames, words, written_after, written_in_a_use};
+    use super::{Code, Covered, GAP, Rename, Written, is_a_type_of_std, renames, words, written_after, written_in_a_use};
     use crate::crate_lints::tests::{found, found_here, messages_here};
     use crate::{Config, Level, Lint, lint_source};
 
@@ -3328,6 +3330,26 @@ mod tests {
             let root = format!("mod a;\nmod b {{ pub struct Parser; pub struct Other; }}\n{same}\nmod c {{ {call} }}\nfn main() {{}}\n");
             let found = unused(&[("src/main.rs", &root), ("src/a.rs", inner)]);
             assert_eq!(found.iter().filter(|at| at.contains("a.rs")).count(), count, "{call}: {found:?}");
+        }
+        // #464: rustc has none for these. They are in the gap.
+        let named = "macro_rules! named { ($n:ident) => { use crate::a as $n; } }";
+        for (call, gap) in [
+            (format!("same!(x, use crate::a as parser; {f});"), "`m!(x, use a as b; ..)`"),
+            (format!("same!(x => use crate::a as parser; {f});"), "after something else on its line than a bracket, a `;` or `pub`"),
+            (format!("dep::rename!(); {f}"), "where a macro of another crate writes it"),
+            (format!("{named} named!(parser); {f}"), "`use a as $name`"),
+        ] {
+            let root = format!("mod a;\n{same}\nmod c {{ {call} }}\nfn main() {{}}\n");
+            let found = unused(&[("src/main.rs", &root), ("src/a.rs", inner)]);
+            assert_eq!(found.iter().filter(|at| at.contains("a.rs")).count(), 1, "{call}: {found:?}");
+            assert!(GAP.contains(gap), "{gap}");
+        }
+        // These are read: after a `;`, a bracket or `pub`, and on a line of its own.
+        for before in ["x; ", "x, #[allow(unused)] ", "x, pub(crate) ", "x,\n"] {
+            let call = format!("same!({before}use crate::a as parser; {f});");
+            let root = format!("mod a;\n{same}\nmod c {{ {call} }}\nfn main() {{}}\n");
+            let found = unused(&[("src/main.rs", &root), ("src/a.rs", inner)]);
+            assert_eq!(found.iter().filter(|at| at.contains("a.rs")).count(), 0, "{call}: {found:?}");
         }
         // In a file that only a macro's `mod` loads, and one whose rename another file goes through.
         let load = "macro_rules! load { ($($i:ident)*) => { $(pub mod $i;)* } }";
