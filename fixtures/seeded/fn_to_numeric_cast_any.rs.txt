@@ -8,6 +8,10 @@ fn free(a: u8) -> u8 {
 
 extern "C" fn of_c() {}
 
+type Num = usize;
+type Again = Num;
+type Address = *const ();
+
 struct S;
 
 impl S {
@@ -39,6 +43,10 @@ fn found(given: fn(u8) -> u8, old: extern "C" fn()) {
     fn inner() {}
     inner as usize; //~ clippy::fn_to_numeric_cast_any
     println!("{}", free as usize); //~ clippy::fn_to_numeric_cast_any
+    free as Num; //~ clippy::fn_to_numeric_cast_any
+    free as Again; //~ clippy::fn_to_numeric_cast_any
+    type Inner = i64;
+    free as Inner; //~ clippy::fn_to_numeric_cast_any
     #[allow(clippy::fn_to_numeric_cast_any)]
     let _ = free as usize;
 }
@@ -47,6 +55,7 @@ fn not_found(free: u8, given: fn(u8) -> u8) {
     free as usize;
     given(1) as usize;
     given as *const ();
+    given as Address;
     given as *const () as usize;
     1u8 as usize;
 }

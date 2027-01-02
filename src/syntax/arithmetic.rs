@@ -10,6 +10,7 @@ use super::constructs::is_checked;
 use super::idioms::{around, peel_parens};
 use super::options::ty::{Bag, Cx, Keys, Sign, Ty, path_names};
 use super::scan::{Demand, wanted};
+use super::std_values::{alias, path_of};
 use super::usages::late_start;
 use super::{Place, Sink, bare};
 use crate::source::head_start;
@@ -254,9 +255,25 @@ impl<'a> At<'a> {
             return;
         }
         if cx.expr(&value) == Ty::Fn {
-            let message = format!("casting function pointer `{}` to `{}`", value.syntax().text(), to.syntax().text());
+            let to = self.number(&to).unwrap_or_else(|| to.syntax().text().to_string());
+            let message = format!("casting function pointer `{}` to `{to}`", value.syntax().text());
             self.report(Lint::FnToNumericCastAny, message, sink);
         }
+    }
+
+    /// The name of the number that `ty` is, which clippy says for an alias of it and for the `Self` of its `impl`.
+    fn number(&self, ty: &ast::PathType) -> Option<String> {
+        let mut path = ty.path()?;
+        for _ in 0..DEEPEST {
+            let of = if path_names(&path).is_some_and(|n| n == ["Self"]) {
+                path.syntax().ancestors().find_map(ast::Impl::cast)?.self_ty()
+            } else {
+                alias(&path, self.outside)
+            };
+            let Some(of) = of else { return Some(path.syntax().text().to_string()) };
+            path = path_of(&of)?;
+        }
+        None
     }
 
     /// `16_777_217.0_f32`.
@@ -523,7 +540,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::FnToNumericCastAny => {
             "a function is known by a name of the module that it is in, by its type in the file, or by a value with a written `fn` type: one of another module, file or crate, a tuple struct and a closure \
-             are missed, and so is a cast to an alias, one that a macro writes or that is in the arguments of one that isn't std's, and code under a `cfg` that nagz can't tell to be on here"
+             are missed, and so is a cast to an alias of another module, file or crate or to one with parameters, one that a macro writes or that is in the arguments of one that \
+             isn't std's, and code under a `cfg` that nagz can't tell to be on here"
         }
         Lint::IntegerDivision | Lint::IntegerDivisionRemainderUsed => {
             "an integer is known by a literal, a written type, a cast, a range that it counts or a method of another, and what a `len`, a `capacity`, a `size_of` or an `as_secs` gives is taken for one: where one side isn't known so, \
@@ -649,6 +667,20 @@ mod tests {
         assert_eq!(places(Lint::FnToNumericCastAny, "struct S;\nimpl S { fn n() { Self::n as usize; S::m as usize; } }"), [(2, 19)]);
         let message = "casting function pointer `f` to `usize`".to_string();
         assert_eq!(found(Lint::FnToNumericCastAny, "fn f() { f as usize; }"), [(1, 10, message)]);
+    }
+
+    #[test]
+    fn a_function_cast_to_an_alias_is_found_with_the_number_it_is() {
+        let message = |to: &str| format!("casting function pointer `f` to `{to}`");
+        let text = "type Num = usize;\ntype Again = (Num);\nfn f() { f as Num; f as Again; }";
+        assert_eq!(found(Lint::FnToNumericCastAny, text), [(3, 10, message("usize")), (3, 20, message("usize"))]);
+        let text = "fn f() { type Inner = i64; f as Inner; }";
+        assert_eq!(found(Lint::FnToNumericCastAny, text), [(1, 28, message("i64"))]);
+        let text = "type Num = i64;\ntrait T { fn g(); }\nfn f() {}\nimpl T for usize { fn g() { f as Self; } }\nimpl T for Num { fn g() { f as Self; } }";
+        assert_eq!(found(Lint::FnToNumericCastAny, text), [(4, 29, message("usize")), (5, 27, message("i64"))]);
+        // Of no number, and what the gap names: an alias by an import or a path, and one with parameters.
+        let text = "mod a { pub type Far = u64; }\nuse a::Far;\ntype Ptr = *const ();\ntype Of<T> = T;\nfn f() { f as Ptr; f as Far; f as a::Far; f as Of<u8>; }";
+        assert_eq!(places(Lint::FnToNumericCastAny, text), []);
     }
 
     #[test]

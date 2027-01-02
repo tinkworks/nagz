@@ -256,7 +256,8 @@ fn guarded(ty: &ast::Type, outside: Option<&Place<'_>>, depth: usize) -> Guarded
     alias(&path, outside).map_or(Guarded::By(None), |ty| guarded(&ty, outside, depth))
 }
 
-fn path_of(ty: &ast::Type) -> Option<ast::Path> {
+/// The path that `ty` is, without the parentheses around it.
+pub(super) fn path_of(ty: &ast::Type) -> Option<ast::Path> {
     match ty {
         ast::Type::ParenType(p) => path_of(&p.ty()?),
         ast::Type::PathType(p) => p.path(),
