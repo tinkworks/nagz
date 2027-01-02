@@ -90,6 +90,8 @@ const HEADS: &[&str] = &[
     "#![warn(clippy::todo)]\n",
     "#![warn(clippy::unused_async)]\n",
     "#![warn(clippy::cargo)]\n",
+    "#![allow(clippy::lint_groups_priority)]\n",
+    "#![warn(clippy::lint_groups_priority)]\n",
     "#![deny(clippy::dbg_macro)]\n",
     "#![cfg(test)]\n",
     "#![cfg_attr(test, allow(clippy::unwrap_used))]\n",
@@ -140,6 +142,7 @@ const SCRIPT_PATHS: &[&str] = &["a/build.rs", "a/b/s.rs"];
 
 const ROOTS: &[&str] = &[
     BY_PATTERN,
+    ONE_PRIORITY,
     "[workspace]\nmembers = [\"a\", \"b\"]\n[workspace.lints.clippy]\nunwrap_used = \"warn\"\ntodo = \"warn\"\n",
     "[workspace]\nmembers = [\"a\", \"b\"]\n[workspace.lints.clippy]\nunwrap_used = \"warn\"\ntodo = \"deny\"\n",
     "[workspace]\nmembers = [\"a\", \"b\"]\n",
@@ -149,6 +152,10 @@ const ROOTS: &[&str] = &[
 
 /// The members come by a pattern, and what is said of one manifest is a finding of each crate that turns it on.
 const BY_PATTERN: &str = "[workspace]\nmembers = [\"*\"]\n[workspace.lints.clippy]\ncargo = { level = \"warn\", priority = -1 }\n";
+
+/// One of [`BY_PATTERN`] with a finding of its own, by the levels of every crate.
+const ONE_PRIORITY: &str =
+    "[workspace]\nmembers = [\"*\"]\n[workspace.lints.clippy]\ncargo = \"warn\"\ntodo = \"allow\"\nunwrap_used = \"warn\"\n";
 
 const PACKAGES: &[&str] = &[
     "[package]\nname = \"r\"\nversion = \"1.0.0\"\n[features]\nno-x = []\n[dependencies]\nw = \"*\"\n",
@@ -478,7 +485,7 @@ fn a_change_adds_what_the_full_runs_differ_by_when_members_come_and_go() {
     };
     for case in 0..cases {
         let mut base = workspace(&mut rng);
-        base.insert(PathBuf::from("Cargo.toml"), rng.pick(&[BY_PATTERN, "[workspace]\nmembers = [\"*\"]\n"]).to_string());
+        base.insert(PathBuf::from("Cargo.toml"), rng.pick(&[BY_PATTERN, ONE_PRIORITY, "[workspace]\nmembers = [\"*\"]\n"]).to_string());
         third(&mut rng, &mut base);
         let mut head = if rng.chance(50) { edit(&mut rng, &base) } else { base.clone() };
         third(&mut rng, &mut head);
@@ -503,6 +510,29 @@ fn a_new_member_adds_what_is_said_of_its_own_manifest_alone() {
     let [scoped, full] = both_ways(&was, &now);
     assert_eq!(scoped, full);
     assert!(!scoped.is_empty() && scoped.iter().all(|at| at.starts_with("crates/new/Cargo.toml:")), "{scoped:?}");
+}
+
+/// A group in the root's manifest with the priority of a lint is there before a member that comes by the pattern (#435), and is new when
+/// the new member has it at another level: then it is shown at both, as a change says how many a place has and not which.
+#[test]
+fn a_new_member_adds_what_is_said_of_the_root_s_manifest_only_at_a_level_of_its_own() {
+    let root = "[workspace]\nmembers = [\"crates/*\"]\n[workspace.lints.clippy]\npedantic = \"warn\"\ntodo = \"allow\"\n";
+    let package = |name: &str| {
+        let manifest = format!("[package]\nname = \"{name}\"\n[lints]\nworkspace = true\n");
+        (PathBuf::from(format!("crates/{name}/Cargo.toml")), manifest)
+    };
+    let was = BTreeMap::from([
+        (PathBuf::from("Cargo.toml"), root.to_string()),
+        package("a"),
+        (PathBuf::from("crates/a/src/lib.rs"), String::new()),
+    ]);
+    let full = lint_located(&memory(&was), &Config::with_every_preview(), &mut Cache::default(), 1);
+    assert_eq!(full.len(), 1, "the finding is there before the change");
+    for (head, want) in [("", vec![]), ("#![warn(clippy::lint_groups_priority)]\n", vec!["Cargo.toml:clippy::lint_groups_priority"; 2])] {
+        let mut now = was.clone();
+        now.extend([package("new"), (PathBuf::from("crates/new/src/lib.rs"), head.to_string())]);
+        assert_eq!(both_ways(&was, &now), [want.clone(), want], "{head}");
+    }
 }
 
 /// Only a crate that the change doesn't reach turns the lint on.
