@@ -1614,15 +1614,24 @@ const NEVER_IN_TESTS: &[Lint] =
 /// Those of [`NEVER_IN_TESTS`] that are on an item: clippy asks what is around it, and its own `#[cfg(test)]` doesn't count.
 const ITEMS_NOT_IN_TESTS: &[Lint] = &[Lint::ImplTraitInParams, Lint::TrailingEmptyArray];
 
-/// Is a `lint` at `node` one of those, where nothing but the item's own `#[cfg(test)]` makes it test code?
+/// Is a `lint` at `node` one of those, where nothing but the item's own `#[cfg(test)]` makes it test code? The item is in a macro's call there, if
+/// `node` is one, and what that is in is around it.
 fn is_for_tests_by_its_own(lint: Lint, node: &SyntaxNode) -> bool {
-    ITEMS_NOT_IN_TESTS.contains(&lint) && is_for_tests_by_itself(node)
+    ITEMS_NOT_IN_TESTS.contains(&lint) && node.kind() != SyntaxKind::MACRO_CALL && is_for_tests_by_itself(node)
+}
+
+/// [`tokens::Scope::in_tests`] of a `lint` at `node` in the arguments of one of std's macros, where the attributes `attrs` are on it and around it: known
+/// for those of [`ITEMS_NOT_IN_TESTS`] alone, as `attrs` doesn't say which are the item's own.
+pub(crate) fn in_tests_within(lint: Lint, node: &SyntaxNode, attrs: &[String]) -> Option<bool> {
+    let is_test = || attrs.iter().any(|a| is_test_attr(a)) && !is_for_tests_by_its_own(lint, node);
+    ITEMS_NOT_IN_TESTS.contains(&lint).then(is_test)
 }
 
 /// Is what is at `inner` in a macro's arguments test code by an attribute there? That one build alone has the finding, for a part of an item, says
 /// nothing of what is around the item.
 fn is_made_a_test_by(inner: &tokens::Scope, lint: Lint) -> bool {
-    inner.attrs.iter().any(|a| is_test_attr(a)) && !(inner.given && ITEMS_NOT_IN_TESTS.contains(&lint))
+    let by_an_attribute = || inner.attrs.iter().any(|a| is_test_attr(a)) && !(inner.given && ITEMS_NOT_IN_TESTS.contains(&lint));
+    inner.in_tests.unwrap_or_else(by_an_attribute)
 }
 
 /// Is the function or the struct that `node` is, or is in, test code by nothing but a `#[cfg(test)]` of its own?
@@ -1715,7 +1724,7 @@ fn levels(
             let attrs = own.iter().chain(inner.attrs.iter()).map(String::as_str);
             view.above.test_code
                 || (*test_code && !is_for_tests_by_its_own(lint, node))
-                || inner.in_tests.unwrap_or_else(|| is_made_a_test_by(inner, lint))
+                || is_made_a_test_by(inner, lint)
                 || may_be_rewritten_as_a_test(attrs, only_tests(view))
                 // The file's macros are read only here: most findings never ask.
                 || may_be_made_a_test(node, inner, only_tests(view), macros)
