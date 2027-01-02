@@ -96,6 +96,17 @@ fn in_a_macro_with_tests() {
     });
 }
 
+fn in_a_call_with_tests() {
+    println!("{:?}", {
+        #[cfg(test)]
+        println!("{:?}", {
+            pub fn in_a_call_for_tests(a: impl Debug) {} //~ clippy::impl_trait_in_params
+            1
+        });
+        1
+    });
+}
+
 #[cfg(test)]
 fn a_macro_in_tests() {
     println!("{:?}", {

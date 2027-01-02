@@ -1668,11 +1668,10 @@ fn is_for_tests_by_its_own(lint: Lint, node: &SyntaxNode) -> bool {
     ITEMS_NOT_IN_TESTS.contains(&lint) && node.kind() != SyntaxKind::MACRO_CALL && is_for_tests_by_itself(node)
 }
 
-/// [`tokens::Scope::in_tests`] of a `lint` at `node` in the arguments of one of std's macros, where the attributes `attrs` are on it and around it: known
-/// for those of [`ITEMS_NOT_IN_TESTS`] alone, as `attrs` doesn't say which are the item's own.
-pub(crate) fn in_tests_within(lint: Lint, node: &SyntaxNode, attrs: &[String]) -> Option<bool> {
-    let is_test = || attrs.iter().any(|a| is_test_attr(a)) && !is_for_tests_by_its_own(lint, node);
-    ITEMS_NOT_IN_TESTS.contains(&lint).then(is_test)
+/// [`tokens::Scope::in_tests`] of a `lint` at `node` in the arguments of one of std's macros, by what is on it and around it there: known
+/// for those of [`ITEMS_NOT_IN_TESTS`] alone.
+pub(crate) fn in_tests_within(lint: Lint, node: &SyntaxNode) -> Option<bool> {
+    ITEMS_NOT_IN_TESTS.contains(&lint).then(|| attrs_within(node).1 && !is_for_tests_by_its_own(lint, node))
 }
 
 /// Is what is at `inner` in a macro's arguments test code by an attribute there? That one build alone has the finding, for a part of an item, says

@@ -20,7 +20,7 @@
     "clippy_only": 0
   },
   "clippy::allow_attributes_without_reason": {
-    "both": 1022,
+    "both": 1023,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -37,7 +37,7 @@
   "clippy::arbitrary_source_item_ordering": {
     "both": 1027,
     "nagz_only": 0,
-    "clippy_only": 13
+    "clippy_only": 14
   },
   "clippy::as_conversions": {
     "both": 401,
@@ -570,7 +570,7 @@
     "clippy_only": 0
   },
   "clippy::impl_trait_in_params": {
-    "both": 39,
+    "both": 40,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -660,7 +660,7 @@
     "clippy_only": 0
   },
   "clippy::inline_modules": {
-    "both": 557,
+    "both": 562,
     "nagz_only": 0,
     "clippy_only": 9
   },
@@ -885,7 +885,7 @@
     "clippy_only": 0
   },
   "clippy::min_ident_chars": {
-    "both": 5556,
+    "both": 5557,
     "nagz_only": 0,
     "clippy_only": 18
   },
@@ -910,7 +910,7 @@
     "clippy_only": 3
   },
   "clippy::missing_docs_in_private_items": {
-    "both": 5790,
+    "both": 5801,
     "nagz_only": 3,
     "clippy_only": 22
   },
@@ -927,7 +927,7 @@
   "clippy::missing_inline_in_public_items": {
     "both": 1436,
     "nagz_only": 0,
-    "clippy_only": 6
+    "clippy_only": 7
   },
   "clippy::missing_safety_doc": {
     "both": 54,
@@ -1235,7 +1235,7 @@
     "clippy_only": 0
   },
   "clippy::print_stdout": {
-    "both": 577,
+    "both": 581,
     "nagz_only": 0,
     "clippy_only": 2
   },
@@ -1260,7 +1260,7 @@
     "clippy_only": 0
   },
   "clippy::pub_with_shorthand": {
-    "both": 137,
+    "both": 139,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1315,7 +1315,7 @@
     "clippy_only": 0
   },
   "clippy::redundant_pub_crate": {
-    "both": 53,
+    "both": 55,
     "nagz_only": 0,
     "clippy_only": 4
   },
@@ -1412,7 +1412,7 @@
   "clippy::self_named_module_files": {
     "both": 14,
     "nagz_only": 0,
-    "clippy_only": 2
+    "clippy_only": 3
   },
   "clippy::self_only_used_in_recursion": {
     "both": 9,
@@ -1645,7 +1645,7 @@
     "clippy_only": 0
   },
   "clippy::trailing_empty_array": {
-    "both": 12,
+    "both": 13,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1820,7 +1820,7 @@
     "clippy_only": 0
   },
   "clippy::use_debug": {
-    "both": 122,
+    "both": 124,
     "nagz_only": 0,
     "clippy_only": 0
   },

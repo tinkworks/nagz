@@ -730,7 +730,7 @@ pub(super) fn check(
         super::check(&node, config, own, Some(&place), &mut |lint, at, start, message, build| {
             if let Some(start) = in_file(start) {
                 let attrs = attrs(at);
-                let in_tests = in_tests_within(lint, at, &attrs);
+                let in_tests = in_tests_within(lint, at);
                 sink(lint, start, message, Above { attrs, build, end: in_file(at.text_range().end()), in_tests });
             }
         });
@@ -756,7 +756,7 @@ pub(super) fn check(
             check(&node, &name, &tree, config, own, Some(&place), &mut |lint, start, message, inner| {
                 if let Some(start) = in_file(start) {
                     let mut attrs = attrs(&node);
-                    let in_tests = inner.in_tests.map(|is| is || in_tests_within(lint, &node, &attrs) == Some(true));
+                    let in_tests = inner.in_tests.map(|is| is || in_tests_within(lint, &node) == Some(true));
                     attrs.extend(inner.attrs);
                     sink(lint, start, message, Above { attrs, build: inner.build, end: inner.end.and_then(in_file), in_tests });
                 }
