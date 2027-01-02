@@ -1599,6 +1599,55 @@ fn disallowed_calls_are_clippys() {
     is_clippys(&dir, 45);
 }
 
+/// Only tests have the dev-dependencies, so one that has std gives a `no_std` library no `std::` path to look up in its build without
+/// tests, nor one that another crate's tests have. A package that is its own dev-dependency keeps its library in each build of its binary.
+#[test]
+fn a_dev_dependency_counts_only_where_tests_are_built() {
+    let dir = Dir::new("disallowed-dev-dependency");
+    let member = |name: &str, rest: &str| {
+        let head = format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lints]\nworkspace = true\n\n");
+        dir.write(&format!("{name}/Cargo.toml"), &format!("{head}{rest}"));
+    };
+    let on = "[workspace.lints.clippy]\ndisallowed_methods = \"warn\"\ndisallowed_types = \"warn\"\n\n\
+              [workspace.metadata.nagz]\npreview = [\"clippy::disallowed_methods\", \"clippy::disallowed_types\"]\n";
+    dir.write("Cargo.toml", &format!("[workspace]\nmembers = [\"a\", \"b\", \"c\", \"d\", \"has-std\"]\nresolver = \"3\"\n\n{on}"));
+    dir.write(
+        "clippy.toml",
+        "disallowed-methods = [\"std::mem::drop\", \"d::f\"]\ndisallowed-types = [\"std::string::String\", \"d::T\"]\n",
+    );
+    member("a", "[dev-dependencies]\nhas-std.path = \"../has-std\"\n");
+    member("b", "[dependencies]\na.path = \"../a\"\n");
+    // One that is a dependency too counts in each build.
+    member("c", "[dependencies]\nhas-std.path = \"../has-std\"\n\n[dev-dependencies]\nhas-std.path = \"../has-std\"\n");
+    member("d", "[features]\nx = []\n\n[dev-dependencies]\nd = { path = \".\", features = [\"x\"] }\n");
+    dir.write("d/src/lib.rs", "#![no_std]\n\npub struct T;\n\npub fn f() {}\n");
+    dir.write(
+        "d/src/main.rs",
+        "fn main() {\n    d::f();\n    #[cfg(not(test))]\n    g(d::T);\n}\n\n#[cfg(not(test))]\nfn g(_: d::T) {\n    d::f();\n}\n",
+    );
+    member("has-std", "");
+    dir.write("has-std/src/lib.rs", "pub fn f() {}\n");
+    let lib = "#![no_std]\nextern crate alloc;\n\npub fn f(s: alloc::string::String) {\n    drop(s);\n}\n\n\
+               #[cfg(not(test))]\npub fn g(s: alloc::string::String) {\n    drop(s);\n}\n";
+    for name in ["a", "b", "c"] {
+        // rustc loads only the crates that the source names.
+        let uses = match name {
+            "b" => "pub use a::f as of_a;\n",
+            "c" => "pub use has_std::f as with_std;\n",
+            _ => "",
+        };
+        dir.write(&format!("{name}/src/lib.rs"), &format!("{lib}{uses}"));
+    }
+    dir.write("a/tests/it.rs", "#[test]\nfn it() {\n    has_std::f();\n    drop(String::new());\n}\n");
+    is_clippys(&dir, 13);
+    let builds = [(&["-p", "a", "--lib"][..], 0), (&["-p", "b", "--lib"], 0), (&["-p", "c", "--lib"], 4), (&["-p", "d", "--bins"], 3)];
+    for (flags, count) in builds {
+        let out = dir.nagz(&[&["--types"], flags].concat());
+        assert_eq!((nagz(&out), out.status.code()), (clippy_with(&dir, flags), Some(0)), "{flags:?}: {}", stderr(&out));
+        assert_eq!(nagz(&out).len(), count, "{flags:?}");
+    }
+}
+
 /// What a proc macro writes is in no text of the workspace: each way to call one, where nothing else has the name of a listed method.
 #[test]
 fn disallowed_calls_that_proc_macros_alone_write_are_clippys() {

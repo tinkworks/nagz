@@ -35,8 +35,8 @@ pub(crate) enum Name {
 enum Entry {
     /// An item, or a type in an `extern` block.
     Here(SyntaxNode),
-    /// `use a::b` (or `extern crate a`): where it leads, as written.
-    Use(Trail),
+    /// `use a::b` (or `extern crate a`): where it leads, as written, and the item that it is in.
+    Use(Trail, SyntaxNode),
 }
 
 /// The names a scope has: its items and its imports, in the namespace of types.
@@ -201,7 +201,7 @@ fn through_an_import(to: &[String], by: &SyntaxNode) -> Option<(SyntaxNode, Vec<
     let mut rest = &to[ups..];
     while let Some((name, after)) = rest.split_first() {
         let item = with_memo(&module, |memo| match table_of(memo, &module).types.get(name).map(Vec::as_slice) {
-            Some([Entry::Use(path)]) => Some(Err(path.iter().cloned().collect())),
+            Some([Entry::Use(path, _)]) => Some(Err(path.iter().cloned().collect())),
             Some([Entry::Here(item)]) => Some(Ok(item.clone())),
             _ => None,
         });
@@ -268,7 +268,7 @@ pub(super) fn own(name: &str, at: &SyntaxNode) -> Own {
 pub(super) fn picked_by_cfg(name: &str, at: &SyntaxNode) -> Vec<SyntaxNode> {
     let item = |entry: &Entry| match entry {
         Entry::Here(item) => Some(item.clone()),
-        Entry::Use(_) => None,
+        Entry::Use(..) => None,
     };
     with_memo(at, |memo| {
         let mut scopes =
@@ -283,7 +283,7 @@ pub(super) fn picked_by_cfg(name: &str, at: &SyntaxNode) -> Vec<SyntaxNode> {
 pub(super) fn items_of(name: &str, at: &SyntaxNode) -> Vec<SyntaxNode> {
     let item = |entry: &Entry| match entry {
         Entry::Here(item) => Some(item.clone()),
-        Entry::Use(_) => None,
+        Entry::Use(..) => None,
     };
     with_memo(at, |memo| {
         let mut scopes =
@@ -295,31 +295,24 @@ pub(super) fn items_of(name: &str, at: &SyntaxNode) -> Vec<SyntaxNode> {
 /// The import of the name `name` that the code at `at` sees, where no glob gives it: its scope and its path as written. Unlike [`in_scope`] this takes
 /// no macro call for one that may write an item with the name, so it answers for a name in a macro's arguments too.
 pub(super) fn import_of(name: &str, at: &SyntaxNode) -> Option<(SyntaxNode, Vec<String>)> {
+    import_and_item(name, at).map(|(scope, path, _)| (scope, path))
+}
+
+/// [`import_of`], with the `use` or the `extern crate` that the import is in.
+pub(super) fn import_and_item(name: &str, at: &SyntaxNode) -> Option<(SyntaxNode, Vec<String>, SyntaxNode)> {
     with_memo(at, |memo| {
         for scope in at.ancestors() {
             if !matches!(scope.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE) {
                 continue;
             }
             match table_of(memo, &scope).types.get(name).map(Vec::as_slice) {
-                Some([Entry::Use(path)]) => return Some((scope, path.iter().cloned().collect())),
+                Some([Entry::Use(path, item)]) => return Some((scope, path.iter().cloned().collect(), item.clone())),
                 None if scope.kind() == SyntaxKind::STMT_LIST => {}
                 _ => return None,
             }
         }
         None
     })
-}
-
-/// The `use` in the scope `scope` that gives the name `name`, as [`import_of`] has found that one does.
-pub(super) fn use_of(name: &str, scope: &SyntaxNode) -> Option<SyntaxNode> {
-    let gives = |tree: ast::UseTree| match tree.rename() {
-        Some(new) => new.name().is_some_and(|n| bare(n.text()) == name),
-        None => {
-            tree.use_tree_list().is_none() && tree.path().and_then(|p| segments(&p)).is_some_and(|s| s.last().is_some_and(|n| n == name))
-        }
-    };
-    let mut uses = crate::work::counted(scope.children()).filter(|n| n.kind() == SyntaxKind::USE);
-    uses.find(|u| u.descendants().filter_map(ast::UseTree::cast).any(gives))
 }
 
 /// How many `impl`s of one trait for one type are kept: more than code has.
@@ -476,7 +469,7 @@ fn meaning(memo: &mut Memo, name: &str, entries: &[Entry], scope: &SyntaxNode, d
     }
     let mut found = crate::work::counted(entries.iter()).map(|entry| match entry {
         Entry::Here(_) => Name::Here,
-        Entry::Use(path) => lookup_path(memo, &path.names(), scope, false, depth - 1),
+        Entry::Use(path, _) => lookup_path(memo, &path.names(), scope, false, depth - 1),
     });
     // Two entries of one name (under `cfg`s) that mean the same thing mean it.
     let first = found.next().unwrap_or(Name::Unknown);
@@ -580,13 +573,17 @@ fn build(scope: &SyntaxNode, macros: &HashMap<String, HashSet<String>>) -> Table
         match &item {
             ast::Item::Use(u) => {
                 if let Some(tree) = u.use_tree() {
-                    flatten(&tree, &Trail::new(), &mut table);
+                    flatten(&tree, &Trail::new(), item.syntax(), &mut table);
                 }
             }
             ast::Item::ExternCrate(c) => {
                 if let Some(of) = c.name_ref() {
                     let name = c.rename().and_then(|r| r.name()).map_or_else(|| of.text().to_string(), |n| n.text().to_string());
-                    table.types.entry(name).or_default().push(Entry::Use(vec![String::new(), of.text().to_string()].into()));
+                    table
+                        .types
+                        .entry(name)
+                        .or_default()
+                        .push(Entry::Use(vec![String::new(), of.text().to_string()].into(), item.syntax().clone()));
                 }
             }
             ast::Item::MacroCall(call) => {
@@ -624,8 +621,8 @@ fn named(item: &impl HasName) -> String {
     item.name().map_or_default(|n| n.text().strip_prefix("r#").unwrap_or(n.text()).to_string())
 }
 
-/// `use a::{b as c, d::*}` as the entries `c` -> `a::b` and the glob of `a::d`.
-fn flatten(tree: &ast::UseTree, above: &Trail, table: &mut Table) {
+/// `use a::{b as c, d::*}`, the item `item`, as the entries `c` -> `a::b` and the glob of `a::d`.
+fn flatten(tree: &ast::UseTree, above: &Trail, item: &SyntaxNode, table: &mut Table) {
     let mut own = Vec::new();
     if let Some(p) = tree.path() {
         let Some(more) = segments(&p) else { return };
@@ -634,7 +631,7 @@ fn flatten(tree: &ast::UseTree, above: &Trail, table: &mut Table) {
     if let Some(list) = tree.use_tree_list() {
         let path = above.then(own);
         for inner in list.use_trees() {
-            flatten(&inner, &path, table);
+            flatten(&inner, &path, item, table);
         }
         return;
     }
@@ -659,7 +656,7 @@ fn flatten(tree: &ast::UseTree, above: &Trail, table: &mut Table) {
         return;
     }
     let name = name.strip_prefix("r#").unwrap_or(&name).to_string();
-    table.types.entry(name).or_default().push(Entry::Use(path));
+    table.types.entry(name).or_default().push(Entry::Use(path, item.clone()));
 }
 
 #[cfg(test)]

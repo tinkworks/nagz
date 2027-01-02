@@ -175,4 +175,33 @@ mod imports {
             true
         }
     }
+
+    #[derive(Hash)] //~ clippy::derived_hash_with_manual_eq
+    pub enum F {
+        V,
+    }
+    mod by_self {
+        use super::F::{self, V};
+        impl PartialEq for F {
+            fn eq(&self, other: &Self) -> bool {
+                true
+            }
+        }
+    }
+
+    // The glob is in no build here, and the import is in each.
+    #[derive(Hash)] //~ clippy::derived_hash_with_manual_eq
+    pub enum G {
+        W,
+    }
+    mod beside_a_glob {
+        #[cfg(target_feature = "avx512f")]
+        use super::G::*;
+        use super::G;
+        impl std::cmp::PartialEq for G {
+            fn eq(&self, other: &Self) -> bool {
+                true
+            }
+        }
+    }
 }

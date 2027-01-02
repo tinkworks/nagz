@@ -187,10 +187,9 @@ fn imported_at(name: &str, at: &SyntaxNode, config: &Config, most: usize) -> [Op
     if most == 0 || items != [None, None] || !matches!(scope::own(name, at), Own::Unclear) {
         return items;
     }
-    let Some((by, path)) = scope::import_of(name, at) else { return items };
+    let Some((by, path, import)) = scope::import_and_item(name, at) else { return items };
     let Some((module, [of])) = from_its_module(&path, &by) else { return items };
     // In a build without the import, a glob may give the name to another type.
-    let Some(import) = scope::use_of(name, &by) else { return items };
     let is_there = built_in(&import, config).map(|has| has == Some(true));
     let [without, with] = imported_at(of, &module, config, most - 1);
     [without.filter(|_| is_there[0]), with.filter(|_| is_there[1])]
