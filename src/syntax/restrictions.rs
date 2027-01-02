@@ -13,7 +13,8 @@ use crate::source::{cfg_attr, head_start, keeps, own_attrs, predicate};
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
-use ra_ap_syntax::{SyntaxKind, SyntaxNode};
+use ra_ap_syntax::{GreenNode, NodeOrToken, SyntaxKind, SyntaxNode};
+use std::ops::Deref;
 
 /// The lints of this module.
 pub(super) const LINTS: &[Lint] = &[
@@ -317,9 +318,20 @@ fn import(node: &SyntaxNode, sink: &mut Sink<'_>) {
     }
 }
 
-/// `a::{self}` in `tree`, reported at the whole `use` when that is all there is in it.
+/// `a::{self}` or `a::self` in `tree`, reported at the whole `use` when that is all there is in it.
 fn self_import(node: &SyntaxNode, tree: &ast::UseTree, is_all: bool, sink: &mut Sink<'_>) {
-    let Some(list) = tree.use_tree_list() else { return };
+    let start = || if is_all { head_start(node) } else { tree.syntax().text_range().start() };
+    let Some(list) = tree.use_tree_list() else {
+        // Read off the green tree first: most imports have no `self`, and then no node is made.
+        if !says_self(tree.syntax().green()) {
+            return;
+        }
+        let path = tree.path().filter(|_| tree.star_token().is_none());
+        if path.is_some_and(|p| p.qualifier().is_some() && p.segment().is_some_and(|s| s.syntax().text() == "self")) {
+            sink(Lint::UnnecessarySelfImports, node, start(), "import ending with `::self`".into());
+        }
+        return;
+    };
     let mut trees = counted(list.use_trees());
     if let (Some(one), None) = (trees.next(), trees.next())
         && one.use_tree_list().is_none()
@@ -327,14 +339,21 @@ fn self_import(node: &SyntaxNode, tree: &ast::UseTree, is_all: bool, sink: &mut 
         && one.path().is_some_and(|p| p.syntax().text() == "self")
     {
         if tree.path().is_some() {
-            let start = if is_all { head_start(node) } else { tree.syntax().text_range().start() };
-            sink(Lint::UnnecessarySelfImports, node, start, "import ending with `::{self}`".into());
+            sink(Lint::UnnecessarySelfImports, node, start(), "import ending with `::{self}`".into());
         }
         return;
     }
     for tree in list.use_trees() {
         self_import(node, &tree, false, sink);
     }
+}
+
+/// Is there a `self` in the tokens of `green`?
+fn says_self(green: &<GreenNode as Deref>::Target) -> bool {
+    green.children().any(|child| match child {
+        NodeOrToken::Node(node) => says_self(node),
+        NodeOrToken::Token(token) => SyntaxKind::from(token.kind().0) == SyntaxKind::SELF_KW,
+    })
 }
 
 /// What the lints of this module and `precedence_bits` get wrong, which [`Lint::gap`] says.
@@ -450,6 +469,8 @@ mod tests {
     fn a_self_alone_in_braces_is_found_at_the_use_or_at_its_tree() {
         let text = "pub use a::{self};\nuse a::{b::{self as c}, d};\nuse a::{self, b};\nuse a::{b::{c, d::{self}}};\n";
         assert_eq!(places(Lint::UnnecessarySelfImports, text), [(1, 1), (2, 9), (4, 16)]);
+        let bare = "use a::self;\nuse a::{b::self, c::self as d};\nuse a::{self};\nuse self::b;\n";
+        assert_eq!(places(Lint::UnnecessarySelfImports, bare), [(1, 1), (2, 9), (2, 18), (3, 1)]);
         assert_eq!(places(Lint::PubUse, "#[doc(hidden)]\npub use a::b;\npub(crate) use c;\nuse d;\npub extern crate e;\n"), [(2, 1)]);
     }
 

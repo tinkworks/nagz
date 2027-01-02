@@ -1,4 +1,4 @@
-//! `items_after_test_module`, ported from clippy 1.100.1's file of that name: an inline `#[cfg(test)] mod` with items after
+//! `items_after_test_module`, ported from clippy 1.101.0's file of that name: an inline `#[cfg(test)] mod` with items after
 //! it, in a module or a file, when none of them is a module.
 //!
 //! clippy sees the items of a build that has `cfg(test)`, where the test module is: an item after it that is left out
@@ -85,7 +85,7 @@ fn one_of(all: impl Iterator<Item = Option<bool>>) -> Option<bool> {
 }
 
 /// An item after the test module that makes clippy say nothing: a module, or what may be written by a macro (its own
-/// items are of the expansion, which clippy leaves alone). A derive and a test make items, a macro's call or an
+/// items are of the expansion, which clippy leaves alone). A test makes items, a macro's call or an
 /// attribute that may be one writes what isn't known, and an `unsafe extern` block doesn't look as clippy's check of
 /// where an item comes from expects, so it takes it for one a macro wrote.
 fn says_nothing(item: &ast::Item, config: &Config) -> bool {
@@ -97,14 +97,15 @@ fn says_nothing(item: &ast::Item, config: &Config) -> bool {
 }
 
 /// May the attribute `text` write an item in clippy's build with `cfg(test)`? Every one but those that stay (a level,
-/// `inline`) may: std's derives and tests write items, and a macro writes what isn't known. A `cfg_attr` may when its
+/// `inline`) may: std's tests write items, and a macro writes what isn't known; what a derive writes doesn't count. A `cfg_attr` may when its
 /// predicate isn't known to be false in that build and it gives one that may.
 fn may_write(text: &str, config: &Config) -> bool {
     let (on, target) = (&config.features, config.build_target.as_deref());
     let may_hold = |when: &str| may_have(when, true, on) && crate::cfg::holds_here(when, true, on, target) != Some(false);
     match cfg_attr(text) {
         Some((when, given)) => may_hold(when) && given.into_iter().any(|a| may_write(a, config)),
-        None => kind(text) != Kind::Kept,
+        // What a derive writes is in a derive's expansion, which clippy passes over.
+        None => kind(text) != Kind::Kept && !text.starts_with("derive("),
     }
 }
 
@@ -159,11 +160,11 @@ pub(crate) fn items_after(test_module: &SyntaxNode, config: &Config) -> impl Ite
 }
 
 /// May what is around one of `calls`, each in what the one before it writes, take the finding on `test_module` away? That may be a test module before
-/// it, or an item after it that makes clippy say nothing: any but one without an attribute that is neither a module nor a macro's.
+/// it, or an item after it that makes clippy say nothing: any but one without an attribute, or with derives alone, that is neither a module nor a macro's.
 pub(super) fn depends_on_what_is_around(test_module: &SyntaxNode, calls: &[SyntaxNode]) -> bool {
     let is_plain = |item: &ast::Item| match item {
         ast::Item::Module(_) | ast::Item::MacroCall(_) | ast::Item::ExternBlock(_) => false,
-        _ => own_attrs(item.syntax()).next().is_none(),
+        _ => own_attrs(item.syntax()).all(|a| a.starts_with("derive(")),
     };
     let may_be_one =
         |item: &ast::Item| matches!(item, ast::Item::Module(m) if m.item_list().is_some() && own_attrs(item.syntax()).next().is_some());
@@ -225,7 +226,7 @@ mod tests {
         assert_eq!(at("#[cfg(test)]\nmod tests {}\nmod other {}\nfn b() {}\n"), []);
         assert_eq!(at("#[cfg(test)]\nmod tests {}\nm!();\nfn b() {}\n"), []);
         assert_eq!(at("#[cfg(test)]\nmod tests {}\nmacro_rules! m { () => {} }\n"), [(2, 1)]);
-        assert_eq!(at("#[cfg(test)]\nmod tests {}\n#[derive(Debug)]\nstruct S;\n"), []);
+        assert_eq!(at("#[cfg(test)]\nmod tests {}\n#[derive(Debug)]\nstruct S;\n"), [(2, 1)]);
         assert_eq!(at("#[cfg(test)]\nmod tests {}\n#[test]\nfn t() {}\n"), []);
         assert_eq!(at("#[cfg(test)]\nmod tests {}\n#[inline]\nfn t() {}\n"), [(2, 1)]);
         assert_eq!(at("#[cfg(test)]\nmod tests {}\n#[tokio::main]\nfn t() {}\n"), []);
@@ -290,37 +291,41 @@ mod tests {
         assert_eq!(after("#[cfg_attr(not(test), inline)]"), [(2, 1)]);
     }
 
-    /// What std's derives and tests write in a build with `cfg(test)` is of the expansion, as a plain `#[derive]` is: clippy
-    /// 1.100.1 says nothing of any of these (`cargo clippy --all-targets`, 2026-12-21), and reports those under `not(test)`.
+    /// What a test writes in a build with `cfg(test)` is of the expansion: clippy 1.100.1 says nothing of any of these
+    /// (`cargo clippy --all-targets`, 2026-12-21), and reports those under `not(test)`.
     #[test]
-    fn a_cfg_attr_that_gives_a_derive_or_a_test_with_tests_says_nothing() {
-        let after = |attr: &str, item: &str| at(&format!("#[cfg(test)]\nmod tests {{}}\n{attr}\n{item}\n"));
-        assert_eq!(after("#[cfg_attr(test, derive(Debug))]", "pub struct S;"), []);
-        assert_eq!(after("#[cfg_attr(test, derive(Clone, Copy))]", "pub struct S;"), []);
-        assert_eq!(after("#[cfg_attr(test, derive(PartialEq))]", "pub enum E { A }"), []);
-        assert_eq!(after("#[cfg_attr(test, derive(serde::Serialize))]", "pub struct S;"), []);
-        assert_eq!(after("#[cfg_attr(any(test, unix), derive(Debug))]", "pub struct S;"), []);
-        assert_eq!(after("#[cfg_attr(all(test, unix), derive(Debug))]", "pub struct S;"), []);
-        assert_eq!(after("#[cfg_attr(unix, cfg_attr(test, derive(Debug)))]", "pub struct S;"), []);
-        assert_eq!(after("#[cfg_attr(test, allow(dead_code), derive(Debug))]", "pub struct S;"), []);
-        assert_eq!(after("#[cfg_attr(test, test)]", "fn t() {}"), []);
-        // clippy says nothing where the target gives the derive, and reports the module elsewhere.
+    fn a_cfg_attr_that_gives_a_test_with_tests_says_nothing() {
+        let after = |attr: &str| at(&format!("#[cfg(test)]\nmod tests {{}}\n{attr}\nfn t() {{}}\n"));
+        for when in ["test", "any(test, unix)", "all(test, unix)"] {
+            if when != "all(test, unix)" || cfg!(unix) {
+                assert_eq!(after(&format!("#[cfg_attr({when}, test)]")), [], "{when}");
+            }
+        }
+        assert_eq!(after("#[cfg_attr(test, allow(dead_code), test)]"), []);
+        // clippy says nothing where the target gives the test, and reports the module elsewhere.
         let (here, off) = if cfg!(windows) { ("windows", "unix") } else { ("unix", "windows") };
-        assert_eq!(after(&format!("#[cfg_attr({here}, derive(Debug))]"), "pub struct S;"), []);
-        assert_eq!(after(&format!("#[cfg_attr({off}, derive(Debug))]"), "pub struct S;"), [(2, 1)]);
-        assert_eq!(after("#[cfg_attr(not(test), derive(Debug))]", "pub struct S;"), [(2, 1)]);
-        assert_eq!(after("#[cfg_attr(not(test), test)]", "fn t() {}"), [(2, 1)]);
+        assert_eq!(after(&format!("#[cfg_attr({here}, test)]")), []);
+        assert_eq!(after(&format!("#[cfg_attr({off}, test)]")), [(2, 1)]);
+        assert_eq!(after("#[cfg_attr(not(test), test)]"), [(2, 1)]);
     }
 
-    /// clippy 1.100.1 says nothing where a feature that is on gives the derive, and reports the module where it is off (`cargo clippy
-    /// --all-targets`, for Linux and for Windows, 2026-12-25).
+    /// What a derive writes is no reason to say nothing, since clippy 1.101.0.
     #[test]
-    fn a_cfg_attr_under_a_feature_gives_a_derive_where_the_feature_is_on() {
+    fn an_item_with_a_derive_is_an_item_after_the_module() {
+        for derive in ["derive(Debug)", "derive(Clone, Copy)", "derive(serde::Serialize)", "cfg_attr(test, derive(PartialEq))"] {
+            assert_eq!(at(&format!("#[cfg(test)]\nmod tests {{}}\n#[{derive}]\npub struct S;\n")), [(2, 1)], "{derive}");
+        }
+    }
+
+    /// clippy 1.100.1 says nothing where a feature that is on gives an attribute that writes items, and reports the module where
+    /// it is off (`cargo clippy --all-targets`, for Linux and for Windows, 2026-12-25).
+    #[test]
+    fn a_cfg_attr_under_a_feature_gives_a_test_where_the_feature_is_on() {
         use crate::{Config, lint_source};
         let mut config = Config::default();
         config.features.insert("on".into());
         let after = |when: &str| {
-            let text = format!("#[cfg(test)]\nmod tests {{}}\n#[cfg_attr({when}, derive(Debug))]\npub struct S;\n");
+            let text = format!("#[cfg(test)]\nmod tests {{}}\n#[cfg_attr({when}, test)]\nfn t() {{}}\n");
             lint_source(&text, &config).iter().any(|f| f.lint == Lint::ItemsAfterTestModule)
         };
         for when in ["feature = \"on\"", "any(not(test), feature = \"on\")", "all(test, feature = \"on\")", "not(feature = \"off\")"] {

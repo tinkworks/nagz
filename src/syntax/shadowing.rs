@@ -9,6 +9,7 @@
 use super::arguments::{self, CALL_AT, OwnMacros};
 use super::bindings::names_a_constant;
 use super::constructs::is_checked;
+use super::impls::built_in;
 use super::restrictions::may_leave_out;
 use super::scan::{Demand, wanted};
 use super::{Place, Sink, bare, leading};
@@ -51,7 +52,12 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, out
     // Two bindings of which one is there with `cfg(test)` and the other without it are in no build together: each build is walked by itself, the
     // second only where something in the body is in one of them alone.
     let mut said = Vec::new();
+    // Which of the two are left out, by the `cfg`s on `node` and around it. They are asked only where the two differ.
+    let mut left_out = [false; 2];
     for test in [false, true] {
+        if left_out[usize::from(test)] {
+            continue;
+        }
         let mut walk =
             Walk { config, own, test, differs: false, call: None, moved: 0, depth: 0, names: Names::default(), found: Vec::new() };
         for param in params.iter().flat_map(ast::ParamList::params) {
@@ -63,6 +69,13 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, out
         }
         walk.visit(body.syntax());
         let (differs, names, found) = (walk.differs, std::mem::take(&mut walk.names), std::mem::take(&mut walk.found));
+        if differs && !test {
+            // What is in neither has both walked: `--check-cfg-off` asks for it.
+            left_out = Some(built_in(node, config).map(|b| b == Some(false))).filter(|out| out.contains(&false)).unwrap_or_default();
+            if left_out[0] {
+                continue;
+            }
+        }
         let mut bindings = names.bindings;
         for binding in &mut bindings {
             binding.uses.sort_unstable();
@@ -687,6 +700,22 @@ mod tests {
                     "{first}, {second}"
                 );
             }
+        }
+        // #333: nor do those of a build that hasn't the function, which a `cfg` on it or around it says.
+        for (around, other) in [("test", "not(test)"), ("not(test)", "test")] {
+            let bound = format!("#[cfg({other})]\nlet b = 1;\nlet b = 2;\nb");
+            for text in [
+                format!("#[cfg({around})]\nfn f() -> u8 {{\n{bound}\n}}"),
+                format!("#[cfg({around})]\nmod m {{\nfn f() -> u8 {{\n{bound}\n}}\n}}"),
+                format!("#![cfg({around})]\nfn f() -> u8 {{\n{bound}\n}}"),
+                format!("#[cfg({around})]\nconst C: u8 = {{\n{bound}\n}};"),
+            ] {
+                assert_eq!(places(Lint::ShadowUnrelated, &text), [], "{text}");
+            }
+            // The build that has the function is still walked, and so are both where neither has it, for `--check-cfg-off`.
+            let two = format!("#[cfg({around})]\nlet b = 1;\nlet b = 2;\nb");
+            assert_eq!(places(Lint::ShadowUnrelated, &format!("#[cfg({around})]\nfn f() -> u8 {{\n{two}\n}}")), [(5, 5)], "{around}");
+            assert_eq!(places(Lint::ShadowUnrelated, &format!("#[cfg({off})]\nfn f() -> u8 {{\n{two}\n}}")), [(5, 5)], "{around}");
         }
     }
 

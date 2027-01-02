@@ -130,14 +130,17 @@ fn the_levels_are_those_of_the_call_and_of_what_it_writes() {
     assert_eq!(zeros(&format!("{rules}#[allow(clippy::zero_prefixed_literal)]\nmod c {{ m!(a); }}\n")), [0; 0]);
 }
 
-/// clippy takes the attribute that a definition and a call write together for a proc macro's.
+/// clippy takes the attribute that a definition and a call write together for a proc macro's, and says nothing of an
+/// `#[allow]` that the definition writes.
 #[test]
 fn an_attribute_with_a_given_name_is_no_allow_attribute() {
     let lints = [Lint::AllowAttributes, Lint::AllowAttributesWithoutReason];
     let given = "macro_rules! m { ($(#[$m:meta])* $n:ident) => { $(#[$m])* fn $n() {} }; }\nm!(#[allow(unused)] a);\n";
     assert_eq!(found(&lints, given), []);
     let own = "macro_rules! m { ($n:ident) => { #[allow(unused)] fn $n() {} }; }\nm!(a);\n";
-    assert_eq!(found(&lints, own), [(lints[1], 1, 34), (lints[0], 1, 36)]);
+    assert_eq!(found(&lints, own), [(lints[1], 1, 34)]);
+    let handed_on = "macro_rules! m { ($($t:tt)*) => { $($t)* }; }\nm!(#[allow(unused)] fn a() {});\n";
+    assert_eq!(found(&lints, handed_on), [(lints[1], 2, 4), (lints[0], 2, 6)]);
 }
 
 /// A macro that calls itself without an end, once or twice each time, and one that writes ever more.
@@ -949,7 +952,9 @@ fn the_items_around_a_call_say_whether_a_test_module_is_last() {
         beside(Lint::ItemsAfterTestModule, &format!("{before}\nall! {{ #[cfg(test)] mod tests {{}} fn a() {{}} }}\n{after}"))
     };
     assert_eq!(of("fn b() {}", "fn c() {}"), 1);
-    for after in ["mod c {}", "all! { fn c() {} }", "#[derive(Debug)] struct C;"] {
+    // What a derive writes doesn't count, since clippy 1.101.0.
+    assert_eq!(of("", "#[derive(Debug)] struct C;"), 1);
+    for after in ["mod c {}", "all! { fn c() {} }", "#[test] fn c() {}"] {
         assert_eq!(of("", after), 0, "{after}");
     }
     assert_eq!(of("#[cfg(test)] mod first {}", ""), 0);
@@ -1104,6 +1109,23 @@ fn the_layout_of_what_a_call_gives_is_the_file_s() {
     assert_eq!(beside(Lint::FourForwardSlashes, "all! { mod m {\n//// a\nfn f() {}\n} }"), 1);
     assert_eq!(beside(Lint::SuspiciousElseFormatting, "all! { fn f(a: bool) { if a {} else\n\nif a {} } }"), 1);
     assert_eq!(beside(Lint::SuspiciousElseFormatting, "all! { fn f(a: bool) { if a {} else if a {} } }"), 0);
+}
+
+#[test]
+fn an_attribute_that_does_nothing_on_a_use_is_found_where_clippy_has_it() {
+    let lint = Lint::UselessAttribute;
+    let given = "macro_rules! m { ($($t:tt)*) => { $($t)* } }\n";
+    assert_eq!(found(&[lint], &format!("{given}m! {{\n    #[allow(foo)]\n    use std::io;\n}}\n")), [(lint, 3, 5)]);
+    // The line that has the attribute starts with the call.
+    assert_eq!(found(&[lint], &format!("{given}mod a {{ m! {{ #[allow(foo)] use std::io; }} }}\n")), [(lint, 2, 1)]);
+    assert_eq!(found(&[lint], &format!("{given}m! {{ #[allow(unused)] use std::io; }}\n")), []);
+    // Of the definition's it is the end of the attribute, where another is between that and the call.
+    let alone = "macro_rules! m { () => {\n    #[allow(foo)]\n    use std::io;\n} }\n";
+    assert_eq!(found(&[lint], &format!("{alone}m!();\n")), []);
+    assert_eq!(found(&[lint], &format!("{alone}#[derive(Debug)]\nstruct A;\nm!();\n")), [(lint, 2, 18)]);
+    // `#` and the brackets are the definition's, whatever is in them.
+    let in_brackets = "macro_rules! m { ($m:meta) => { #[$m] use std::io; } }\n";
+    assert_eq!(found(&[lint], &format!("{in_brackets}m!(allow(foo));\n")), []);
 }
 
 /// A lint that is off by default is looked for in what a macro writes where an attribute turns it on: on the file, around the call, on what the

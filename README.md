@@ -18,7 +18,7 @@ From source: `cargo install --locked --git https://github.com/tinkworks/nagz`.
 
 ## Use
 
-nagz gives clippy 1.100.1's findings. When the root's `rust-toolchain.toml` or `rust-toolchain` pins an older release (`1.N` or `1.N.P`; `stable` or a
+nagz gives clippy 1.101.0's findings. When the root's `rust-toolchain.toml` or `rust-toolchain` pins an older release (`1.N` or `1.N.P`; `stable` or a
 nightly says nothing), nagz warns once on stderr: findings of lints that changed in between can differ from those of that `cargo clippy`.
 
 ```bash
@@ -34,7 +34,7 @@ nagz [root] --workspace --all-features     # what `cargo clippy` with the same f
 nagz [root] --config-set FILE              # several such configurations in one run; a finding names those that have it
 nagz [root] --message-format json|short    # one line a finding: rustc's JSON diagnostic (what check.overrideCommand reads), or `file:line:col: level: text`
 nagz [root] --fix [--allow-dirty] [--allow-no-vcs]   # writes what clippy would, then reports what is left ("Suggestions and `--fix`")
-nagz --version                             # prints `nagz <version> (matches clippy 1.100.1)` and checks nothing (alone, or -V)
+nagz --version                             # prints `nagz <version> (matches clippy 1.101.0)` and checks nothing (alone, or -V)
 ```
 
 `root` is a directory, the current one when left out; it and the options go in any order.
@@ -76,8 +76,8 @@ not as clippy would have, or `--fix` left something: stderr names it and says wh
   `examples/`, `src/bin/` and the like) that is a link out of the root or to nothing: run nagz on the directory that holds
   both;
 - a `mod` with no file, by its name, a `#[path]` or a `cfg_attr(.., path = ..)`, in any file a crate or a build script
-  can reach, which rustc refuses (E0583). Which targets lack it is read from a table of what `rustc --print cfg` 1.100.1
-  says of each of its 332 targets ([`src/cfg-of-targets.txt`](src/cfg-of-targets.txt), made by
+  can reach, which rustc refuses (E0583). Which targets lack it is read from a table of what `rustc --print cfg` 1.101.0
+  says of each of its 336 targets ([`src/cfg-of-targets.txt`](src/cfg-of-targets.txt), made by
   `scripts/target-cfgs.sh`), with `debug_assertions` and `overflow_checks` on, as in the profile `cargo clippy` builds,
   and features, `test` and names the table doesn't know free. A target with `required-features` is judged with them on,
   as `--all-features` builds it. A value is read as rustc reads it (`r"64"`, `"\x364"`), and one that can't be read,
@@ -90,7 +90,7 @@ not as clippy would have, or `--fix` left something: stderr names it and says wh
   other (some hundred brackets or blocks, or a chain of about 1,000 operators or calls), 128 blocks and modules, or
   text that may be as deep. The deepest of 32,121 files from 760 crates of crates.io has 326, and none was refused (2026-12-20,
   Apple M3 Max, `nesting::tree` on each);
-- a `Cargo.toml` or `clippy.toml` that cargo or clippy 1.100.1 refuses: no TOML, a level that isn't `allow`, `warn`,
+- a `Cargo.toml` or `clippy.toml` that cargo or clippy 1.101.0 refuses: no TOML, a level that isn't `allow`, `warn`,
   `deny` or `forbid`, `[lints] workspace = true` without a `[workspace.lints]` in the root, a member or a target's
   file that isn't there, two targets of a kind with one name, no target but a build script,
   a directory with no `Cargo.toml` that a pattern in `members` matches (any `crates/**` matches
@@ -107,7 +107,7 @@ not as clippy would have, or `--fix` left something: stderr names it and says wh
 
 What cargo or clippy only warns about, such as `unwrap-used` for `unwrap_used`, is a warning on stderr. nagz can't tell a lint of clippy's
 that it doesn't port from a typing error: it says of both that they weren't checked ("Proven and preview"), and of a name of rustc's
-that it doesn't know, nothing. A lint's old name (`clippy::blacklisted_name`, 42 of clippy 1.100.1's renamed names) sets the level of the lint it
+that it doesn't know, nothing. A lint's old name (`clippy::blacklisted_name`, 42 of clippy 1.101.0's renamed names) sets the level of the lint it
 was renamed to, as it does for rustc, and `--force-warn`, `--preview` and nagz's own table take it too; what clippy says of the old name itself (`renamed_and_removed_lints`, `unknown_lints`) is not yet reported (#104).
 
 Like cargo and rustc, nagz follows a symbolic link, a `mod`, a `#[path]` and a workspace member wherever they lead in the
@@ -972,7 +972,7 @@ once for each set of flags that the clippy step ran with: the same `--features`,
 what a workspace's own crates warn of, as `-D warnings` does, and leaves the flags of the build alone, so what `RUSTFLAGS=-Dwarnings` would compile again stays cached.
 It exits with 101 on a warning (cargo 1.100.1, 2026-12-26). A build of the tests with the same setting does as well, for the targets that it builds.
 
-What rustc 1.100.1 has at warn by default (`rustc -W help`), and who answers it. A test holds the table to rustc's list and to nagz's lints:
+What rustc 1.101.0 has at warn by default (`rustc -W help`), and who answers it. A test holds the table to rustc's list and to nagz's lints:
 
 | rustc's lints | who | why |
 |---|---|---|
@@ -984,7 +984,7 @@ What rustc 1.100.1 has at warn by default (`rustc -W help`), and who answers it.
 | `dead_code` | nagz, in preview | a private item whose name nothing in reach of it has; a `pub` or `pub(crate)` item, a method, a field, a variant and what only dead code names are left to `cargo check` |
 | `unused_macros` | nagz, in preview | a `macro_rules!` that isn't exported and whose name nothing in the crate calls; one that only another unused macro calls is left to `cargo check` |
 | `unreachable_code`, `unreachable_patterns`, `unused_assignments`, `unused_must_use`, `unused_mut`, `unused_unsafe`, `unused_variables` | `cargo check` | they need types, liveness or borrows |
-| `ambiguous_derive_helpers`, `ambiguous_glob_imported_traits`, `ambiguous_glob_reexports`, `ambiguous_import_visibilities`, `ambiguous_panic_imports`, `ambiguous_wide_pointer_comparisons`, `anonymous_parameters`, `array_into_iter`, `asm_sub_register`, `async_fn_in_trait`, `bad_asm_style`, `bare_trait_objects`, `boxed_slice_into_iter`, `break_with_label_and_loop`, `c_void_returns`, `clashing_extern_declarations`, `coherence_leak_check`, `confusable_idents`, `const_evaluatable_unchecked`, `const_item_interior_mutations`, `const_item_mutation`, `dangling_pointers_from_locals`, `dangling_pointers_from_temporaries`, `deprecated_where_clause_location`, `double_negations`, `drop_bounds`, `dropping_copy_types`, `dropping_references`, `duplicate_macro_attributes`, `dyn_drop`, `exported_private_dependencies`, `float_literal_f32_fallback`, `for_loops_over_fallibles`, `forbidden_lint_groups`, `forgetting_copy_types`, `forgetting_references`, `function_casts_as_integer`, `function_item_references`, `hidden_glob_reexports`, `improper_ctypes`, `improper_ctypes_definitions`, `improper_gpu_kernel_arg`, `incomplete_features`, `inline_no_sanitize`, `integer_to_ptr_transmutes`, `internal_eq_trait_method_impls`, `internal_features`, `invalid_doc_attributes`, `invalid_from_utf8`, `invalid_nan_comparisons`, `invalid_value`, `irrefutable_let_patterns`, `large_assignments`, `late_bound_lifetime_arguments`, `linker_messages`, `malformed_diagnostic_attributes`, `malformed_diagnostic_filters`, `malformed_diagnostic_format_literals`, `map_unit_fn`, `method_call_on_diverging_infer_var`, `mismatched_lifetime_syntaxes`, `misplaced_diagnostic_attributes`, `missing_abi`, `missing_gpu_kernel_export_name`, `mixed_script_confusables`, `named_arguments_used_positionally`, `non_contiguous_range_endpoints`, `non_fmt_panics`, `non_local_definitions`, `non_shorthand_field_patterns`, `noop_method_call`, `opaque_hidden_inferred_bound`, `overlapping_range_endpoints`, `private_bounds`, `private_interfaces`, `ptr_to_integer_transmute_in_consts`, `recursion_depth_exceeding_limit`, `refining_impl_trait_internal`, `refining_impl_trait_reachable`, `renamed_and_removed_lints`, `repeated_reprs`, `repr_c_enums_larger_than_int`, `rtsan_nonblocking_async`, `self_constructor_from_outer_item`, `semicolon_in_expressions_from_non_local_macros`, `special_module_name`, `stable_features`, `static_mut_refs`, `suspicious_double_ref_op`, `suspicious_runtime_symbol_definitions`, `tail_call_track_caller`, `trivial_bounds`, `type_alias_bounds`, `tyvar_behind_raw_pointer`, `uncommon_codepoints`, `unconditional_recursion`, `uncovered_param_in_projection`, `unfulfilled_lint_expectations`, `ungated_async_fn_track_caller`, `unknown_diagnostic_attributes`, `unknown_lints`, `unnameable_test_items`, `unnecessary_transmutes`, `unpredictable_function_pointer_comparisons`, `unreachable_cfg_select_predicates`, `unstable_name_collisions`, `unstable_syntax_pre_expansion`, `unsupported_calling_conventions`, `unused_allocation`, `unused_associated_type_bounds`, `unused_comparisons`, `unused_features`, `unused_visibilities`, `useless_ptr_null_checks`, `uses_power_alignment` | `cargo check` | not looked at one by one: most need types, or are about a build's flags |
+| `ambiguous_derive_helpers`, `ambiguous_glob_imported_traits`, `ambiguous_glob_reexports`, `ambiguous_import_visibilities`, `ambiguous_panic_imports`, `ambiguous_wide_pointer_comparisons`, `anonymous_parameters`, `array_into_iter`, `asm_sub_register`, `async_fn_in_trait`, `bad_asm_style`, `bare_trait_objects`, `boxed_slice_into_iter`, `break_with_label_and_loop`, `c_void_returns`, `clashing_extern_declarations`, `coherence_leak_check`, `confusable_idents`, `const_evaluatable_unchecked`, `const_item_interior_mutations`, `const_item_mutation`, `dangling_pointers_from_locals`, `dangling_pointers_from_temporaries`, `deprecated_where_clause_location`, `double_negations`, `drop_bounds`, `dropping_copy_types`, `dropping_references`, `duplicate_macro_attributes`, `dyn_drop`, `exported_private_dependencies`, `float_literal_f32_fallback`, `for_loops_over_fallibles`, `forbidden_lint_groups`, `forgetting_copy_types`, `forgetting_references`, `function_casts_as_integer`, `function_item_references`, `hidden_glob_reexports`, `improper_ctypes`, `improper_ctypes_definitions`, `improper_gpu_kernel_arg`, `incomplete_features`, `inline_no_sanitize`, `integer_to_ptr_transmutes`, `internal_eq_trait_method_impls`, `internal_features`, `invalid_doc_attributes`, `invalid_from_utf8`, `invalid_nan_comparisons`, `invalid_value`, `irrefutable_let_patterns`, `large_assignments`, `late_bound_lifetime_arguments`, `linker_messages`, `malformed_diagnostic_attributes`, `malformed_diagnostic_filters`, `malformed_diagnostic_format_literals`, `map_unit_fn`, `method_call_on_diverging_infer_var`, `mismatched_lifetime_syntaxes`, `misplaced_diagnostic_attributes`, `missing_abi`, `missing_gpu_kernel_export_name`, `mixed_script_confusables`, `named_arguments_used_positionally`, `non_contiguous_range_endpoints`, `non_fmt_panics`, `non_local_definitions`, `non_shorthand_field_patterns`, `noop_method_call`, `opaque_hidden_inferred_bound`, `overlapping_range_endpoints`, `partial_stack_protector`, `private_bounds`, `private_interfaces`, `ptr_to_integer_transmute_in_consts`, `recursion_depth_exceeding_limit`, `refining_impl_trait_internal`, `refining_impl_trait_reachable`, `renamed_and_removed_lints`, `repeated_reprs`, `repr_c_enums_larger_than_int`, `rtsan_nonblocking_async`, `self_constructor_from_outer_item`, `semicolon_in_expressions_from_non_local_macros`, `special_module_name`, `stable_features`, `static_mut_refs`, `suspicious_double_ref_op`, `suspicious_runtime_symbol_definitions`, `tail_call_track_caller`, `trivial_bounds`, `type_alias_bounds`, `tyvar_behind_raw_pointer`, `uncommon_codepoints`, `unconditional_recursion`, `uncovered_param_in_projection`, `unevaluated_default_field_value`, `unfulfilled_lint_expectations`, `ungated_async_fn_track_caller`, `unknown_diagnostic_attributes`, `unknown_lints`, `unnameable_test_items`, `unnecessary_transmutes`, `unpredictable_function_pointer_comparisons`, `unreachable_cfg_select_predicates`, `unstable_name_collisions`, `unstable_syntax_pre_expansion`, `unsupported_calling_conventions`, `unused_allocation`, `unused_associated_type_bounds`, `unused_comparisons`, `unused_features`, `unused_visibilities`, `useless_ptr_null_checks`, `uses_power_alignment` | `cargo check` | not looked at one by one: most need types, or are about a build's flags |
 
 What rustc has at deny by default is `cargo check`'s too. An attribute, `[lints.rust]` and the groups `nonstandard_style`, `unused`, `rust_2018_idioms` and
 `rust_2021_compatibility` set the levels of the first row as they do for rustc.
@@ -1167,7 +1167,7 @@ without:
     `file!`, `line!`;
   - a link to a method of a raw pointer, which rustdoc refuses by its own rule;
   - an example, test or benchmark with `doc = true`, which `cargo doc` documents and nagz doesn't;
-  - a link that rustdoc 1.100.1 crashes on: in the docs of an `extern` block, which it gives to each item in the block, when
+  - a link that rustdoc 1.101.0 crashes on: in the docs of an `extern` block, which it gives to each item in the block, when
     private items aren't documented and no other docs in the module have the link, or in the `#[deprecated]` note of a glob
     `pub use` of another crate's module (rustdoc gets through it when that crate is in the workspace; nagz says this too);
   - in an impl inside a body, a link that names something else there than in the module around it, or docs with a link when
@@ -1177,7 +1177,7 @@ without:
     says, and off in what links to it.
 
 `tests/doclinks.rs` compares it with rustdoc in both passes on the shapes of links and docs in `tests/doc-links-workspace`:
-the 422 findings of the public pass and the 467 with private items are the same (2026-12-20, rustdoc 1.100.1). Among them
+the 422 findings of the public pass and the 456 with private items are the same (2027-01-02, rustdoc 1.101.0). Among them
 is each kind of item that is hidden or private where it is written and shown by a `use`, or not shown. A shape that isn't
 there can differ. What it doesn't do:
 
@@ -1199,7 +1199,7 @@ there can differ. What it doesn't do:
 - give `stringify!` in a `#[doc = ..]` the exact spaces rustc does: a link to a path from it isn't seen;
 - take `--features`, `--target` or `--base`, or follow `build.target` of cargo's configuration: it checks the default
   features on the host;
-- follow the rules of each rustdoc version: they are 1.100.1's.
+- follow the rules of each rustdoc version: they are 1.101.0's.
 
 Run on 2026-12-20, an Apple M3 Max with 16 cores and 128 GB, shared with other work (1-minute load 14 to 20), `CARGO_BUILD_JOBS=6`,
 simee at the pin with its toolchain (1.99.1), dependencies already checked, one run each, `/usr/bin/time -l`. `cargo doc` is
@@ -1426,11 +1426,11 @@ clippy looks at the code after expansion. Of a macro of the same crate it report
 for all calls; others only in what the call gives, and nothing in what a definition writes. nagz does the same for the calls of a
 file's own `macro_rules!` (`src/expansion.rs`) and of those of the crate's other files (below), for the lints that `Lint::within` in `src/lints.rs` names:
 
-- **`Written`** and `OneOf` (141 lints, `allow_attributes`, `integer_division`, `question_mark_used` and `unsafe_code` among them): in the definition and in what the call gives. With `OneOf`, such as `needless_lifetimes` and
+- **`Written`** and `OneOf` (142 lints, `allow_attributes`, `integer_division`, `question_mark_used` and `unsafe_code` among them): in the definition and in what the call gives. With `OneOf`, such as `needless_lifetimes` and
   `suboptimal_flops`, nothing that the two write together: clippy has nothing for `<$t>::min_value()`, or nagz can't tell. For `mixed_read_write_in_expression` that is the statement with the read and the write: a definition's `x` isn't the call's. For `enum_variant_names` and `struct_field_names` it is the whole type, and for `path_statements` the whole statement.
 - **`OfFunction`** (`collection_is_never_read`, `exit`, `float_cmp_const` and `tuple_array_conversions`): the same, where the call writes the function around it too: what comes after the call may read what it makes, and `main` may call `exit`.
 - **`InBlock`** (`items_after_statements`): the same, where the item and the block around it are both the definition's or both the call's. clippy stops at the first item of a block that isn't.
-- **`Given`** (124 lints, `collapsible_if`, `infinite_loop`, `unreadable_literal` and `unwrap_used` among them): only in what the call gives and the macro keeps in one piece. Of the type of a field, where the call gives the whole field.
+- **`Given`** (126 lints, `collapsible_if`, `infinite_loop`, `unreadable_literal` and `unwrap_used` among them): only in what the call gives and the macro keeps in one piece. Of the type of a field, where the call gives the whole field.
 - **`AtBothEnds`** (`too_long_first_doc_paragraph`): the same as `Written`, where the definition wrote both ends of the item or the call did. clippy takes a definition's `$vis struct A;` for a proc macro's.
 - **`InFunction`** (`needless_return`) and `GivenWhole` (`too_many_arguments`, `unused_async_trait_impl` with its `impl`, and `as_pointer_underscore` with its cast): the same, where the call gives the function (or the closure or `async` block) too. What comes after a call isn't in what it writes,
   so a `return` at the end of that may be needed.
@@ -1448,9 +1448,11 @@ Some of `Given` are reported by clippy in a definition too, `as_conversions` and
 
 `missing_inline_in_public_items`, `exhaustive_enums` and `exhaustive_structs` ask what the crate exports, so they aren't in `Lint::within`: the outline that is made for
 them (`src/outline.rs`, `Reader::written`) has what a call of one of the file's own macros writes in the place of the call, in an `impl` or a trait too, and they report it as `Written` does.
-Seven more wait for the same and are in `Lint::within` too: `enum_variant_names`, `manual_non_exhaustive`, `missing_errors_doc`, `missing_safety_doc`, `too_long_first_doc_paragraph`, `unnecessary_safety_doc` and `upper_case_acronyms`
+Ten more wait for the crate too and are in `Lint::within`: `enum_variant_names`, `inherent_to_string`, `inherent_to_string_shadow_display`, `manual_non_exhaustive`, `missing_errors_doc`, `missing_safety_doc`, `module_inception`, `too_long_first_doc_paragraph`, `unnecessary_safety_doc` and `upper_case_acronyms`
 (`OF_CALLS` in `src/exported_items.rs`). Such an outline is made for them only of the files that define a macro and have a word that one of these lints is about, and the crate is asked again only where a macro
 wrote something that may be a finding. So what a crate may export is looked at when a macro of the same file writes it, and not when one of another file or a library does.
+`useless_attribute` has clippy's odd place for an attribute that a definition has: clippy looks for its line at the call, so the finding is where the attribute ends, and is there only when another `#[` is between that and
+the line of the call. Of a definition in another file there is none.
 `unused_async` is silent on a function that a call gives when something beside the call names it as a value, or when a module of a file of its own, or a macro that may load one, is beside the call.
 It is in `OF_CALLS` too, for the crate to take the finding back when a macro of another file that the file calls may name the function: one in the place of an item, of a macro of the same file.
 
@@ -1477,6 +1479,8 @@ braces: of code that it gives token by token nothing is said of those. `too_many
 5 more came by the same two (2027-01-01, 4 vCPU on Linux, clippy 1.100.1): `manual_non_exhaustive`, `missing_errors_doc`, `missing_safety_doc`, `too_long_first_doc_paragraph` and `unused_async`. With all the code in a macro, 4,230 crates, nagz has 197,232 of clippy's
 findings where it had 196,066, and 18 that clippy doesn't have where it had 24. The rules were chosen on seeds 12001 and 12002. With seed 424243, which none was chosen on, it has 50,282 in 1,101 crates where it had 50,110, and 180 that clippy doesn't have where it had 181. One of those is new:
 a `missing_safety_doc` on a function that two globs of a module give, where a macro writes one of the two.
+3 more came by the same two (2027-01-01, 4 vCPU on Linux, clippy 1.100.1): `inherent_to_string`, `module_inception` and `useless_attribute`. With all the code in a macro, 4,248 crates, nagz has 197,411 of clippy's findings where it had 197,232, and the same 18 that clippy doesn't have.
+With seed 31109, which no rule was chosen on, it has 49,501 in 1,101 crates where it had 49,466, and the same 134 that clippy doesn't have.
 What is outside of a call isn't in what it writes, so three things are asked of most lints where the call is, and where each call around it is: whether that is in a constant, for the lints that say nothing there; whether the file has a name that a lint takes for
 std's, such as an `Option` of its own (`Lint::names_of_std`); and whether it has the function or the constant that `let_underscore_untyped` and `non_snake_case` find named there. Some ask one thing more there (`src/syntax/around_calls.rs`): what a path starts at
 (`absolute_paths`), whether a call in a loop returns and whether the function around the loop does (`infinite_loop`), whether a pattern is a constant's name (`shadow_*`), whether a type of the file may have no value (`unused_async_trait_impl`), whether an `impl Debug` is around it (`use_debug`),
@@ -1484,7 +1488,7 @@ which items are beside it, as far as the module that it is in goes (`items_after
 whether what looks like a function is a method (`exit`, `only_used_in_recursion`, and the lints on a `Box`, an `Rc` or an `Arc` of a collection). The doc lints
 look at no docs that a call gives, though some agree on the fixtures: on real crates clippy reads docs of several lines that a macro is given in another way. The script takes each `clippy::msrv` out
 of the fixtures, as nagz expands nothing in a file that has one.
-`fixtures/seeded/expansions.rs.txt`, `expansions_of_functions.rs.txt`, `expansions_of_values.rs.txt`, `expansions_of_docs.rs.txt`, `expansions_by_place.rs.txt`, `expansions_beside_calls.rs.txt`, `expansions_of_exports.rs.txt` and `more_expansions.rs.txt` have the cases where a definition and a call write something together, `shared_macros.rs.txt` those of several files, `macros_by_path.rs.txt` those by a path.
+`fixtures/seeded/expansions.rs.txt`, `expansions_of_functions.rs.txt`, `expansions_of_values.rs.txt`, `expansions_of_docs.rs.txt`, `expansions_by_place.rs.txt`, `expansions_beside_calls.rs.txt`, `expansions_of_exports.rs.txt`, `expansions_of_names_and_attributes.rs.txt` and `more_expansions.rs.txt` have the cases where a definition and a call write something together, `shared_macros.rs.txt` those of several files, `macros_by_path.rs.txt` those by a path.
 
 A call is expanded when it is by the macro's name alone, after the definition and in its scope, and nothing else in the file has the name, or when a path names the macro (below).
 The levels are those at the call and in what the macro writes, and it is test code (`allow-unwrap-in-tests` and its kin) by what is around it in both: a `#[cfg(test)]` on the call itself is gone with the call, as clippy has it (#42). What a call in there that isn't expanded makes of its arguments isn't known, so those may be a test where only a test build has the call. What nagz isn't sure of it leaves alone, without a word: a rule with
@@ -1547,7 +1551,7 @@ forced on), this added 463 findings in 29 crates and took none away. Clippy 1.10
 Clippy has 1,677 of them, and the other 226 are in code that its build left out. The 29 that came after those added 1,003 in 30 of the 200 and took none away: clippy has 851 of them. Of the other 152,
 105 are in `serde`'s copy of files that clippy confirms in `serde_core`, and 47 in tests, benches and code under a `cfg` that its build left out. The 18 that came next (2026-12-31)
 added 171 in 23 of the 200, 164 of them `absolute_paths`, and took none away: clippy has 125 of them, and the other 46 are in tests, benches and code that its build left out. The 26 that came after those added 345 in 30 of
-121 popular crates, picked by hand from crates.io on 2026-12-31 (nagz refuses 3 of them), 339 of them `undocumented_unsafe_blocks`, and took none away: clippy has 287 of them. Of the other 58, 13 are in crates that didn't build here (`rkyv`, `http`, `subtle`), and the rest in tests and code under a `cfg` or a feature that its build left out. The 43 after those added 3 in 2 of the 200 most downloaded (2026-12-31; nagz refuses 4 of them) and took none away: clippy has 2, and the other is in a test that its build left out. The 10 after those added 52 in 16 of the 200 (2027-01-01), all of them `missing_trait_methods`, and took none away: clippy has 51 of them, and the other is in `serde`'s copy of a file where clippy confirms it in `serde_core`. The 5 after those added 12 in 6 of the 200 (2027-01-01; nagz refuses 4 of them, and `unicode-width` takes too long), 10 of them `missing_errors_doc` and 2 `too_long_first_doc_paragraph`, all of them clippy's, and took none away. Most crates take the same time as before; `winapi`, nearly all of whose code is in macros of one file, takes five times as long (2.0 s, then 10 s, with one thread).
+121 popular crates, picked by hand from crates.io on 2026-12-31 (nagz refuses 3 of them), 339 of them `undocumented_unsafe_blocks`, and took none away: clippy has 287 of them. Of the other 58, 13 are in crates that didn't build here (`rkyv`, `http`, `subtle`), and the rest in tests and code under a `cfg` or a feature that its build left out. The 43 after those added 3 in 2 of the 200 most downloaded (2026-12-31; nagz refuses 4 of them) and took none away: clippy has 2, and the other is in a test that its build left out. The 10 after those added 52 in 16 of the 200 (2027-01-01), all of them `missing_trait_methods`, and took none away: clippy has 51 of them, and the other is in `serde`'s copy of a file where clippy confirms it in `serde_core`. The 5 after those added 12 in 6 of the 200 (2027-01-01; nagz refuses 4 of them, and `unicode-width` takes too long), 10 of them `missing_errors_doc` and 2 `too_long_first_doc_paragraph`, all of them clippy's, and took none away. The 3 after those added none and took none away in 199 of the 200 (2027-01-01; `unicode-width` takes too long), so they rest on the fixtures alone. Most crates take the same time as before; `winapi`, nearly all of whose code is in macros of one file, takes five times as long (2.0 s, then 10 s, with one thread).
 
 ### Which engine answers a lint
 
@@ -2112,6 +2116,7 @@ in the place of an item names it, and every file of the crate was found (`src/ga
 in bodies, where rustc takes an `impl` for a type outside too (`const _: () = { impl Display for S { .. } };`): each file of the crate that
 names the type is parsed for them, and for the macros called there with the type's name, but std's (`src/syntax/impls/written.rs`). An `impl`
 under a `cfg` takes the finding away in the builds that may have it: the one with `cfg(test)` and the one without it are asked apart, and so does a macro's call.
+A `#[test]` function around either counts as a `cfg(test)`: rustc leaves it out of the other build.
 `inherent_to_string_shadow_display` is the other way round (`Gate::Has`): it needs a `Display` that is sure to be the type's, beside it, in a body of the
 file, or in another module, whose path to the type the crate's pass follows, through aliases too, in each build by itself. An `impl` for a type of another module, named by a path, an import, a glob or an
 alias, waits for the crate too (`Gate::Elsewhere`): its pass finds the type in each build and reads the type's file for the `Display` beside it and for the derives

@@ -17,6 +17,7 @@ fn found(a: bool, b: u8, s: &S) {
     } else {
         None
     };
+
     let c = if a && !work() { Option::Some("a") } else { Option::None }; //~ clippy::if_then_some_else_none
     let c = if a { Some(s.a) } else { None }; //~ clippy::if_then_some_else_none
     let c = if a { Some(&s.b) } else { None }; //~ clippy::if_then_some_else_none
@@ -25,6 +26,7 @@ fn found(a: bool, b: u8, s: &S) {
     let c = if a { Some(1 + 1) } else { None }; //~ clippy::if_then_some_else_none
     let c = if a { Some(-1) } else { None }; //~ clippy::if_then_some_else_none
     let c = if a { Some((b, "a", [1, 2])) } else { None }; //~ clippy::if_then_some_else_none
+
     let c = if a { Some(b as u16) } else { None }; //~ clippy::if_then_some_else_none
     let c = if a { Some(|| value(1)) } else { None }; //~ clippy::if_then_some_else_none
     let c = if a { Some(Some(b)) } else { None }; //~ clippy::if_then_some_else_none
@@ -33,6 +35,7 @@ fn found(a: bool, b: u8, s: &S) {
     let c = if s.b.is_empty() { Some(b) } else { None }; //~ clippy::if_then_some_else_none
     let c = if a { Some(s.b.clone()) } else { None }; //~ clippy::if_then_some_else_none
     let c = if a { Some(b << 1) } else { None }; //~ clippy::if_then_some_else_none
+
     let c = if a { Some(b / 2) } else { None }; //~ clippy::if_then_some_else_none
     let c = if a { Some(2 / b) } else { None }; //~ clippy::if_then_some_else_none
     let c = if a { Some(S { a: 1, b: vec![] }) } else { None }; //~ clippy::if_then_some_else_none
@@ -41,6 +44,7 @@ fn found(a: bool, b: u8, s: &S) {
     let c = if a { Some({ work(); 1 }) } else { None }; //~ clippy::if_then_some_else_none
     let c = if a { Some(*&b) } else { None }; //~ clippy::if_then_some_else_none
     let c = if a { Some(0..b) } else { None }; //~ clippy::if_then_some_else_none
+
     let c = if a { let d = || { return 1; }; Some(d()) } else { None::<u8> }; //~ clippy::if_then_some_else_none
     let c = vec![if a { Some(1) } else { None }]; //~ clippy::if_then_some_else_none
     let c = if matches!(b, 1 | 2) { Some(1) } else { None }; //~ clippy::if_then_some_else_none

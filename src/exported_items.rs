@@ -34,9 +34,12 @@ pub(crate) fn every() -> impl Iterator<Item = Lint> {
 /// those on the items that a file writes itself, and the ones of [`outlines`] those on what its own macros write.
 pub(crate) const OF_CALLS: &[Lint] = &[
     Lint::EnumVariantNames,
+    Lint::InherentToString,
+    Lint::InherentToStringShadowDisplay,
     Lint::ManualNonExhaustive,
     Lint::MissingErrorsDoc,
     Lint::MissingSafetyDoc,
+    Lint::ModuleInception,
     Lint::TooLongFirstDocParagraph,
     Lint::UnnecessarySafetyDoc,
     Lint::UnusedAsync,
@@ -51,6 +54,8 @@ pub(crate) fn may_write_one(text: &str, on: &[Lint]) -> bool {
             Lint::ManualNonExhaustive => text.contains("()") || text.contains("hidden"),
             Lint::MissingErrorsDoc => text.contains("Result"),
             Lint::MissingSafetyDoc => may_need_safety_docs(text),
+            Lint::InherentToString | Lint::InherentToStringShadowDisplay => text.contains("to_string"),
+            Lint::ModuleInception => text.contains("mod"),
             Lint::TooLongFirstDocParagraph => text.contains("//") || text.contains("doc"),
             Lint::UnnecessarySafetyDoc => crate::safety_doc::names_safety(text),
             Lint::UnusedAsync => text.contains("async"),
@@ -409,6 +414,38 @@ mod tests {
         assert_eq!(of(&format!("($a:ident) => {{\n{docs}pub struct $a; }}"), "A"), at(&[2]));
         assert_eq!(of(&format!("($v:vis) => {{\n{docs}$v struct A; }}"), "pub"), at(&[]));
         assert_eq!(of("($($t:tt)*) => { $($t)* }", &format!("\n{docs}pub struct A;")), at(&[3]));
+    }
+
+    #[test]
+    fn a_module_that_a_call_gives_is_found_in_one_of_its_name() {
+        let of = |text: &str| lines(&format!("macro_rules! m {{ ($($t:tt)*) => {{ $($t)* }} }}\n{text}"), Lint::ModuleInception);
+        assert_eq!(of("mod a {\n m! { mod a {} }\n}\n"), at(&[3]));
+        assert_eq!(of("mod a {\n m! { mod b {} }\n}\nm! { mod c {} }\n"), at(&[]));
+        assert_eq!(of("m! { mod a {\n #[allow(clippy::module_inception)] mod a {}\n} }\n"), at(&[]));
+        // The name alone is the call's.
+        assert_eq!(of("macro_rules! n { ($a:ident) => { mod $a {} } }\nmod a {\n n!(a);\n}\n"), at(&[]));
+        let files = [("src/lib.rs", "mod a;\n"), ("src/a.rs", "macro_rules! m { ($i:item) => { $i } }\nm! { mod a {} }\n")];
+        assert_eq!(found(&files, Lint::ModuleInception), ["src/a.rs:2"]);
+    }
+
+    #[test]
+    fn a_to_string_that_a_call_gives_is_found_where_the_type_has_no_display() {
+        let of = |rules: &str, text: &str| {
+            let given = "macro_rules! m { ($($t:tt)*) => { $($t)* } }";
+            lines(&format!("{given}{rules}\npub struct A;\n{text}"), Lint::InherentToString)
+        };
+        let method = "pub fn to_string(&self) -> String { a() }";
+        assert_eq!(of("", &format!("impl A {{ m! {{ {method} }} }}\n")), at(&[3]));
+        assert_eq!(of("", &format!("m! {{ impl A {{ {method} }} }}\n")), at(&[3]));
+        // The definition's has none.
+        assert_eq!(of(&format!(" macro_rules! n {{ ($a:ident) => {{ impl $a {{ {method} }} }} }}"), "n!(A);\n"), at(&[]));
+        // Another `String`, and a `Display` that a macro of the file writes for what a call names.
+        assert_eq!(of("", &format!("m! {{ impl A {{ {method} }} }}\nstruct String;\n")), at(&[]));
+        let shown = " macro_rules! n { ($a:ident) => { impl std::fmt::Display for $a {} } }";
+        assert_eq!(of(shown, &format!("m! {{ impl A {{ {method} }} }}\nn!(A);\n")), at(&[]));
+        // One that calls another may have it from that.
+        let calls = " macro_rules! n { ($a:ident) => { unknown!($a); } }";
+        assert_eq!(of(calls, &format!("m! {{ impl A {{ {method} }} }}\nn!(A);\n")), at(&[]));
     }
 
     #[test]

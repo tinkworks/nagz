@@ -73,6 +73,17 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
     }
 }
 
+/// The methods of `item`, an inherent `impl`, that are a `to_string` and that a macro's call gives. What that writes doesn't show whether the `String` is
+/// the prelude's, so the crate says.
+pub(crate) fn to_string_by_a_call(item: &SyntaxNode, out: &mut Vec<Candidate>) {
+    let Some(imp) = ast::Impl::cast(item.clone()).filter(|i| i.trait_().is_none()) else { return };
+    let before = out.len();
+    constructors::to_string(&imp, out);
+    for candidate in &mut out[before..] {
+        candidate.asks = Some(Box::new(gated::Asks::Prelude("String".to_string())));
+    }
+}
+
 /// The methods of `item`, an inherent `impl`, that are a `to_string`, as far as its file says in which builds the type has a `Display`.
 /// What waits for the crate is a candidate.
 pub(super) fn to_string(item: &SyntaxNode, config: &Config, one_build: &OneBuild, sink: &mut Sink<'_>) {
@@ -221,6 +232,22 @@ fn cfgs_around(node: &SyntaxNode) -> Vec<String> {
     node.ancestors().flat_map(|n| cfgs(&n)).collect()
 }
 
+/// [`cfgs_around`], with a `test` for each `#[test]` on `node` or around it: rustc leaves such a function out of any other build.
+fn builds_around(node: &SyntaxNode) -> Vec<String> {
+    let of = |a: String| crate::source::predicate(&a).map(str::to_string).or_else(|| test_when(&a));
+    node.ancestors().flat_map(|n| own_attrs(&n)).filter_map(of).collect()
+}
+
+/// The predicate that `attribute` puts what it is on under by a `#[test]`, which a `cfg_attr` may give: only where its own predicate holds.
+fn test_when(attribute: &str) -> Option<String> {
+    if crate::source::is_test(attribute) {
+        return Some("test".to_string());
+    }
+    let (when, given) = crate::source::cfg_attr(attribute)?;
+    let test = given.into_iter().find_map(test_when)?;
+    Some(format!("any({test},not({when}))"))
+}
+
 /// May the build here with `cfg(test)`, or without it, as `test` says, have what is under all of `cfgs`? A feature or a name that something
 /// else may set is one that it may have.
 pub(crate) fn may_be_there(cfgs: &[String], test: bool, config: &Config) -> bool {
@@ -314,7 +341,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
             "a type of another module that has parameters, that a macro writes, or of whose name its file has an alias too; an alias of `String`; a \
              `String` where a glob may give the name: one of another crate, or of a module that has one or calls a macro in the place of an item, but for a `macro_rules!` of its file that is seen to write no type and no `use`; a type with a derive that isn't std's or serde's, or an attribute that may \
              be a macro, which may give it a `Display`; a type whose `Display` is in a body of another module, or is written by a macro; a method in an `impl` for an alias that has parameters; an `impl` in a body for a type outside of it; one in a body where a glob may give the name `String`, whatever it gives; a type with parameters beside such a glob, where it or an alias that leads to it is under a `cfg` that the `impl` isn't under; a type under a `cfg` whose name an import has too, with the `Display` beside it; one that has generic \
-             parameters and a `Display`; a type or a `Display` under a `cfg` that isn't known to be on or off here; a type with the last name of one that has a `Display` elsewhere in the crate, or that a call of a macro names; a crate with a \
+             parameters and a `Display`; a type or a `Display` under a `cfg` that isn't known to be on or off here; a type with the last name of one that has a `Display` elsewhere in the crate, or that a call of a macro names, but for a `macro_rules!` of its file where neither that nor the call names the trait or calls another macro; a method that a call gives a macro of another file or crate; a crate with a \
              file that isn't found, or whose macros may load one from anywhere"
         }
         Lint::ManualAsyncFn => {

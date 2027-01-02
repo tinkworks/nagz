@@ -516,7 +516,7 @@ fn a_new_member_adds_what_is_said_of_its_own_manifest_alone() {
 /// the new member has it at another level: then it is shown at both, as a change says how many a place has and not which.
 #[test]
 fn a_new_member_adds_what_is_said_of_the_root_s_manifest_only_at_a_level_of_its_own() {
-    let root = "[workspace]\nmembers = [\"crates/*\"]\n[workspace.lints.clippy]\npedantic = \"warn\"\ntodo = \"allow\"\n";
+    let root = "[workspace]\nmembers = [\"crates/*\"]\n[workspace.lints.rust]\nunused = \"warn\"\ndead_code = \"allow\"\n";
     let package = |name: &str| {
         let manifest = format!("[package]\nname = \"{name}\"\n[lints]\nworkspace = true\n");
         (PathBuf::from(format!("crates/{name}/Cargo.toml")), manifest)

@@ -90,7 +90,7 @@ pub(crate) fn of(lint: Lint) -> &'static str {
         Lint::ItemsAfterTestModule => {
             "an item that a macro writes after the module, which clippy takes for a reason to say nothing (a macro call there makes this say \
              nothing too, whatever it writes); a module under a `cfg` for a `feature` that is off, which makes this say nothing; a `cfg_attr` that \
-             gives a derive or a test under a predicate that isn't known here, which does too: `target_feature`, a `feature` that only \
+             gives a test under a predicate that isn't known here, which does too: `target_feature`, a `feature` that only \
              some builds of the package have, a target of `CARGO_BUILD_TARGET` that differs from this machine in it; a module whose \
              `cfg(test)` a `cfg_attr` gives under such a predicate, which makes this say nothing of it and of a later test module; a test module \
              under a `cfg` with such a predicate, which makes this say nothing of a later one that is clippy's first where the build here leaves the \
@@ -117,7 +117,7 @@ pub(crate) fn of(lint: Lint) -> &'static str {
             )
         }
         Lint::ModuleInception => {
-            "a module that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; a `mod` in a function's \
+            "a module that a call gives a macro of another file or crate, but for two that it gives in a body, and one that it gives a macro of the file and that has a file of its own; a `mod` in a function's \
              body that loads a file"
         }
         Lint::MutFromRef => {

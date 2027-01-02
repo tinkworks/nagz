@@ -93,11 +93,10 @@ pub(crate) fn candidates(item: &SyntaxNode, config: &Config, out: &mut Vec<Candi
     if config.on.has(Lint::RedundantPubCrate) {
         seen_by_the_root(item, out);
     }
-    if config.on.has(Lint::ModuleNameRepetitions)
-        && may_export_member(item)
-        && let Some((name, start)) = name_of(item).filter(|(name, _)| name != "_")
-    {
-        out.push(candidate(Lint::ModuleNameRepetitions, item, start, String::new(), Via::Placed(Placed::Named(name))));
+    if config.on.has(Lint::ModuleNameRepetitions) && may_export_member(item) {
+        for (name, start) in names_of(item).into_iter().filter(|(name, _)| name != "_") {
+            out.push(candidate(Lint::ModuleNameRepetitions, item, start, String::new(), Via::Placed(Placed::Named(name))));
+        }
     }
     if config.on.has(Lint::MultipleInherentImpl) {
         let message = || "multiple implementations of this structure".to_string();
@@ -409,19 +408,28 @@ fn declared(krate: &Crate<'_>, m: usize) -> Option<(usize, usize)> {
 
 // --- module_name_repetitions ---
 
-/// The name that `item` has in its module, and where that is. A `use` has one where it is of one name and has no braces.
+/// The names that `item` has in its module, and where they are: one, or those of the trees of a `use`.
+fn names_of(item: &SyntaxNode) -> Vec<(String, TextSize)> {
+    let Some(of) = ast::Use::cast(item.clone()) else { return name_of(item).into_iter().collect() };
+    // Of a glob nothing is known, and clippy takes a `self` in braces for a name that is `self`.
+    let trees = of.syntax().descendants().filter_map(ast::UseTree::cast);
+    let single = trees.filter(|t| t.use_tree_list().is_none() && t.star_token().is_none());
+    let name = |t: ast::UseTree| match t.rename() {
+        Some(rename) => rename.name().map(|n| name_at(n.syntax())),
+        None => Some(name_at(t.path()?.segment()?.name_ref()?.syntax())),
+    };
+    single.filter_map(name).collect()
+}
+
+fn name_at(name: &SyntaxNode) -> (String, TextSize) {
+    (bare(&name.text().to_string()), name.text_range().start())
+}
+
+/// The name that `item`, which is no `use`, has in its module, and where that is.
 fn name_of(item: &SyntaxNode) -> Option<(String, TextSize)> {
-    let of = |name: &SyntaxNode| (bare(&name.text().to_string()), name.text_range().start());
+    let of = name_at;
     let renamed = |rename: ast::Rename| rename.name().map_or_else(|| ("_".to_string(), item.text_range().start()), |n| of(n.syntax()));
     match item.kind() {
-        SyntaxKind::USE => {
-            let tree = ast::Use::cast(item.clone())?.use_tree()?;
-            if tree.use_tree_list().is_some() || tree.star_token().is_some() {
-                return None;
-            }
-            let last = || Some(of(tree.path()?.segment()?.name_ref()?.syntax()));
-            tree.rename().map(renamed).or_else(last)
-        }
         SyntaxKind::EXTERN_CRATE => {
             let krate = ast::ExternCrate::cast(item.clone())?;
             krate.rename().map(renamed).or_else(|| Some(of(krate.name_ref()?.syntax())))
@@ -966,7 +974,10 @@ mod tests {
             ("fn foo_a() {}", 0),
             ("pub(crate) fn foo_a() {}", 0),
             ("pub use std::mem::swap as foo_swap;", 1),
-            ("pub use std::mem::{swap as foo_swap};", 0),
+            ("pub use std::mem::{swap as foo_swap};", 1),
+            ("pub use std::{mem::{swap as foo_swap, take as my_foo, replace as _, *}, fmt::{self as foo_fmt, Debug}};", 3),
+            ("pub use crate::foo_a::{self};", 0),
+            ("pub(crate) use std::mem::{swap as foo_swap};", 0),
         ] {
             assert_eq!(of("foo", item), count, "{item}");
         }

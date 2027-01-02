@@ -276,7 +276,8 @@ const BORROWS_ARGUMENTS: &[&str] = &[
 ];
 
 /// Does the macro `name` hand on each value that it is given as one of its own expressions, as those of std's and the usual loggers do?
-/// clippy then finds no `panic!` or the like that is the whole of one: `vec![todo!()]`, but not `vec![Some(todo!())]`. It does find a `dbg!`.
+/// clippy's `panic_in_result_fn` then finds no `assert!` or the like that is the whole of one: `vec![assert!(a)]`, but not
+/// `vec![{ assert!(a); 1 }]`. It does find a `dbg!`, a `todo!` or a `panic!` there.
 fn hands_on_values(name: &str) -> bool {
     BORROWS_ARGUMENTS.contains(&name) || takes_a_pattern(name) || matches!(name, "dbg" | "try" | "vec")
 }
@@ -851,7 +852,7 @@ impl Arguments {
                     Parsed::Body => false,
                     Parsed::WithErrors => is_before_an_arrow(&node) || (borrows && node.kind() == SyntaxKind::ARRAY_EXPR),
                 },
-                Lint::Panic | Lint::PanicInResultFn | Lint::Todo | Lint::Unimplemented | Lint::Unreachable => {
+                Lint::PanicInResultFn => {
                     let expression = node.parent().filter(|p| p.kind() == SyntaxKind::MACRO_EXPR);
                     hands_on_values(&self.name) && expression.is_some_and(|e| is_whole_argument(&e))
                 }

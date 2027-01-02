@@ -90,6 +90,8 @@ pub(crate) enum Gate {
     Expands { name: String, public: bool },
     /// The item that is `back` items earlier, by where it is among the crate's modules ([`crate::private_items`]).
     Placed { back: usize, placed: Placed },
+    /// A module, by its name, that a macro's call gives: a finding in a module of that name.
+    InOneNamed(String),
 }
 
 /// A macro that is called.
@@ -146,6 +148,8 @@ pub(crate) enum Via {
     Expands { name: String, public: bool },
     /// As in [`Gate`].
     Placed(Placed),
+    /// As in [`Gate`].
+    InOneNamed(String),
 }
 
 /// What a type, by its path from the module of the item, is to be if a finding is to be one.
@@ -333,6 +337,7 @@ pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Li
             | Via::ByMacro(_)
             | Via::Jumps(_)
             | Via::Expands { .. }
+            | Via::InOneNamed(_)
             | Via::Placed(_) => true,
             Via::Never | Via::Entry(_) => false,
         };
@@ -500,9 +505,7 @@ pub(crate) fn check<'w>(
                 *by_macro.entry(place).or_insert(true) &= taken;
                 continue;
             }
-            if let Gate::Entry(path) = &p.gate
-                && !crate::main_recursion::is_the_entry(krate, names(), m, path, read)
-            {
+            if is_by_another_name(krate, config, (p, m), &|path| crate::main_recursion::is_the_entry(krate, names(), m, path, read)) {
                 continue;
             }
             // A name that some file may use as a value, or a crate whose files can't all be read, keeps it from being a finding, in each
@@ -568,6 +571,15 @@ pub(crate) fn check<'w>(
             }
             report(p, module, levels, &p.message, out);
         }
+    }
+}
+
+/// Is `p`, of the module `m`, of a name that makes it no finding: a call of what isn't the crate's entry, or a module in one of another name?
+fn is_by_another_name(krate: &Crate<'_>, config: &Config, (p, m): (&Pending, usize), is_the_entry: &dyn Fn(&[String]) -> bool) -> bool {
+    match &p.gate {
+        Gate::Entry(path) => !is_the_entry(path),
+        Gate::InOneNamed(name) => !crate::item_names::is_a_finding_in(krate, m, name, config),
+        _ => false,
     }
 }
 
@@ -761,8 +773,15 @@ impl<'k, 't, 'a> Implementations<'k, 't, 'a> {
         let hidden = tree.hidden(krate, true, false)?;
         let beside: Option<Vec<_>> = hidden.files().filter(|f| !own.contains_key(f)).map(|f| texts.read(f).map(Cow::into_owned)).collect();
         let (mut written, mut words, mut renamed) = (BTreeSet::new(), Vec::new(), Renamed::new());
+        // What is in a body, which an outline has only for a file that may need safety docs, is read with the files ([`Written`]): that knows
+        // which of it is in a `#[test]` function.
+        let is_in_a_body = |m: &Module<'_>| {
+            let around = std::iter::successors(Some(m), |m| m.parent.map(|parent| &krate.modules[parent]));
+            around.take_while(|a| a.file == m.file).any(|a| a.block)
+        };
         for (module, item) in krate.modules.iter().flat_map(|m| m.items.iter().map(move |item| (m, item))) {
             match item {
+                Item::Implements { .. } | Item::Macro { .. } if is_in_a_body(module) => {}
                 Item::Implements { what, cfg, .. } => {
                     written.insert((what, texts_of(&module.attrs.cfg).chain(texts_of(cfg)).collect()));
                 }
