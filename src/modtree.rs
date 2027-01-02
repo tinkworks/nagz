@@ -949,13 +949,15 @@ impl Reading<'_> {
                     this.collect(list.items(), &around);
                     this.out.scopes.items.push(Scoped::Close { end });
                 };
-                for (path, cfg) in given.iter().filter(|_| is_followed) {
-                    enter(self, Some(path.clone()), vec![cfg.clone()]);
-                }
+                // Each way reads the items once more.
+                let way = |(path, cfg): &(String, String)| {
+                    (is_followed && self.again < MOST_AGAIN).then(|| enter(self, Some(path.clone()), vec![cfg.clone()]))
+                };
+                let followed = given.iter().map_while(way).count();
                 let had = self.out.mods.len() + self.out.in_macros.len() + self.out.made.len();
                 enter(self, own_path, given.iter().map(|(_, cfg)| format!("not({cfg})")).collect());
                 // One that loads nothing is as it was whatever its path.
-                self.out.cut |= !is_followed && self.out.mods.len() + self.out.in_macros.len() + self.out.made.len() > had;
+                self.out.cut |= followed < given.len() && self.out.mods.len() + self.out.in_macros.len() + self.out.made.len() > had;
             } else {
                 let unsaid = unsaid_here(around.unsaid, &here, here.attrs.len() - around.above.attrs.len());
                 self.out.scopes.items.push(Scoped::File { module: self.out.mods.len(), end, macro_use: its_own, sure });

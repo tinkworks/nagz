@@ -1605,7 +1605,7 @@ mod tests {
     fn work(text: &str) -> usize {
         let root = PathBuf::new();
         let outlines = HashMap::from([(root.clone(), outline(text, 2024))]);
-        let krate = Crate::walk(&root, &Attrs::default(), &outlines, &Memory::default());
+        let krate = Crate::walk(&root, &Attrs::default(), &outlines, &Memory::default(), &crate::krate::Cut::default());
         let names = Names::new(&krate);
         for (m, module) in krate.modules.iter().enumerate() {
             for item in module.items {

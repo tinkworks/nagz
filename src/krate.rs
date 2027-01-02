@@ -9,7 +9,7 @@ use crate::targets::Builds;
 use crate::work::step;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// A module, or a block with items in it.
 pub(crate) struct Module<'a> {
@@ -51,6 +51,26 @@ pub(crate) struct Load {
     pub(crate) own_levels: usize,
 }
 
+/// What the walks of a run left out: the files that a crate has in more files or ways than a walk follows, or whose modules are in more modules
+/// or ways. A walk is given the one of its run, which the report is made from ([`crate::needed::Whole::cut`]), so that none of them leaves
+/// something out unsaid.
+#[derive(Debug, Default)]
+pub(crate) struct Cut(Mutex<BTreeSet<PathBuf>>);
+
+impl Cut {
+    pub(crate) fn add(&self, file: &Path) {
+        let mut files = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !files.contains(file) {
+            files.insert(file.to_path_buf());
+        }
+    }
+
+    /// The files so far.
+    pub(crate) fn files(&self) -> BTreeSet<PathBuf> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Crate<'a> {
     /// The root first; a module before those in it, in source order.
@@ -59,9 +79,8 @@ pub(crate) struct Crate<'a> {
     pub(crate) loads: Vec<Load>,
     /// Files it loads that weren't in the outlines: it is whole when there are none.
     pub(crate) missing: BTreeSet<PathBuf>,
-    /// Files it loads that are in more files than a walk follows, which it lacks, and files whose modules are in more
-    /// modules, which it lacks. Those that it loads in more ways than [`MOST_WAYS`] too, or that have a module in more.
-    pub(crate) cut: BTreeSet<PathBuf>,
+    /// Whether it lacks something that [`Cut`] has.
+    is_cut: bool,
     /// Whether a macro that one of its files defines writes a glob.
     pub(crate) writes_globs: bool,
     /// Those of its files that have a `#[deprecated]`.
@@ -158,8 +177,8 @@ const MOST_WAYS: usize = 256;
 const MOST_AGAIN: usize = 1 << 18;
 
 impl<'a> Crate<'a> {
-    /// The crate of `root`, whose modules inherit `above`, from the outlines of its files.
-    pub(crate) fn walk(root: &'a Path, above: &Attrs, outlines: &'a HashMap<PathBuf, Outline>, files: &dyn Files) -> Crate<'a> {
+    /// The crate of `root`, whose modules inherit `above`, from the outlines of its files. What it lacks is in `cut`.
+    pub(crate) fn walk(root: &'a Path, above: &Attrs, outlines: &'a HashMap<PathBuf, Outline>, files: &dyn Files, cut: &Cut) -> Crate<'a> {
         let mut out = Crate::default();
         let Some(outline) = outlines.get(root) else {
             out.missing.insert(root.to_path_buf());
@@ -169,7 +188,8 @@ impl<'a> Crate<'a> {
         out.writes_globs = outline.writes_globs;
         out.own_macros.extend(outline.own_macros.iter().map(String::as_str));
         let dir = Dir::beside(root, None);
-        let mut walk = Walk { outlines, files, out, active: vec![root], around: 0, above: above.cfg.len(), ways: HashMap::new(), again: 0 };
+        let mut walk =
+            Walk { outlines, files, cut, out, active: vec![root], around: 0, above: above.cfg.len(), ways: HashMap::new(), again: 0 };
         walk.module(
             Place { file: root, name: "", parent: None, block: false, late: false },
             &outline.items,
@@ -204,7 +224,7 @@ impl<'a> Crate<'a> {
             let mut out_of_line = mods.filter(|(_, found)| found.items.is_none() && (tests || !found.attrs.test));
             out_of_line.any(|(i, _)| m.children.get(&i).is_none_or(Vec::is_empty))
         };
-        !self.missing.is_empty() || !self.cut.is_empty() || self.modules.iter().filter(|m| tests || !m.attrs.test).any(unloaded)
+        !self.missing.is_empty() || self.is_cut || self.modules.iter().filter(|m| tests || !m.attrs.test).any(unloaded)
     }
 
     /// The builds that may have the file of `module`, and how many of the first of its `cfg`s don't say that a build lacks it: those
@@ -232,6 +252,7 @@ struct Place<'a> {
 struct Walk<'a, 'f> {
     outlines: &'a HashMap<PathBuf, Outline>,
     files: &'f dyn Files,
+    cut: &'f Cut,
     out: Crate<'a>,
     /// The files being loaded: rustc refuses one that loads itself.
     active: Vec<&'a Path>,
@@ -254,6 +275,12 @@ fn may_load(items: &[Item]) -> bool {
 }
 
 impl<'a> Walk<'a, '_> {
+    /// Something of `file` is left out.
+    fn leave_out(&mut self, file: &Path) {
+        self.out.is_cut = true;
+        self.cut.add(file);
+    }
+
     /// Whether the items `items` of `file`, the whole file's or those of a module in braces, are walked once more. The first time they always
     /// are. Else that is noted, whatever they have: what is above them, and who may name them, can differ from way to way.
     fn may_walk(&mut self, file: &Path, items: &[Item]) -> bool {
@@ -265,8 +292,8 @@ impl<'a> Walk<'a, '_> {
             self.again += 1 + items.len();
         }
         let may = *ways == 1 || (*ways <= MOST_WAYS && self.again <= MOST_AGAIN);
-        if !may && !self.out.cut.contains(file) {
-            self.out.cut.insert(file.to_path_buf());
+        if !may {
+            self.leave_out(file);
         }
         may
     }
@@ -291,7 +318,7 @@ impl<'a> Walk<'a, '_> {
         self.out.modules.push(module);
         let deeper = items.iter().any(|item| matches!(item, Item::Block { .. } | Item::Mod(_)));
         if deeper && self.around >= DEEPEST_MODULE {
-            self.out.cut.insert(file.to_path_buf());
+            self.leave_out(file);
             self.out.modules[me].end = self.out.modules.len();
             return me;
         }
@@ -381,7 +408,7 @@ impl<'a> Walk<'a, '_> {
             return None;
         }
         if self.active.len() > DEEPEST {
-            self.out.cut.insert(file.clone());
+            self.leave_out(file);
             return None;
         }
         if !self.may_walk(file, &outline.items) {

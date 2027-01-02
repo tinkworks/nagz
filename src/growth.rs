@@ -121,3 +121,54 @@ fn a_cut_summary_is_not_kept() {
     cache.insert_summary("cut".to_string(), cut);
     assert_eq!((cache.summary("whole"), cache.summary("cut")), (Some(&whole), None));
 }
+
+/// The second walk of a crate has what its macros write, and what one of the lints asks for, beside what the first has.
+#[test]
+fn a_limit_is_said_of_every_walk() {
+    let own = |n: usize| many(n, |i| format!("pub struct S{i} {{\n    pub a: u8,\n}}\n"));
+    let written = |n: usize| {
+        let all = many(n, |i| format!("pub unsafe fn f{i}() {{}} "));
+        format!("macro_rules! m {{\n    () => {{ {all} }};\n}}\nm!();\n")
+    };
+    for (lint, few, more) in [("exhaustive_structs", own(10), own(1_400)), ("missing_safety_doc", written(10), written(1_400))] {
+        for (m, is_more) in [(few, false), (more, true)] {
+            let ways = many(200, |i| format!("#[path = \"m.rs\"]\nmod a{i};\n"));
+            let lib = format!("#![deny(clippy::{lint})]\n{ways}#[path = \"m.rs\"]\npub mod last;\n");
+            let report = run(&lib, &[("src/m.rs".to_string(), m)]).1;
+            let has_one = report.findings.iter().any(|(_, finding)| finding.lint.name().ends_with(lint));
+            assert_eq!((is_cut(&report), has_one), (is_more, !is_more), "{lint}: {:?}", report.unchecked());
+        }
+    }
+}
+
+#[test]
+fn a_file_by_itself_is_checked_whole_or_not() {
+    let of = |n: usize| {
+        let paths = many(n, |i| format!("#[cfg_attr(feature = \"f{i}\", path = \"x{i}\")]\n"));
+        format!("{paths}pub mod a {{\n    mod b;\n    pub unsafe fn f() {{}}\n}}\n")
+    };
+    let lint = |n: usize| std::panic::catch_unwind(|| crate::lint_source(&of(n), &Config::default()).len());
+    assert!(lint(2).is_ok_and(|found| found > 0) && lint(300).is_err());
+}
+
+#[test]
+fn each_path_counts_toward_the_limit() {
+    let of = |n: usize| {
+        let paths = many(250, |i| format!("#[cfg_attr(feature = \"f{i}\", path = \"x{i}\")]\n"));
+        run(&format!("{paths}mod a {{\n{}}}\n", many(n, |i| format!("mod b{i};\n"))), &[])
+    };
+    of(1);
+    let ((_, whole), (few, _), (many, cut)) = (of(10), of(500), of(2_000));
+    assert!(!is_cut(&whole) && is_cut(&cut));
+    assert!(many[0] < few[0] * 2 && many[1] < few[1] * 2, "{few:?} {many:?}");
+}
+
+#[test]
+fn a_macro_s_path_is_looked_for_up_to_a_limit() {
+    for (n, is_more) in [(8, false), (9, true)] {
+        let lib =
+            "#[macro_export]\nmacro_rules! m {\n    () => {};\n}\n".to_string() + &many(n, |i| format!("#[path = \"m.rs\"]\nmod a{i};\n"));
+        let report = run(&lib, &[("src/m.rs".to_string(), "crate::m!();\n".to_string())]).1;
+        assert_eq!(is_cut(&report), is_more, "{:?}", report.unchecked());
+    }
+}

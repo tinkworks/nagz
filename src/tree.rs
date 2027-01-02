@@ -132,7 +132,7 @@ const UNREADABLE: &str = "it can't be read as UTF-8 text, or is a link that lead
 const UNLISTED: &str = "the directory can't be listed, and may hold a crate's files";
 const TOO_DEEP: &str = "its code nests too deep";
 const OUTSIDE: &str = "a crate loads it, and it is outside of the tree";
-const CUT: &str = "not in every way that its crates have it: more than 256 differ, or it is below more than 64 files or 128 modules";
+const CUT: &str = "not in every way that its crates have it: too many differ, or it is below more than 64 files or 128 modules";
 
 impl Report {
     /// Each path that wasn't checked, or not as clippy would have, and why. While there is one, no finding is not a clean
@@ -1135,7 +1135,7 @@ impl<'a> Libraries<'a> {
                         Some((found.under(&name, items.iter()), found.own.clone()))
                     }
                     Library::Outside(package) => {
-                        let found = self.dependencies.exports(*package, &may.suspects());
+                        let found = self.dependencies.exports(*package, &may.suspects(), &self.files.cut);
                         found.map(|found| (found.under(&name, items.iter()), found.own.clone()))
                     }
                 });
@@ -1227,8 +1227,9 @@ impl<'a> Libraries<'a> {
         let none = Features::new();
         let (files, on) = (self.files, self.features.get(dir).unwrap_or(&none));
         // On a worker, whose stack is deep enough for a parse.
-        let read =
-            |dir: &&Path| reexports::exports(dir, files, on, &|path| self.text(path), &|path, text| self.outline(path, text), suspects);
+        let read = |dir: &&Path| {
+            reexports::exports(dir, (files, &files.cut), on, &|path| self.text(path), &|path, text| self.outline(path, text), suspects)
+        };
         on_threads(&[dir], 1, read).pop().unwrap_or_default()
     }
 }
@@ -1432,22 +1433,15 @@ fn skips(skip: &[PathBuf], by_caller: usize, source: &Whole<'_>, files: &[&PathB
     skip.iter().enumerate().map(one).collect()
 }
 
-/// A report of what isn't in a file's own answer: what of a crate is cut, outside, refused or warned about, and the directories
+/// A report of what isn't in a file's own answer: what of a crate is outside, refused or warned about, and the directories
 /// that couldn't be listed. What is said of a file of `set_aside` isn't in it, nor is what only such files load, or a link in a
 /// `skip` that is a place for the targets of no member.
-fn without_findings<'s>(
-    source: &Whole<'_>,
-    packages: &Packages<'_>,
-    tree: &'s ModTree,
-    cut: impl Iterator<Item = &'s PathBuf>,
-    set_aside: &HashSet<PathBuf>,
-) -> Report {
+fn without_findings(source: &Whole<'_>, packages: &Packages<'_>, tree: &ModTree, set_aside: &HashSet<PathBuf>) -> Report {
     let shown = |path: &Path| path.strip_prefix(source.root()).unwrap_or(path).to_string_lossy().into_owned();
     let said = |of_packages: &BTreeSet<(PathBuf, String)>, of_files: &BTreeSet<(PathBuf, String)>| {
         let all = of_packages.iter().chain(of_files).filter(|(p, _)| !set_aside.contains(p));
         all.map(|(p, why)| (shown(p), why.clone())).collect::<Vec<_>>()
     };
-    let cut: BTreeSet<String> = cut.chain(tree.cut()).filter(|p| !set_aside.contains(*p)).map(|p| shown(p)).collect();
     let (unlisted, skipped): (Vec<_>, Vec<_>) = source.unlisted().iter().partition(|dir| may_hold_a_crate_s(dir, packages, tree));
     let [unlisted, skipped] = [unlisted, skipped].map(|dirs| dirs.into_iter().map(|p| shown(p)).collect());
     let a_member_s = |path: &Path| {
@@ -1458,7 +1452,6 @@ fn without_findings<'s>(
     let loaded = tree.outside().iter().filter(|(_, by)| !set_aside.contains(by)).map(|(path, _)| path);
     let outside = loaded.chain(&packages.outside).chain(links).collect::<BTreeSet<_>>();
     Report {
-        cut: cut.into_iter().collect(),
         unlisted,
         skipped,
         outside: outside.into_iter().map(|p| shown(p)).collect(),
@@ -1554,12 +1547,12 @@ pub(crate) fn lint_scoped(
     // Those of the first pass, of a file that isn't linted, and of one that is only read for the lints of its crate.
     let mut too_deep: BTreeSet<PathBuf> = deep.into_iter().collect();
     too_deep.extend(files.iter().zip(&read).filter(|(_, r)| r.as_ref().is_some_and(|r| r.too_deep)).map(|((path, _), _)| path.clone()));
-    let (found, cut, by_macro) =
+    let (found, by_macro) =
         metered("crate_lints", || crate_lints::lint_packages(&package_levels, &sources, outlines, source, cache, threads, &mut too_deep));
     let by_shared = shared.found(&files, &read, (&mut done, &is_linted), cache);
     // Every one in the packages read, not only in the files linted: a change to one file can be a finding in another.
     let crate_wide = by_file(found.into_iter().chain(by_shared).filter(|(path, _)| !set_aside.contains(path)), &shown);
-    let mut report = without_findings(source, &packages, &tree, cut.iter().chain(&shared.cut), &set_aside);
+    let mut report = without_findings(source, &packages, &tree, &set_aside);
     keep_summaries(&read, written, cache);
     // Without any crate, every file is linted by itself.
     let used = |i: usize| in_crates[i] || tree.is_empty() || tree.by_macros().contains_key(&files[i].0);
@@ -1598,7 +1591,14 @@ pub(crate) fn lint_scoped(
     let counted: Vec<&PathBuf> = files.iter().map(|(path, _)| path).filter(|p| !packages.skip.is_empty() && counts(p)).collect();
     report.unloaded = unloaded.iter().filter(|p| counts(p) && !set_aside.contains(*p)).map(|p| shown(p)).collect();
     report.skips = skips(&packages.skip, base.skip.len(), source, &counted, &set_aside);
-    (report, Elsewhere { guessed, by_macro, ..elsewhere })
+    (Report { cut: left_out(source, &tree, &set_aside), ..report }, Elsewhere { guessed, by_macro, ..elsewhere })
+}
+
+/// What of a crate the run has left out, once all of its walks are done: what the module tree lacks, and what the collector of the run has.
+fn left_out(source: &Whole<'_>, tree: &ModTree, set_aside: &HashSet<PathBuf>) -> Vec<String> {
+    let all: BTreeSet<PathBuf> = source.cut.files().into_iter().chain(tree.cut().iter().cloned()).collect();
+    let said = all.iter().filter(|p| !set_aside.contains(*p));
+    said.map(|p| p.strip_prefix(source.root()).unwrap_or(p).to_string_lossy().into_owned()).collect()
 }
 
 /// The crates that have the file `path`, whose package's configuration is at `at`, and whether any is seen to: when not, it is had as
@@ -2172,8 +2172,6 @@ struct Shared<'a> {
     called: HashSet<&'a Path>,
     /// The names that a file gives to its own macros and calls, where one of its `mod`s hands on another of the name.
     handed: HashMap<&'a Path, Vec<HandedOn>>,
-    /// The roots of the crates whose macros aren't known by every path ([`shared_macros::paths::Paths::cut`]).
-    cut: Vec<PathBuf>,
 }
 
 impl<'a> Shared<'a> {
@@ -2183,13 +2181,11 @@ impl<'a> Shared<'a> {
         read: &'a [Option<Read>],
         roots: &[PathBuf],
         summaries: &'a HashMap<PathBuf, Summary>,
-        source: &dyn Files,
+        source: &Whole<'_>,
         only: Option<&HashSet<&Path>>,
     ) -> Shared<'a> {
-        let mut out =
-            Shared { given: HashMap::new(), places: HashMap::new(), called: HashSet::new(), handed: HashMap::new(), cut: Vec::new() };
-        let (mut all, paths) = shared_macros::shared(files, roots, summaries, source);
-        out.cut = paths.cut();
+        let mut out = Shared { given: HashMap::new(), places: HashMap::new(), called: HashSet::new(), handed: HashMap::new() };
+        let (mut all, paths) = shared_macros::shared(files, roots, summaries, source, &source.cut);
         if all.is_empty() && paths.is_empty() {
             return out;
         }

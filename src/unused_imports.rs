@@ -2225,7 +2225,7 @@ fn asked<'k>(krate: &Crate<'k>, config: &Config) -> Vec<(usize, &'k Unused, bool
             }
         }
         // It is the same for all without attributes in a module.
-        let mut of_module: BTreeMap<Lint, bool> = BTreeMap::new();
+        let mut of_module: BTreeMap<Lint, [Option<bool>; 2]> = BTreeMap::new();
         for item in module.items {
             let Item::Unused(found) = item else { continue };
             let lint = found.kind.lint();
@@ -2237,10 +2237,12 @@ fn asked<'k>(krate: &Crate<'k>, config: &Config) -> Vec<(usize, &'k Unused, bool
             if found.leaves.iter().all(|leaf| named_under(krate, config, m, found, &leaf.under) == Named::Yes) {
                 continue;
             }
+            let mut own = [None; 2];
+            let [without_tests, in_any] = if found.attrs == Attrs::default() { of_module.entry(lint).or_default() } else { &mut own };
             let ask = || levels_in(krate, config, lint, module, &found.attrs, &|test| !test).is_empty();
-            let only_tests = if found.attrs == Attrs::default() { *of_module.entry(lint).or_insert_with(ask) } else { ask() };
+            let only_tests = *without_tests.get_or_insert_with(ask);
             let is_told = || found.leaves.iter().all(|leaf| leaf.tests);
-            if only_tests && (is_told() || levels_of(krate, config, lint, module, &found.attrs).is_empty()) {
+            if only_tests && (is_told() || *in_any.get_or_insert_with(|| levels_of(krate, config, lint, module, &found.attrs).is_empty())) {
                 continue;
             }
             out.push((m, found, only_tests));

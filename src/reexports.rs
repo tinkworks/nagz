@@ -9,7 +9,7 @@
 use crate::builds::Features;
 use crate::cfg;
 use crate::files::{Files, named_in};
-use crate::krate::Crate;
+use crate::krate::{Crate, Cut};
 use crate::manifest::{self, dependency_tables};
 use crate::modtree::inside;
 use crate::outline::{Attrs, Item, Mod, Outline, Use, Vis};
@@ -400,7 +400,7 @@ pub(crate) fn library_name(doc: &Table) -> Option<String> {
 /// `suspects` says which of its own items are asked for.
 pub(crate) fn exports<T: AsRef<str>>(
     dir: &Path,
-    files: &dyn Files,
+    (files, cut): (&dyn Files, &Cut),
     on: &Features,
     text: &dyn Fn(&Path) -> Option<T>,
     outline: &dyn Fn(&Path, &str) -> Outline,
@@ -412,7 +412,7 @@ pub(crate) fn exports<T: AsRef<str>>(
     // The files that hand nothing on: what they have of a name is their own, and they aren't parsed.
     let mut own: HashSet<PathBuf> = HashSet::new();
     let krate = loop {
-        let krate = Crate::walk(&lib.root, &Attrs::default(), &outlines, files);
+        let krate = Crate::walk(&lib.root, &Attrs::default(), &outlines, files, cut);
         let missing: Vec<PathBuf> = krate.missing.iter().filter(|p| !outlines.contains_key(*p)).cloned().collect();
         if missing.is_empty() {
             break krate;
@@ -728,7 +728,14 @@ mod tests {
         let files = Memory::new(all);
         let on: BTreeSet<String> = features.iter().map(ToString::to_string).collect();
         let text = |path: &Path| files.text(path);
-        exports(Path::new(""), &files, &on, &text, &|_, text| outline(text, 2024), &super::Suspects::default())
+        exports(
+            Path::new(""),
+            (&files, &crate::krate::Cut::default()),
+            &on,
+            &text,
+            &|_, text| outline(text, 2024),
+            &super::Suspects::default(),
+        )
     }
 
     /// What a library of `files` hands on of `Instant` and `sleep`, as `path = item`.

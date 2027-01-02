@@ -7,8 +7,9 @@ use crate::builds::NEVER;
 use crate::files::{Files, Memory, normalize};
 use crate::gated::ByMacro;
 use crate::hidden::Tree;
-use crate::krate::Crate;
+use crate::krate::{Crate, Cut};
 use crate::modtree::{Inherited, ModDecl};
+use crate::needed::Whole;
 use crate::outline::{Attrs, Item, Mod, Outline, Vis, may_have_path, may_need_safety_docs, outline};
 use crate::safety_doc::Site;
 use crate::source::predicate;
@@ -53,8 +54,8 @@ struct Root {
 }
 
 impl Root {
-    fn walk<'a>(&'a self, outlines: &'a HashMap<PathBuf, Outline>, files: &dyn Files) -> Crate<'a> {
-        let mut krate = Crate::walk(&self.target.root, &start(&self.target, &self.config), outlines, files);
+    fn walk<'a>(&'a self, outlines: &'a HashMap<PathBuf, Outline>, files: &Whole<'_>) -> Crate<'a> {
+        let mut krate = Crate::walk(&self.target.root, &start(&self.target, &self.config), outlines, files, &files.cut);
         krate.edition_2015 = self.target.edition_2015;
         krate.builds = self.target.builds;
         krate.entry = self.target.entry;
@@ -66,17 +67,17 @@ impl Root {
 
 /// The findings in every crate of `packages`, each once, by file. `sources` are the packages' files; one that a
 /// `#[path]` loads from elsewhere is read. `made` has the outlines that this run made already, by the files' keys:
-/// the cache gets the ones that are used, and `too_deep` the files that nest too deep for one. With the findings, the files that a crate has below more modules than a walk follows,
-/// and the places of the files' own `unused_async` and `single_element_loop` findings that a macro of their crates takes back.
+/// the cache gets the ones that are used, and `too_deep` the files that nest too deep for one. With the findings,
+/// the places of the files' own `unused_async` and `single_element_loop` findings that a macro of their crates takes back.
 pub(crate) fn lint_packages(
     packages: &[Package<'_>],
     sources: &[Source<'_>],
     made: HashMap<&str, Outline>,
-    files: &dyn Files,
+    files: &Whole<'_>,
     cache: &mut Cache,
     threads: usize,
     too_deep: &mut BTreeSet<PathBuf>,
-) -> (Vec<(PathBuf, Finding)>, BTreeSet<PathBuf>, HashSet<Place>) {
+) -> (Vec<(PathBuf, Finding)>, HashSet<Place>) {
     let scans = on_threads(sources, threads, |s| {
         std::str::from_utf8(s.bytes).map_or((false, false), |text| (may_need_safety_docs(text), may_have_path(text)))
     });
@@ -148,7 +149,7 @@ pub(crate) fn lint_packages(
         lint_crate(
             krate,
             &root.config,
-            &Start { root: &root.target.root, above: &above, files, outlines: &outlines },
+            &Start { root: &root.target.root, above: &above, files, cut: &files.cut, outlines: &outlines },
             &texts,
             &tree,
             &wanted,
@@ -157,7 +158,6 @@ pub(crate) fn lint_packages(
     for (key, of, scan) in texts.new_scans() {
         cache.insert_scan(key, of, scan);
     }
-    let cut = crates.into_iter().flat_map(|c| c.cut).collect();
     let (mut sites, mut duplicates) = (Vec::new(), Vec::new());
     let mut by_macro = ByMacro::new();
     for (of_one, found, more) in found {
@@ -177,7 +177,7 @@ pub(crate) fn lint_packages(
             out.push((path, f));
         }
     }
-    (out, cut, by_macro.into_iter().filter(|(_, taken)| *taken).map(|(place, _)| place).collect())
+    (out, by_macro.into_iter().filter(|(_, taken)| *taken).map(|(place, _)| place).collect())
 }
 
 /// Which of `candidates` are loaded by a crate of edition 2018 or later without a `pub mod` on the way: those where
@@ -187,7 +187,7 @@ pub(crate) fn not_in_pub_modules(
     packages: &[Package<'_>],
     sources: &[Source<'_>],
     made: &HashMap<&str, Outline>,
-    files: &dyn Files,
+    files: &Whole<'_>,
     cache: &mut Cache,
     threads: usize,
 ) -> (HashSet<PathBuf>, Vec<PathBuf>) {
@@ -201,7 +201,7 @@ pub(crate) fn not_in_pub_modules(
         dir.and_then(|d| packages.iter().find(|(p, _)| *p == d)).map_or(2024, |(_, config)| config.edition)
     };
     loop {
-        let crates: Vec<Crate<'_>> = roots.iter().map(|t| Crate::walk(&t.root, &Attrs::default(), &outlines, files)).collect();
+        let crates: Vec<Crate<'_>> = roots.iter().map(|t| Crate::walk(&t.root, &Attrs::default(), &outlines, files, &files.cut)).collect();
         let missing: BTreeSet<PathBuf> = crates.iter().flat_map(|c| &c.missing).filter(|p| !outlines.contains_key(*p)).cloned().collect();
         if missing.is_empty() {
             return (crates.iter().flat_map(private_files).collect(), too_deep);
@@ -233,8 +233,8 @@ fn private_files(krate: &Crate<'_>) -> HashSet<PathBuf> {
     out
 }
 
-/// The findings of a file that is a whole crate, `file` its parse.
-pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &Config, above: &Inherited) -> Vec<Finding> {
+/// The findings of a file that is a whole crate, `file` its parse. `None` where not all of its modules are walked.
+pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &Config, above: &Inherited) -> Option<Vec<Finding>> {
     let root = PathBuf::from("lib.rs");
     let one = crate::outline::outline_of(text, file);
     let demands = || {
@@ -243,19 +243,20 @@ pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &C
             || exported_items::may_write_one(text, exported_items::OF_CALLS)
     };
     if !may_need_safety_docs(text) && !waits_for_the_crate(&one.items) && !one.deprecates && !demands() {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let outlines = HashMap::from([(root.clone(), one)]);
     let files = Memory::new([(root.clone(), text.as_bytes().to_vec())]);
     let (cfgs, levels): (Vec<_>, Vec<_>) = above.attrs.iter().partition(|a| predicate(a).is_some());
     let cfg = cfgs.into_iter().filter_map(|a| predicate(a)).map(String::from).collect();
     let above = Attrs { levels: levels.into_iter().cloned().collect(), cfg, test: above.test, hidden: false };
-    let krate = Crate::walk(&root, &above, &outlines, &files);
+    let cut = Cut::default();
+    let krate = Crate::walk(&root, &above, &outlines, &files, &cut);
     let (texts, wanted) = (Texts::new(&files, None), OnceLock::new());
     let wanted = || wanted.get_or_init(|| Wanted::new(gated::unnamed(&krate, config)));
-    let start = Start { root: &root, above: &above, files: &files, outlines: &outlines };
+    let start = Start { root: &root, above: &above, files: &files, cut: &cut, outlines: &outlines };
     let (sites, duplicates, _) = lint_crate(&krate, config, &start, &texts, &Tree::new(&files, &texts), &wanted);
-    safety_doc::settle(sites).into_iter().chain(duplicates).map(|(_, f)| f).collect()
+    cut.files().is_empty().then(|| safety_doc::settle(sites).into_iter().chain(duplicates).map(|(_, f)| f).collect())
 }
 
 /// Whether `items` have a finding that waits for what the crate exports, or a module (`module_inception`, `inline_modules`):
@@ -274,6 +275,7 @@ struct Start<'a> {
     /// What its root inherits.
     above: &'a Attrs,
     files: &'a dyn Files,
+    cut: &'a Cut,
     /// The outlines that it was walked by.
     outlines: &'a HashMap<PathBuf, Outline>,
 }
@@ -296,7 +298,7 @@ fn lint_crate<'w>(
     });
     crate::work::metered("exported_items", || {
         let Some(made) = exported_items::outlines(krate, config, texts, start.outlines) else { return };
-        let mut again = Crate::walk(start.root, start.above, &made.outlines, start.files);
+        let mut again = Crate::walk(start.root, start.above, &made.outlines, start.files, start.cut);
         again.edition_2015 = krate.edition_2015;
         again.builds = krate.builds;
         again.entry = krate.entry;

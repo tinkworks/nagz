@@ -73,8 +73,8 @@ pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Fi
 /// crate see a crate with this one file.
 ///
 /// # Panics
-/// When the code nests too deep to be checked ([`Report::too_deep`](crate::Report::too_deep)): no findings would look like
-/// a clean file.
+/// When the code nests too deep to be checked ([`Report::too_deep`](crate::Report::too_deep)), or has modules in more ways than are followed
+/// ([`Report::cut`](crate::Report::cut)): no findings would look like a clean file.
 #[must_use]
 pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<Finding> {
     let above = &crate::modtree::Inherited::from(above);
@@ -96,9 +96,11 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
     let crates = [Crates::new(config, vec![view], true)];
     let (found, too_deep) = nesting::watch(|| {
         let file = nesting::tree_in(text, config.edition)?;
-        Some((lint_syntax(text, &file, &crates, &StdNames::default(), &[]), crate::crate_lints::lint_alone(text, &file, config, above)))
+        Some((lint_syntax(text, &file, &crates, &StdNames::default(), &[]), crate::crate_lints::lint_alone(text, &file, config, above)?))
     });
-    let Some((mut out, crate_wide)) = found.filter(|_| !too_deep) else { panic!("the code nests too deep to be checked") };
+    let Some((mut out, crate_wide)) = found.filter(|_| !too_deep) else {
+        panic!("the code nests too deep, or has its modules in too many ways, to be checked")
+    };
     if !crate_wide.is_empty() {
         out.extend(crate_wide);
         out.sort_by_key(|f| (f.line, f.column));

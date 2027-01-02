@@ -6,6 +6,7 @@
 //! whatever path leads to it. One of another library's asks that one, in the tree or outside of it ([`mod@crate::outside`]).
 
 use crate::files::{Files, named_in};
+use crate::krate::Cut;
 use crate::macros::{library, rust_files_in};
 use crate::manifest::dependency_tables;
 use crate::modtree::inside;
@@ -272,8 +273,8 @@ impl<'a> Dependencies<'a> {
         of_library.into_iter().zip(found).filter(|(_, given)| !given.is_empty()).collect()
     }
 
-    /// What a library outside of the tree hands on, as far as its source tells; `None` without one.
-    pub(crate) fn exports(&mut self, package: usize, suspects: &Suspects) -> Option<Arc<Exports>> {
+    /// What a library outside of the tree hands on, as far as its source tells; `None` without one. What of it isn't walked is in `cut`.
+    pub(crate) fn exports(&mut self, package: usize, suspects: &Suspects, cut: &Cut) -> Option<Arc<Exports>> {
         if let Some(found) = self.exports.get(&package) {
             return Some(Arc::clone(found));
         }
@@ -281,7 +282,7 @@ impl<'a> Dependencies<'a> {
         let (dir, files, on) = (&source.dir, source.files()?, &source.on);
         let outlined = |_: &Path, text: &str| -> Outline { nesting::watch(|| outline(text, 2024)).0 };
         // On a worker, whose stack is deep enough for a parse.
-        let read = |(): &()| exports(dir, files, on, &|path| files.text(path), &outlined, suspects);
+        let read = |(): &()| exports(dir, (files, cut), on, &|path| files.text(path), &outlined, suspects);
         let found = Arc::new(on_threads(&[()], 1, read).pop().unwrap_or_default());
         self.exports.insert(package, Arc::clone(&found));
         Some(found)
