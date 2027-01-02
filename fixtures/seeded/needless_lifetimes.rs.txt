@@ -24,6 +24,7 @@ pub fn mut_ref<'a>(x: &'a mut u8) -> &'a mut u8 { x } //~ clippy::needless_lifet
 pub fn nested_ref<'a>(x: &'a Vec<u8>) -> Option<&'a u8> { x.first() } //~ clippy::needless_lifetimes
 pub fn in_tuple<'a>(x: (&'a u8, u8)) -> &'a u8 { &x.0 } //~ clippy::needless_lifetimes
 pub fn in_slice<'a>(x: &'a [u8]) -> &'a u8 { &x[0] } //~ clippy::needless_lifetimes
+
 pub fn in_array<'a>(x: [&'a u8; 2]) -> &'a u8 { x[0] } //~ clippy::needless_lifetimes
 pub fn in_result<'a>(x: &'a u8) -> Result<&'a u8, ()> { Ok(x) } //~ clippy::needless_lifetimes
 pub fn in_pointer<'a>(x: *const &'a u8) {} //~ clippy::needless_lifetimes
@@ -32,6 +33,7 @@ pub fn first_of_two<'a, 'b>(x: &'a u8, y: &'b u8) -> &'b u8 { y } //~ clippy::ne
 pub fn both_of_two<'a, 'b>(x: &'a u8, y: &'b u8) {} //~ clippy::needless_lifetimes
 pub fn only_second<'a, 'b>(x: &'a u8, y: &'b u8) -> &'a u8 { x } //~ clippy::needless_lifetimes
 pub fn of_three<'a, 'b, 'c>(x: &'a u8, y: &'b u8, z: &'c u8) -> &'c u8 { z } //~ clippy::needless_lifetimes
+
 pub fn used_twice<'a>(x: &'a u8, y: &'a u8) -> &'a u8 { x }
 pub fn used_in_two_types<'a>(x: &'a u8, y: Option<&'a u8>) {}
 pub fn two_inputs_one_output<'a>(x: &'a u8, y: &u8) -> &'a u8 { x }
@@ -41,6 +43,7 @@ pub fn static_input<'a>(x: &'a u8, y: &'static u8) -> &'a u8 { x }
 pub fn static_output<'a>(x: &'a u8) -> &'static u8 { &0 } //~ clippy::needless_lifetimes
 pub fn only_output<'a>() -> &'a u8 { &0 }
 pub fn output_without_input<'a>(x: u8) -> &'a u8 { &0 }
+
 pub fn anonymous_input<'a>(x: &'a u8, y: &u8) {} //~ clippy::needless_lifetimes
 pub fn anonymous_input_and_output<'a>(x: &'a u8, y: &u8) -> &'a u8 { x }
 pub fn explicit_anonymous<'a>(x: &'a u8, y: &'_ u8) {} //~ clippy::needless_lifetimes
@@ -50,6 +53,7 @@ pub const fn const_fn<'a>(x: &'a u8) -> &'a u8 { x } //~ clippy::needless_lifeti
 pub extern "C" fn extern_fn<'a>(x: &'a u8) -> &'a u8 { x } //~ clippy::needless_lifetimes
 pub fn generics<'a, T>(x: &'a T) -> &'a T { x } //~ clippy::needless_lifetimes
 pub fn generics_with_bound<'a, T: Display>(x: &'a T) -> &'a T { x } //~ clippy::needless_lifetimes
+
 pub fn generics_with_where<'a, T>(x: &'a T) -> &'a T where T: Display { x } //~ clippy::needless_lifetimes
 pub fn consts<'a, const N: usize>(x: &'a [u8; N]) -> &'a u8 { &x[0] } //~ clippy::needless_lifetimes
 pub fn assoc_type<'a, I: Iterator>(x: &'a I::Item) {} //~ clippy::needless_lifetimes
