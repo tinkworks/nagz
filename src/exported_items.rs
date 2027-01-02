@@ -140,16 +140,18 @@ fn handed_on<'a>(files: &BTreeSet<&'a Path>, texts: &Texts<'_>) -> HashMap<&'a P
 
 /// Whether an attribute of `text` may set the level of one of the lints: it names one, or their group, and not in a string or a comment of that line.
 pub(crate) fn may_name_one(text: &str) -> bool {
-    text.match_indices("clippy::").any(|(at, tool)| {
-        let name = &text[at + tool.len()..];
-        let end = name.find(|c: char| c != '_' && !c.is_ascii_alphanumeric()).unwrap_or(name.len());
-        let line = text[..at].rsplit('\n').next().unwrap_or("");
-        let is_quoted =
-            line.ends_with('`') || line.trim_start().starts_with("//") || line.replace("\\\"", "").matches('"').count() % 2 == 1;
-        !is_quoted
-            && (["nursery", "restriction"].contains(&&name[..end])
-                || every().any(|lint| lint.name().strip_prefix("clippy::") == Some(&name[..end])))
-    })
+    // Most files have none, and that is quicker to ask than where one is.
+    text.contains("clippy::")
+        && text.match_indices("clippy::").any(|(at, tool)| {
+            let name = &text[at + tool.len()..];
+            let end = name.find(|c: char| c != '_' && !c.is_ascii_alphanumeric()).unwrap_or(name.len());
+            let line = text[..at].rsplit('\n').next().unwrap_or("");
+            let is_quoted =
+                line.ends_with('`') || line.trim_start().starts_with("//") || line.replace("\\\"", "").matches('"').count() % 2 == 1;
+            !is_quoted
+                && (["nursery", "restriction"].contains(&&name[..end])
+                    || every().any(|lint| lint.name().strip_prefix("clippy::") == Some(&name[..end])))
+        })
 }
 
 /// [`may_name_one`], for sure: a string or a comment may have what looks like one, and the file is parsed only then.

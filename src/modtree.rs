@@ -930,7 +930,7 @@ impl Reading<'_> {
                 let given = if own_path.is_some() { Vec::new() } else { cfg_paths(&texts) };
                 let unsaid = unsaid_here(around.unsaid, &here, here.attrs.len() - around.above.attrs.len());
                 let ways = around.ways.saturating_mul(given.len() + 1);
-                let is_followed = ways <= MOST_WAYS && self.again < MOST_AGAIN;
+                let is_followed = given.is_empty() || (ways <= MOST_WAYS && self.again < MOST_AGAIN);
                 let ways = if is_followed { ways } else { around.ways };
                 let enter = |this: &mut Self, path: Option<String>, cfgs: Vec<String>| {
                     let by_path = path.is_some() || around.inline.last().is_some_and(|one| one.by_path);

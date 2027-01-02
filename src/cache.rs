@@ -436,7 +436,7 @@ impl Cache {
         })
     }
 
-    /// Keep a module summary under `key`.
+    /// Keep a module summary under `key`, unless it is [cut](plain::Summary::cut): that one has to be made, and said, again.
     pub fn insert_summary(&mut self, key: String, summary: plain::Summary) {
         self.keep_summary(key, summary.into());
     }

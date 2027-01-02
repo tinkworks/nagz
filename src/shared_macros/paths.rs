@@ -89,6 +89,8 @@ pub(crate) struct Paths<'a> {
     crates: Vec<(Modules<'a>, HashSet<&'a str>)>,
     /// The crates that have a file, and the module that it is there.
     homes: HashMap<&'a Path, Vec<(usize, String)>>,
+    /// The roots of the crates whose modules have too long paths together ([`MOST_NAMED`]): nothing is known of their macros by a path.
+    cut: Vec<&'a Path>,
     known: RefCell<HashMap<(usize, &'a str), Had<'a>>>,
 }
 
@@ -119,7 +121,7 @@ impl<'a> Paths<'a> {
             walked.iter().filter(|(_, files)| has_one(files, &giving)).flat_map(|(_, files)| files).map(|(file, _)| *file).collect();
         // One that gives none counts for the files that it has with one that does.
         for (root, _) in walked.iter().filter(|(_, files)| has_one(files, &of_giving)) {
-            let Some((modules, homes)) = modules(*root, read) else { continue };
+            let Some((modules, homes)) = modules(*root, read, &mut out.cut) else { continue };
             let names = names(&modules);
             if names.is_empty() {
                 // Files that other crates have too are asked for there: here no path has a macro.
@@ -137,6 +139,10 @@ impl<'a> Paths<'a> {
         for (file, module) in homes {
             self.homes.entry(file).or_default().push((of, module));
         }
+    }
+
+    pub(crate) fn cut(&self) -> Vec<PathBuf> {
+        self.cut.iter().map(|root| root.to_path_buf()).collect()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -209,8 +215,9 @@ fn reached<'a>(root: Node<'a>, read: &Read<'_, 'a>) -> HashSet<(usize, bool)> {
     out
 }
 
-/// The modules of the crate with the root `root`, and which its files are. `None` for one that has files in too many ways, or modules with too long paths.
-fn modules<'a>(root: Node<'a>, read: &Read<'_, 'a>) -> Option<(Modules<'a>, Vec<(&'a Path, String)>)> {
+/// The modules of the crate with the root `root`, and which its files are. `None` for one that has files in too many ways, or modules with too long
+/// paths, which then is in `cut`.
+fn modules<'a>(root: Node<'a>, read: &Read<'_, 'a>, cut: &mut Vec<&'a Path>) -> Option<(Modules<'a>, Vec<(&'a Path, String)>)> {
     let mut out = Modules::new();
     let mut homes = Vec::new();
     let mut ways: HashMap<Node<'_>, usize> = HashMap::new();
@@ -221,7 +228,11 @@ fn modules<'a>(root: Node<'a>, read: &Read<'_, 'a>) -> Option<(Modules<'a>, Vec<
         let times = ways.entry(node).or_default();
         *times += 1;
         named += module.len();
-        if *times > MOST_WAYS || depth > DEEPEST || named > MOST_NAMED {
+        if named > MOST_NAMED {
+            cut.push(root.0);
+            return None;
+        }
+        if *times > MOST_WAYS || depth > DEEPEST {
             return None;
         }
         homes.push((node.0, module.clone()));
@@ -267,6 +278,7 @@ fn modules<'a>(root: Node<'a>, read: &Read<'_, 'a>) -> Option<(Modules<'a>, Vec<
                     let inner = (below(&here.0, name), here.1 && *sure);
                     named += inner.0.len();
                     if named > MOST_NAMED {
+                        cut.push(root.0);
                         return None;
                     }
                     out.entry(inner.0.clone()).or_default();

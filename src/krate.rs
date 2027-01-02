@@ -254,8 +254,8 @@ fn may_load(items: &[Item]) -> bool {
 }
 
 impl<'a> Walk<'a, '_> {
-    /// Whether the items `items` of `file`, the whole file's or those of a module in braces, are walked once more. Else that is noted,
-    /// but where they load no file: one more way to have them says nothing new then.
+    /// Whether the items `items` of `file`, the whole file's or those of a module in braces, are walked once more. The first time they always
+    /// are. Else that is noted, whatever they have: what is above them, and who may name them, can differ from way to way.
     fn may_walk(&mut self, file: &Path, items: &[Item]) -> bool {
         // What has no items is only itself: as many as there are `mod`s of it, each in something that is counted.
         let Some(first) = items.first() else { return true };
@@ -264,8 +264,8 @@ impl<'a> Walk<'a, '_> {
         if *ways > 1 {
             self.again += 1 + items.len();
         }
-        let may = *ways <= MOST_WAYS && self.again <= MOST_AGAIN;
-        if !may && !self.out.cut.contains(file) && may_load(items) {
+        let may = *ways == 1 || (*ways <= MOST_WAYS && self.again <= MOST_AGAIN);
+        if !may && !self.out.cut.contains(file) {
             self.out.cut.insert(file.to_path_buf());
         }
         may
@@ -315,10 +315,12 @@ impl<'a> Walk<'a, '_> {
 
     /// The modules that `m`, in the module `parent` of `file`, can be: one for each file a `cfg_attr` may pick.
     fn child(&mut self, file: &'a Path, m: &'a Mod, attrs: &Attrs, parent: usize, dir: &Dir) -> Vec<usize> {
+        // A path is where the files below a module in braces are: without any, the module is one whatever its path.
+        let paths = if m.items.as_ref().is_some_and(|items| !m.paths.is_empty() && !may_load(items)) { &[][..] } else { &m.paths[..] };
         let mut children = Vec::new();
         // With the predicates of the paths before: the first one that is on wins.
         let mut cfg = attrs.cfg.clone();
-        let paths = m.paths.iter().map(|(when, path)| (when.as_ref(), Some(path))).chain([(None, None)]);
+        let paths = paths.iter().map(|(when, path)| (when.as_ref(), Some(path))).chain([(None, None)]);
         for (when, path) in paths {
             step(1);
             let attrs = || Attrs { cfg: cfg.then(when.cloned().into_iter().collect()), ..attrs.clone() };

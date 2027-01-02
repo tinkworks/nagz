@@ -1435,11 +1435,11 @@ fn skips(skip: &[PathBuf], by_caller: usize, source: &Whole<'_>, files: &[&PathB
 /// A report of what isn't in a file's own answer: what of a crate is cut, outside, refused or warned about, and the directories
 /// that couldn't be listed. What is said of a file of `set_aside` isn't in it, nor is what only such files load, or a link in a
 /// `skip` that is a place for the targets of no member.
-fn without_findings(
+fn without_findings<'s>(
     source: &Whole<'_>,
     packages: &Packages<'_>,
-    tree: &ModTree,
-    cut: &BTreeSet<PathBuf>,
+    tree: &'s ModTree,
+    cut: impl Iterator<Item = &'s PathBuf>,
     set_aside: &HashSet<PathBuf>,
 ) -> Report {
     let shown = |path: &Path| path.strip_prefix(source.root()).unwrap_or(path).to_string_lossy().into_owned();
@@ -1447,7 +1447,7 @@ fn without_findings(
         let all = of_packages.iter().chain(of_files).filter(|(p, _)| !set_aside.contains(p));
         all.map(|(p, why)| (shown(p), why.clone())).collect::<Vec<_>>()
     };
-    let cut: BTreeSet<String> = cut.iter().chain(tree.cut()).filter(|p| !set_aside.contains(*p)).map(|p| shown(p)).collect();
+    let cut: BTreeSet<String> = cut.chain(tree.cut()).filter(|p| !set_aside.contains(*p)).map(|p| shown(p)).collect();
     let (unlisted, skipped): (Vec<_>, Vec<_>) = source.unlisted().iter().partition(|dir| may_hold_a_crate_s(dir, packages, tree));
     let [unlisted, skipped] = [unlisted, skipped].map(|dirs| dirs.into_iter().map(|p| shown(p)).collect());
     let a_member_s = |path: &Path| {
@@ -1505,14 +1505,13 @@ pub(crate) fn lint_scoped(
     let NotBuilt { left: not_built, unloaded } = not_built(&packages, &files, (&tree, &summaries), &guessed);
     let counts_anywhere = |p: &PathBuf| !forgotten(p) && !idle.contains(p) && !set_aside.contains(p) && !not_built.contains(p);
     let linted = |p: &PathBuf| counts(p) && !set_aside.contains(p) && !not_built.contains(p);
-    let configs = &packages.configs;
     // A file that the module tree knows has its own root's attributes, and not those of the package's other crates.
-    let in_tree: Vec<Config> = configs.iter().map(Config::without_crate_root).collect();
+    let in_tree: Vec<Config> = packages.configs.iter().map(Config::without_crate_root).collect();
     let names = std_names(&files, &summaries, (&packages.dirs, source), &tree);
     let mut shared = metered("expansions", || Shared::of(&files, &read, &tree.roots, &summaries, source, None));
     let mut elsewhere = Elsewhere::default();
     if scope.is_some_and(|s| !s.all) {
-        elsewhere = Elsewhere::new(&files, &read, (&names, &shared.handed), configs, &guessed, (&idle, &set_aside));
+        elsewhere = Elsewhere::new(&files, &read, (&names, &shared.handed), &packages.configs, &guessed, (&idle, &set_aside));
         elsewhere.off = files.iter().filter(|(p, _)| linted(p)).any(|(p, _)| is_off_above(&crates_of(tree.views(p), &packages, &in_tree)));
         elsewhere.views = by_macros.then(|| views_of(&files, &tree));
     }
@@ -1560,7 +1559,7 @@ pub(crate) fn lint_scoped(
     let by_shared = shared.found(&files, &read, (&mut done, &is_linted), cache);
     // Every one in the packages read, not only in the files linted: a change to one file can be a finding in another.
     let crate_wide = by_file(found.into_iter().chain(by_shared).filter(|(path, _)| !set_aside.contains(path)), &shown);
-    let mut report = without_findings(source, &packages, &tree, &cut, &set_aside);
+    let mut report = without_findings(source, &packages, &tree, cut.iter().chain(&shared.cut), &set_aside);
     keep_summaries(&read, written, cache);
     // Without any crate, every file is linted by itself.
     let used = |i: usize| in_crates[i] || tree.is_empty() || tree.by_macros().contains_key(&files[i].0);
@@ -2173,6 +2172,8 @@ struct Shared<'a> {
     called: HashSet<&'a Path>,
     /// The names that a file gives to its own macros and calls, where one of its `mod`s hands on another of the name.
     handed: HashMap<&'a Path, Vec<HandedOn>>,
+    /// The roots of the crates whose macros aren't known by every path ([`shared_macros::paths::Paths::cut`]).
+    cut: Vec<PathBuf>,
 }
 
 impl<'a> Shared<'a> {
@@ -2185,8 +2186,10 @@ impl<'a> Shared<'a> {
         source: &dyn Files,
         only: Option<&HashSet<&Path>>,
     ) -> Shared<'a> {
-        let mut out = Shared { given: HashMap::new(), places: HashMap::new(), called: HashSet::new(), handed: HashMap::new() };
+        let mut out =
+            Shared { given: HashMap::new(), places: HashMap::new(), called: HashSet::new(), handed: HashMap::new(), cut: Vec::new() };
         let (mut all, paths) = shared_macros::shared(files, roots, summaries, source);
+        out.cut = paths.cut();
         if all.is_empty() && paths.is_empty() {
             return out;
         }

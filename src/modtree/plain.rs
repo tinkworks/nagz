@@ -91,6 +91,10 @@ pub struct Summary {
     /// Where its `macro_rules!` and its `mod`s are among its items ([`crate::shared_macros`]). A change of these alone reaches no other
     /// file by itself. It has no `serde(default)` for the reason above.
     pub scopes: Scopes,
+    /// Not every `mod` is here: the file's inline modules have more paths by their `cfg_attr`s than nagz follows. A
+    /// [`Cache`](crate::Cache) doesn't keep such a summary, so that each run says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 /// The macros and the modules that a file has among its items, in their order.
@@ -237,7 +241,7 @@ fn all<A, B: From<A>>(of: Vec<A>) -> Vec<B> {
 
 impl From<Summary> for super::Summary {
     fn from(of: Summary) -> Self {
-        let Summary { inner, cfgs, mods, in_macros, made, macros, loaders, has_rules, scopes: Scopes { macro_use, items } } = of;
+        let Summary { inner, cfgs, mods, in_macros, made, macros, loaders, has_rules, scopes: Scopes { macro_use, items }, cut } = of;
         super::Summary {
             inner: (&inner).into(),
             cfgs: cfgs.into(),
@@ -248,14 +252,14 @@ impl From<Summary> for super::Summary {
             loaders,
             has_rules,
             scopes: super::Scopes { macro_use, items: all(items) },
-            cut: false,
+            cut,
         }
     }
 }
 
 impl From<super::Summary> for Summary {
     fn from(of: super::Summary) -> Self {
-        let super::Summary { inner, cfgs, mods, in_macros, made, macros, loaders, has_rules, scopes, cut: _ } = of;
+        let super::Summary { inner, cfgs, mods, in_macros, made, macros, loaders, has_rules, scopes, cut } = of;
         Summary {
             inner: (&inner).into(),
             cfgs: cfgs.iter().cloned().collect(),
@@ -266,6 +270,7 @@ impl From<super::Summary> for Summary {
             loaders,
             has_rules,
             scopes: Scopes { macro_use: scopes.macro_use, items: all(scopes.items) },
+            cut,
         }
     }
 }
@@ -273,7 +278,7 @@ impl From<super::Summary> for Summary {
 /// The [`Summary`] of a file's text. A file with no `mod name;`, no `include!`, no `#![..]` that sets a level, no macro of one of std's
 /// names and no word `macro_rules`, in a comment or a string too, needs no parse. One that nests too deep to be parsed
 /// ([`Report::too_deep`](crate::Report::too_deep)) has an empty summary, whatever it declares. Of one whose inline modules have more paths
-/// by their `cfg_attr`s than nagz follows, not every `mod` is there, and its loaders say that it may load any file.
+/// by their `cfg_attr`s than nagz follows, not every `mod` is there ([`Summary::cut`]), and its loaders say that it may load any file.
 #[must_use]
 pub fn summarize(text: &str) -> Summary {
     super::summarize(text).into()

@@ -24,7 +24,7 @@ use crate::work::metered;
 use crate::{Config, Level, Lint, Suggestion, cfg, nesting, tokens, work};
 #[cfg(feature = "types")]
 use ra_ap_syntax::SyntaxElement;
-use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasName};
+use ra_ap_syntax::ast::{self, HasArgList, HasGenericArgs, HasName};
 use ra_ap_syntax::{AstNode, Direction, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -2105,7 +2105,36 @@ impl LineIndex {
 
 /// The attributes of the file `text` itself, as [`attr_text`] gives them.
 pub(crate) fn file_attrs(text: &str) -> Vec<String> {
-    nesting::tree(text).iter().flat_map(ast::HasAttrs::attrs).map(|a| attr_text(&a)).collect()
+    nesting::tree(top(text)).iter().flat_map(ast::HasAttrs::attrs).map(|a| attr_text(&a)).collect()
+}
+
+/// The part of a file's `text` that has its inner attributes: rustc refuses one after the first item or what is on that, and a crate's
+/// root is read for them in every run. All of `text` where what is there isn't plainly attributes, comments and then an item.
+fn top(text: &str) -> &str {
+    use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind as T, tokenize};
+    let (mut open, mut before, mut last, mut at) = (Vec::new(), [T::Semi; 2], 0, 0);
+    for token in tokenize(text, FrontmatterAllowed::No) {
+        let kind = token.kind;
+        let from = at;
+        at += token.len as usize;
+        match (kind, open.last(), before) {
+            (T::Whitespace | T::LineComment { .. } | T::BlockComment { .. }, ..) => continue,
+            (T::OpenParen, Some(_), _) => open.push(T::CloseParen),
+            (T::OpenBrace, Some(_), _) => open.push(T::CloseBrace),
+            (T::OpenBracket, Some(_), _) | (T::OpenBracket, None, [T::Pound, T::Bang]) => open.push(T::CloseBracket),
+            (T::CloseParen | T::CloseBrace | T::CloseBracket, Some(&closes), _) if kind == closes => {
+                open.pop();
+            }
+            (T::CloseParen | T::CloseBrace | T::CloseBracket, ..) => return text,
+            (_, Some(_), _) | (T::Pound, None, [_, T::Semi | T::CloseBracket]) | (T::Bang, None, [_, T::Pound]) => {}
+            (T::Ident, None, [_, T::Semi | T::CloseBracket]) => return &text[..from],
+            // An attribute of an item, from its `#` on.
+            (T::OpenBracket, None, [_, T::Pound]) => return &text[..last],
+            _ => return text,
+        }
+        (before, last) = ([before[1], kind], from);
+    }
+    text
 }
 
 /// Whether the attribute `text` leaves what it is on in the build, when `known` says which predicates hold: `None` when that isn't
@@ -2125,11 +2154,42 @@ pub(crate) fn keeps(text: &str, known: &dyn Fn(&str) -> Option<bool>) -> Option<
 /// A crate root's inner attributes that set a level for its whole crate, in order, as [`attr_text`] gives them, and whether
 /// it has `#![no_std]`.
 pub(crate) fn crate_attrs(text: &str) -> (Vec<String>, bool) {
-    // One that nests too deep is refused where it is linted.
-    let Some(file) = nesting::tree(text) else { return (Vec::new(), false) };
-    let attrs: Vec<String> = file.attrs().map(|a| attr_text(&a)).collect();
+    let attrs = file_attrs(text);
     let no_std = attrs.iter().any(|a| a == "no_std");
     (attrs.into_iter().filter(|a| sets_a_level(a)).collect(), no_std)
+}
+
+#[cfg(test)]
+mod top_tests {
+    use super::*;
+
+    /// What is read of a file's top has the attributes that a parse of all of it has.
+    #[test]
+    fn the_top_of_a_file_has_all_of_its_attributes() {
+        let item = "fn f() { let a = [1]; }\n";
+        for (attrs, is_cut) in [
+            ("", true),
+            ("// a\n/* b */ //! c\n", true),
+            ("#![allow(a)]\n#![no_std]\n", true),
+            ("//! c\n#![doc = \"]\"]\n/// d\n", true),
+            ("# /* ] */ ! [cfg_attr(a, allow(b, c = r#\"[\"#))]\n", true),
+            ("#![a { b [c] }]\n#[allow(d)]\n", true),
+            ("#![a b]\n#![c]\n", true),
+            ("#![a(]\n#![c]\n", false),
+            ("#![a\n", false),
+            ("#! a\n#![c]\n", false),
+            ("#!/bin/a\n#![c]\n", false),
+            ("---\na = 1\n---\n#![c]\n", false),
+            ("\u{feff}#![c]\n", false),
+            (";\n#![c]\n", false),
+            ("::a!();\n#![c]\n", false),
+        ] {
+            let text = format!("{attrs}{item}");
+            let whole: Vec<String> = nesting::tree(&text).iter().flat_map(ast::HasAttrs::attrs).map(|a| attr_text(&a)).collect();
+            assert_eq!(file_attrs(&text), whole, "{text}");
+            assert_eq!(top(&text).len() < text.len(), is_cut, "{text}");
+        }
+    }
 }
 
 #[cfg(test)]

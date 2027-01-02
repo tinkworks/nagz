@@ -1882,6 +1882,8 @@ struct Known {
     uses: OnceCell<Uses>,
     /// Read for a file with a name that is told but for the word `test` before it.
     covered: OnceCell<Covered>,
+    /// Where the first word `test` in it ends; the last number for none.
+    test: OnceCell<usize>,
     /// See [`Known::may_be_off`].
     off: OnceCell<Vec<Range<usize>>>,
     /// Its parse, once one of them is asked for; none for one that nests too deep.
@@ -2660,6 +2662,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
                 places,
                 uses: OnceCell::new(),
                 covered: OnceCell::new(),
+                test: OnceCell::new(),
                 off: OnceCell::new(),
                 code: OnceCell::new(),
             })
@@ -2696,6 +2699,9 @@ impl<'k> Asker<'_, 'k, '_, '_> {
         let uses = known.uses(&text);
         // A call in a file of tests is told by its text, as nothing is left to ask of where it is.
         let may_be_called = is_for_tests && import.spaces & VALUES != 0;
+        // The word `test` is before what only tests have.
+        let end_of_test = || text.find("test").map_or(usize::MAX, |from| from + "test".len());
+        let is_after_test = |at: usize| *known.test.get_or_init(end_of_test) <= at;
         // A `cfg` that a build here lacks may be about what is after it.
         let is_told = |at: usize| !known.may_be_off(&text, self.config, at);
         // One that stands alone is what a glob gives, in a file that is one module and has nothing of that name itself.
@@ -2721,8 +2727,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
                 Some(Written::Alone) => {
                     let line = text[..at].rsplit('\n').next().unwrap_or_default();
                     let is_called = import.is_a_macro && text[at + import.name.len()..].starts_with('!');
-                    // The word `test` is before what only tests have.
-                    if is_called && !line.contains("//") && !text[..at].contains("test") && is_told(at) {
+                    if is_called && !line.contains("//") && !is_after_test(at) && is_told(at) {
                         return Told::Named(Named::Yes);
                     }
                     if may_be_called
@@ -2738,8 +2743,7 @@ impl<'k> Asker<'_, 'k, '_, '_> {
                     }
                 }
                 Some(Written::After(names)) if !uses.defines && !import.is_given_by(&names, false) => {}
-                // The word `test` is before what only tests have.
-                Some(Written::After(names)) if import.is_given_by(&names, false) && !text[..at].contains("test") && is_told(at) => {
+                Some(Written::After(names)) if import.is_given_by(&names, false) && !is_after_test(at) && is_told(at) => {
                     return Told::Named(Named::Yes);
                 }
                 Some(Written::After(names))

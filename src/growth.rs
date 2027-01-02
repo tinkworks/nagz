@@ -1,9 +1,9 @@
 //! What a run allocates goes by the size of what it reads: what modules and `use`s have in common is kept once. The allocations are
 //! counted, which a busy machine doesn't change.
 
-use crate::{Cache, Config, Memory, Report, lint_files};
+use crate::{Cache, Config, Lint, Memory, Report, lint_files};
 use allocation_counter::measure;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The bytes that a run over a crate with `lib` and `others` takes, at once and in all, and what it says.
 fn run(lib: &str, others: &[(String, String)]) -> ([u64; 2], Report) {
@@ -83,4 +83,41 @@ fn the_ways_to_a_file_are_followed_up_to_a_limit() {
     let ((few, whole), (many, cut)) = (of(6), of(16));
     assert!(!is_cut(&whole) && is_cut(&cut), "{:?} {:?}", whole.unchecked(), cut.unchecked());
     assert!(many[0] < few[0] * 16 && many[1] < few[1] * 32, "{few:?} {many:?}");
+}
+
+/// A crate whose library loads `src/m.rs` in `n` ways, then has `after`.
+fn loading(n: usize, m: String, after: &str) -> Report {
+    let lib = many(n, |i| format!("#[path = \"m.rs\"]\nmod a{i};\n")) + after;
+    let of_other = "#![deny(clippy::missing_safety_doc)]\npub unsafe fn g() {}\n".to_string();
+    run(&lib, &[("src/m.rs".to_string(), m), ("src/other.rs".to_string(), of_other)]).1
+}
+
+/// The files with a finding of `missing_safety_doc`.
+fn lacking_docs(report: &Report) -> Vec<&Path> {
+    let has_one = report.findings.iter().filter(|(_, finding)| finding.lint == Lint::MissingSafetyDoc);
+    has_one.map(|(path, _)| Path::new(path)).collect()
+}
+
+#[test]
+fn every_file_is_read() {
+    for n in [3, 250] {
+        let report = loading(n, many(1_100, |i| format!("fn f{i}() {{}}\n")), "pub mod other;\n");
+        assert_eq!((lacking_docs(&report), is_cut(&report)), (vec![Path::new("src/other.rs")], n == 250));
+    }
+}
+
+#[test]
+fn a_limit_is_said() {
+    let report = loading(300, "/// A.\npub unsafe fn f() {}\n".to_string(), "#[path = \"m.rs\"]\npub mod last;\n");
+    assert!(is_cut(&report), "{:?}", report.unchecked());
+}
+
+#[test]
+fn a_cut_summary_is_not_kept() {
+    let (whole, cut) = (crate::summarize(&in_one_of_two(2, "mod b;\n")), crate::summarize(&in_one_of_two(16, "mod b;\n")));
+    assert!(!whole.cut && cut.cut);
+    let mut cache = Cache::default();
+    cache.insert_summary("whole".to_string(), whole.clone());
+    cache.insert_summary("cut".to_string(), cut);
+    assert_eq!((cache.summary("whole"), cache.summary("cut")), (Some(&whole), None));
 }
