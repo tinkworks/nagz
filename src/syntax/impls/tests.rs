@@ -194,6 +194,35 @@ fn an_impl_for_an_alias_is_one_for_the_type() {
 }
 
 #[test]
+fn the_argument_of_the_trait_may_be_another_name_of_the_type() {
+    let of = |aliases: &str, head: &str| {
+        let hash = format!("#[derive(Hash)]\npub struct A;\n{aliases}\nimpl PartialEq<{head} {{}}\n");
+        let ord = hash.replace("Hash", "Ord").replace("PartialEq", "PartialOrd");
+        let found = places(Lint::DerivedHashWithManualEq, &hash).len();
+        assert_eq!(places(Lint::DeriveOrdXorPartialOrd, &ord).len(), found, "{aliases} {head}");
+        found
+    };
+    for head in ["A> for B", "B> for A", "(B)> for A", "C> for B", "C> for A"] {
+        assert_eq!(of("type B = A;\ntype C = B;", head), 1, "{head}");
+    }
+    // Another type: one of the file, a primitive one, and what has the type in it.
+    for alias in ["pub struct D;\ntype B = D;", "type B = u8;", "type B = Vec<A>;", "type B = &'static A;"] {
+        assert_eq!(of(alias, "B> for A"), 0, "{alias}");
+    }
+    assert_eq!(of("pub struct D;", "D> for A"), 0);
+    // The type is one in both builds, and the alias is of it in one of them: the one that has the `impl`, or not.
+    let two = |on: &str, off: &str, imp: &str| format!("#[cfg({on})]\ntype B = A;\n#[cfg({off})]\ntype B = u8;\n#[cfg({imp})]");
+    assert_eq!(of(&two("test", "not(test)", "all()"), "B> for A"), 1);
+    assert_eq!(of(&two("not(test)", "test", "all()"), "B> for A"), 1);
+    assert_eq!(of(&two("test", "not(test)", "test"), "B> for A"), 1);
+    assert_eq!(of(&two("not(test)", "test", "test"), "B> for A"), 0);
+    assert_eq!(of(&two("target_feature = \"avx\"", "not(target_feature = \"avx\")", "all()"), "B> for A"), 0);
+    // The alias is of the type for one argument only.
+    let generic = "#[derive(Hash)]\npub struct G<T>(T);\ntype B = G<u8>;\nimpl<T> PartialEq<B> for G<T> {}\n";
+    assert_eq!(places(Lint::DerivedHashWithManualEq, generic), []);
+}
+
+#[test]
 fn a_to_string_is_compared_with_the_display_that_each_build_has() {
     let with = |cfg: &str| DISPLAY.replace("impl", &format!("#[cfg({cfg})]\nimpl")).replace("crate::S", "S");
     // The `cfg` of the `Display`, and whether each lint has a finding.

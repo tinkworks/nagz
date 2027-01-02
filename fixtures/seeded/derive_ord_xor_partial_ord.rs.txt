@@ -94,3 +94,25 @@ pub mod silent {
         }
     }
 }
+
+mod arguments {
+    use super::Ordering;
+
+    #[derive(PartialEq, Eq, Ord)] //~ clippy::derive_ord_xor_partial_ord
+    pub struct A(u8);
+    type B = A;
+    impl PartialOrd<A> for B {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            None
+        }
+    }
+
+    #[derive(PartialEq, Eq, Ord)] //~ clippy::derive_ord_xor_partial_ord
+    pub struct C(u8);
+    type D = C;
+    impl PartialOrd<D> for C {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            None
+        }
+    }
+}
