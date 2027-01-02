@@ -141,7 +141,7 @@ pub(super) fn passes_over_a_module(test_module: &SyntaxNode, config: &Config) ->
     after.any(|i| !left_out(&i, &config.features) && a_module_left_out_here(&i, config)) || before.any(|i| is_passed_over(&i, config))
 }
 
-/// The `calls` whose neighbours are in the module that `test_module` is in, innermost first. Each of `calls` is in what the one before it writes, and the
+/// The `calls` whose neighbors are in the module that `test_module` is in, innermost first. Each of `calls` is in what the one before it writes, and the
 /// last one writes `test_module`. Past a module that one of them writes around the next there is nothing of those.
 pub(crate) fn calls_in_its_module<'a>(test_module: &SyntaxNode, calls: &'a [SyntaxNode]) -> impl Iterator<Item = &'a SyntaxNode> + use<'a> {
     let is_in_a_module = |node: &SyntaxNode| node.ancestors().skip(1).any(|n| n.kind() == SyntaxKind::MODULE);
