@@ -95,7 +95,7 @@ impl Written {
         // A `use` in a body isn't looked at for the trait's name, so that is kept as it is written.
         let of = trait_name(&imp).map(ToString::to_string).or_else(|| type_path(imp.trait_()).pop());
         if let Some(of) = of.filter(|of| of == "Display" || conversions::is_from_anything(&imp, &path) || trait_name(&imp).is_none()) {
-            self.impls.insert((of, ty, super::cfgs_around(imp.syntax())));
+            self.impls.insert((of, ty, super::builds_around(imp.syntax())));
         }
     }
 
@@ -103,7 +103,7 @@ impl Written {
         let Some(call) = call else { return };
         let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref());
         // A macro among the attributes may keep the call, whatever the `cfg` beside it says.
-        let cfgs = || if may_be_rewritten(call.syntax()) { Vec::new() } else { super::cfgs_around(call.syntax()) };
+        let cfgs = || if may_be_rewritten(call.syntax()) { Vec::new() } else { super::builds_around(call.syntax()) };
         if name.is_some_and(|n| bare(n.text()) == "include") {
             self.includes.insert(cfgs());
         }
